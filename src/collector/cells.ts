@@ -114,14 +114,14 @@ class SqlCells {
   private read(statement: Statement | null): void {
     for (const table of new Set(this.fields.map((field) => field.table))) {
       const fields = this.fields.filter((field) => field.table === table);
-      const keyOf = this.keyOf(table, statement, (column) => statement && this.equal(statement, table, column));
+      const keyOf = this.keyOf(table, statement);
       const source = statement?.sources.find((ref) => this.tables.find(ref) === table);
       const fromWrite = statement !== null && isWrite(statement) || source?.written === true;
       const names = Object.fromEntries(table.key.map((column) => [column.column, fields.find((field) => field.column === column)?.codeName ?? column.column]));
-      for (const row of this.event.rows) {
-        const key = keyOf(row), keyNames = key ? names : {};
-        for (const { index, column, codeName } of fields) {
-          const value = row[index];
+      for (const [index, row] of this.event.rows.entries()) {
+        const key = keyOf(row, index), keyNames = key ? names : {};
+        for (const { index: place, column, codeName } of fields) {
+          const value = row[place];
           const stored = isKept(value) ? storedText(value, column.type, this.timeZone) : undefined;
           // Without the form Postgres holds, every comparison with this value would be wrong.
           if (!isKept(value) || stored === undefined) continue;
@@ -132,35 +132,34 @@ class SqlCells {
   }
 
   private insert(write: Write, table: Table, count: number): void {
-    const { conflict, lists } = write, listed = write.columns ?? table.columns.map((column) => column.column);
-    // Rows that a conflict left out are not named, so only then every row of VALUES stands for a row of the table.
-    const complete = lists?.length === count ? lists : null;
-    const valueOf = (list: Term[] | undefined, column: string): Term => list?.[listed.indexOf(column)] ?? 'computed';
-    const sameRow = !conflict?.update || isPrimaryKey(conflict, table);
-    const skipped = new Set<string>();
-    this.eachRow(write, table, count, (index) => {
-      const list = complete?.[index];
-      return (column) => sameRow ? this.held(valueOf(list, column.column), column) : undefined;
-    }, complete !== null, (key, row, index) => {
-      const list = complete?.[index];
+    const updates = write.conflict?.update === true, left = new Set<string>();
+    this.eachRow(write, table, count, write.lists?.length === count, updates ? write.sets.map((set) => set.column) : this.columnsOf(write, table), (key, row, index) => {
       for (const column of table.columns) {
-        const inserted = valueOf(list, column.column);
-        const term = conflict?.update ? this.eitherWay(write, column, inserted, list, valueOf) : inserted;
-        if (term === 'kept') skipped.add(column.column);
+        const inserted = this.inserted(write, table, column.column, index);
+        const term = updates ? this.eitherWay(write, table, column, inserted, index) : inserted;
+        if (term === 'kept') left.add(column.column);
         else this.write({ ...table.name, key, column: column.column }, column, term, row, write);
       }
-    }, conflict?.update ? write.sets.map((set) => set.column) : table.columns.map((column) => column.column));
-    if (!conflict?.update) return;
-    for (const column of table.columns) if (!write.sets.some((set) => set.column === column.column)) skipped.add(column.column);
+    });
+    if (!updates) return;
+    for (const { column } of table.columns) if (!write.sets.some((set) => set.column === column)) left.add(column);
     // The row may be new, then these columns were written too.
-    if (skipped.size) this.toTable(write, table, null, [...skipped]);
+    if (left.size) this.toTable(write, table, null, [...left]);
+  }
+
+  /** What VALUES gives a column of its row `index`. When a conflict left rows out, it is not known which. */
+  private inserted(write: Write, table: Table, column: string, index: number): Term {
+    if (write.lists?.length !== this.event.rowCount) return 'computed';
+    const place = write.columns ? write.columns.indexOf(column) : table.columns.findIndex((one) => one.column === column);
+    return write.lists?.[index]?.[place] ?? 'computed';
   }
 
   /** What DO UPDATE leaves in a column, whether the row was there before or not. 'kept': perhaps nothing was written. */
-  private eitherWay(write: Write, column: CatalogColumn, inserted: Term, list: Term[] | undefined, valueOf: (list: Term[] | undefined, column: string) => Term): Term {
+  private eitherWay(write: Write, table: Table, column: CatalogColumn, inserted: Term, index: number): Term {
     const set = write.sets.find((one) => one.column === column.column)?.term ?? 'kept';
-    const updated = typeof set === 'object' && 'excluded' in set ? valueOf(list, set.excluded) : set;
-    if (updated === 'kept' || isGiven(updated) && updated.value === null && typeof set === 'object' && 'excluded' in set && set.orKept) return 'kept';
+    const fromValues = typeof set === 'object' && 'excluded' in set ? set : null;
+    const updated = fromValues ? this.inserted(write, table, fromValues.excluded, index) : set;
+    if (updated === 'kept' || fromValues?.orKept && isGiven(updated) && updated.value === null) return 'kept';
     if (updated === inserted || !isGiven(updated)) return updated;
     if (!isGiven(inserted)) return 'computed';
     return this.held(updated, column) === this.held(inserted, column) ? updated : { value: undefined, casts: [] };
@@ -169,35 +168,30 @@ class SqlCells {
   private update(write: Write, table: Table, count: number): void {
     const sets = write.sets.filter(({ term }) => term !== 'kept');
     if (!sets.length) return;
-    const key = (column: CatalogColumn) => {
-      const set = sets.find((one) => one.column === column.column);
-      return set ? this.held(set.term, column) : this.equal(write, table, column);
-    };
-    this.eachRow(write, table, count, () => key, count === 1, (rowKey, row) => {
+    this.eachRow(write, table, count, count === 1, sets.map((set) => set.column), (key, row) => {
       for (const { column: name, term } of sets) {
         const column = table.columns.find((one) => one.column === name);
-        if (column) this.write({ ...table.name, key: rowKey, column: name }, column, term, row, write);
+        if (column) this.write({ ...table.name, key, column: name }, column, term, row, write);
       }
-    }, sets.map((set) => set.column));
+    });
   }
 
   private remove(write: Write, table: Table, count: number): void {
-    this.eachRow(write, table, count, () => (column) => this.equal(write, table, column), count === 1, (key) => {
+    this.eachRow(write, table, count, count === 1, null, (key) => {
       for (const { column } of table.columns) {
         this.changes.writes.push({ ...this.seen, cell: { ...table.name, key, column }, value: undefined, stored: undefined, how: 'deleted', ranAt: this.event.at });
       }
-    }, null);
+    });
   }
 
-  /** Calls `each` for the rows whose key is known; the others become one write to the table. `named`: without a result the query itself says which rows. */
-  private eachRow(write: Write, table: Table, count: number, said: (index: number) => (column: CatalogColumn) => Text, named: boolean,
-    each: (key: RowKey, row: Stored[] | null, index: number) => void, columns: string[] | null): void {
-    const { rows, fields } = this.event;
+  /** Calls `each` for the rows whose key is known; the others become one write to the table. `named`: the query itself can say which rows they are. */
+  private eachRow(write: Write, table: Table, count: number, named: boolean, columns: string[] | null, each: (key: RowKey, row: Stored[] | null, index: number) => void): void {
+    const keyOf = this.keyOf(table, write), { rows, fields } = this.event;
     let found = 0;
     for (let index = 0; index < Math.min(count, MOST_ROWS); index++) {
       const row = fields.length ? rows[index] : null;
       if (row === undefined || row === null && !named) break;
-      const key = this.keyOf(table, write, said(index))(row);
+      const key = keyOf(row, index);
       if (!key) continue;
       each(key, row, index);
       found++;
@@ -215,7 +209,7 @@ class SqlCells {
   }
 
   private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table)): void {
-    const key = table && this.keyOf(table, write, (column) => this.equal(write, table, column))(null);
+    const key = table && this.once(table, write) ? this.rowKey(table, (column) => this.equal(write, table, column)) : null;
     this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns, rows, zeroIsFine: this.zeroIsFine(write, table), key });
   }
 
@@ -236,21 +230,41 @@ class SqlCells {
     });
   }
 
-  /** Gives the key of a row: from the result, for the columns it lacks from `said`. */
-  private keyOf(table: Table, statement: Statement | null, said: (column: CatalogColumn) => Text): (row: Stored[] | null) => RowKey | null {
-    const once = statement && statement.sources.filter((ref) => this.tables.find(ref) === table).length <= 1;
-    if (!once || !table.key.length) return () => null;
-    const parts = table.key.map((column) => ({ column, index: this.fields.find((field) => field.column === column)?.index }));
-    return (row) => {
-      const key: RowKey = {};
-      for (const { column, index } of parts) {
-        const value = row && index !== undefined ? row[index] : undefined;
-        const text = isKept(value) ? storedText(value, column.type, this.timeZone) : said(column);
-        if (text === null || text === undefined) return null;
-        key[column.column] = text;
-      }
-      return key;
-    };
+  /** Finds the key of a row: from the result, for the columns it lacks from the query. */
+  private keyOf(table: Table, statement: Statement | null): (row: Stored[] | null, index: number) => RowKey | null {
+    if (!statement || !this.once(table, statement)) return () => null;
+    const places = new Map(table.key.map((column) => [column, this.fields.find((field) => field.column === column)?.index]));
+    return (row, index) => this.rowKey(table, (column) => {
+      const value = row?.[places.get(column) ?? -1];
+      return isKept(value) ? storedText(value, column.type, this.timeZone) : this.said(statement, table, column, index);
+    });
+  }
+
+  private rowKey(table: Table, textOf: (column: CatalogColumn) => Text): RowKey | null {
+    const key: RowKey = {};
+    for (const column of table.key) {
+      const text = textOf(column);
+      if (text === null || text === undefined) return null;
+      key[column.column] = text;
+    }
+    return table.key.length ? key : null;
+  }
+
+  /** Whether the rows of this table stand in the result only once. After a self-join nobody can tell whose value it is. */
+  private once(table: Table, statement: Statement): boolean {
+    return statement.sources.filter((ref) => this.tables.find(ref) === table).length <= 1;
+  }
+
+  /** What the query says about a column of its row `index`, as it is afterwards. */
+  private said(statement: Statement, table: Table, column: CatalogColumn, index: number): Text {
+    const write = isWrite(statement) && statement.target && this.tables.find(statement.target) === table ? statement : null;
+    if (write?.verb === 'insert') {
+      // After a conflict on something else the row in the table may have another key than the one in VALUES.
+      const same = !write.conflict?.update || isPrimaryKey(write.conflict, table);
+      return same ? this.held(this.inserted(write, table, column.column, index), column) : undefined;
+    }
+    const set = write?.sets.find((one) => one.column === column.column && one.term !== 'kept');
+    return set ? this.held(set.term, column) : this.equal(statement, table, column);
   }
 
   /** What WHERE says a column of this table is equal to. */
