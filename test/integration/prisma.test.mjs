@@ -119,8 +119,10 @@ const statesIn7 = {
   'three levels, the middle one throws': ['savepoint sp1', 'savepoint sp2', 'rollback-to sp1', 'commit'],
   'inner one next to other work': ['savepoint sp1', 'commit'],
 };
-const rawIn7 = ['raw, commit', 'raw, the app throws', 'raw in an array', 'raw in an array that fails later', 'raw, inner one throws, outer one goes on',
-  'raw, savepoint by hand'];
+const rawIn7 = ['raw, commit', 'raw, the app throws', 'raw in an array', 'raw in an array that fails later',
+  'raw, inner one throws, outer one goes on', 'raw, savepoint by hand'];
+// Routes of the example that send one query, with their name at the end of its line.
+const lines = ['returned', 'rawReturned', 'rawBatch', 'typed', 'unsafe', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'];
 let tags = 0;
 
 async function runCase(app, db, name) {
@@ -148,14 +150,13 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     for (const { id, objects } of hits) assert.deepEqual(objects.map((e) => e.args.where.id), [id]);
   });
 
-  for (const name of ['returned', 'rawReturned', 'rawBatch', 'typed', 'unsafe', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'])
-    test(`${name}: right line`, async () => {
-      const { events, status, body } = await ask(app, `/${name}?id=u1`);
-      assert.equal(status, 200, body);
-      const [e, ...more] = events.filter((e) => name !== 'rawBatch' || !e.model);
-      assert.deepEqual(e?.site, { file: 'app.mjs', line: app.lineOf(name) });
-      assert.deepEqual(more, []);
-    });
+  for (const name of lines) test(`${name}: right line`, async () => {
+    const { events, status, body } = await ask(app, `/${name}?id=u1`);
+    assert.equal(status, 200, body);
+    const [e, ...more] = events.filter((e) => name !== 'rawBatch' || !e.model);
+    assert.deepEqual(e?.site, { file: 'app.mjs', line: app.lineOf(name) });
+    assert.deepEqual(more, []);
+  });
 
   for (const [name, expected] of Object.entries({ ...states, ...(v === 7 ? statesIn7 : {}) })) test(`$transaction, ${name}`, async () => {
     const { kept, seen, states: told, body } = await runCase(app, db, name);
@@ -193,7 +194,8 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     const omitted = { omitted: true };
     assert.deepEqual(e.result, { id: 'u0', email: 'u0@example.test', name: null, coins: 50, price: '12.5', big: '9007199254740993', role: 'MEMBER',
       createdAt: '2026-12-27T09:00:00.123Z', bio: omitted, meta: omitted, photo: omitted, tags: omitted });
-    assert.deepEqual([e.via, e.model, e.action, e.args, e.truncated, e.error, e.tx], ['prisma', 'User', 'findUnique', { where: { id: 'u0' } }, false, null, null]);
+    assert.deepEqual([e.via, e.model, e.action, e.args], ['prisma', 'User', 'findUnique', { where: { id: 'u0' } }]);
+    assert.deepEqual([e.truncated, e.error, e.tx], [false, null, null]);
     const write = await ask(app, '/write?id=u14');
     assert.deepEqual(write.objects[0].args.data, { price: '19.9', big: '5', createdAt: '2026-01-02T03:04:05.006Z', role: 'ADMIN',
       meta: omitted, tags: omitted, photo: omitted, bio: omitted, coins: { decrement: 30 } });
@@ -243,7 +245,8 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
 
   test('every client is announced once, with the names its tables have in the database', async () => {
     const { version } = JSON.parse(readFileSync(path.join(folder, '../../node_modules/@prisma/client/package.json'), 'utf8'));
-    assert.deepEqual(app.events.filter((e) => e.t === 'watching' && e.name.startsWith('Prisma')), [{ t: 'watching', name: `Prisma ${version}`, known: true }]);
+    const watching = app.events.filter((e) => e.t === 'watching' && e.name.startsWith('Prisma'));
+    assert.deepEqual(watching, [{ t: 'watching', name: `Prisma ${version}`, known: true }]);
     const announced = app.events.filter((e) => e.t === 'models');
     assert.equal(new Set(announced.map((e) => e.db)).size, announced.length);
     assert.deepEqual(app.events.filter((e) => e.t === 'objects' && !announced.some(({ db }) => db === e.db)), []);

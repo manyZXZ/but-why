@@ -310,7 +310,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
   };
 }
 
-/** `order.findUnique(…).user()` returns a user: the model of the rows, and what was asked of it. */
+/** `order.findUnique(...).user()` returns a user: the model of the rows, and what was asked of it. */
 function rowsOf(models: DataModel['models'], { model = '', args, dataPath = [] }: Operation): { model: string | null; args: unknown } {
   let rows = model;
   let asked = args as { select?: Record<string, unknown>; where?: unknown } | true | undefined;
@@ -399,8 +399,8 @@ function written(value: unknown): string {
   if (isDate(value)) return Number.isNaN(value.getTime()) ? 'null' : value.toISOString().slice(0, 23).replace('T', ' ').replace('.000', '');
   if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
   if (Array.isArray(value)) return `[${value.map(written)}]`;
-  if (typeof value !== 'object' || value === null || (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype) return String(value ?? null);
-  return JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? String(item) : item));
+  const isPlain = typeof value === 'object' && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+  return isPlain ? JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? String(item) : item)) : String(value ?? null);
 }
 
 const inAdapter = (file: string): boolean => /[\\/]@prisma[\\/]adapter-pg[\\/]/.test(file);
