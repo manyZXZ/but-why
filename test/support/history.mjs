@@ -105,4 +105,4 @@ export function story() {
 export const sourcesOf = (store, now = null, root = null) =>
   ({ store, readNow: async () => (now === null ? { error: 'timeout' } : typeof now === 'object' ? now : { stored: String(now) }), root: () => root });
 
-export const shownAs = (text, more = {}) => ({ text, locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, held: [], ...more });
+export const shownAs = (text, more = {}) => ({ text, locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, held: [], single: false, ...more });

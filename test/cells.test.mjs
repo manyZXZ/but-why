@@ -519,7 +519,8 @@ test('a trigger can change a key that is a text: only WHERE and the result name 
   };
   const insert = 'INSERT INTO users (id, coins) VALUES ($1, 5)', upsert = `${insert} ON CONFLICT (id) DO UPDATE SET coins = 5`, left = all.filter((name) => name !== 'coins');
   assert.deepEqual([await change(insert, ['U1']), await change(`${insert} RETURNING id`, ['U1'], [['u1']])], [[[], [[all, 1, null]]], [['u1'], []]]);
-  assert.deepEqual([await change(upsert, ['U1']), await change(`${upsert} RETURNING id`, ['U1'], [['u1']])], [[[], [[['coins'], 1, null], [left, null, null]]], [['u1'], [[left, null, null]]]]);
+  assert.deepEqual([await change(upsert, ['U1']), await change(`${upsert} RETURNING id`, ['U1'], [['u1']])],
+    [[[], [[['coins'], 1, null], [left, null, null]]], [['u1'], [[left, null, { id: 'u1' }]]]]);
   assert.deepEqual(await change('UPDATE users SET id = $1 WHERE id = $2', ['U9', 'u1']), [[], [[null, 1, null]]]);
   assert.deepEqual(await change('UPDATE users SET coins = 5 WHERE id = $1', ['u1']), [['u1'], [[left, null, { id: 'u1' }]]]);
   assert.deepEqual(await change('DELETE FROM users WHERE id = $1', ['u1']), [['u1'], []]);
@@ -566,30 +567,74 @@ test('a write that gives rows another key: the old rows are gone, and it does no
   const lower = 'UPDATE users SET id = lower(id)', from = triggered(catalog, 'users', 'update'), all = ['id', 'name', 'email', 'coins', 'active', 'manager_id'];
   const change = async (sql, params, options) => {
     const changes = await run(sql, params, options);
-    return [[...new Set(written(changes).map(([name]) => name.split('.')[1]))], changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key])];
+    return [[...new Set(written(changes).map(([name]) => name.split('.')[1]))], changes.tableWrites.map(({ how, columns, rows, key }) => [how, columns, rows, key])];
   };
+  // Rows that are not known can be any. If they are, only the ones they were before are not, and those are gone.
+  const any = (rows) => ['change', null, rows, null], gone = ['delete', null, null, null], beside = (id, ...names) => ['change', all.filter((name) => !names.includes(name)), null, { id }];
   for (const more of [{}, { from }]) {
-    assert.deepEqual(await change(lower, [], { count: 3, ...more }), [[], [[null, 3, null]]]);
-    assert.deepEqual(await change(`${lower} WHERE id = $1`, ['U1'], { count: 1, ...more }), [[], [[null, 1, null]]]);
-    assert.deepEqual(await change(`WITH x AS (${lower}) SELECT 1`, [], { count: 1, ...more }), [[], [[null, null, null]]]);
-    assert.deepEqual(await change(`${lower} RETURNING id`, [], { columns: 'users.id', rows: [['u1'], ['u2']], ...more }), [['u1', 'u2'], [[null, null, null]]]);
+    assert.deepEqual(await change(lower, [], { count: 3, ...more }), [[], [any(3)]]);
+    assert.deepEqual(await change(`${lower} WHERE id = $1`, ['U1'], { count: 1, ...more }), [[], [any(1)]]);
+    assert.deepEqual(await change(`WITH x AS (${lower}) SELECT 1`, [], { count: 1, ...more }), [[], [any(null)]]);
+    assert.deepEqual(await change(`${lower} RETURNING id`, [], { columns: 'users.id', rows: [['u1'], ['u2']], ...more }), [['u1', 'u2'], [gone, beside('u1', 'id'), beside('u2', 'id')]]);
+    assert.deepEqual(await change(`${lower} RETURNING id`, [], { columns: 'users.id', rows: [['u1'], ['u2']], count: 3, ...more }), [['u1', 'u2'], [any(1)]]);
   }
-  assert.deepEqual(await change('UPDATE users SET id = $1 WHERE email = $2', ['u9', 'a@b.c'], { count: 1 }), [['u9'], [[null, null, null]]]);
   // Without a row nothing is gone. About the old key of the one row in WHERE nothing is said, that is a known limit.
-  assert.deepEqual(await change(lower, [], { count: 0 }), [[], [[['id'], 0, null]]]);
+  assert.deepEqual(await change(lower, [], { count: 0 }), [[], [['change', ['id'], 0, null]]]);
   assert.deepEqual(await change('UPDATE users SET id = $1 WHERE id = $2', ['u9', 'u1'], { count: 1 }), [['u9'], []]);
   // A part of the key is enough, but not if WHERE names it as it was.
   const team = 'UPDATE members SET team_id = $1, role = 5 WHERE team_id = $2';
-  assert.deepEqual([await change(team, ['t9', 't1'], { count: 2 }), await change(team, ['t1', 't1'], { count: 2 })], [[[], [[null, 2, null]]], [[], [[['team_id', 'role'], 2, null]]]]);
-  // An upsert finds its row by another column, or by the key itself.
-  const insert = 'INSERT INTO users (id, email) VALUES ($1, $2) ON CONFLICT', params = ['u9', 'a@b.c'], byMail = `${insert} (email) DO UPDATE SET id = excluded.id`;
-  assert.deepEqual(await change(byMail, params, { count: 1 }), [[], [[null, 1, null]]]);
-  assert.deepEqual(await change(`${byMail} RETURNING id`, params, { columns: 'users.id', rows: [['u9']] }), [['u9'], [[null, null, null]]]);
-  assert.deepEqual(await change(`WITH x AS (${byMail}) SELECT 1`, params, { count: 1 }), [[], [[null, null, null]]]);
-  for (const id of ['excluded.id', '$1'])
-    assert.deepEqual(await change(`${insert} (id) DO UPDATE SET id = ${id}, email = $2`, params, { count: 1 }), [['u9'], [[all.filter((name) => !['id', 'email'].includes(name)), null, null]]]);
-  const mails = catalogOf({ mails: 'mail citext*, n int4' });
-  assert.deepEqual(await change('INSERT INTO mails VALUES ($1, 5) ON CONFLICT (mail) DO UPDATE SET mail = excluded.mail', ['Ada@x.y'], { count: 1, from: mails }), [[], [[null, 1, null]]]);
+  assert.deepEqual([await change(team, ['t9', 't1'], { count: 2 }), await change(team, ['t1', 't1'], { count: 2 })], [[[], [any(2)]], [[], [['change', ['team_id', 'role'], 2, null]]]]);
+  const mails = catalogOf({ mails: 'mail citext*, n int4' }), mail = 'INSERT INTO mails VALUES ($1, 5) ON CONFLICT (mail) DO UPDATE SET n = 5';
+  assert.deepEqual(await change(mail, ['Ada@x.y'], { count: 1, from: mails }), [[], [['change', ['n'], 1, null], ['change', ['mail'], null, null]]]);
+});
+test('the whole object, saved by another column than its key: no other row is in doubt', async () => {
+  const change = async (sql, params, options) => {
+    const { writes, tableWrites } = await run(sql, params, options);
+    return [writes.map(({ cell, stored }) => [keyText(cell.key), cell.column, stored]), tableWrites.map(({ how, columns, rows, key }) => [how, columns, rows, key])];
+  };
+  const saved = [['7', 'id', '7'], ['7', 'name', 'Mug']], unsure = saved.map(([key, column]) => [key, column, undefined]), gone = ['delete', null, null, null];
+  const from = triggered(catalog, 'items', 'update');
+  const item = 'UPDATE items SET id = $1, name = $2 WHERE name = $2', params = [7, 'Mug'], upsert = 'INSERT INTO items (id, name) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET';
+  for (const sql of [item, `${upsert} id = excluded.id, name = excluded.name`, `${upsert} id = $1, name = $2`]) {
+    assert.deepEqual(await change(sql, params, { count: 1 }), [saved, [gone]], sql);
+    assert.deepEqual(await change(sql, params, { count: 1, from }), [unsure, [gone]], `${sql}, with a trigger`);
+    assert.deepEqual(await change(`${sql} RETURNING *`, params, { columns: 'items.id, items.name', rows: [params], from }), [saved, [gone]], `${sql}, all of it came back`);
+  }
+  // Under its new key the row has brought along what the object does not have: before, another row can have had it.
+  const user = 'UPDATE users SET id = $1, email = $2 WHERE email = $2', add = 'INSERT INTO users (id, email) VALUES ($1, $2) ON CONFLICT', by = ['u9', 'a@b.c'];
+  const beside = (...columns) => ['change', columns, null, { id: 'u9' }], both = [['u9', 'id', 'u9'], ['u9', 'email', 'a@b.c']], rest = ['name', 'coins', 'active', 'manager_id'];
+  assert.deepEqual(await change(user, by, { count: 1 }), [both, [gone, beside(...rest)]]);
+  assert.deepEqual(await change(`${add} (email) DO UPDATE SET id = excluded.id`, by, { count: 1 }), [both.slice(0, 1), [gone, beside('name', 'email', 'coins', 'active', 'manager_id')]]);
+  assert.deepEqual(await change(`${add} (email) DO UPDATE SET id = excluded.id, email = excluded.email RETURNING id`, by, { columns: 'users.id', rows: [['u9']] }), [both, [gone, beside(...rest)]]);
+  for (const id of ['excluded.id', '$1']) assert.deepEqual(await change(`${add} (id) DO UPDATE SET id = ${id}, email = $2`, by, { count: 1 }), [both, [beside(...rest)]]);
+  // Which key it has now is not known: SET gives another one than VALUES, or a trigger can have changed the text.
+  const any = [[], [['change', null, 1, null]]], byMail = `${add} (email) DO UPDATE SET id = excluded.id`, stamped = (event) => ({ from: triggered(catalog, 'users', event) });
+  for (const [sql, more] of [[`${add} (email) DO UPDATE SET id = 'u8'`], [`${add} (id) DO UPDATE SET id = 'u8'`], [`${add} (email) DO UPDATE SET id = lower(excluded.id)`],
+    [user, stamped('update')], [byMail, stamped('update')], [byMail, stamped('insert')]]) assert.deepEqual(await change(sql, by, { count: 1, ...more }), any, sql);
+  // To citext the row that was met has the same key in other letters. If SET writes it, these are its letters.
+  const mails = catalogOf({ mails: 'mail citext*, n int4' }), mail = 'INSERT INTO mails VALUES ($1, 5) ON CONFLICT (mail) DO UPDATE SET mail = excluded.mail, n = 5';
+  assert.deepEqual(await change(mail, ['Ada@x.y'], { count: 1, from: mails }), [[['Ada@x.y', 'mail', 'Ada@x.y'], ['Ada@x.y', 'n', '5']], [gone]]);
+});
+test('a write that names its rows says nothing about the others', async () => {
+  const change = async (sql, params, options) => {
+    const { writes, tableWrites } = await run(sql, params, options);
+    return [[...new Set(writes.map(({ cell }) => keyText(cell.key)))], tableWrites.map(({ how, columns, rows, key }) => [how, columns, rows, key])];
+  };
+  const upsert = 'INSERT INTO items (id, name) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET name = excluded.name', two = upsert.replace('($1, $2)', '($1, $2), ($3, $2)');
+  const id = (key) => ['change', ['id'], null, { id: key }];
+  assert.deepEqual(await change(upsert, [7, 'Mug'], { count: 1 }), [['7'], [id('7')]]);
+  assert.deepEqual(await change(two, [7, 'Mug', 8], { count: 2 }), [['7', '8'], [id('7'), id('8')]]);
+  // One of the two was left out, and nobody knows which.
+  const some = [['change', ['name'], 1, null], ['change', ['id'], null, null]];
+  assert.deepEqual(await change(`${two} WHERE items.name <> 'Cup'`, [7, 'Mug', 8], { count: 1 }), [[], some]);
+  assert.deepEqual(await change(`${two} RETURNING id`, [7, 'Mug', 8], { columns: 'items.id', rows: [[7], [8]], count: 3 }), [['7', '8'], some]);
+  const from = triggered(catalog, 'items', 'update'), update = "UPDATE items SET name = 'Mug' WHERE id > $1", unknown = (rows) => ['change', ['id', 'name'], rows, null];
+  const back = (ids, more) => change(`${update} RETURNING *`, [6], { columns: 'items.id, items.name', rows: ids.map((one) => [one, 'Mug']), from, ...more });
+  assert.deepEqual([await back([7, 8]), await back([7, 8], { count: 3 }), await change(update, [6], { count: 2, from })],
+    [[['7', '8'], [id('7'), id('8')]], [['7', '8'], [unknown(1)]], [[], [unknown(2)]]]);
+  // A card carries every write to a table: of many rows it is one.
+  const many = (count) => Array.from({ length: count }, (_, index) => index + 7);
+  assert.deepEqual([(await back(many(20)))[1], (await back(many(21)))[1]], [many(20).map((one) => id(String(one))), [['change', ['id'], null, null]]]);
 });
 test('a generated column changes only with a column it is computed from', async () => {
   const from = catalogOf({ lines: 'id int4*, qty int4, price numeric, total numeric(10,2)=qty,price, one int4=, note text' }), sql = 'UPDATE lines SET qty = $1 WHERE id = 1';

@@ -112,6 +112,8 @@ before(async () => {
     create table posts (id text primary key, title text, body text, updated_at timestamptz);
     create function touch() returns trigger language plpgsql as $$ begin new.updated_at = now(); return new; end $$;
     create trigger touch before update on posts for each row execute function touch();
+    create table goods (id int primary key, slug text unique, name text, stock int, updated_at timestamptz);
+    create trigger touch before update on goods for each row execute function touch();
     create table lines (id int primary key, qty int, price numeric(10, 2), total numeric(10, 2) generated always as (qty * price) stored, note text);
     create view active_users as select id as user_id, name as title, coins as balance, active from users where active;
     create extension citext; create table mails (mail citext primary key, n int); insert into mails values ('ada@x.y', 1);
@@ -273,6 +275,12 @@ const statements = [
   ['delete from big where name = $1 returning new.id, old.id as gone, name', ['b'], 2, null],
 ];
 
+/** Whether a write that names all of its rows may still have changed another one. */
+function doubts({ writes, tableWrites }, count) {
+  const rows = new Set(writes.map(({ cell }) => nameOf({ ...cell, column: '' })));
+  return count > 0 && rows.size === count && tableWrites.some(({ how, table, key }) => how === 'change' && !(key && rows.has(nameOf({ ...table, key, column: '' }))));
+}
+
 /** Runs the statements one after the other, and compares what is said about each one with the whole database before and after it. */
 async function check(statements) {
   const problems = [];
@@ -285,6 +293,7 @@ async function check(statements) {
     // With a new key it is another row for us: what stayed the same in it was not written.
     if (!text.startsWith('update users set id =')) equal(unseen(before, after, changes).join(), '', 'changed, and nothing says so');
     equal(untouched(before, after, changes, text).join(), '', 'said to be written, and it was not');
+    equal(doubts(changes, events.at(-1).rowCount), false, 'it names its rows, and another one is in doubt');
     before = after;
     for (const { cell, stored, how } of changes.writes) {
       if (how === 'deleted') equal(holds(cell), undefined, `${nameOf(cell)}, which is said to be deleted`);
@@ -316,13 +325,30 @@ test('the everyday trigger that sets `updated_at` before each update: nothing el
     ['update posts set id = upper(id) where title = $1 returning id', ['Draft'], 2, 2, 2],
     ['update posts set id = $1 where title = $2', ['Post-5', 'New'], 0, 0],
     ['delete from posts where id = $1', ['Post-5'], 4, 0],
+    ['update posts set body = $1 where title <> $2 returning *', ['Both', 'Hi'], 3, 12, 3],
   ]);
   const said = await Promise.all(events.slice(first).map((event) => sqlCells(event, catalog)));
-  const rest = ['updated_at'], more = ['body', 'updated_at'];
+  const rest = ['updated_at'], more = ['body', 'updated_at'], beside = (key, fine = false) => [['id', ...more], null, fine, key], all = ['title', ...more], others = ['id', 'title', 'updated_at'];
   assert.deepEqual(said.map(({ tableWrites }) => tableWrites.map(({ columns, rows, zeroIsFine, key }) => [columns, rows, zeroIsFine, key?.id ?? null])), [
-    [], [], [[null, 0, false, 'post-1']], [[['id', ...more], null, false, 'Post-1']], [[rest, null, false, 'Post-1']], [[['id', ...more], null, true, null]], [[['id', ...more], null, true, null]],
-    [[null, 2, false, null]], [[null, null, false, null]], [[null, 1, false, null]], [],
+    [], [], [[null, 0, false, 'post-1']], [beside('Post-1')], [[rest, null, false, 'Post-1']], [beside('Post-1', true)], [beside('Post-4', true)],
+    [[null, 2, false, null]], [[null, null, false, null], [all, null, false, 'POST-2'], [all, null, false, 'POST-3']], [[null, 1, false, null]], [],
+    ['Post-1', 'POST-2', 'POST-3'].map((key) => [others, null, false, key]),
   ]);
+});
+
+test('a whole row, saved by another column than its key: it is the only one that may have changed', async () => {
+  const first = events.length, mug = [7, 'mug', 'Mug'], upsert = 'insert into goods (id, slug, name) values ($1, $2, $3) on conflict (slug) do update set';
+  await check([
+    ['insert into goods (id, slug, name) values ($1, $2, $3), (8, $4, $4)', [...mug, 'cup'], 10, 0],
+    ['update goods set id = $1, slug = $2, name = $3 where slug = $2', [7, 'mug', 'Big mug'], 3, 0, 0],
+    ['update goods set id = $1, slug = $2, name = $3 where slug = $2', [9, 'mug', 'Mug'], 3, 0, 0],
+    [`${upsert} id = excluded.id, slug = excluded.slug, name = excluded.name`, [5, 'mug', 'Red mug'], 3, 0, 0],
+    [`${upsert} id = excluded.id, slug = excluded.slug, name = excluded.name`, [6, 'hat', 'Hat'], 3, 0, 0],
+    [`${upsert} name = excluded.name`, [1, 'hat', 'Red hat'], 0, 0],
+  ]);
+  const said = await Promise.all(events.slice(first).map((event) => sqlCells(event, catalog))), gone = ['delete', null, null], beside = (key) => ['change', ['stock', 'updated_at'], key];
+  assert.deepEqual(said.map(({ tableWrites }) => tableWrites.map(({ how, columns, key }) => [how, columns, key?.id ?? null])),
+    [[], [gone, beside('7')], [gone, beside('9')], [gone, beside('5')], [gone, beside('6')], [['change', ['name'], null], ['change', ['id', 'slug', 'stock', 'updated_at'], null]]]);
 });
 
 test('what a column makes of a value: every form is the one Postgres holds', async () => {

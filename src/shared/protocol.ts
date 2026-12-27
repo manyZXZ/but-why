@@ -16,8 +16,8 @@ export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
 export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known, for columns also that the row may be gone
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
-  key: RowKey | null;                                        // the primary key when WHERE gives exactly that
-  how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away; change: anything else, or not known
+  key: RowKey | null;                                        // the primary key when the query or its result gives exactly that
+  how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away, or the key they had; change: anything else, or not known
   ranAt?: number }                                           // as in CellWrite, from the COMMIT on
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
@@ -48,6 +48,7 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
+  | { t: 'gone'; db: string }                                // a name of Prisma, so of one process: nobody can be asked under it before its next catalog
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
 
 /** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. */
@@ -60,7 +61,8 @@ export interface ButWhyGlobal {                             // globalThis.__BUT_
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
-  prismaBorn(execute: Function): Function;                  // a Prisma query was created in the code; the returned function gives that line back when it runs
+  prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries
+  prismaBorn(execute: Function, made?: Record<string, string>): Function;  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;
   hot(code: string): string;                                // the text of a module that Next.js replaces while it runs
 }
