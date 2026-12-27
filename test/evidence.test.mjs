@@ -287,12 +287,46 @@ test('answers: of the same question only the newest, of many questions to one pa
   const [some, every] = await evidenceOf(Array.from({ length: 30 }, (_, i) => [`/api/me?t=${i}`]));
   assert.deepEqual([some, every.length], [every.slice(-20).reverse(), 30]);
 });
+// ---- What the page holds by now in place of the shown value
+const order = (id, status) => ({ id, status, customer: { 12: 'Ali', 13: 'Bora', 14: 'Can' }[id] }), PAIR = [order(12, 'pending'), order(13, 'shipped')];
+for (const [name, asked, held, orders = PAIR, now = 'shipped'] of [
+  ['Tabs', 'tab-pending', ['shipped']],
+  ['Select', 'heading', ['shipped']],
+  ['OrderView', 'map-pending', ['shipped']],
+  ['OrderButtons', 'written', ['shipped']],
+  ['Parent', 'map-pending', ['shipped']],
+  ['Rating', 'n-30', [40], [], '40'],
+  ['List', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['ListByPlace', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Copies', 'row-12', []],
+  ['Selected', 'selected', []],
+  ['Filtered', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Bulk', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Notes', 'written', ['shipped', ...Array.from({ length: 19 }, (_, i) => `note ${i + 1}`)]],
+]) test(`held: ${name}, ${held.length ? `the page has ${held.length > 1 ? 'at most 20 short values' : held} by now` : 'another place has the new value, but the text is still the old one'}`, async () => {
+  const answer = (address, body) => {
+    const [, , kind, id] = address.split('/');
+    return { id: `${body ? 'PUT' : 'GET'} ${address}`, json: kind === 'reviews' ? { id: 7, ...body } : id ? order(Number(id), body?.status ?? 'pending') : orders };
+  };
+  await Promise.all(Object.keys(REACTS).map(async (version) => {
+    const page = await open(version, 'held', name, { data: { order: order(12, 'pending'), review: { id: 7, rating: 30 } }, texts: ['act', ...(name === 'Select' ? [] : [asked])], answer });
+    try {
+      await page.click('[data-t="act"]');
+      await page.waitForSelector(`[data-now="${now}"]`);
+      const shown = await page.evaluate((text) => window.ask(text), asked);
+      assert.deepEqual([shown.text, shown.held], [name === 'Rating' ? '30' : 'pending', held], `React ${version}`);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.close();
+    }
+  }));
+});
 test('a text that React did not make: only the answers know it', async () => {
   const [plain] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
     document.body.insertAdjacentHTML('beforeend', '<p><b data-t="plain">20</b></p>');
     return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
   }));
-  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server',
+  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [],
     evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false }] });
 });
 test('a component that ran on the server: its props and those of its owner', async () => {
@@ -477,10 +511,11 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: a key that on
   const told = (results) => Object.fromEntries(results.map(({ name, verdict, rowHints }) => [name, [verdict, ...rowHints].join(' ')]));
   // Ada has other coins than the rest, so she needs no key.
   assert.deepEqual(told(await verdictsOf(version, counting)), { 'RankedByServer 1': 'no claim', 'RankedByServer 2': 'no claim', 'OnlyNumbers 1': 'no claim', 'OnlyNumbers 2': 'no claim',
+    'WithTotal 1': 'no claim', 'WithTotal 2': 'no claim', 'WithHead 1': 'no claim', 'WithHead 2': 'no claim', 'Teams 7': 'no claim', 'Teams 8': 'no claim', 'Teams 9': 'right weak',
     'RankedHere 1': 'right weak', 'RankedHere 2': 'no claim', 'RankedHere 3': 'no claim', 'RankedHere 4': 'no claim', 'RankedHere 5': 'no claim',
     'Window 3': 'no claim', 'Window 4': 'no claim', 'Window 5': 'no claim' });
-  assert.deepEqual(told(await verdictsOf(version, byId)), Object.fromEntries(['ById', 'ByIdSorted', 'ByIdSorted, the newest first']
-    .flatMap((page) => [1, 2, 3, 4, 5].map((id) => [`${page} ${id}`, `right strong ${id}`]))));
+  assert.deepEqual(told(await verdictsOf(version, byId)), { 'Profile 2': 'right strong 2', ...Object.fromEntries(['ById', 'ByIdSorted', 'ByIdSorted, the newest first']
+    .flatMap((page) => [1, 2, 3, 4, 5].map((id) => [`${page} ${id}`, `right strong ${id}`]))) });
 });
 
 /** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */

@@ -283,11 +283,13 @@ export const grouped = [soldPage('OrderGroups'), soldPage('OrderLines'),
 
 const players = [['Ada', 10], ['Dev', 20], ['Cem', 20], ['Bo', 20], ['Eve', 20]].map(([name, coins], i) => ({ id: i + 1, name, coins }));
 const playerPage = (page, list = players, url = '/api/players') => inGroups(page, { [url]: list }, rows('players', list, url), Object.fromEntries(list.map(({ id }) => [id, `players.coins[${id}]`])));
+const squad = [{ id: 7, teamId: 1, name: 'Ada', coins: 20 }, { id: 8, teamId: 1, name: 'Bo', coins: 20 }, { id: 9, teamId: 2, name: 'Cem', coins: 5 }];
 const ranked = [{ id: 2, name: 'Bo', coins: 20 }, { id: 1, name: 'Ada', coins: 20 }];
-export const counting = [playerPage('RankedByServer', ranked, '/api/ranking'), playerPage('OnlyNumbers', ranked, '/api/ranking'), playerPage('RankedHere'),
+export const counting = [playerPage('RankedByServer', ranked, '/api/ranking'), playerPage('OnlyNumbers', ranked, '/api/ranking'), playerPage('WithTotal', ranked, '/api/ranking'), playerPage('WithHead', ranked, '/api/ranking'), playerPage('RankedHere'),
+  inGroups('Teams', { '/api/members': squad }, rows('members', squad, '/api/members'), Object.fromEntries(squad.map(({ id }) => [id, `members.coins[${id}]`]))),
   { ...playerPage('Window'), truth: Object.fromEntries([3, 4, 5].map((id) => [id, `players.coins[${id}]`])) }];
 const newest = [4, 1, 3, 5, 2].map((id) => players[id - 1]);
-export const byId = [playerPage('ById'), playerPage('ByIdSorted'), { ...playerPage('ByIdSorted', newest), title: 'ByIdSorted, the newest first' }];
+export const byId = [{ ...playerPage('Profile'), truth: { 2: 'players.coins[2]' } }, playerPage('ById'), playerPage('ByIdSorted'), { ...playerPage('ByIdSorted', newest), title: 'ByIdSorted, the newest first' }];
 
 /** The first 117 texts: the pages the rule was made with. */
 export const first = [...shapes, ...plainPages, ...ordinaryPages];

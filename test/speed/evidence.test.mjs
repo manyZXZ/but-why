@@ -18,17 +18,17 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 /** Milliseconds for the evidence of all 300 texts, the median of five presses of Alt. `polls`: so many answers with 1,000 rows, and a time in each address. */
-async function measure(name, { keys = 'id', coins, polls = 0 }) {
+async function measure(name, { keys = 'id', coins, polls = 0, numbers = false }) {
   const page = await browser.newPage();
   try {
     await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
     await page.goto('http://shop.localhost/');
-    await page.evaluate(([wanted, keys, values]) => {
-      const rows = Array.from({ length: 10_000 }, (_, i) => ({ id: `r${i}`, name: `Row ${i}`, email: `row${i}@example.com`, coins: i % values, level: i % 7, groupId: 7, active: i % 2 === 0,
+    await page.evaluate(([wanted, keys, values, numbers]) => {
+      const rows = Array.from({ length: 10_000 }, (_, i) => ({ id: numbers ? i + 1 : `r${i}`, name: `Row ${i}`, plan: 'Free', email: `row${i}@example.com`, coins: i % values, level: i % 7, groupId: 7, active: i % 2 === 0,
         createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString() }));
       window.data = { rows, keys };
       window.page = wanted;
-    }, [name, keys, coins]);
+    }, [name, keys, coins, numbers]);
     for (const content of scripts) await page.addScriptTag({ content });
     await page.waitForFunction(() => document.querySelector('[data-t="299"]')?.firstChild);
     await page.evaluate(async (count) => {
@@ -65,6 +65,8 @@ for (const [what, name, options, row, isCut] of [
   ['every row in the group whose key is above the text', 'BigGroup', { coins: 100 }, 'bound', true],
   ['the same number in every row of that group', 'BigGroup', { coins: 1 }, 'bound', true],
   ['the whole list handed to every row', 'BigRows', { coins: 100 }, 'none', false],
+  ['ids that are numbers', 'Big', { coins: 100, numbers: true }, 'bound', false],
+  ['ids that are numbers and the same number in every row', 'Big', { coins: 1, numbers: true }, 'bound', false],
   ['and 100 polls with the time in the address', 'Big', { coins: 100, polls: 100 }, 'bound', false],
 ]) test(`300 texts, 10,000 rows on the page and in the answer, ${what}: less than ${LIMIT_MS} ms`, async (t) => {
   const { ms, first, cut, most } = await measure(name, options);

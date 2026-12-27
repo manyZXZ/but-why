@@ -17,6 +17,7 @@ const isText = (value: unknown): value is string => typeof value === 'string';
 const isScalar = (value: unknown): value is Scalar => value === null || ['string', 'number', 'boolean'].includes(typeof value);
 const orNull = (value: unknown): string | null => (isText(value) ? value : null);
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const isScalar = (value: unknown): value is Scalar => value === null || /^(?:string|number|boolean)$/.test(typeof value);
 
 /** Only `initiator` events: what the database did is reported by the app's process, never by a page. */
 function initiators(body: unknown): Initiator[] {
