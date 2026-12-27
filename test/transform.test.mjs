@@ -195,7 +195,7 @@ test('a library that cannot be watched is named', () => {
 
 test('the packages that cannot be watched', () => {
   assert.deepEqual([...UNWATCHED].sort(), ['@libsql/client', '@neondatabase/serverless', '@supabase/supabase-js', 'better-sqlite3',
-    'ioredis', 'mongodb', 'mongoose', 'mysql2', 'postgres', 'redis']);
+    'ioredis', 'mongodb', 'mongoose', 'mysql2', 'pg-native', 'postgres', 'redis']);
   for (const name of UNWATCHED) {
     assert.equal(unwatched(`/p/node_modules/${name}/lib/index.js`, ''), name);
     assert.equal(unwatched(`/p/node_modules/.pnpm/${name.replace('/', '+')}@1.0.0/node_modules/${name}/index.js`, ''), name);

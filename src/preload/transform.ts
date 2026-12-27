@@ -1,5 +1,5 @@
 /** Packages that talk to a database in a way the tool cannot see. */
-export const UNWATCHED: readonly string[] = ['mongodb', 'mongoose', 'postgres', 'mysql2', 'better-sqlite3', 'ioredis', 'redis',
+export const UNWATCHED: readonly string[] = ['pg-native', 'mongodb', 'mongoose', 'postgres', 'mysql2', 'better-sqlite3', 'ioredis', 'redis',
   '@neondatabase/serverless', '@libsql/client', '@supabase/supabase-js'];
 
 interface Patch { find: RegExp; put: string }
