@@ -19,7 +19,7 @@ const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
 // `attgenerated` is read by its name, because Postgres 11 does not have it. What a generated column is computed from hangs on the column up to Postgres 14,
-// later on its default. The bits of `tgtype`: 1 for each row, 2 before. A trigger can also stand on a partition alone.
+// later on its default. The bits of `tgtype`: 1 for each row, 2 before, 4 insert, 8 delete, 16 update. A trigger can also stand on a partition alone.
 const CATALOG = `select json_build_object(
   'identity', current_database() || ':' || (select oid from pg_database where datname = current_database())
     || ':' || extract(epoch from pg_postmaster_start_time())::numeric,
@@ -33,8 +33,8 @@ const CATALOG = `select json_build_object(
         select coalesce(json_agg(s.attname order by s.attnum), '[]') from pg_depend p join pg_attribute s on s.attrelid = c.oid and s.attnum = p.refobjsubid
         where p.refclassid = 'pg_class'::regclass and p.refobjid = c.oid and s.attnum not in (0, a.attnum) and (p.classid, p.objid, p.objsubid) in (('pg_class'::regclass, c.oid, a.attnum),
           ('pg_attrdef'::regclass, (select d.oid from pg_attrdef d where d.adrelid = c.oid and d.adnum = a.attnum), 0))) end, c.relkind in ('v', 'm'),
-      (c.relhastriggers or c.relhassubclass) and exists (select from pg_trigger g where g.tgrelid in (select c.oid union all select i.inhrelid from pg_inherits i where i.inhparent = c.oid)
-        and not g.tgisinternal and g.tgenabled in ('O', 'A') and g.tgtype & 3 = 3)) order by c.oid, a.attnum), '[]')
+      case when c.relhastriggers or c.relhassubclass then (select coalesce(bit_or(g.tgtype) & 28, 0) from pg_trigger g where not g.tgisinternal and g.tgenabled in ('O', 'A') and g.tgtype & 3 = 3
+        and g.tgrelid in (select c.oid union all select i.inhrelid from pg_inherits i where i.inhparent = c.oid)) else 0 end) order by c.oid, a.attnum), '[]')
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
     join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
@@ -44,7 +44,7 @@ const CATALOG = `select json_build_object(
     where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema')
 )::text`;
 type CatalogRow = [tableId: number, schema: string, table: string, columnId: number, column: string, type: string, keyType: string | null,
-  modifier: number, generated: string[] | null, view: boolean, triggered: boolean];
+  modifier: number, generated: string[] | null, view: boolean, triggered: number];
 
 /**
  * Tells the tool how to ask this database on a connection of its own. The first time it also sends the catalog.

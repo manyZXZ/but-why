@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isObjectWrite, objectCells, objectsAreKnown } from '../dist/collector/objects.js';
-import { marked, typed } from './support/catalog.mjs';
+import { marked, triggered, typed } from './support/catalog.mjs';
 
 const TABLES = {
   users: { id: 'text*', name: 'text', email: 'text', coin_balance: 'int4', role: 'enum' },
@@ -171,7 +171,7 @@ test('upsert: the key in where counts only if create gives the same one', () => 
       [[], [['users', ['name'], 1, null], ['users', ['id', 'email', 'coin_balance', 'role'], null, null]], [['users.null.name', 'Ada']]]);
   }
   const moved = upsert({ id: 'u1' }, { id: 'u9' }, { id: 'u1' }, { name });
-  assert.deepEqual([moved.writes, moved.tableWrites.map(({ key }) => key)], [[], [null, null]]);
+  assert.deepEqual([moved.writes, toRows(moved)], [[], [['users', null, 1, null]]]);
   assert.deepEqual(written(upsert({ id: '' }, { name }, { name }, { id: 'u7', name })), [['users.u7.name', 'Ada', 'literal']]);
 });
 
@@ -466,7 +466,7 @@ test('a generated column whose source is only suspected is only suspected too', 
   assert.deepEqual(toRows(nested), [['visits', ['note', 'seen', 'day'], null, { id: '1' }]]);
 });
 test('a trigger can change what is written: only the result tells', () => {
-  const from = { ...prices, catalog: marked(prices.catalog, 'prices', 'triggered') }, where = { id: 1 }, data = { name: 'Ada' };
+  const from = { ...prices, catalog: triggered(prices.catalog, 'prices', 'insert', 'update') }, where = { id: 1 }, data = { name: 'Ada' };
   const others = ['prices', ['id', 'price', 'rate', 'at', 'total'], null, { id: '1' }];
   const silent = run('Price.updateMany', { where, data }, { count: 1 }, from);
   assert.deepEqual([cellsOf(silent), toRows(silent)], [[['name', undefined, 'literal']], [others]]);
@@ -480,7 +480,8 @@ test('a trigger can change what is written: only the result tells', () => {
   assert.deepEqual(cellsOf(run('Price.create', { data: { id: 1, ...data } }, { id: 1 }, from)).at(-1), ['name', undefined, 'literal']);
 });
 test('a trigger can change a key that is a text: only where and the result name the row', () => {
-  const Account = { schema: null, table: 'accounts', fields: fieldsOf('email String, coins Int') }, from = marked(catalogOf({ accounts: { email: 'text*', coins: 'int4' } }), 'accounts', 'triggered');
+  const Account = { schema: null, table: 'accounts', fields: fieldsOf('email String, coins Int') };
+  const from = triggered(catalogOf({ accounts: { email: 'text*', coins: 'int4' } }), 'accounts', 'insert', 'update');
   const change = (action, args, result) => {
     const changes = run(`Account.${action}`, args, result, { catalog: from, models: { Account } });
     return [[...new Set(changes.writes.map(({ cell }) => cell.key.email))],
@@ -491,7 +492,7 @@ test('a trigger can change a key that is a text: only where and the result name 
   const upsert = { where, create: data, update: { coins: 22 } };
   assert.deepEqual([change('upsert', upsert, { coins: 22 }), change('upsert', upsert, back)],
     [[[], [[all, 1, null], [['email'], null, null]], [null]], [['cem@x.y'], [[['email'], null, 'cem@x.y']], ['cem@x.y']]]);
-  assert.deepEqual(change('update', { where, data }, { coins: 22 }), [[], [[all, 1, null]], [null]]);
+  assert.deepEqual(change('update', { where, data: { email: 'Eve@X.Y', coins: 22 } }, { coins: 22 }), [[], [[null, 1, null]], [null]]);
   assert.deepEqual(change('update', { where, data: { coins: 22 } }, { coins: 22 }), [['Cem@X.Y'], [[['email'], null, 'Cem@X.Y']], ['Cem@X.Y']]);
   assert.deepEqual(change('delete', { where }, { coins: 22 }), [['Cem@X.Y'], [], ['Cem@X.Y']]);
 });
@@ -499,28 +500,82 @@ test('an update that gives the row another key: the one in where is no longer it
   const Mail = { schema: null, table: 'mails', fields: fieldsOf('mail String, n Int') }, User = { ...models.User, fields: [...models.User.fields, ...fieldsOf('mails [Mail]')] };
   const more = { models: { ...models, User, Mail }, catalog: catalogOf({ ...TABLES, mails: { mail: 'int4*', n: 'int4' } }) }, where = { mail: 5 }, data = { mail: { increment: 1 } };
   const rows = (action, args, result, event) => toRows(run(`Mail.${action}`, args, result, { ...more, ...event }));
-  assert.deepEqual([rows('update', { where, data }, {}), rows('updateMany', { where, data }, { count: 1 })], Array(2).fill([['mails', ['mail'], 1, null]]));
+  assert.deepEqual([rows('update', { where, data }, {}), rows('updateMany', { where, data }, { count: 1 })], Array(2).fill([['mails', null, 1, null]]));
   assert.deepEqual([rows('update', { where, data }, null, missing), rows('updateMany', { where, data }, { count: 0 })], Array(2).fill([['mails', ['mail'], 0, { mail: '5' }]]));
   const nested = (changes) => toRows(run('User.update', { where: { id: 'u1' }, data: { mails: { update: { where, data: changes } } } }, { id: 'u1' }, more));
-  assert.deepEqual([nested(data), nested({ n: 5 })], [[['mails', ['mail'], null, null]], [['mails', ['n'], null, { mail: '5' }]]]);
+  assert.deepEqual([nested(data), nested({ n: 5 })], [[['mails', null, null, null]], [['mails', ['n'], null, { mail: '5' }]]]);
   // The same if the key is computed from what was set.
   const computed = { ...more, catalog: catalogOf({ ...TABLES, mails: { mail: 'int4*=n', n: 'int4' } }) };
   const update = (result) => run('Mail.update', { where, data: { n: 6 } }, result, computed);
   const said = (changes) => [changes.writes.map(({ cell }) => [cell.column, cell.key.mail]), toRows(changes), changes.reads.map(({ cell }) => cell.key)];
   assert.deepEqual([said(update({ n: 6 })), said(update({ n: 6, mail: 12 }))],
-    [[[], [['mails', ['n', 'mail'], 1, null]], [null]], [[['n', '12'], ['mail', '12']], [], [{ mail: '12' }, { mail: '12' }]]]);
-  assert.deepEqual(toRows(run('Mail.updateMany', { where, data: { n: 6 } }, { count: 1 }, computed)), [['mails', ['n', 'mail'], 1, null]]);
+    [[[], [['mails', null, 1, null]], [null]], [[['n', '12'], ['mail', '12']], [], [{ mail: '12' }, { mail: '12' }]]]);
+  assert.deepEqual(toRows(run('Mail.updateMany', { where, data: { n: 6 } }, { count: 1 }, computed)), [['mails', null, 1, null]]);
+});
+test('an update that gives rows another key: the old rows are gone, and it does not name them', () => {
+  const data = { id: 'u9' }, back = { id: 'u9', name: 'Ada' }, byMail = { email: 'a@b.c' }, all = USER.filter((name) => name !== 'id');
+  const change = (operation, args, result, more) => {
+    const changes = run(operation, args, result, more);
+    return [[...new Set(changes.writes.map(({ cell }) => keyText(cell.key)))], toRows(changes)];
+  };
+  const gone = (rows = null) => ['users', null, rows, null];
+  assert.deepEqual(change('User.update', { where: byMail, data }, back), [['u9'], [gone()]]);
+  assert.deepEqual(change('User.updateMany', { where: byMail, data }, { count: 1 }), [['u9'], [gone()]]);
+  assert.deepEqual(change('User.updateManyAndReturn', { where: byMail, data }, [back]), [['u9'], [gone()]]);
+  assert.deepEqual(change('User.update', { where: byMail, data }, { name: 'Ada' }, { catalog: triggered(catalog, 'users', 'update') }), [[], [gone(1)]]);
+  assert.deepEqual(change('User.upsert', { where: byMail, update: data, create: back }, back), [['u9'], [gone()]]);
+  assert.deepEqual(change('User.upsert', { where: byMail, update: data, create: { name: 'Ada' } }, { name: 'Ada' }), [[], [gone(1)]]);
+  // Without a row nothing is gone. About the old key of the one row in where nothing is said, that is a known limit.
+  assert.deepEqual(change('User.updateMany', { where: byMail, data }, { count: 0 }), [[], [['users', ['id'], 0, null]]]);
+  assert.deepEqual(change('User.update', { where: { id: 'u1' }, data }, back), [['u9'], []]);
+  assert.deepEqual(change('User.upsert', { where: { id: 'u1' }, update: data, create: back }, back), [['u9'], [['users', all, null, { id: 'u9' }]]]);
+  // A part of the key is enough, but not if where names it as it was.
+  const team = (teamId) => change('Member.updateMany', { where: { teamId: 't1' }, data: { teamId, level: 5 } }, { count: 2 });
+  assert.deepEqual([team('t9'), team('t1')], [[[], [['members', null, 2, null]]], [[], [['members', ['team_id', 'level'], 2, null]]]]);
+  const members = { models: { ...models, User: { ...models.User, fields: [...models.User.fields, ...fieldsOf('members [Member]')] } } };
+  const nested = (teamId) => change('User.update', { where: { id: 'u1' }, data: { members: { updateMany: { where: { teamId: 't1' }, data: { teamId } } } } }, { id: 'u1' }, members);
+  assert.deepEqual([nested('t9'), nested('t1')], [[[], [['members', null, null, null]]], [[], [['members', ['team_id'], null, null]]]]);
+});
+test('data names the key that where names, as with the whole object: it is the same row', () => {
+  const where = { id: 'u1' }, data = { id: 'u1', name: 'Ada' }, others = USER.filter((name) => !['id', 'name'].includes(name)), key = { id: 'u1' };
+  for (const [more, left] of [[{}, []], [{ catalog: triggered(catalog, 'users', 'update') }, [['users', others, null, key]]]]) {
+    for (const [action, result] of [['update', { name: 'Ada' }], ['updateMany', { count: 1 }], ['updateManyAndReturn', [{ name: 'Ada' }]]]) {
+      const changes = run(`User.${action}`, { where, data }, result, more);
+      assert.deepEqual([written(changes), toRows(changes)], [[['users.u1.id', 'u1', 'literal'], ['users.u1.name', 'Ada', 'literal']], left], action);
+    }
+    assert.deepEqual(read(run('User.update', { where, data }, { name: 'Ada' }, more)), [['users.u1.name', 'Ada']]);
+    assert.deepEqual(toRows(run('User.updateMany', { where, data }, { count: 0 }, more)), [['users', ['id', 'name'], 0, key]]);
+  }
 });
 test('a trigger can keep a row that a delete wants to remove, and change it: 0 rows are normal', () => {
   const change = (where, more) => [run('User.delete', { where }, null, { ...missing, ...more }), run('User.deleteMany', { where }, { count: 0 }, more)]
     .map(({ tableWrites }) => tableWrites.map(({ columns, rows, zeroIsFine, key, how }) => [columns, rows, zeroIsFine, key, how]));
-  const key = { id: 'u1' }, triggered = { catalog: marked(catalog, 'users', 'triggered') };
-  assert.deepEqual([change(key, {}), change(key, triggered)],
+  const key = { id: 'u1' }, own = { catalog: triggered(catalog, 'users', 'delete') };
+  assert.deepEqual([change(key, {}), change(key, own)],
     [Array(2).fill([[null, 0, false, key, 'delete']]), [[[null, 0, true, key, 'delete'], [USER, null, true, key, 'change']], [[null, 0, true, key, 'delete'], [USER, null, true, key, 'change']]]]);
-  assert.deepEqual(change({ email: 'a@b.c' }, triggered), Array(2).fill([[null, 0, true, null, 'delete']]));
+  assert.deepEqual(change({ email: 'a@b.c' }, own), Array(2).fill([[null, 0, true, null, 'delete']]));
   // An update of that table still has to find its row.
-  assert.deepEqual(run('User.update', { where: { id: 'u1' }, data: { coins: 5 } }, null,
-    { ...missing, catalog: marked(catalog, 'users', 'triggered') }).tableWrites.map((write) => write.zeroIsFine), [false]);
+  assert.deepEqual(run('User.update', { where: { id: 'u1' }, data: { coins: 5 } }, null, { ...missing, ...own }).tableWrites.map((write) => write.zeroIsFine), [false]);
+});
+test('a trigger says nothing about what it does not run before', () => {
+  const where = { id: 'U1' }, back = { name: 'Ada' }, data = { ...where, ...back };
+  const inserts = [['create', { data }, back], ['createMany', { data: [data] }, { count: 1 }], ['createManyAndReturn', { data: [data] }, [back]]];
+  const updates = [['update', { where, data: back }, back], ['update', { where, data }, back], ['update', { where, data }, null, missing], ['updateMany', { where, data }, { count: 1 }],
+    ['updateMany', { where, data }, { count: 0 }], ['updateMany', { data: back }, { count: 3 }]];
+  const deletes = [['delete', { where }, back], ['delete', { where }, null, missing], ['deleteMany', { where }, { count: 0 }], ['deleteMany', { where: back }, { count: 0 }]];
+  const upsert = ['upsert', { where, create: data, update: back }, { coins: 5 }];
+  const others = { insert: [...updates, ...deletes], update: [...inserts, ...deletes], delete: [...inserts, ...updates, upsert] };
+  for (const event of Object.keys(others)) for (const [action, args, result, more] of others[event]) {
+    const from = { ...more, catalog: triggered(catalog, 'users', event) };
+    assert.deepEqual(run(`User.${action}`, args, result, from), run(`User.${action}`, args, result, more), `${action} with a trigger before ${event}`);
+  }
+  // An upsert can end as either. Only the trigger before the insert can change the key in `create`.
+  const known = (event) => run('User.upsert', upsert[1], upsert[2], { catalog: triggered(catalog, 'users', event) }).writes
+    .map(({ cell, value, stored }) => [cell.key.id, cell.column, value, stored]);
+  assert.deepEqual([known('insert'), known('update')], [[], [['U1', 'name', 'Ada', undefined]]]);
+  const order = { where: { id: 7 }, create: { id: 7, userId: 'u1' }, update: { userId: 'u1' } };
+  const stored = (...events) => run('Order.upsert', order, { total: '5' }, { catalog: triggered(catalog, 'orders', ...events) }).writes[0].stored;
+  assert.deepEqual([stored(), stored('insert'), stored('update'), stored('delete')], ['u1', undefined, undefined, 'u1']);
 });
 test('a key that where writes in another form than the table', () => {
   const from = catalogOf({ mails: { mail: 'citext*', n: 'int4' }, macs: { mail: 'macaddr*', n: 'int4' }, slots: { mail: 'time*', n: 'int4' } });
