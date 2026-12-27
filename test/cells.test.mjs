@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isSqlWrite, sqlCells, sqlIsKnown } from '../dist/collector/cells.js';
 import { storedText } from '../dist/collector/stored.js';
+import { marked, typed } from './support/catalog.mjs';
 
-/** A catalog from lines like `users: id text*, coins int4`; `*` marks the primary key. */
+/** A catalog from lines like `users: id text*, coins int4`, with types as in `typed`. */
 function catalogOf(tables, more = {}) {
   const columns = Object.entries(tables).flatMap(([name, list], at) => list.split(', ').map((entry, index) => {
     const [schema, table] = name.includes('.') ? name.split('.') : ['public', name], [column, type] = entry.split(' ');
-    return { tableId: 20_000 + at, schema, table, columnId: index + 1, column, type: type.replace('*', ''), primaryKey: type.endsWith('*') };
+    return { tableId: 20_000 + at, schema, table, columnId: index + 1, column, ...typed(type) };
   }));
   return { db: 'local', identity: 'shop:5:1', name: 'shop', searchPath: ['public'], columns, timeZone: null, ...more };
 }
@@ -80,6 +81,7 @@ const same = [
   ['uuid', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{a0eebc999c0b4ef8bb6d6bb9bd380a11}'],
   ['int4', 20, '20'], ['int8', '9007199254740993', '9007199254740993'], ['enum', 'member_role', 'member_role'], ['money', '$12.50', '$12.50'],
   ['time', '09:05:00', '09:05:00.000', '09:05:00.0004', '1970-01-01T09:05:00.000Z'], ['time', '09:05:00.12', '09:05:00.120456', '1970-01-01T09:05:00.120Z'],
+  ['time', '09:05:00', '9:05', '09:05', '09:05Z'], ['time', '24:00:00', '23:59:59.9999999'],
 ];
 for (const [type, ...values] of same) test(`storedText, ${type}: ${values.join(' = ')}`, () => {
   const [first, ...rest] = values.map((value) => storedText(value, type));
@@ -92,7 +94,8 @@ const different = [['int4', 20, 200], ['timestamptz', '2026-12-27T09:00:00.000Z'
 for (const [type, a, b] of different) test(`storedText, ${type}: ${a} is not ${b}`, () => assert.notEqual(storedText(a, type), storedText(b, type)));
 
 const unknown = [['date', '0044-03-15 BC'], ['timestamp', '0044-03-15 00:00:00 BC'], ['timestamptz', '2026-12-27 09:00:00'], ['timestamptz', '27.12.2026'], ['timestamp', '2026-13-45 09:00:00'],
-  ['timestamptz', '2026-12-27T09:00:00.000Z', 'Mars/Olympus'], ['numeric', ''], ['numeric', 'abc'], ['numeric', '1e999999999'], ['float8', ''], ['uuid', 'x'], ['bool', 'maybe'], ['int4', '12.7'], ['jsonb', '"a"']];
+  ['timestamptz', '2026-12-27T09:00:00.000Z', 'Mars/Olympus'], ['numeric', ''], ['numeric', 'abc'], ['numeric', '1e999999999'], ['float8', ''], ['uuid', 'x'], ['bool', 'maybe'], ['int4', '12.7'],
+  ['jsonb', '"a"'], ['time', '9:05 PM'], ['time', '24:00:01'], ['time', '2026-12-27 09:05:00']];
 for (const [type, value, zone] of unknown) test(`storedText, ${type}: '${value}'${zone ? ` in ${zone}` : ''} cannot be told`, () => assert.equal(storedText(value, type, zone), undefined));
 
 test('storedText: null stays null in every type', () => {
@@ -386,11 +389,10 @@ test('a parameter that was not kept does not move the others', async () => {
 test('what Postgres rewrites in its own way: the value is kept, the stored form is not claimed', async () => {
   const from = catalogOf({ t: 'id int4*, price money, at time, mac macaddr, made timestamp, day date, sum numeric' });
   const stored = async (set, ...params) => (await run(`UPDATE t SET ${set} WHERE id = 1`, params, { count: 1, from })).writes.map((write) => [write.value, write.stored]);
-  assert.deepEqual(await stored('price = $1, at = $2, mac = $3', '12.5', '9:05', '08-00-2b-01-02-03'), [['12.5', undefined], ['9:05', undefined], ['08-00-2b-01-02-03', undefined]]);
+  assert.deepEqual(await stored('price = $1, at = $2, mac = $3', '12.5', '9:05', '08-00-2b-01-02-03'), [['12.5', undefined], ['9:05', '09:05:00'], ['08-00-2b-01-02-03', undefined]]);
   assert.deepEqual(await stored('price = NULL'), [[null, null]]);
   assert.deepEqual(await stored('made = $1::timestamptz, day = $1::timestamptz', '2026-12-27T22:30:00Z'), [['2026-12-27T22:30:00Z', undefined], ['2026-12-27T22:30:00Z', undefined]]);
   assert.deepEqual(await stored('sum = $1::numeric(10,1)', '12.55'), [['12.55', undefined]]);
-  assert.deepEqual(await stored('sum = $1', 59.970000000000006), [[59.970000000000006, undefined]]);
   assert.deepEqual(await stored('sum = $1', '12.500'), [['12.500', '12.5']]);
   assert.deepEqual(await stored('made = $1::timestamp, sum = $2::int', '2026-12-27T22:30', 5), [['2026-12-27T22:30', '2026-12-27 22:30:00.000'], [5, '5']]);
   const back = await run('SELECT price, at FROM t WHERE id = 1', [], { columns: 't.price, t.at', rows: [['$12.50', '09:05:00']], from });
@@ -404,6 +406,122 @@ test('keys have the stored form too', async () => {
   const changes = await run('UPDATE t SET n = 1 WHERE id = $1', ['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'], { count: 1, from });
   assert.deepEqual(changes.writes[0].cell.key, { id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' });
 });
+// What the catalog says about a column decides what can be said about a write to it.
+const measures = catalogOf({ measures: `id int4*, one numeric(2,1), whole numeric(10,0), hundreds numeric(8,-2), free numeric, seen timestamptz(0), made timestamp(0), fine timestamp(3),
+clock time(0), short varchar(2), ip inet, mac macaddr`.replaceAll('\n', ' ') });
+const held = async (set, ...params) => (await run(`UPDATE measures SET ${set} WHERE id = 1`, params, { count: 1, from: measures })).writes.map((write) => write.stored);
+test('the column rounds what it gets', async () => {
+  assert.deepEqual(await held('one = $1, whole = $2, hundreds = $3, free = $4', 4.25, '12.5', 150, '1.0050'), ['4.3', '13', '200', '1.005']);
+  assert.deepEqual(await held('one = -4.25, whole = -0.5, hundreds = -49.9, free = $1', 59.970000000000006), ['-4.3', '-1', '0', '59.970000000000006']);
+  assert.deepEqual(await held('one = $1, whole = $2', 'NaN', '0.4999'), ['NaN', '0']);
+  assert.deepEqual(await held('seen = $1, made = $2, fine = $3, clock = $4', '2026-12-27T09:00:00.500Z', '2026-12-27T23:59:59.500', '2026-12-27T09:00:00.1235', '23:59:59.5'),
+    ['2026-12-27T09:00:01.000Z', '2026-12-28 00:00:00.000', '2026-12-27 09:00:00.124', '24:00:00']);
+  assert.deepEqual(await held('made = $1, short = $2', '1999-12-31T23:59:58.500', 'TR  '), ['1999-12-31 23:59:58.000', 'TR']);
+});
+test('a cast on the way into the column: only one that surely changes nothing is followed', async () => {
+  assert.deepEqual(await held('free = 12.7::int, one = $1::float4, whole = $2::numeric(10, 1), made = $3::date', '0.1234567', '2.449', '2026-12-27T09:00:00'), Array(4).fill(undefined));
+  assert.deepEqual(await held('free = 12::int, one = $1::float8, whole = $2::numeric, short = $3::text', '2.25', '2.5', 'TR'), ['12', '2.3', '3', 'TR']);
+});
+test('an address: Postgres writes IPv6 in a way of its own', async () => {
+  for (const [given, is] of [['10.0.0.1/32', '10.0.0.1'], ['10.0.0.0/8', '10.0.0.0/8'], ['2001:DB8:0:0:0:0:0:1', undefined], ['::ffff:10.0.0.1', undefined]])
+    assert.deepEqual(await held('ip = $1', given), [is], given);
+});
+test('WHERE is compared with the column as it was asked, not rounded', async () => {
+  const changes = await run('UPDATE measures SET one = 4.25 WHERE id = 1 AND one <> 4.25', [], { count: 0, from: measures });
+  assert.equal(changes.tableWrites[0].zeroIsFine, false);
+});
+test('ON CONFLICT: two values whose form is not known are not the same', async () => {
+  const sql = 'INSERT INTO measures (id, mac) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET mac = $2';
+  const set = async (value) => only(await run(sql, ['08-00-2b-01-02-03', value], { count: 1, from: measures }), 'mac');
+  assert.deepEqual(await set('08-00-2b-01-02-04'), [['measures.1.mac', undefined, 'literal']]);
+  assert.deepEqual(await set('08-00-2b-01-02-03'), [['measures.1.mac', '08-00-2b-01-02-03', 'literal']]);
+});
+
+test('a key that the query writes in another form than the table', async () => {
+  const from = catalogOf({ bookings: 'room text*, start time*, guest text',
+    macs: 'mac macaddr*, n int4', nets: 'net cidr*, n int4', mails: 'mail citext*, n int4', days: 'at timestamptz(0)*, n int4' });
+  const keys = async (sql, ...params) => {
+    const { writes, tableWrites } = await run(sql, params, { count: 1, from });
+    return [...new Set([...writes.map(({ cell }) => keyText(cell.key)), ...tableWrites.filter(({ rows }) => rows === 1).map(({ key }) => key)])];
+  };
+  assert.deepEqual(await keys("UPDATE bookings SET guest = 'Ada' WHERE room = $1 AND start = $2", 'r1', '9:05'), ['r1+09:05:00']);
+  assert.deepEqual(await keys('INSERT INTO days VALUES ($1, 1)', '2026-12-27T09:00:00.500Z'), ['2026-12-27T09:00:01.000Z']);
+  assert.deepEqual(await keys('UPDATE macs SET n = 5 WHERE mac = $1', '08-00-2B-01-02-03'), [null]);
+  assert.deepEqual(await keys('UPDATE nets SET n = 5 WHERE net = $1', '10/8'), [null]);
+  assert.deepEqual(await keys('UPDATE mails SET n = 5 WHERE mail = $1', 'Ada@X.y'), [null]);
+  assert.deepEqual(await keys('INSERT INTO mails VALUES ($1, 5) ON CONFLICT (mail) DO UPDATE SET n = excluded.n', 'Ada@X.y'), [null]);
+  assert.deepEqual(await keys('INSERT INTO mails VALUES ($1, 5)', 'Ada@X.y'), ['Ada@X.y']);
+});
+test('a number that JavaScript has rounded names no row and is no value', async () => {
+  const from = catalogOf({ big: 'id int8*, name text, total numeric' });
+  const rows = [[2 ** 53, 'a', 5.5], [5, 'b', 12345678901234567]];
+  assert.deepEqual(read(await run('SELECT * FROM big', [], { columns: 'big.id, big.name, big.total', rows, from })),
+    [['big.null.name', 'a'], ['big.null.total', 5.5], ['big.5.id', 5], ['big.5.name', 'b']]);
+  const write = await run('UPDATE big SET name = $1 WHERE id = $2 RETURNING id', ['c', '9007199254740993'], { columns: 'big.id', rows: [[2 ** 53]], from });
+  assert.deepEqual(written(write), [['big.9007199254740993.name', 'c', 'literal']]);
+});
+
+test('a trigger can change what is written: only the result tells', async () => {
+  const from = marked(catalog, 'users', 'triggered'), sql = 'UPDATE users SET email = $1 WHERE id = $2', params = ['Ada@X.Y', 'u1'];
+  const stored = ({ writes }) => writes.map(({ cell, value, stored }) => [`${keyText(cell.key)}.${cell.column}`, value, stored]);
+  const table = ({ tableWrites }) => tableWrites.map(({ columns, rows, key }) => [columns, rows, key]);
+  const silent = await run(sql, params, { count: 1, from }), more = [['id', 'name', 'coins', 'active', 'manager_id'], null, { id: 'u1' }];
+  assert.deepEqual([stored(silent), table(silent)], [[['u1.email', 'Ada@X.Y', undefined]], [more]]);
+  const back = await run(`${sql} RETURNING email`, params, { columns: 'users.email', rows: [['ada@x.y']], from });
+  assert.deepEqual([stored(back), table(back)], [[['u1.email', 'ada@x.y', 'ada@x.y']], [more]]);
+  const kept = await run('UPDATE users SET name = COALESCE($1, name) WHERE id = $2', [null, 'u1'], { count: 1, from });
+  assert.deepEqual([kept.writes, table(kept)], [[], [[['id', 'name', 'email', 'coins', 'active', 'manager_id'], null, { id: 'u1' }]]]);
+  assert.deepEqual(table(await run('UPDATE users SET coins = 0 WHERE coins < 0', [], { count: 3, from })), [[null, 3, null]]);
+  assert.deepEqual(table(await run(sql, params, { count: 0, from })), [[['email'], 0, { id: 'u1' }]]);
+  const insert = await run('INSERT INTO users (id, email) VALUES ($1, $2)', ['u1', 'Ada@X.Y'], { count: 1, from });
+  assert.deepEqual([stored(insert).filter(([, value]) => value), table(insert)], [[['u1.id', 'u1', undefined], ['u1.email', 'Ada@X.Y', undefined]], []]);
+});
+test('a generated column changes with every UPDATE of its row', async () => {
+  const from = catalogOf({ lines: 'id int4*, qty int4, total numeric(10,2)=, note text' }), sql = 'UPDATE lines SET qty = $1 WHERE id = 1';
+  assert.deepEqual(written(await run(sql, [5], { count: 1, from })), [['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']]);
+  const back = await run(`${sql} RETURNING *`, [5], { columns: 'lines.id, lines.qty, lines.total, lines.note', rows: [[1, 5, '17.50', null]], from });
+  assert.deepEqual(back.writes.map(({ cell, stored, how }) => [cell.column, stored, how]), [['qty', '5', 'literal'], ['total', '17.5', 'computed']]);
+  assert.deepEqual(toTable(await run('UPDATE lines SET qty = 0', [], { count: 3, from })).map(({ columns }) => columns), [['qty', 'total']]);
+  assert.deepEqual(await run('UPDATE lines SET note = COALESCE($1, note) WHERE id = 1', [null], { count: 1, from }), { reads: [], writes: [], tableWrites: [] });
+  const upsert = await run('INSERT INTO lines (id, qty) VALUES (1, 9) ON CONFLICT (id) DO UPDATE SET qty = excluded.qty', [], { count: 1, from });
+  assert.deepEqual([written(upsert), others(upsert)], [[['lines.1.qty', 9, 'literal'], ['lines.1.total', undefined, 'computed']], [['id', 'note']]]);
+});
+test('a write through a view: the table behind it is not known, nor are its columns', async () => {
+  const from = marked(catalogOf({ ...TABLES, active_users: 'user_id text, balance int4' }), 'active_users', 'view');
+  for (const [sql, count, zeroIsFine] of [['UPDATE active_users SET balance = 62 WHERE user_id = $1', 1, false], ['UPDATE active_users SET balance = 62 WHERE user_id = $1', 0, false],
+    ['INSERT INTO active_users (user_id) VALUES ($1)', 1, false], ['DELETE FROM active_users WHERE user_id = $1', 1, true]]) {
+    const changes = await run(sql, ['u1'], { count, from });
+    assert.deepEqual([changes.writes, toTable(changes)], [[], [{ table: null, columns: null, rows: count, zeroIsFine }]], sql);
+  }
+});
+test('a connection with its own search path: only the result says which table it is', async () => {
+  const from = catalogOf({ 'public.users': 'id text*, coins int4', 'shop.users': 'id text*, coins int4' }), sql = 'UPDATE users SET coins = $1 WHERE id = $2', params = [777, 'u1'];
+  const own = (text, given, options) => run(text, given, { from, ownPath: true, ...options });
+  const cells = (list) => list.map(({ cell }) => `${cell.schema}.${keyText(cell.key)}.${cell.column}`), nowhere = [{ table: null, columns: ['coins'], rows: 1, zeroIsFine: false }];
+  const silent = await own(sql, params, { count: 1 });
+  assert.deepEqual([silent.writes, toTable(silent)], [[], nowhere]);
+  const result = { columns: 'shop.users.coins', rows: [[777]] };
+  assert.deepEqual(cells((await own(`${sql} RETURNING coins`, params, result)).writes), ['shop.u1.coins']);
+  assert.deepEqual(cells((await run(`${sql} RETURNING coins`, params, { from, ...result })).writes), ['shop.u1.coins']);
+  assert.deepEqual(cells((await own('SELECT coins FROM users WHERE id = $1', ['u1'], result)).reads), ['shop.u1.coins']);
+  assert.deepEqual(cells((await own('SELECT b.coins FROM users a JOIN users b ON b.id = a.id WHERE a.id = $1', ['u1'], result)).reads), ['shop.null.coins']);
+  // What comes back is of the table that the text names with its schema.
+  const both = await own('UPDATE users SET coins = 1 FROM public.users p WHERE p.id = users.id AND p.id = $1 RETURNING p.coins', ['u1'], { columns: 'public.users.coins', rows: [[5]] });
+  assert.deepEqual([both.writes, toTable(both), cells(both.reads)], [[], nowhere, ['public.null.coins']]);
+  assert.deepEqual(cells((await own("UPDATE public.users SET coins = 1 WHERE id = 'u1'", [], { count: 1 })).writes), ['public.u1.coins']);
+  assert.equal(await sqlIsKnown(eventOf(sql, params, { from, ownPath: true, count: 1 }), from), true);
+});
+test('Postgres 18: old and new, when a name stands twice or the key itself changes', async () => {
+  // Of two columns with one name the driver gives an object only the last, so the positions do not fit.
+  const twice = await run('UPDATE users u SET coins = coins + 5 FROM orders o WHERE o.user_id = u.id AND u.id = $1 RETURNING o.id, u.id, old.coins AS before, new.coins AS after', ['u1'],
+    { columns: 'users.id, users.coins as before, users.coins as after', rows: [['u1', 50, 55]] });
+  assert.deepEqual(written(twice), [['users.u1.coins', undefined, 'computed']]);
+  const moved = await run('UPDATE users SET id = $1 WHERE id = $2 RETURNING old.id, name', ['u9', 'u1'], { columns: 'users.id, users.name', rows: [['u1', 'Ada']] });
+  assert.deepEqual(written(moved), [['users.u9.id', 'u9', 'literal']]);
+  const gone = await run('DELETE FROM items WHERE name = $1 RETURNING new.id, old.id AS gone', ['Mug'], { columns: 'items.id, items.id as gone', rows: [[null, 7]] });
+  assert.deepEqual(written(gone).map(([name]) => name), ['items.7.id', 'items.7.name']);
+});
+
 test('isSqlWrite: also for a query that failed', async () => {
   for (const sql of ['insert into users values ($1)', 'WITH x AS (DELETE FROM users) SELECT 1', 'SELECT 1; UPDATE users SET coins = 1', 'update users sett coins = 1']) assert.equal(await isSqlWrite(sql), true, sql);
   for (const sql of ['select * from users for update', 'begin', '', 'selec 1']) assert.equal(await isSqlWrite(sql), false, sql);

@@ -1,34 +1,50 @@
-import type { Scalar } from '../shared/protocol.js';
+import type { CatalogColumn, Scalar } from '../shared/protocol.js';
 
-export const TIMES = new Set(['timestamptz', 'timestamp', 'date', 'time', 'timetz']);
 const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
-const AS_IS = new Set(['text', 'varchar', 'citext', 'name', 'enum']);
-/** Types that `storedText` brings to one form. */
-const HAS_ONE_FORM = new Set([...WHOLE, ...AS_IS, 'numeric', 'float4', 'float8', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date']);
+const NUMBERS = new Set([...WHOLE, 'numeric', 'float4', 'float8']);
+const TEXTS = new Set(['text', 'varchar', 'citext']);
+/** Types whose texts `storedText` brings to one form. Postgres rewrites the others, like money and MAC addresses, in ways of its own. */
+const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, 'enum', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date', 'time']);
+const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
 
-/**
- * Whether Postgres holds what was written, in the form of `storedText`. It rewrites money and time in ways of its own,
- * and it rounds a `numeric` to the digits of the column. The catalog does not have those; most hold cents.
- */
-export function isKeptAs(value: Scalar | undefined, type: string): boolean {
-  return value === null || HAS_ONE_FORM.has(type) && !(type === 'numeric' && /\.\d{3}/.test(storedText(value ?? null, type) ?? ''));
+const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
+const digitsOf = (value: Scalar) => String(value).replace(/e.*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
+
+/** What a column holds after `value` was written into it, in the form of `storedText`. Undefined: it cannot be told. */
+export function heldText(value: Scalar, { type, modifier = -1 }: Pick<CatalogColumn, 'type' | 'modifier'>, timeZone?: string | null): string | null | undefined {
+  if (value !== null && (!HAS_ONE_FORM.has(type) || type === 'inet' && !PLAIN_ADDRESS.test(String(value)))) return undefined;
+  return storedText(value, type, timeZone, modifier);
 }
 
-/** A value as Postgres holds it, in one form. Undefined: it cannot be told. Never throws. */
-export function storedText(value: Scalar, type: string, timeZone?: string | null): string | null | undefined {
+/** Whether a cast leaves a value as it is on its way into a column of this type. One between kinds of time, for example, goes through the time zone of the session. */
+export function isPlainCast(cast: string, value: Scalar, type: string): boolean {
+  if (value === null || cast === type || type === 'enum' || TEXTS.has(cast)) return true;
+  if (!NUMBERS.has(type)) return false;
+  if (WHOLE.has(cast)) return isWhole(value);
+  // A float becomes a number with so many digits.
+  return cast === 'numeric' || cast === 'float8' && digitsOf(value) <= 15 || cast === 'float4' && type !== 'float8' && digitsOf(value) <= 6;
+}
+
+/** Whether JavaScript has rounded this number, because it is longer than its own can be. */
+export function isRounded(value: Scalar, type: string): boolean {
+  return type === 'int8' ? !Number.isSafeInteger(Number(value)) : type === 'numeric' && digitsOf(value) > 15;
+}
+
+/** A value as Postgres holds it, in one form. `modifier`: of the column it is written into. Undefined: it cannot be told. Never throws. */
+export function storedText(value: Scalar, type: string, timeZone?: string | null, modifier = -1): string | null | undefined {
   if (value === null) return null;
   const text = String(value);
-  if (WHOLE.has(type)) return /^\s*[+-]?\d+\s*$/.test(text) ? decimal(text) : undefined;
+  if (WHOLE.has(type)) return isWhole(text) ? decimal(text) : undefined;
   switch (type) {
-    case 'numeric': return decimal(text);
+    case 'numeric': return modifier < 0 ? decimal(text) : toScale(decimal(text), modifier - 4 << 21 >> 21);
     case 'float4': case 'float8': return float(text, type === 'float4');
     case 'bool': return /^\s*(t|tr|tru|true|y|ye|yes|on|1)\s*$/i.test(text) ? 'true' : /^\s*(f|fa|fal|fals|false|n|no|of|off|0)\s*$/i.test(text) ? 'false' : undefined;
+    case 'varchar': return modifier < 0 ? text : [...text].slice(0, modifier - 4).join('');       // only blanks can be too many
     case 'bpchar': return text.replace(/ +$/, '');
     case 'inet': return text.trim().toLowerCase().replace(text.includes(':') ? /\/128$/ : /\/32$/, '');
     case 'uuid': return uuid(text);
-    case 'date': case 'timestamp': case 'timestamptz': return moment(text, type, timeZone ?? null);
-    // To the millisecond as well. Prisma gives it as a moment on 1 January 1970.
-    case 'time': return text.replace(/^1970-01-01T(.*)Z$/, '$1').replace(/(\.\d{3})\d+$/, '$1').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    case 'date': case 'timestamp': case 'timestamptz': return moment(text, type, timeZone ?? null, modifier);
+    case 'time': return clockTime(text, modifier);
     case 'json': case 'jsonb': return undefined;             // the app sees the parsed value
     default: return text;
   }
@@ -46,6 +62,15 @@ function decimal(text: string): string | undefined {
   const left = all.slice(0, at).replace(/^0+/, '') || '0', right = all.slice(at).replace(/0+$/, '');
   const plain = right ? `${left}.${right}` : left;
   return sign === '-' && plain !== '0' ? `-${plain}` : plain;
+}
+
+/** Rounds what `decimal` gives to so many places, the half away from zero. Below zero: to tens, hundreds and so on. */
+function toScale(plain: string | undefined, scale: number): string | undefined {
+  const [, sign = '', whole = '', rest = ''] = /^(-?)(\d+)\.?(\d*)$/.exec(plain ?? '') ?? [];
+  const extra = rest.length - scale;
+  if (!whole || extra <= 0) return plain;
+  const unit = 10n ** BigInt(extra);
+  return decimal(`${sign}${(BigInt(whole + rest) + unit / 2n) / unit}e${-scale}`);
 }
 
 const special = (text: string) => /nan/i.test(text) ? 'NaN' : text.includes('-') ? '-Infinity' : 'Infinity';
@@ -68,22 +93,45 @@ function uuid(text: string): string | undefined {
   return /^[\da-f]{32}$/.test(digits) ? digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : undefined;
 }
 
+const START = Date.UTC(2000, 0, 1);                          // where Postgres starts to count
+const DAY = 86_400_000;
+
+/** The milliseconds of a part of a second, rounded to the digits of the column. The half goes away from the start of Postgres's count. */
+function millis(fraction: string, modifier: number, isBefore = false): number {
+  const exact = Number(`0.${fraction}`) * 1e6, unit = 10 ** (6 - (modifier < 0 ? 6 : modifier));
+  const micros = exact % 1 === 0.5 ? 2 * Math.round(exact / 2) : Math.round(exact);              // C's rint
+  return Math.floor((isBefore ? Math.ceil(micros / unit - 0.5) : Math.floor(micros / unit + 0.5)) * unit / 1000);
+}
+
 const MOMENT = /^\s*(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?)?\s*(?:(Z)|([+-])(\d\d)(?::?(\d\d))?(?::?(\d\d))?)?\s*$/i;
 
 /** To the millisecond. `date` and `timestamp`: what stands before the time zone. `timestamptz`: the moment in UTC. */
-function moment(text: string, type: string, timeZone: string | null): string | undefined {
+function moment(text: string, type: string, timeZone: string | null, modifier: number): string | undefined {
   if (/^\s*[+-]?infinity\s*$/i.test(text)) return text.includes('-') ? '-infinity' : 'infinity';
   const match = MOMENT.exec(text);
   if (!match) return undefined;
   const [, day = '', clock = '00:00', seconds = '00', fraction = '', utc, sign, hours, minutes = '0', rest = '0'] = match;
-  const written = Date.parse(`${day}T${clock}:${seconds}.${fraction.padEnd(3, '0').slice(0, 3)}Z`);
-  if (Number.isNaN(written)) return undefined;
+  const second = Date.parse(`${day}T${clock}:${seconds}Z`);
+  if (Number.isNaN(second)) return undefined;
   if (type === 'date') return day;
+  const offset = type === 'timestamp' || timeZone !== null ? 0 : (Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(rest)) * (sign === '-' ? -1000 : 1000);
+  const written = second - offset + millis(fraction, modifier, second - offset < START);
   if (type === 'timestamp') return new Date(written).toISOString().replace('T', ' ').slice(0, -1);
   if (timeZone !== null) return inZone(written, timeZone);
-  if (!utc && !sign) return undefined;
-  const offset = Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(rest);
-  return new Date(written - (sign === '-' ? -offset : offset) * 1000).toISOString();
+  return utc || sign ? new Date(written).toISOString() : undefined;
+}
+
+// Prisma gives a time as a moment on 1 January 1970.
+const CLOCK = /^\s*(?:\d{4}-\d\d-\d\dT(?=.*Z$))?(\d?\d):([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?Z?\s*$/;
+
+/** To the millisecond, without zeros at the end. */
+function clockTime(text: string, modifier: number): string | undefined {
+  const match = CLOCK.exec(text);
+  if (!match) return undefined;
+  const [, hours, minutes, seconds = '0', fraction = ''] = match;
+  const at = ((Number(hours) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000 + millis(fraction, modifier);
+  if (at >= DAY) return at === DAY ? '24:00:00' : undefined;
+  return new Date(at).toISOString().slice(11, -1).replace(/\.?0+$/, '');
 }
 
 const clocks = new Map<string, Intl.DateTimeFormat | null>();
