@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
-import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine } from '../shared/sentences.js';
+import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
 import { diagnoseAction, diagnoseValue, holds, isLater, onlyReads, type Diagnosis } from './diagnose.js';
@@ -21,7 +21,6 @@ export interface Question { requestIds: string[]; shown: Shown; label: string | 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 
 export const cellId = ({ db, schema, table, key, column }: Cell): string => JSON.stringify([db, schema, table, key && Object.entries(key).sort(), column]);
-const rowId = (cell: Cell): string => cellId({ ...cell, column: '' });
 const withoutQuery = (address: string): string => address.replace(/^https?:\/\/[^/?#]*/i, '').replace(/[?#].*$/s, '') || '/';
 
 // ---- Values that must not be shown
@@ -67,8 +66,8 @@ class Mask {
     return { ...write, cell, value: this.hide(write.value), stored: write.stored === undefined ? undefined : HIDDEN };
   }
 
-  now(now: Now | null, like: CellRead): Now | null {
-    return now && 'stored' in now && this.isHidden(like) ? { stored: this.hide(now.stored) } : now;
+  now(now: Now | null, like: CellRead | null): Now | null {
+    return now && 'stored' in now && like && this.isHidden(like) ? { stored: this.hide(now.stored) } : now;
   }
 
   tableWrite(write: TableWrite): TableWrite {
@@ -87,8 +86,13 @@ class Mask {
 
   diagnosis(diagnosis: Diagnosis, like: CellRead | null): Diagnosis {
     if (diagnosis.kind === 'not-saved') return { ...diagnosis, request: this.request(diagnosis.request) };
-    if (diagnosis.kind === 'stale') return { ...diagnosis, now: this.now(diagnosis.now, like!), writer: diagnosis.writer && this.write(diagnosis.writer, like!) };
+    if (diagnosis.kind === 'stale') return { ...diagnosis, now: this.now(diagnosis.now, like), writer: diagnosis.writer && this.write(diagnosis.writer, like!) };
     return { ...diagnosis, winner: this.write(diagnosis.winner, like!), readBefore: this.read(diagnosis.readBefore), overwritten: this.write(diagnosis.overwritten, like!) };
+  }
+
+  /** Only some of these reads go to the page, but the value on screen may be the secret of any of them. */
+  learn(reads: CellRead[], { text, locales }: Shown): void {
+    for (const read of reads) if (this.isHidden(read) && sameValue(text, read.value, locales)) this.hide(read.value);
   }
 
   /** The value on screen. Without a single source it is a secret if it has the name or the value of one. */
@@ -111,11 +115,11 @@ class Mask {
 }
 
 /** The files that were saved again after a request ran them. A file that cannot be found says nothing. */
-async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], { store, root }: Sources): Promise<string[]> {
+async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sources: Sources): Promise<string[]> {
   const changed = new Set<string>();
   await Promise.all(seen.map(async ({ requestId, site, at }) => {
-    const run = requestId === null ? undefined : store.request(requestId)?.run;
-    const folder = run === undefined ? null : root(run);
+    const run = requestId === null ? undefined : sources.store.request(requestId)?.run;
+    const folder = run === undefined ? null : sources.root(run);
     if (!site || folder === null) return;
     const file = await stat(path.resolve(folder, site.file)).catch(() => null);
     if (file && file.mtimeMs > at) changed.add(fileOfRequest(requestId, site.file));
@@ -125,30 +129,18 @@ async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], { st
 
 // ---- The card of a value
 
-/** Whether the history explains the current value. */
+/** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. */
 function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[]): Pick<Card, 'unseen' | 'suspect'> {
   if (now === null || 'error' in now) return { unseen: 'no', suspect: null };
-  const gone = 'gone' in now;
-  const explained = last ? (last.how === 'deleted') === gone && (gone || last.stored === undefined || holds(last.stored, now.stored))
-    : !gone && now.stored === read.stored;
-  if (explained) return { unseen: 'no', suspect: null };
-  const since = last?.at ?? read.at;
-  const suspect = tableWrites.find(({ at, columns }) => at > since && (columns === null || columns.includes(read.cell.column)));
-  return suspect ? { unseen: 'maybe', suspect } : { unseen: 'yes', suspect: null };
-}
+  const gone = 'gone' in now, asRead = !gone && now.stored === read.stored;
+  if (last && (last.how === 'deleted') === gone && (gone || last.stored === undefined || holds(last.stored, now.stored))) return { unseen: 'no', suspect: null };
 
-/** The newest cells of at most 20 rows. */
-function newestRows(reads: CellRead[]): CellRead[] {
-  const rows = new Set<string>(), cells = new Set<string>(), kept: CellRead[] = [];
-  for (const read of [...reads].sort((a, b) => b.at - a.at)) {
-    const { cell } = read, own = cell.key ? '' : ` ${read.no ?? read.at}`;      // without a key every read may be another row
-    const row = rowId(cell) + own, id = cellId(cell) + own;
-    if (cells.has(id) || (!rows.has(row) && rows.size === MOST_ROWS)) continue;
-    rows.add(row);
-    cells.add(id);
-    kept.push(read);
-  }
-  return kept;
+  const readLast = !last || !isLater(last, read);
+  const since = readLast && !asRead ? read.at : last?.at ?? -Infinity, until = readLast && asRead ? read.at : Infinity;
+  const suspect = tableWrites.find(({ at, columns, requestId }) => at > since && (at < until || (requestId !== null && requestId === read.requestId))
+    && (columns === null || columns.includes(read.cell.column)));
+  if (suspect) return { unseen: 'maybe', suspect };
+  return { unseen: !last && asRead ? 'no' : 'yes', suspect: null };
 }
 
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History, mask: Mask): Record<string, RequestInfo> {
@@ -203,21 +195,25 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
         writerReads: winner ? readsByCell(store.reads([winner]))(read.cell) : [], pageReads: readsByCell(store.reads(requestIds))(read.cell) });
       Object.assign(facts, explain(facts.now, read, writes[0], store.tableWrites(read.cell)));
     }
-  } else facts.readRows = 'reads' in source ? source.reads : newestRows(store.reads(source.kind === 'computed' ? [source.requestId] : requestIds));
+  } else {
+    const reads = store.reads(requestIds);
+    mask.learn(reads, shown);
+    const newest = [...(source.kind === 'computed' ? store.reads([source.requestId]) : reads)].sort((a, b) => b.at - a.at);
+    facts.readRows = 'reads' in source ? source.reads : rowsOf(newest).slice(0, MOST_ROWS).flat();
+  }
 
   const like = 'read' in source ? source.read : null;
-  const { suspect } = facts, now = mask.now(facts.now, like!);
+  const { suspect } = facts;
   const requests = requestsOf(facts, store, mask);
   const counted = 'requestId' in source ? store.request(source.requestId) : undefined;
   const changedFiles = await findChanged([...facts.writes, ...facts.later, ...(suspect ? [suspect] : []),
     ...facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.readBefore] : [])),
     ...(counted ? [newestQuery(counted)] : [])], sources);
 
-  const card: Card = { ...facts, source: mask.source(source), read: facts.read && mask.read(facts.read), now,
+  const card: Card = { ...facts, source: mask.source(source), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
     writes: facts.writes.map((write) => mask.write(write, like!)), later: facts.later.map((write) => mask.write(write, like!)),
     readRows: facts.readRows.map((read) => mask.read(read)), suspect: suspect && mask.tableWrite(suspect),
-    diagnoses: facts.diagnoses.map((diagnosis) => ({ ...mask.diagnosis(diagnosis, like), ...(diagnosis.kind === 'stale' && { now }) }) as Diagnosis),
-    requests, changedFiles, text: '', prompt: '' };
+    diagnoses: facts.diagnoses.map((diagnosis) => mask.diagnosis(diagnosis, like)), requests, changedFiles, text: '', prompt: '' };
   card.text = oneLine(mask.text(shown, source));
   const safe = mask.everywhere(card);
   return { ...safe, prompt: cardPrompt(safe, lang) };

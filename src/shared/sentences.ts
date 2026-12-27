@@ -92,16 +92,24 @@ function unseenText(card: Card, t: Texts): string | null {
 
 // ---- Rows that were read, when there is no single source
 
-const rowId = ({ cell }: CellRead): string => JSON.stringify([cell.db, cell.schema, cell.table, cell.key && Object.entries(cell.key).sort()]);
+/** These reads row by row, every column once. Without a key only a repeated column shows where the next row begins. */
+export function rowsOf(reads: CellRead[]): CellRead[][] {
+  const rows: CellRead[][] = [], open = new Map<string, CellRead[]>();
+  for (const read of reads) {
+    const { db, schema, table, key, column } = read.cell, known = key && !Object.values(key).includes(HIDDEN);
+    const id = JSON.stringify([db, schema, table, known ? Object.entries(key).sort() : [read.requestId, read.at]]);
+    const row = open.get(id), repeated = row?.some((other) => other.cell.column === column);
+    if (row && !repeated) row.push(read);
+    if (row && (!repeated || known)) continue;
+    rows.push([read]);
+    open.set(id, rows.at(-1)!);
+  }
+  return rows;
+}
 
 /** `keyValue` and `value` decide what of another row may be written down. */
 function rowTexts(reads: CellRead[], t: Texts, keyValue: (value: string) => string, value: (value: Scalar) => string): string[] {
-  const rows = new Map<string, CellRead[]>();
-  for (const read of reads) {
-    const id = read.cell.key ? rowId(read) : `${rowId(read)} ${read.requestId} ${read.at}`;
-    rows.set(id, [...(rows.get(id) ?? []), read]);
-  }
-  return [...rows.values()].map((cells) => {
+  return rowsOf(reads).map((cells) => {
     const { cell } = cells[0]!;
     return `${tableText(cell)}, ${keyText(cell.key, t, keyValue)}: ${cells.map((read) => `${read.cell.column} = ${value(read.value)}`).join(', ')}`;
   });

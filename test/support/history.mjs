@@ -53,19 +53,31 @@ export function story() {
       return steps;
     },
 
+    /** What the page reports: which tab sent a request, and which click started it. */
+    async add(events) {
+      for (const { requestId, tab, clickId, label } of events) if (requests.has(requestId)) Object.assign(requests.get(requestId), { tab, clickId, label });
+    },
     requests: (...ids) => ids.map((id) => requests.get(id)),
     reads: (ids) => reads.filter(({ requestId }) => ids.includes(requestId)),
     find(text, locales, ids) {
       const fits = reads.filter(({ value }) => sameValue(text, value, locales)), known = steps.reads(ids);
       return { fed: fits.filter((read) => known.includes(read)), older: fits.filter((read) => !known.some(({ cell }) => same(cell, read.cell))) };
     },
-    rowsWithKey: (value) => reads.filter(({ cell }) => cell.key && Object.values(cell.key).includes(value))
-      .map(({ cell: { db, schema, table, key }, codeName, value: seen }) => ({ table: { db, schema, table }, key, values: { [codeName]: seen } })),
+    rowsWithKey(value) {
+      const rows = new Map();
+      for (const { cell: { db, schema, table, key }, codeName, value: seen } of reads) {
+        if (!key || !Object.values(key).includes(value)) continue;
+        const id = JSON.stringify([table, key]), row = rows.get(id) ?? { table: { db, schema, table }, key, values: {} };
+        row.values[codeName] = seen;
+        rows.set(id, row);
+      }
+      return [...rows.values()];
+    },
     writes: (cell) => newestFirst(writes.filter((write) => same(write.cell, cell))),
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
     action(tab) {
-      const sent = newestFirst([...requests.values()].filter((request) => request.tab === tab));
+      const sent = newestFirst([...requests.values()].filter((request) => request.tab !== null && request.tab === tab));
       const click = sent.find(({ clickId, method }) => clickId && !onlyReads(method))?.clickId;
       return click ? sent.filter(({ clickId }) => clickId === click).reverse() : sent.filter(({ method }) => !onlyReads(method)).slice(0, 1);
     },
