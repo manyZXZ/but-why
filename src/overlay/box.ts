@@ -1,5 +1,6 @@
 import type { CardView } from '../shared/sentences.js';
 import { areasOf, type Area, type Clips, type Piece } from './pick.js';
+import { home } from './ready.js';
 import { css } from './style.js';
 
 export interface Mark { piece: Piece; look: 'strong' | 'weak' | 'stale' | 'asked' }
@@ -13,6 +14,14 @@ export interface Look {
 export interface Words { showText: string; copy: string; close: string }
 
 const EDGE = 12;                                             // px between the card and the window
+const order = new WeakMap<EventTarget, number>();            // of the dialogs and menus as they opened: the last one lies on top
+let openings = 0;
+
+/** Has to hear of every `toggle` on the page. */
+export function noteToggle({ target, newState }: ToggleEvent): void {
+  if (newState === 'open') order.set(target!, ++openings);
+}
+const topmost = <E extends Element>(all: Iterable<E> | ArrayLike<E>): E | undefined => Array.from(all).sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)).at(-1);
 
 /** An element with a class and its contents. Values only ever get in as text. */
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, name: string, ...inside: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -64,10 +73,18 @@ export class Box {
     return event.composedPath().includes(this.host);
   }
 
-  /** Puts the box above everything. While a modal dialog is open, only what is inside it can be clicked. `moved`: only if the page has taken its place away. */
+  /** While a modal dialog is open, only what is inside it can be clicked. An open menu closes at every click outside it. */
+  private holder(): Element {
+    const dialog = topmost(document.querySelectorAll('dialog:modal')) ?? home() ?? document.body;
+    if (!this.host.showPopover) return dialog;
+    return topmost(Array.from(dialog.querySelectorAll<HTMLElement>(':popover-open')).filter(({ popover }) => popover === 'auto')) ?? dialog;
+  }
+
+  /** Puts the box above everything. `moved`: only if the page has taken its place away. */
   raise(moved = false): void {
-    const parent = Array.from(document.querySelectorAll('dialog:modal')).at(-1) ?? document.documentElement;
+    const parent = this.holder();
     const moves = this.host.parentNode !== parent;
+    this.host.inert = false;                                 // a dialog library shuts off everything beside its dialog
     if (!moves && (moved || this.card)) return;
     if (moves) parent.append(this.host);
     if (!this.host.showPopover) return;

@@ -3,10 +3,11 @@ import type { Source } from '../collector/match.js';
 import { actionView, cardView, openLine, type CardView } from '../shared/sentences.js';
 import { texts, type Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
-import { Box, type Look, type Mark } from './box.js';
+import { Box, noteToggle, type Look, type Mark } from './box.js';
 import { beginSearch, evidenceFor, labelFor } from './evidence.js';
 import { ask, listen, onRemove, quietly, settled, type PageRequest } from './net.js';
 import { areasOf, piecesAt, piecesOf, textAt, visibleTexts, type Area, type Clips, type Piece } from './pick.js';
+import { whenReady } from './ready.js';
 
 type Kind = Source['kind'];
 type Answer = { kind: Kind; stale: boolean };
@@ -23,7 +24,7 @@ const LINES: Partial<Record<Kind, Mark['look']>> = { strong: 'strong', weak: 'we
 export function startUi(): void {
   const lang: Lang = /^tr\b/i.test(navigator.language) ? 'tr' : 'en';
   const words = texts[lang].page;
-  let box: Box | null = null;                                // from the first press of Alt on
+  let box: Box | null = null;                                // from the first press of Alt on, once the page can take it
   let mode: 'off' | 'held' | 'locked' = 'off';
   let tapped = -Infinity, alone = false;                     // when Alt was let go, if nothing else happened while it was down or since
   let escaping = false;                                      // Esc was the tool's when it went down
@@ -85,7 +86,7 @@ export function startUi(): void {
     if (!escaping) return;
     swallow(event);
     if (event.repeat) return;
-    if (box!.card) close();
+    if (box?.card) close();
     else leave();
   }
 
@@ -98,12 +99,14 @@ export function startUi(): void {
 
   for (const type of POINTER) listen(type, (event) => {
     const mine = box?.holds(event) ?? false;
+    // Enter, an access key or a call of `click()`. The app needs it: no person has clicked a value.
+    if (type === 'click' && !mine && !gesture && (event as PointerEvent).pointerType === '') return;
     busy();
     if (type === 'pointerdown') gesture = mine || mode !== 'off' ? 'ours' : 'page';
     const ours = gesture ? gesture === 'ours' : mine || mode !== 'off';
     if (type === 'pointerup') later(0, () => { gesture = null; });       // the click belongs to it and comes in the same task
     if (!ours) {
-      if (type === 'pointerdown' && box?.card) close();
+      if (type === 'pointerdown') close();
       return;
     }
     swallow(event);
@@ -132,10 +135,14 @@ export function startUi(): void {
   function enter(next: 'held' | 'locked'): void {
     if (mode !== 'off') return;
     mode = next;
-    box ??= new Box();
-    box.raise();
-    watch();
-    refresh(false);
+    const mine = ++look;
+    whenReady(() => {
+      if (mine !== look) return;
+      box ??= new Box();
+      box.raise();
+      watch();
+      refresh(false);
+    });
   }
 
   function refresh(still: boolean): void {
@@ -153,12 +160,18 @@ export function startUi(): void {
 
   /** The mode is off. What stays is an open card and a frame around its value. */
   function rest(): void {
-    if (!box!.card) changes.disconnect();
-    box!.rest();
+    if (!box) return;
+    if (!box.card) changes.disconnect();
+    box.rest();
     frameValue();
   }
 
   listen('scroll', moved);
+  listen('toggle', (event) => {                              // a menu opens and closes without a change in the document
+    if (event.target === box?.host) return;
+    noteToggle(event);
+    moved();
+  });
   listen('resize', () => {
     moved();
     box?.stay();
@@ -166,11 +179,11 @@ export function startUi(): void {
 
   /** The page moved or changed: the lines follow at once, and what is new is asked when it is quiet. */
   function moved(): void {
-    if (mode === 'off' && !box?.card) return;
+    if (!box || (mode === 'off' && !box.card)) return;
     frame ||= requestAnimationFrame(() => quietly(() => {
       frame = 0;
       if (mode === 'off' && !box!.card) return;
-      box!.raise(true);                                      // a dialog has opened, or closed with the box in it
+      box!.raise(true);                                      // a dialog or a menu has opened, or closed with the box in it
       box!.follow();
     }));
     if (mode === 'off') return;
@@ -227,18 +240,20 @@ export function startUi(): void {
   // ---- The card
 
   function pick({ clientX: x, clientY: y, target }: MouseEvent): void {
-    const field = target instanceof Element && target.closest('input, textarea, select');
-    if (field) {
-      turn++;
-      asked = null;
-      return show(only(words.formField), plain, field.getBoundingClientRect());
-    }
-    const node = textAt(x, y);
-    if (!node) return close();
-    const locales = pageLocales(), clips: Clips = new Map(), label = labelFor(node);
-    beginSearch();
-    answer(piecesAt(node, x, y, locales).map((piece) => ({ piece, label, shown: shownFor(piece, locales),
-      anchor: areasOf(piece, clips).find((area) => y >= area.top && y <= area.bottom) ?? { left: x, right: x, top: y, bottom: y } })));
+    const mine = ++turn, field = target instanceof Element ? target.closest('input, textarea, select') : null;
+    const node = field ? null : textAt(x, y);
+    if (!field && !node) return close();
+    whenReady(() => {
+      if (mine !== turn) return;
+      if (!node) {
+        asked = null;
+        return show(only(words.formField), plain, field!.getBoundingClientRect());
+      }
+      const locales = pageLocales(), clips: Clips = new Map(), label = labelFor(node);
+      beginSearch();
+      answer(piecesAt(node, x, y, locales).map((piece) => ({ piece, label, shown: shownFor(piece, locales),
+        anchor: areasOf(piece, clips).find((area) => y >= area.top && y <= area.bottom) ?? { left: x, right: x, top: y, bottom: y } })));
+    });
   }
 
   /** Opens the card about the one of these that the collector knows best. */
@@ -268,9 +283,10 @@ export function startUi(): void {
 
   function show(view: CardView, how: Look, anchor: Area | null, room = 0): void {
     prompt = how.prompt ?? '';
-    box!.raise();
+    box ??= new Box();
+    box.raise();
     watch();
-    box!.open(view, how, words, anchor, room);
+    box.open(view, how, words, anchor, room);
   }
 
   /** The value that the open card is about gets a frame once the lines are gone. */
@@ -281,7 +297,7 @@ export function startUi(): void {
   function close(): void {
     turn++;
     asked = null;
-    box!.close();
+    box?.close();
     if (mode === 'off') rest();
   }
 
