@@ -4,10 +4,13 @@ import { isWrite, readSql } from './sql.js';
 
 type Query = SqlEvent | ObjectsEvent;
 
-/** A call in the app's code, or the block of code around it, wherever its line is after an edit. `kinds`: what it sent. `stacks`: those it stands in. */
+/**
+ * A call in the app's code, or one together with the block of code that led to it, wherever its line is after an edit. `kinds`: what it sent.
+ * `stacks`: those it stands in.
+ */
 interface Code { id: string; kinds: Set<string>; stacks: Set<Stack> }
-/** The calls that led to some queries, the innermost first, with the block around each. `site`: the line these queries belong to, one object for all. */
-interface Stack { calls: Code[]; blocks: Code[]; places: Place[]; site: Site }
+/** The calls that led to some queries, the innermost first. `pairs`: each with the block around the next one. `site`: the line of these queries. */
+interface Stack { calls: Code[]; pairs: Code[]; places: Place[]; site: Site }
 
 const MOST_STACKS = 10_000;
 const MOST_KINDS = 100;                                      // of one call or block: a table for each tenant would never end
@@ -32,7 +35,7 @@ export class Lines {
     if (!places.length) return query;
     const stack = this.stackOf(places), kind = await this.kindOf(query);
     // After a line has waited, V8 only knows who called it when that one waits for it. So the outermost call proves nothing.
-    if (kind !== null) for (const { kinds, stacks } of [...stack.blocks, ...stack.calls.slice(0, -1)]) {
+    if (kind !== null) for (const { kinds, stacks } of [...stack.pairs, ...stack.calls.slice(0, -1)]) {
       if (kinds.has(kind) || kinds.size === MOST_KINDS) continue;
       kinds.add(kind);
       for (const each of stacks) choose(each);
@@ -42,12 +45,12 @@ export class Lines {
 
   private stackOf(places: Place[]): Stack {
     const id = JSON.stringify(places), known = this.stacks.get(id);
-    const stack = known ?? { places, site: { file: '', line: 0 },
-      calls: places.map(({ file, block, spot }) => this.codeOf(file, block, spot)), blocks: places.map(({ file, block }) => this.codeOf(file, block)) };
+    const stack = known ?? { places, site: { file: '', line: 0 }, calls: places.map(({ file, block, spot }) => this.codeOf(file, block, spot)),
+      pairs: places.slice(1).map((next, i) => this.codeOf(places[i]!.file, places[i]!.block, places[i]!.spot, next.file, next.block)) };
     this.stacks.delete(id);
     this.stacks.set(id, stack);
     if (known) return known;
-    for (const { stacks } of [...stack.calls, ...stack.blocks]) stacks.add(stack);
+    for (const { stacks } of [...stack.calls, ...stack.pairs]) stacks.add(stack);
     choose(stack);
     if (this.stacks.size > MOST_STACKS) this.forget(this.stacks.entries().next().value!);
     return stack;
@@ -62,7 +65,7 @@ export class Lines {
 
   private forget([id, stack]: [string, Stack]): void {
     this.stacks.delete(id);
-    for (const { id, stacks } of [...stack.calls, ...stack.blocks]) {
+    for (const { id, stacks } of [...stack.calls, ...stack.pairs]) {
       stacks.delete(stack);
       if (!stacks.size) this.codes.delete(id);
     }
@@ -83,10 +86,10 @@ export class Lines {
   }
 }
 
-/** The call that wrote the text of the query. If none is known to, the innermost that sent nothing but what came through the code around the next call too. */
-function choose({ calls, blocks, places, site }: Stack): void {
+/** The call that wrote the text of the query. If none is known to, the innermost that sent only what the code around the next call sent through it. */
+function choose({ calls, pairs, places, site }: Stack): void {
   const isAll = (kinds: Set<string>, next: Set<string>): boolean => next.size === MOST_KINDS || [...kinds].every((kind) => next.has(kind));
-  const at = calls.findIndex(({ kinds }, i) => !blocks[i + 1] || isAll(kinds, blocks[i + 1]!.kinds));
+  const at = calls.findIndex(({ kinds }, i) => !pairs[i] || isAll(kinds, pairs[i].kinds));
   const { file, line } = places.find(({ wrote }) => wrote) ?? places[at]!;
   Object.assign(site, { file, line });
 }
