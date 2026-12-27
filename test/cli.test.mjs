@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
 import http from 'node:http';
@@ -68,7 +68,14 @@ async function project(t, files = {}, name = 'app') {
   const entry = path.join(temp, `but-why-${os.userInfo().username}.json`);
   return {
     folder, temp, entry,
-    collector: () => JSON.parse(readFileSync(entry, 'utf8')),
+    /** What the shared file says. Null while no command has written it. */
+    collector() {
+      try {
+        return JSON.parse(readFileSync(entry, 'utf8'));
+      } catch {
+        return null;
+      }
+    },
     line: (file, mark) => readFileSync(path.join(folder, file), 'utf8').split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1,
     /** Runs the command in a terminal. `inside`: code that runs in the same process before it. */
     run(args, { env = {}, command = cli, inside } = {}) {
@@ -80,6 +87,9 @@ import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(
   };
 }
 
+/** What only the collector with this token answers to `/health`. */
+const proofOf = (token) => createHash('sha256').update(token).digest('hex');
+
 /** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. */
 async function otherTerminal(t, { entry }) {
   const token = randomUUID();
@@ -87,6 +97,7 @@ async function otherTerminal(t, { entry }) {
   const streams = [];
   const server = http.createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+    if (request.url === '/health') return response.end(proofOf(token));
     if (request.url.startsWith('/watching')) streams.push(response);
     if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
     let body = '';
@@ -237,13 +248,29 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.ok(waited > 2_000 && waited < 6_000, `${waited} ms`);
   });
 
-  test('a program that took over the port of a dead collector is not one', async (t) => {
-    const app = await project(t);
-    const { events } = await otherTerminal(t, app);
-    writeFileSync(app.entry, JSON.stringify({ ...app.collector(), token: 'wrong', pid: await deadPid() }));
-    const url = await app.run(stay).said('collector');
-    assert.equal(url, app.collector().url);
-    assert.deepEqual(events, []);
+  for (const [program, answer] of [
+    ['gives its page for every address', (response) => response.setHeader('content-type', 'text/html').end('<!doctype html>')],
+    ['is a collector with another token', (response) => response.writeHead(401).end()],
+  ]) test(`a program that took over the port of a dead collector is not one, even if it ${program}`, async (t) => {
+    const asked = [];
+    const foreign = http.createServer((request, response) => {
+      asked.push(`${request.method} ${request.url}`);
+      answer(response);
+    }).listen(0, '127.0.0.1');
+    t.after(() => { foreign.close(); foreign.closeAllConnections(); });
+    await new Promise((resolve) => foreign.once('listening', resolve));
+    const url = `http://127.0.0.1:${foreign.address().port}`;
+    const start = async (pid) => {
+      const app = await project(t);
+      writeFileSync(app.entry, JSON.stringify({ url, token: 'old', pid }));
+      const found = await app.run(stay).said('collector');
+      assert.notEqual(found, url);
+      assert.equal(found, app.collector().url);
+    };
+    await start(await deadPid());
+    assert.deepEqual(asked, []);
+    await start(process.pid);                                // by now another program has the number of that process too
+    assert.deepEqual([...new Set(asked)], ['GET /health']);
   });
 
   test('the terminal with the collector closes: another one starts its own within 2 seconds', async (t) => {
@@ -257,13 +284,13 @@ describe('but-why', { concurrency: 4 }, () => {
     const start = Date.now();
     await stopTree(first.child);                             // as when its window is closed: nothing is tidied up
     const now = await until(() => {
-      const found = existsSync(app.entry) && readFileSync(app.entry, 'utf8');
-      return found && JSON.parse(found).pid !== before.pid && JSON.parse(found);
+      const found = app.collector();
+      return found && found.pid !== before.pid && found;
     }, 'a new collector');
     assert.ok(Date.now() - start < 2_000, `${Date.now() - start} ms`);
     assert.ok(others.some(({ child }) => child.pid === now.pid));
     const answer = await fetch(`${now.url}/health`, { headers: { authorization: `Bearer ${now.token}` } });
-    assert.equal(answer.status, 200);
+    assert.deepEqual([answer.status, await answer.text()], [200, proofOf(now.token)]);
   });
 
   test('the command with the collector ends while another one listens to it: it returns at once, and the other one goes on', async (t) => {
@@ -276,7 +303,7 @@ describe('but-why', { concurrency: 4 }, () => {
     const asked = Date.now();
     assert.equal(await first.ended, 5);
     assert.ok(Date.now() - asked < 1_500, `${Date.now() - asked} ms`);
-    await until(() => existsSync(app.entry) && app.collector().pid === second.child.pid, 'a new collector', 2_000);
+    await until(() => app.collector()?.pid === second.child.pid, 'a new collector', 2_000);
     assert.deepEqual([...first.lines(), ...second.lines()], []);
   });
 

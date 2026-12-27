@@ -3,8 +3,10 @@ import { closeSync, fstatSync, openSync, readFileSync, renameSync, unlinkSync, w
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Collector } from '../collector/server.js';
+import { proofOf } from '../shared/proof.js';
 
 export interface Watching { name: string; known: boolean }
 interface Place { url: string; token: string; pid: number }
@@ -101,8 +103,9 @@ async function findRunning(file: string): Promise<Place | null> {
     const entry = read(file);
     if (entry === null) return null;
     const place = parse(entry);                              // null: another command is writing it right now
-    if (place && await answers(place)) return place;
-    if (Date.now() > end || (place && !isAlive(place.pid))) {
+    const dead = place && !isAlive(place.pid);
+    if (place && !dead && await answers(place)) return place;
+    if (dead || Date.now() > end) {
       discard(file, entry);
       return null;
     }
@@ -164,11 +167,11 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** Whether the collector itself answers: by now its port may belong to a program that says yes to everything. */
 function answers(place: Place): Promise<boolean> {
   return new Promise((resolve) => {
     const request = ask(place, '/health', (response) => {
-      response.resume();
-      resolve(response.statusCode === 200);
+      text(response).then((answer) => resolve(answer === proofOf(place.token)), () => resolve(false));
     }, AbortSignal.timeout(300));
     request.on('error', () => resolve(false));
   });
