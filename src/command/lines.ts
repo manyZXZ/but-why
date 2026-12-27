@@ -111,6 +111,7 @@ export class Lines {
   }
 
   private noQuery(): void {
+    if (this.seen.has('Next.js (webpack)')) return;          // there the queries come through `pg`, and the line about webpack has said enough
     for (const library of ['Drizzle', 'Prisma']) {
       if (this.libraries.includes(library) && !this.settled.has(library) && !this.seen.has(`${library} query`)) this.say(this.text.noQuery(library));
     }

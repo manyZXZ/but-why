@@ -144,4 +144,7 @@ test('a library of the project whose queries do not show up while others do', (t
   assert.deepEqual(after30('query', 'Drizzle query', 20, 'Prisma query'), []);
   assert.deepEqual(after30('query', 'Drizzle without pg (no)', 2, 'Prisma (no)'), [ON_PG, 'this version of Prisma is not watched']);
   assert.deepEqual(after30('page'), [READY], 'no page has needed data so far');
+  const webpack = 'Next.js runs with webpack, where I may miss queries; start it with next dev --turbopack';
+  assert.deepEqual(after30('Next.js (webpack) (no)', 'query'), [webpack], 'there they come through `pg`, and the card shows them');
+  assert.deepEqual(after30('query', 20, 'Next.js (webpack) (no)'), [webpack]);
 });

@@ -174,20 +174,12 @@ describe('but-why', { concurrency: 4 }, () => {
   });
   after(() => postgres.stop());
 
-  test('without a command: the usage and exit code 1', async (t) => {
-    const app = await project(t);
-    for (const args of [[], ['--help']]) {
+  test('without a command: the usage. Exit code 0 only for somebody who asked for it, or for the version', async (t) => {
+    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev\n', version = `${manifest.version}\n`;
+    for (const [args, ...expected] of [[[], 1, '', usage], [['--port'], 1, '', usage], [['--help'], 0, usage, ''], [['-h'], 0, usage, ''], [['--version'], 0, version, ''], [['-v'], 0, version, '']]) {
       const terminal = app.run(args);
-      assert.equal(await terminal.ended, 1);
-      assert.equal(terminal.err, 'Usage: but-why <command>, for example: but-why npm run dev\n');
-      assert.equal(terminal.out, '');
+      assert.deepEqual([await terminal.ended, terminal.out, terminal.err], expected, args.join(' '));
     }
-  });
-
-  test('its version: on its own line in the output, exit code 0', async (t) => {
-    const terminal = (await project(t)).run(['--version']);
-    assert.equal(await terminal.ended, 0);
-    assert.deepEqual([terminal.out, terminal.err], [`${manifest.version}\n`, '']);
   });
 
   test('gives the exit code of the command and leaves no file', async (t) => {
