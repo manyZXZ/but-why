@@ -1,6 +1,7 @@
 import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen } from '../shared/protocol.js';
-import { isKeptAs, isOtherState, storedText, tablesOf } from './cells.js';
+import { isOtherState, tablesOf } from './cells.js';
 import type { Table, Text } from './cells.js';
+import { isKeptAs, storedText } from './stored.js';
 
 type Row = Record<string, unknown>;
 type Field = Models[string]['fields'][number];

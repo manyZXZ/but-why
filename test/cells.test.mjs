@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isSqlWrite, sqlCells, sqlIsKnown, storedText } from '../dist/collector/cells.js';
+import { isSqlWrite, sqlCells, sqlIsKnown } from '../dist/collector/cells.js';
+import { storedText } from '../dist/collector/stored.js';
 
 /** A catalog from lines like `users: id text*, coins int4`; `*` marks the primary key. */
 function catalogOf(tables, more = {}) {

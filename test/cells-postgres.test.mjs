@@ -4,7 +4,8 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, sql as raw } from 'drizzle-orm';
 import { boolean, char, date, integer, numeric, pgTable, real, text, timestamp } from 'drizzle-orm/pg-core';
 import pg from 'pg';
-import { sqlCells, storedText } from '../dist/collector/cells.js';
+import { sqlCells } from '../dist/collector/cells.js';
+import { storedText } from '../dist/collector/stored.js';
 import { startPostgres } from './support/postgres.mjs';
 
 let database, client, catalog;

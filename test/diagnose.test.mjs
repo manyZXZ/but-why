@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { storedText } from '../dist/collector/cells.js';
+import { storedText } from '../dist/collector/stored.js';
 import { diagnoseAction, diagnoseValue } from '../dist/collector/diagnose.js';
 import { cellOf, shownAs, story } from './support/history.mjs';
 

@@ -4,8 +4,9 @@ import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { answerPage } from './api.js';
-import { storedText, tablesOf } from './cells.js';
+import { tablesOf } from './cells.js';
 import { HistoryStore, type Database, type Now } from './store.js';
+import { storedText } from './stored.js';
 
 type Watching = { name: string; known: boolean };
 type Question = Command extends infer Each ? Each extends Command ? Omit<Each, 'id'> : never : never;
