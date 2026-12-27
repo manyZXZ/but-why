@@ -6,7 +6,8 @@ const tag = document.currentScript as HTMLScriptElement | null;
 tag?.remove();
 
 // A page that came through two watched servers has two tags. The first one is of the server that the browser talks to.
-if (!window.__BUT_WHY_PAGE__) {
+// A frame has one only if the app's service worker has asked for it: the server cannot tell it from a page then.
+if (window === window.top && !window.__BUT_WHY_PAGE__) {
   quietly(startUi);                                          // first: a click on a value is not one in the app
   quietly(() => startNet(tag?.dataset.request ?? null, tag?.dataset.host));
 }
