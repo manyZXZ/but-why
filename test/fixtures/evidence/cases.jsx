@@ -214,10 +214,17 @@ function Deep() {
   return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
 }
 
+const withXhr = (address) => new Promise((resolve) => {
+  const request = new XMLHttpRequest();
+  request.open('GET', address);
+  request.responseType = 'json';
+  request.onload = () => resolve(request.response);
+  request.send();
+});
 /** Two components ask the same address for different users and keep only the number. The list of requests is that of the page script. */
 function Asked({ address, init, name }) {
   const [coins, setCoins] = useState(null);
-  useEffect(() => { fetch(address, init).then((answer) => answer.json()).then((data) => setCoins((data.data?.user ?? data).coins)); }, []);
+  useEffect(() => { (init?.xhr ? withXhr(address) : fetch(address, init).then((answer) => answer.json())).then((data) => setCoins((data.data?.user ?? data).coins)); }, []);
   return <p>Coins <b data-t={name}>{coins}</b></p>;
 }
 const AskedTwice = () => <div>{window.data.map(([address, init], i) => <Asked key={`ask ${i}`} name={`ask ${i}`} address={address} init={init} />)}</div>;
