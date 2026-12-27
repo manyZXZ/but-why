@@ -6,7 +6,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { UNWATCHED, transformSource, unwatched } from '../dist/preload/transform.js';
+import { UNWATCHED, patchSource, transformSource, unwatched } from '../dist/preload/transform.js';
 
 const places = (s) => s.split('__BUT_WHY__').length - 1;
 const lines = (s) => s.split('\n').length;
@@ -102,6 +102,18 @@ for (const [name, file, before] of table) test(`white space does not matter: ${n
   }
 });
 
+for (const [name, file, before] of table) test(`the library is named: ${name}`, () => {
+  const library = ['pg', 'Drizzle', 'Prisma'].filter((word) => name.includes(word));
+  assert.deepEqual(patchSource(file, before), { text: transformSource(file, before), libraries: library });
+});
+
+test('a chunk can hold several libraries, and each is named once', () => {
+  const all = table.filter(([, file]) => file === chunk).map(([, , before]) => before).join('\n');
+  assert.deepEqual(patchSource(chunk, all).libraries, ['Drizzle', 'Prisma']);
+  assert.deepEqual(patchSource(chunk, 'let a = 1').libraries, []);
+  assert.deepEqual(patchSource(chunk, transformSource(chunk, all)).libraries, []);
+});
+
 test('two copies in one file both get the text', () => {
   for (const [, file, before, after] of table.slice(2)) assert.equal(transformSource(file, `${before}\n${before}`), `${after}\n${after}`);
 });
@@ -193,7 +205,11 @@ test('the packages that cannot be watched', () => {
   }
 });
 
-test('a known file is named when any text it should hold is missing', () => {
+test('a known file is named and stays as it is when any text it should hold is missing', () => {
+  const refused = (file, text, name) => {
+    assert.equal(unwatched(file, text), name);
+    assert.deepEqual(patchSource(file, text), { text, libraries: [] });
+  };
   const read = (name) => readFileSync(path.resolve('node_modules', name), 'utf8');
   const prisma = read('prisma-6/runtime/library.js');
   const promise = read('drizzle-orm/query-promise.js');
@@ -201,18 +217,18 @@ test('a known file is named when any text it should hold is missing', () => {
   for (const name of ['library.js', 'library.mjs', 'binary.js', 'binary.mjs', 'client.js', 'client.mjs']) {
     const file = `/p/node_modules/@prisma/client/runtime/${name}`;
     assert.equal(unwatched(file, prisma), null);
-    assert.equal(unwatched(file, prisma.replaceAll('otelParentCtx', 'other')), 'Prisma');
-    assert.equal(unwatched(file, prisma.replaceAll('"itx"', '"other"')), 'Prisma');
+    refused(file, prisma.replaceAll('otelParentCtx', 'other'), 'Prisma');
+    refused(file, prisma.replaceAll('"itx"', '"other"'), 'Prisma');
     assert.equal(unwatched(file, transformSource(file, prisma)), null, 'a text that is already patched');
   }
   for (const end of ['js', 'cjs']) {
     const promiseFile = `/p/node_modules/drizzle-orm/query-promise.${end}`;
     assert.equal(unwatched(promiseFile, promise), null);
-    assert.equal(unwatched(promiseFile, promise.replace('onFulfilled', 'done')), 'Drizzle');
-    assert.equal(unwatched(promiseFile, promise.replace('toStringTag', 'other')), 'Drizzle');
+    refused(promiseFile, promise.replace('onFulfilled', 'done'), 'Drizzle');
+    refused(promiseFile, promise.replace('toStringTag', 'other'), 'Drizzle');
     const selectFile = `C:\\p\\node_modules\\drizzle-orm\\pg-core\\query-builders\\select.${end}`;
     assert.equal(unwatched(selectFile, select), null);
-    assert.equal(unwatched(selectFile, select.replace('"PgSelect"', '"Other"')), 'Drizzle');
+    refused(selectFile, select.replace('"PgSelect"', '"Other"'), 'Drizzle');
   }
   assert.equal(unwatched('/p/node_modules/drizzle-orm/pg-core/query-builders/insert.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/mysql-core/query-builders/select.js', ''), null);
