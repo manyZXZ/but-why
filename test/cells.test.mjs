@@ -77,7 +77,8 @@ const same = [
   ['date', '2026-12-27', '2026-12-27T00:00:00.000+03:00', '2026-12-27T00:00:00.000Z'],
   ['bpchar', 'TR   ', 'TR'], ['bool', 't', 'true', true, 'on', 1], ['bool', 'f', false, 'no', 0], ['float8', 1e21, '1e+21', '1000000000000000000000'],
   ['float8', 0.1 + 0.2, '0.30000000000000004', '0.3'], ['float8', '41.580000000000005', '41.58000000000001'], ['float8', '1234567890123456.5', '1234567890123456'],
-  ['float4', 13 / 3, '4.3333335', '4.333333'], ['float4', 0.1, '0.1'], ['float4', '65504.125', '65504.12'], ['float4', '65504.375', '65504.38'], ['float4', '1.6777216e+07', 16777220], ['inet', '10.0.0.1', '10.0.0.1/32'], ['inet', '2001:DB8::1', '2001:db8::1/128'],
+  ['float4', 13 / 3, '4.3333335', '4.333333'], ['float4', 0.1, '0.1'], ['float4', '65504.125', '65504.12'], ['float4', '65504.375', '65504.38'],
+  ['float4', '1.6777216e+07', 16777220], ['inet', '10.0.0.1', '10.0.0.1/32'], ['inet', '2001:DB8::1', '2001:db8::1/128'],
   ['uuid', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{a0eebc999c0b4ef8bb6d6bb9bd380a11}'],
   ['int4', 20, '20'], ['int8', '9007199254740993', '9007199254740993'], ['enum', 'member_role', 'member_role'], ['money', '$12.50', '$12.50'],
   ['time', '09:05:00', '09:05:00.000', '09:05:00.0004', '1970-01-01T09:05:00.000Z'], ['time', '09:05:00.12', '09:05:00.120456', '1970-01-01T09:05:00.120Z'],
@@ -90,12 +91,13 @@ for (const [type, ...values] of same) test(`storedText, ${type}: ${values.join('
 });
 
 const different = [['int4', 20, 200], ['timestamptz', '2026-12-27T09:00:00.000Z', '2026-12-27T12:00:00.000Z'], ['int8', '9007199254740993', '9007199254740992'],
-  ['text', '007', '7'], ['text', '1.0', '1.00'], ['text', 'TR   ', 'TR'], ['inet', '2001:db8::/32', '2001:db8::'], ['numeric', '0.1', '0.10000000000000000000000001'], ['float8', '0.1', '0.1000000000000001'], ['float4', '4.33333', '4.33334']];
+  ['text', '007', '7'], ['text', '1.0', '1.00'], ['text', 'TR   ', 'TR'],
+  ['inet', '2001:db8::/32', '2001:db8::'], ['numeric', '0.1', '0.10000000000000000000000001'], ['float8', '0.1', '0.1000000000000001'], ['float4', '4.33333', '4.33334']];
 for (const [type, a, b] of different) test(`storedText, ${type}: ${a} is not ${b}`, () => assert.notEqual(storedText(a, type), storedText(b, type)));
 
 const unknown = [['date', '0044-03-15 BC'], ['timestamp', '0044-03-15 00:00:00 BC'], ['timestamptz', '2026-12-27 09:00:00'], ['timestamptz', '27.12.2026'], ['timestamp', '2026-13-45 09:00:00'],
   ['timestamptz', '2026-12-27T09:00:00.000Z', 'Mars/Olympus'], ['numeric', ''], ['numeric', 'abc'], ['numeric', '1e999999999'], ['float8', ''], ['uuid', 'x'], ['bool', 'maybe'], ['int4', '12.7'],
-  ['jsonb', '"a"'], ['time', '9:05 PM'], ['time', '24:00:01'], ['time', '2026-12-27 09:05:00']];
+  ['jsonb', '"a"'], ['oid', -1], ['time', '9:05 PM'], ['time', '24:00:01'], ['time', '2026-12-27 09:05:00']];
 for (const [type, value, zone] of unknown) test(`storedText, ${type}: '${value}'${zone ? ` in ${zone}` : ''} cannot be told`, () => assert.equal(storedText(value, type, zone), undefined));
 
 test('storedText: null stays null in every type', () => {
@@ -188,6 +190,10 @@ test('UPDATE of the key itself: the row is known by its new key', async () => {
   assert.deepEqual(written(await run('UPDATE users SET id = $1, coins = 5 WHERE id = $2', ['u9', 'u1'], { count: 1 })), [['users.u9.id', 'u9', 'literal'], ['users.u9.coins', 5, 'literal']]);
   assert.deepEqual(written(await run('UPDATE users SET id = lower(id) WHERE id = $1', ['U1'], { count: 1 })), []);
 });
+test('UPDATE of a column that the key is computed from', async () => {
+  const from = catalogOf({ codes: 'id text*=part, part text, n int4' }), changes = await run('UPDATE codes SET part = $1 WHERE id = $2', ['b', 'A'], { count: 1, from });
+  assert.deepEqual([changes.writes, changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key])], [[], [[['part', 'id'], 1, null]]]);
+});
 test('UPDATE of 0 rows', async () => {
   const changes = await run('UPDATE users SET coins = $1 WHERE id = $2', [20, 'u1'], { count: 0 });
   assert.deepEqual([changes.writes, toTable(changes)], [[], [{ table: 'users', columns: ['coins'], rows: 0, zeroIsFine: false }]]);
@@ -201,10 +207,13 @@ for (const [fine, sql, params = []] of [
   [true, 'UPDATE notes SET body = $1 WHERE body IS DISTINCT FROM $1', ['done']], [true, 'UPDATE notes SET read_at = now() WHERE id = 1 AND (read_at IS NULL OR read_at < $1)', ['2026-01-01']],
   [false, 'UPDATE notes SET seen = true WHERE seen'], [false, 'UPDATE notes SET seen = true WHERE read_at IS NULL'], [false, "UPDATE notes SET body = 'done' WHERE body = 'open'"],
   [false, 'UPDATE notes SET read_at = now() WHERE NOT (read_at IS NULL)'], [false, 'UPDATE notes SET body = $1 WHERE body <> $2', ['done', 'open']],
-  [true, 'DELETE FROM notes WHERE read_at < $1', ['2026-01-01']], [true, 'DELETE FROM notes'], [true, 'DELETE FROM members WHERE team_id = $1', ['t1']], [true, 'DELETE FROM logs WHERE note = $1', ['x']],
+  [true, 'DELETE FROM notes WHERE read_at < $1', ['2026-01-01']], [true, 'DELETE FROM notes'],
+  [true, 'DELETE FROM members WHERE team_id = $1', ['t1']], [true, 'DELETE FROM logs WHERE note = $1', ['x']],
   [false, 'DELETE FROM notes WHERE id = $1', [1]], [false, 'DELETE FROM notes WHERE id = $1', [null]], [false, 'DELETE FROM notes WHERE id = $1 AND body = $2', [1, 'x']],
-  [true, 'INSERT INTO users (id) VALUES ($1) ON CONFLICT DO NOTHING', ['u1']], [true, 'INSERT INTO users (id, coins) VALUES ($1, 1) ON CONFLICT (id) DO UPDATE SET coins = 1 WHERE users.coins > 5', ['u1']],
-  [true, 'INSERT INTO members SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM members WHERE team_id = $1)', ['t1', 'u1', 'x']], [false, 'INSERT INTO members SELECT $1, id, $2 FROM users', ['t1', 'x']],
+  [true, 'INSERT INTO users (id) VALUES ($1) ON CONFLICT DO NOTHING', ['u1']],
+  [true, 'INSERT INTO users (id, coins) VALUES ($1, 1) ON CONFLICT (id) DO UPDATE SET coins = 1 WHERE users.coins > 5', ['u1']],
+  [true, 'INSERT INTO members SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM members WHERE team_id = $1)', ['t1', 'u1', 'x']],
+  [false, 'INSERT INTO members SELECT $1, id, $2 FROM users', ['t1', 'x']],
 ]) test(`0 rows are ${fine ? '' : 'not '}normal: ${sql} [${params}]`, async () => {
   const changes = await run(sql, params, { count: 0 });
   assert.deepEqual([changes.writes, changes.tableWrites.length, changes.tableWrites[0].rows, changes.tableWrites[0].zeroIsFine], [[], 1, 0, fine]);
@@ -279,7 +288,8 @@ test('ON CONFLICT: what SET does not name is not written for sure', async () => 
   assert.ok(others(changes)[0].includes('coins') && !others(changes)[0].includes('name'));
 });
 test('ON CONFLICT: a value counts only if it is there in both cases', async () => {
-  const set = async (value, ...more) => only(await run(`INSERT INTO users (id, coins) VALUES ($1, $2) ON CONFLICT ON CONSTRAINT users_pkey DO UPDATE SET coins = ${value}`, ['u1', 0, ...more], { count: 1 }), 'coins');
+  const set = async (value, ...more) =>
+    only(await run(`INSERT INTO users (id, coins) VALUES ($1, $2) ON CONFLICT ON CONSTRAINT users_pkey DO UPDATE SET coins = ${value}`, ['u1', 0, ...more], { count: 1 }), 'coins');
   assert.deepEqual(await set('$3', 0), [['users.u1.coins', 0, 'literal']]);
   assert.deepEqual(await set('$3', 20), [['users.u1.coins', undefined, 'literal']]);
   assert.deepEqual(await set('users.coins + 1'), [['users.u1.coins', undefined, 'computed']]);
@@ -324,7 +334,8 @@ test('SELECT with a join: only the table WHERE names gets its key', async () => 
   assert.deepEqual(changes.reads[1].keyNames, {});
 });
 test('SELECT: an outer join without a match has no key', async () => {
-  const changes = await run('SELECT u.id, o.id AS "orderId", o.total FROM users u LEFT JOIN orders o ON o.user_id = u.id', [], { columns: 'users.id, orders.id as orderId, orders.total', rows: [['u1', null, null]] });
+  const changes = await run('SELECT u.id, o.id AS "orderId", o.total FROM users u LEFT JOIN orders o ON o.user_id = u.id', [],
+    { columns: 'users.id, orders.id as orderId, orders.total', rows: [['u1', null, null]] });
   assert.deepEqual(read(changes), [['users.u1.id', 'u1'], ['orders.null.id', null], ['orders.null.total', null]]);
 });
 for (const [name, sql] of [['a self-join', 'SELECT u.id, m.name FROM users u JOIN users m ON m.id = u.manager_id'],
@@ -493,22 +504,47 @@ test('a trigger can change what is written: only the result tells', async () => 
   assert.deepEqual([stored(back), table(back)], [[['u1.email', 'ada@x.y', 'ada@x.y']], [more]]);
   const kept = await run('UPDATE users SET name = COALESCE($1, name) WHERE id = $2', [null, 'u1'], { count: 1, from });
   assert.deepEqual([kept.writes, table(kept)], [[], [[['id', 'name', 'email', 'coins', 'active', 'manager_id'], null, { id: 'u1' }]]]);
-  assert.deepEqual(table(await run('UPDATE users SET coins = 0 WHERE coins < 0', [], { count: 3, from })), [[null, 3, null]]);
+  // Every column by its name: a write without columns can be a DELETE.
+  assert.deepEqual(table(await run('UPDATE users SET coins = 0 WHERE coins < 0', [], { count: 3, from })), [[['id', 'name', 'email', 'coins', 'active', 'manager_id'], 3, null]]);
+  assert.deepEqual(table(await run('DELETE FROM users WHERE coins < 0', [], { count: 3, from })), [[null, 3, null]]);
   assert.deepEqual(table(await run(sql, params, { count: 0, from })), [[['email'], 0, { id: 'u1' }]]);
-  const insert = await run('INSERT INTO users (id, email) VALUES ($1, $2)', ['u1', 'Ada@X.Y'], { count: 1, from });
-  assert.deepEqual([stored(insert).filter(([, value]) => value), table(insert)], [[['u1.id', 'u1', undefined], ['u1.email', 'Ada@X.Y', undefined]], []]);
+  const insert = await run('INSERT INTO users (id, email) VALUES ($1, $2) RETURNING id', ['u1', 'Ada@X.Y'], { columns: 'users.id', rows: [['u1']], from });
+  assert.deepEqual([stored(insert).filter(([, value]) => value), table(insert)], [[['u1.id', 'u1', 'u1'], ['u1.email', 'Ada@X.Y', undefined]], []]);
+});
+test('a trigger can change a key that is a text: only WHERE and the result name the row', async () => {
+  const from = marked(marked(catalog, 'users', 'triggered'), 'items', 'triggered'), all = ['id', 'name', 'email', 'coins', 'active', 'manager_id'];
+  const change = async (sql, params, rows) => {
+    const changes = await run(sql, params, { count: 1, from, ...(rows ? { columns: 'users.id', rows } : {}) });
+    return [[...new Set(written(changes).map(([name]) => name.split('.')[1]))], changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key])];
+  };
+  const insert = 'INSERT INTO users (id, coins) VALUES ($1, 5)', upsert = `${insert} ON CONFLICT (id) DO UPDATE SET coins = 5`, left = all.filter((name) => name !== 'coins');
+  assert.deepEqual([await change(insert, ['U1']), await change(`${insert} RETURNING id`, ['U1'], [['u1']])], [[[], [[all, 1, null]]], [['u1'], []]]);
+  assert.deepEqual([await change(upsert, ['U1']), await change(`${upsert} RETURNING id`, ['U1'], [['u1']])], [[[], [[['coins'], 1, null], [left, null, null]]], [['u1'], [[left, null, null]]]]);
+  assert.deepEqual(await change('UPDATE users SET id = $1 WHERE id = $2', ['U9', 'u1']), [[], [[all, 1, null]]]);
+  assert.deepEqual(await change('UPDATE users SET coins = 5 WHERE id = $1', ['u1']), [['u1'], [[left, null, { id: 'u1' }]]]);
+  assert.deepEqual(await change('DELETE FROM users WHERE id = $1', ['u1']), [['u1'], []]);
+  // It has no reason to touch a number.
+  assert.deepEqual(await change('INSERT INTO items (id, name) VALUES ($1, $2)', [7, 'Mug']), [['7'], []]);
+});
+test('a trigger can keep a row that a DELETE wants to remove, and change it: 0 rows are normal', async () => {
+  const change = async (sql, from) => (await run(sql, ['u1'], { count: 0, from })).tableWrites.map(({ columns, rows, zeroIsFine, key, how }) => [columns, rows, zeroIsFine, key, how]);
+  const byKey = 'DELETE FROM users WHERE id = $1', key = { id: 'u1' }, from = marked(catalog, 'users', 'triggered'), all = ['id', 'name', 'email', 'coins', 'active', 'manager_id'];
+  assert.deepEqual([await change(byKey, catalog), await change(byKey, from)], [[[null, 0, false, key, 'delete']], [[null, 0, true, key, 'delete'], [all, null, true, key, 'change']]]);
+  assert.deepEqual(await change('DELETE FROM users WHERE name = $1', from), [[null, 0, true, null, 'delete']]);
 });
 test('a generated column changes only with a column it is computed from', async () => {
   const from = catalogOf({ lines: 'id int4*, qty int4, price numeric, total numeric(10,2)=qty,price, one int4=, note text' }), sql = 'UPDATE lines SET qty = $1 WHERE id = 1';
   assert.deepEqual(written(await run(sql, [5], { count: 1, from })), [['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']]);
-  const result = { columns: 'lines.id, lines.qty, lines.total, lines.note', rows: [[1, 5, '17.50', 'x']], from }, stored = ({ writes }) => writes.map(({ cell, stored, how }) => [cell.column, stored, how]);
+  const result = { columns: 'lines.id, lines.qty, lines.total, lines.note', rows: [[1, 5, '17.50', 'x']], from };
+  const stored = ({ writes }) => writes.map(({ cell, stored, how }) => [cell.column, stored, how]);
   assert.deepEqual(stored(await run(`${sql} RETURNING *`, [5], result)), [['qty', '5', 'literal'], ['total', '17.5', 'computed']]);
   assert.deepEqual(stored(await run('UPDATE lines SET note = $1 WHERE id = 1 RETURNING *', ['x'], result)), [['note', 'x', 'literal']]);
   const silent = await run('UPDATE lines SET note = $1 WHERE id = 1', ['x'], { count: 1, from });
   assert.deepEqual([written(silent), silent.tableWrites], [[['lines.1.note', 'x', 'literal']], []]);
   // It can only be set to DEFAULT, and that changes nothing.
   assert.deepEqual(written(await run('UPDATE lines SET total = DEFAULT, note = $1 WHERE id = 1', ['x'], { count: 1, from })), [['lines.1.note', 'x', 'literal']]);
-  for (const [name, columns] of [['qty', ['qty', 'total']], ['note', ['note']]]) for (const [text, count] of [[`UPDATE lines SET ${name} = NULL`, 3], [`UPDATE lines SET ${name} = NULL`, 0], [`WITH x AS (UPDATE lines SET ${name} = NULL) SELECT 1`, 1]])
+  for (const [name, columns] of [['qty', ['qty', 'total']], ['note', ['note']]])
+    for (const [text, count] of [[`UPDATE lines SET ${name} = NULL`, 3], [`UPDATE lines SET ${name} = NULL`, 0], [`WITH x AS (UPDATE lines SET ${name} = NULL) SELECT 1`, 1]])
     assert.deepEqual(toTable(await run(text, [], { count, from })).map((write) => write.columns), [columns], text);
   assert.deepEqual(written(await run('INSERT INTO lines (id, note) VALUES (1, NULL)', [], { count: 1, from })).map(([name]) => name.split('.')[2]), ['id', 'qty', 'price', 'total', 'one', 'note']);
   assert.deepEqual(await run('UPDATE lines SET note = COALESCE($1, note) WHERE id = 1', [null], { count: 1, from }), { reads: [], writes: [], tableWrites: [] });
@@ -531,8 +567,9 @@ test('a generated column whose source is only suspected is only suspected too', 
     return [written(changes), changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key])];
   };
   assert.deepEqual(await change('UPDATE lines SET note = $1 WHERE id = 1', ['x'], 1), [[['lines.1.note', 'x', 'literal']], [[['id', 'qty', 'price', 'total'], null, { id: '1' }]]]);
-  assert.deepEqual(await change('UPDATE lines SET qty = $1 WHERE id = 1', [5], 1), [[['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']], [[['id', 'price', 'note'], null, { id: '1' }]]]);
-  assert.deepEqual(await change('UPDATE lines SET note = NULL', [], 3), [[], [[null, 3, null]]]);
+  assert.deepEqual(await change('UPDATE lines SET qty = $1 WHERE id = 1', [5], 1),
+    [[['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']], [[['id', 'price', 'note'], null, { id: '1' }]]]);
+  assert.deepEqual(await change('UPDATE lines SET note = NULL', [], 3), [[], [[['id', 'qty', 'price', 'total', 'note'], 3, null]]]);
 });
 test('a write through a view: the table behind it is not known, nor are its columns', async () => {
   const from = marked(catalogOf({ ...TABLES, active_users: 'user_id text, balance int4' }), 'active_users', 'view');
@@ -565,7 +602,20 @@ test('Postgres 18: old and new, when a name stands twice or the key itself chang
     { columns: 'users.id, users.coins as before, users.coins as after', rows: [['u1', 50, 55]] });
   assert.deepEqual(written(twice), [['users.u1.coins', undefined, 'computed']]);
   const moved = await run('UPDATE users SET id = $1 WHERE id = $2 RETURNING old.id, name', ['u9', 'u1'], { columns: 'users.id, users.name', rows: [['u1', 'Ada']] });
-  assert.deepEqual(written(moved), [['users.u9.id', 'u9', 'literal']]);
+  assert.deepEqual([written(moved), read(moved)], [[['users.u9.id', 'u9', 'literal']], [['users.null.id', 'u1'], ['users.u9.name', 'Ada']]]);
+  const both = await run('UPDATE users SET id = lower(id) WHERE coins > 5 RETURNING old.id, old.coins, new.id, new.coins', [],
+    { columns: 'users.id, users.coins, users.id, users.coins', rows: [['U1', 50, 'u1', 50]] });
+  assert.deepEqual([written(both), read(both)], [[['users.u1.id', 'u1', 'computed']], [['users.null.id', 'U1'], ['users.null.coins', 50], ['users.u1.id', 'u1'], ['users.u1.coins', 50]]]);
+  const name = async (list, ids) =>
+    (await run(`UPDATE users SET coins = 5 WHERE coins > 5 RETURNING ${list}`, [], { columns: 'users.id as before, users.id as after', rows: [ids] })).reads[0].keyNames;
+  assert.deepEqual([await name('old.id AS before, new.id AS after', ['u1', 'u1']), await name('new.id AS before, old.id AS after', ['u1', 'u1'])], [{ id: 'after' }, { id: 'before' }]);
+  // The key of the other table in the query is what it was.
+  const joined = await run('UPDATE users u SET id = $1 FROM orders o WHERE o.user_id = u.id AND o.id = 7 RETURNING old.id, o.total', ['u9'], { columns: 'users.id, orders.total', rows: [['u1', 5]] });
+  assert.deepEqual(read(joined), [['users.null.id', 'u1'], ['orders.7.total', 5]]);
+  // Of a row that is new the old values are null, and no values of the row.
+  const upsert = async (before) => read(await run('INSERT INTO users (id, coins) VALUES ($1, 5) ON CONFLICT (id) DO UPDATE SET coins = 5 RETURNING old.coins, new.coins', ['u1'],
+    { columns: 'users.coins, users.coins', rows: [[before, 5]] }));
+  assert.deepEqual([await upsert(null), await upsert(50)], [[['users.u1.coins', 5]], [['users.u1.coins', 50], ['users.u1.coins', 5]]]);
   const gone = await run('DELETE FROM items WHERE name = $1 RETURNING new.id, old.id AS gone', ['Mug'], { columns: 'items.id, items.id as gone', rows: [[null, 7]] });
   assert.deepEqual([written(gone).map(([name]) => name), read(gone)], [['items.7.id', 'items.7.name'], [['items.7.id', 7]]]);
 });
@@ -576,7 +626,8 @@ test('null in a column of JSON: SQL and JSON have one each, and the app sees no 
 });
 
 test('isSqlWrite: also for a query that failed', async () => {
-  for (const sql of ['insert into users values ($1)', 'WITH x AS (DELETE FROM users) SELECT 1', 'SELECT 1; UPDATE users SET coins = 1', 'update users sett coins = 1']) assert.equal(await isSqlWrite(sql), true, sql);
+  for (const sql of ['insert into users values ($1)', 'WITH x AS (DELETE FROM users) SELECT 1', 'SELECT 1; UPDATE users SET coins = 1', 'update users sett coins = 1'])
+    assert.equal(await isSqlWrite(sql), true, sql);
   for (const sql of ['select * from users for update', 'begin', '', 'selec 1']) assert.equal(await isSqlWrite(sql), false, sql);
 });
 test('sqlIsKnown: a table or a column that is newer than the catalog', async () => {

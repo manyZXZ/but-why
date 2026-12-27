@@ -5,6 +5,8 @@ const NUMBERS = new Set([...WHOLE, 'numeric', 'float4', 'float8']);
 const TEXTS = new Set(['text', 'varchar', 'citext']);
 /** Types whose texts `storedText` brings to one form. Postgres rewrites the others, like money and MAC addresses, in ways of its own. */
 const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, 'enum', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date', 'time']);
+/** A text that a trigger may well have written in another way, for example in small letters. */
+export const isText = (type: string): boolean => TEXTS.has(type) || type === 'bpchar';
 const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
 
 const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
@@ -35,7 +37,8 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
   const isJson = type === 'json' || type === 'jsonb';        // the app sees the parsed value, and SQL's null looks like the one of JSON
   if (value === null || isJson) return isJson ? undefined : null;
   const text = String(value);
-  if (WHOLE.has(type)) return isWhole(text) ? decimal(text) : undefined;
+  // Postgres makes another number of a negative oid.
+  if (WHOLE.has(type)) return isWhole(text) && !(type === 'oid' && text.includes('-')) ? decimal(text) : undefined;
   switch (type) {
     case 'numeric': return modifier < 0 ? decimal(text) : toScale(decimal(text), modifier - 4 << 21 >> 21);
     case 'float4': case 'float8': return float(text, type === 'float4');
