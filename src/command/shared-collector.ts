@@ -17,7 +17,7 @@ const patience = 2_000;                                      // for a collector 
  * `heard` gets what the processes of this run report as watched, also what they reported before a change.
  */
 export async function joinCollector(run: string, heard: (event: Watching) => void, failed: (error: unknown) => void): Promise<Shared> {
-  const file = path.join(os.tmpdir(), `but-why-${os.userInfo().username}.json`);
+  const file = path.join(os.tmpdir(), `but-why-${userName()}.json`);
   let own: { collector: Collector; entry: string } | null = null;
   let stream: http.ClientRequest | null = null;
   let left = false;
@@ -86,6 +86,14 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
   };
 }
 
+function userName(): string {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return String(process.getuid?.());                       // a container may run under a number that has no name
+  }
+}
+
 /** The collector that the file names, if it answers. An entry whose collector is gone is removed. */
 async function findRunning(file: string): Promise<Place | null> {
   const end = Date.now() + patience;
@@ -129,6 +137,7 @@ function parse(entry: string): Place | null {
 
 /** Removes this entry. If another command has replaced it meanwhile, the new one stays. */
 function discard(file: string, entry: string): void {
+  if (read(file) !== entry) return;
   const aside = `${file}.${randomUUID()}`;
   try {
     renameSync(file, aside);                                 // of several commands only one gets it

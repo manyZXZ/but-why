@@ -57,8 +57,8 @@ async function project(t, files = {}, name = 'app') {
     collector: () => JSON.parse(readFileSync(entry, 'utf8')),
     line: (file, mark) => readFileSync(path.join(folder, file), 'utf8').split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1,
     /** Runs the command in a terminal. `patience`: instead of the 30 seconds it waits before it says what it did not see. */
-    run(args, { env = {}, patience, command = cli } = {}) {
-      const start = patience ? ['-e', `import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)})
+    run(args, { env = {}, patience, command = cli, before = '' } = {}) {
+      const start = patience ? ['-e', `${before} import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)})
         .then(async ({ main }) => process.exit(await main(process.argv.slice(1), process.env, ${patience})))`, '--'] : [command];
       return follow(spawn(process.execPath, [...start, ...args], { cwd: folder, env: environment(env), detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] }));
     },
@@ -308,5 +308,27 @@ describe('but-why', { concurrency: 4 }, () => {
     await tell(['http', true], ['Drizzle query', true], ['request', true], ['request', true]);
     await until(() => terminal.lines().length > 1, 'the line');
     assert.deepEqual(terminal.lines(), ['izlenecek: Drizzle, Prisma', 'Prisma projede var, henüz bir sorgusunu görmedim']);
+  });
+
+  test('the tool cannot start: one line, and the command runs as without it', async (t) => {
+    const app = await project(t);
+    await cp(dist, path.join(app.temp, 'dist'), { recursive: true, filter: (file) => path.basename(file) !== 'collector' });
+    writeFileSync(path.join(app.temp, 'package.json'), '{ "type": "module" }');
+    const terminal = app.run(['node', '-e', 'console.log("options " + JSON.stringify(process.env.NODE_OPTIONS)); process.exit(3)'], { command: path.join(app.temp, 'dist/cli.js') });
+    assert.equal(await terminal.ended, 3);
+    assert.equal(await terminal.said('options'), '""');
+    assert.equal(terminal.lines().length, 1);
+    assert.match(terminal.lines()[0], /^switched off, your app goes on without it \(/);
+  });
+
+  test('an error of the tool while the app runs: one line, and the app goes on', async (t) => {
+    const app = await project(t, { 'server.mjs': server('response.end("fine");') });
+    const terminal = app.run(['node', 'server.mjs'], { patience: 60_000, before: 'setTimeout(() => { throw new Error("broken"); }, 700); setTimeout(() => { throw new Error("again"); }, 800);' });
+    const port = Number(await terminal.said('listening'));
+    await until(() => terminal.lines().length, 'the line');
+    assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), 'fine');
+    await until(() => !existsSync(app.entry), 'the end of the collector');
+    assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (broken)']);
+    assert.equal(terminal.code, null);
   });
 });

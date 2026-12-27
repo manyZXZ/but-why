@@ -16,7 +16,6 @@ const en = {
     noServer: 'I did not see the server; package.json may be setting NODE_OPTIONS again',
     noQuery: (library: string) => `${library} is in the project, but I have not seen a query of it yet`,
     production: 'NODE_ENV is production, so I watch nothing',
-    becameProduction: 'NODE_ENV is production now',
     notStarted: (command: string, reason: string) => `could not start ${command} (${reason})`,
   },
   /** The card, the last action and the text for the AI. */
@@ -40,7 +39,6 @@ const tr: typeof en = {
     noServer: "sunucuyu göremedim; package.json NODE_OPTIONS'ı yeniden yazıyor olabilir",
     noQuery: (library: string) => `${library} projede var, henüz bir sorgusunu görmedim`,
     production: 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum',
-    becameProduction: 'NODE_ENV artık production',
     notStarted: (command: string, reason: string) => `${command} açılamadı (${reason})`,
   },
   card: {
