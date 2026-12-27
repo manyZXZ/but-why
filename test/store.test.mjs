@@ -338,6 +338,24 @@ test('nobody can be asked for a catalog: the query is processed at once', async 
   assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);
 });
 
+test('a request names every table and line that it wrote, once and in order: nothing that was rolled back, failed or changed no row', async () => {
+  await store.add([request('page', { method: 'POST' }), request('save', { method: 'POST', path: '/api/orders' }), { t: 'child', parent: 'page', id: 'save', at: 1 },
+    write(20, { requestId: 'save', at: 2, line: 5 }), write(30, { requestId: 'save', at: 3, line: 5 }),
+    sql('insert into orders (coins) values ($1)', [7], { requestId: 'save', at: 4, line: 6, tx: 'tx1' }), write(40, { requestId: 'save', at: 5, line: 7, tx: 'tx1' }), tx('commit', 6),
+    write(1, { requestId: 'save', at: 7, line: 8, tx: 'tx2' }), tx('rollback', 8, { tx: 'tx2' }), write(2, { requestId: 'save', at: 9, line: 9, rowCount: 0 }),
+    write(3, { requestId: 'save', at: 10, line: 10, error: { code: '23514', message: 'no' } }), sql('call close_day()', [], { requestId: 'save', at: 11, line: 11 }), select([{ id: 'u1' }], { requestId: 'save', at: 12, line: 12 })], 'run1');
+  const said = (id) => store.request(id).wrote.map(({ table, site }) => `${table?.table ?? 'unknown'}:${site.line}`);
+  assert.deepEqual(said('save'), ['users:5', 'orders:6', 'users:7', 'unknown:11']);
+  assert.deepEqual(said('page'), said('save'), 'and so does the request that led to it');
+});
+
+test('a server without the tool answered a child request, or the connection broke: the request tells the two apart, and so does the one that led to it', async () => {
+  await store.add([request('page'), request('api'), request('other'), { t: 'child', parent: 'page', id: 'api', at: 2 }, { t: 'child', parent: 'api', id: null, unwatched: true, at: 3 },
+    { t: 'child', parent: 'other', id: null, at: 4 }], 'run1');
+  const said = ['page', 'api', 'other'].map((id) => { const { unanswered, unwatched } = store.request(id); return [unanswered, unwatched]; });
+  assert.deepEqual(said, [[true, true], [true, true], [true, false]]);
+});
+
 test('a request includes the reads and writes of its child requests; the label comes from the outermost one', async () => {
   await store.add([
     request('page', { at: 1, method: 'POST', path: '/buy' }), request('api', { at: 2, method: 'POST', path: '/api/buy' }), request('deep', { at: 3, method: 'POST', path: '/api/pay' }),
@@ -349,7 +367,8 @@ test('a request includes the reads and writes of its child requests; the label c
   ], 'run1');
   const { tableWrites, ...page } = store.request('page');
   assert.deepEqual(page, { id: 'page', run: 'run1', method: 'POST', path: '/buy', status: null, at: 1, tab: 'tab1', clickId: 'c1', label: 'Buy', writes: 1, rolledBack: null,
-    queries: [site(4), site(5), site(6), site(7)], errors: [{ code: '23514', message: 'no', site: site(6), write: true }], truncated: false, incomplete: false, unanswered: true });
+    queries: [site(4), site(5), site(6), site(7)], errors: [{ code: '23514', message: 'no', site: site(6), write: true }], truncated: false, incomplete: false, unanswered: true, unwatched: false,
+    wrote: [{ table: { db: 'shop:5:1', schema: 'public', table: 'users' }, site: site(5) }] });
   assert.deepEqual(tableWrites.map(({ rows, key, requestId }) => ({ rows, key, requestId })), [{ rows: 0, key: { id: 'u1' }, requestId: 'deep' }]);
   assert.deepEqual(values(store.reads(['page'])), ['users.u1.coins=20', 'users.u1.coins=50', 'users.u1.id=u1']);
   const { label, status, unanswered, writes } = store.request('deep');

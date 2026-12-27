@@ -46,6 +46,63 @@ test('the page holds the new value in a state of its own: a button, a tab or a h
   for (const held of [undefined, [], ['delivered', true, null, 12], 'shipped', [['shipped'], { status: 'shipped' }]]) assert.equal(await said(inProps({ held })), `stale: ${ORDERS}:14`, `the new value is nowhere: ${JSON.stringify(held)}`);
 });
 
+test('an order has left the filtered list: the word "pending" above the list names the filter and is not stale', async () => {
+  const w = shipped(), stale = `stale: ${ORDERS}:14`, said = (evidence, origin = 'state') => w.cause('pending', ['open', 'ship'], 'shipped', { origin, evidence });
+  assert.equal(await said(oldAnswer({ row: 'loose' })), 'no');
+  assert.equal(await said(oldAnswer()), stale, 'the answer was this one order');
+  assert.equal(await said([...oldAnswer({ row: 'loose' }), inReact('status', order('pending'), { row: 'loose' })]), stale, 'the list still has it');
+  assert.equal(await said(oldAnswer({ row: 'loose' }), 'server'), stale, 'without React no row is tied to its text');
+  // The filter from the address of the page is an object with one field, and a heading gets it as a prop.
+  const param = inReact('status', { status: 'pending' }, { distance: 2 }), heading = inReact('text', { text: 'pending', size: 'big' }, { asProp: true });
+  assert.equal(await said([heading, param, ...oldAnswer({ row: 'loose' })]), 'no', 'neither the prop nor the parameter is a row');
+  assert.equal(await said([inReact('status', { status: 'pending', id: 12 }, { asProp: true }), ...oldAnswer({ row: 'loose' })]), stale, 'the props are the row');
+  assert.equal(await said([heading, param]), stale, 'no answer had a list');
+  assert.equal(await said([inReact('initialStatus', { initialStatus: 'pending' })]), stale, 'the server gave the status alone, and the component copied it');
+  // `setCoins(rows[0].coins)`: the answer is a list of one row. A number is rarely the name of a filter.
+  const users = world({ users: { id: 'text!', coins: 'int4' } }).request('me', 'GET /api/me').sql('me', 'app/api/me/route.ts:5', 'SELECT id, coins FROM users WHERE id = $1', ['u1'], { table: 'users', rows: [{ id: 'u1', coins: 20 }] }).response('me')
+    .request('buy', 'POST /api/buy', { click: 'Buy' }).sql('buy', 'app/api/buy/route.ts:9', 'UPDATE users SET coins = $1 WHERE id = $2', [5, 'u1'], { rowCount: 1 }).response('buy');
+  assert.equal(await users.cause('20', ['me', 'buy'], 5, { origin: 'state', evidence: [inAnswer('me', 'coins', { id: 'u1', coins: 20 }, { row: 'loose' })] }), 'stale: app/api/buy/route.ts:9');
+});
+
+test('the page has loaded the filtered list again without the order: the word "pending" above the list is not stale', async () => {
+  const LIST = 'app/api/orders/route.ts:5', stale = `stale: ${ORDERS}:14`, param = inReact('status', { status: 'pending' });
+  const load = (w, id, rows, { path = '/api/orders', line = LIST } = {}) => w.request(id, `GET ${path}`).sql(id, line, 'SELECT id, status, customer FROM orders WHERE status = $1', ['pending'], { table: 'orders', rows }).response(id);
+  const ship = (w) => w.request('ship', 'PUT /api/orders/12', { click: 'Ship' }).sql('ship', `${ORDERS}:14`, 'UPDATE orders SET status = $1 WHERE id = $2', ['shipped', 12], { rowCount: 1 }).response('ship');
+  const said = (w, evidence) => w.cause('pending', ['open', 'ship', 'again'], 'shipped', { origin: 'state', evidence });
+  const reloaded = (more) => load(ship(load(orders(), 'open', [order('pending')])), 'again', [], more);
+  assert.equal(await said(reloaded(), []), 'no', 'a state of its own');
+  assert.equal(await said(reloaded(), [param]), 'no', 'a parameter of the address');
+  assert.equal(await said(reloaded(), [inReact('status', order('pending'))]), stale, 'a panel beside the list still has the order');
+  assert.equal(await said(reloaded({ path: '/api/stats' }), []), stale, 'another address');
+  assert.equal(await said(reloaded({ line: 'app/api/orders/route.ts:30' }), []), stale, 'another query');
+  assert.equal(await said(ship(load(orders(), 'open', [order('pending')])), []), stale, 'nobody loaded it again');
+});
+
+test('the server has made the filtered list again without the order: the word "pending" above the list is not stale', async () => {
+  const LIST = 'lib/orders.ts:6', SHIP = 'app/orders/actions.ts:9', stale = `stale: ${SHIP}`;
+  const list = (w, id, rows) => w.sql(id, LIST, 'SELECT id, status, customer FROM orders WHERE status = $1', ['pending'], { table: 'orders', rows });
+  const ship = (w, id) => w.sql(id, SHIP, 'UPDATE orders SET status = $1 WHERE id = $2', ['shipped', 12], { rowCount: 1 });
+  const open = () => list(orders().request('page', 'GET /orders'), 'page', [order('pending')]).response('page');
+  const said = (w, ids, origin = 'server') => w.cause('pending', ids, 'shipped', { origin });
+  // A server action answers with the page itself. Without `revalidatePath` it does not.
+  const action = (w) => w.request('act', 'POST /orders', { click: 'Ship' });
+  assert.equal(await said(list(ship(action(open()), 'act'), 'act', []).response('act'), ['page', 'act']), 'no', 'the action made the page again');
+  assert.equal(await said(ship(action(open()), 'act').response('act'), ['page', 'act']), stale, 'the action forgot the page');
+  assert.equal(await said(ship(list(action(open()), 'act', [order('pending')]), 'act').response('act'), ['page', 'act']), stale, 'the action read the list before it changed the order');
+  const badge = { origin: 'server', evidence: [inReact('status', { status: 'pending' }, { asProp: true })] };
+  assert.equal(await list(ship(action(open()), 'act'), 'act', []).response('act').cause('pending', ['page', 'act'], 'shipped', badge), 'no', 'the heading is a component of the browser');
+  // All queries of this app go through one line. Nobody can tell what the second action asked for.
+  const HELPER = 'lib/db.ts:3', shop = world({ users: { id: 'text!', coins: 'int4' } })
+    .request('page', 'GET /shop').sql('page', HELPER, 'SELECT id, coins FROM users WHERE id = $1', ['u1'], { table: 'users', rows: [{ id: 'u1', coins: 20 }] }).response('page')
+    .request('buy', 'POST /shop', { click: 'Buy' }).sql('buy', HELPER, 'UPDATE users SET coins = coins - 5 WHERE id = $1', ['u1'], { rowCount: 1 }).response('buy')
+    .request('note', 'POST /shop', { click: 'Add note' }).sql('note', HELPER, 'SELECT 1').response('note');
+  assert.equal(await shop.cause('20', ['page', 'buy', 'note'], 15, { origin: 'server' }), `stale: ${HELPER}`);
+  const route = () => ship(open().request('put', 'PUT /api/orders/12', { click: 'Ship' }), 'put').response('put');
+  assert.equal(await said(list(route().request('again', 'GET /orders'), 'again', []).response('again'), ['page', 'put', 'again']), 'no', 'router.refresh()');
+  assert.equal(await said(list(route().request('other', 'GET /api/count'), 'other', []).response('other'), ['page', 'put', 'other']), stale, 'another address used the same line');
+  assert.equal(await said(route(), ['page', 'put']), stale, 'nobody refreshed it');
+});
+
 test('the text is the React key of its place: an item of a list that the code wrote is not stale', async () => {
   const w = shipped(), page = ['open', 'ship'];
   assert.equal(await w.cause('pending', page, 'shipped', inProps({ rowHints: ['pending'], rival: true })), 'no');
@@ -382,6 +439,32 @@ test('a new row without its id: the INSERT may have written it, but not a row th
   }
 });
 
+test('the request looks at the old rows and then adds one: the INSERT did not write the old ones', async () => {
+  const plate = { id: 6, product: 'Plate', qty: 1 }, ADD = 'app/api/cart/add/route.ts:12', not = ['not seen', 'no'], may = (qty) => ['not seen', 'maybe', `Current value: ${qty}. I saw a write to this table but do not know which row: ${ADD}`];
+  const look = (w, id, rows, tx) => w.sql(id, `${CART}:5`, 'SELECT id, product, qty FROM cart_items ORDER BY id', [], { table: 'cart_items', rows, tx });
+  const insert = (w, tx) => w.sql('add', ADD, 'INSERT INTO cart_items (product, qty) VALUES ($1, 1)', ['Plate'], { rowCount: 1, tx });
+  const rename = (w, tx) => w.sql('add', 'app/api/cart/add/route.ts:9', 'UPDATE cart_items SET product = $1 WHERE id = $2', ['Mug', 5], { rowCount: 1, tx });
+  for (const tx of [null, 'tx']) {
+    // What the request does, and then the list. Nobody has seen a row before.
+    const flow = (...steps) => {
+      const w = cart().request('add', 'POST /api/cart/add', { click: 'Add' });
+      if (tx) w.tx(tx, 'begin');
+      for (const step of steps) step(w, tx);
+      if (tx) w.tx(tx, 'commit');
+      return showCart(w.response('add'), 'list', [mugs(2), plate]);
+    };
+    const before = (w) => look(w, 'add', [mugs(2)], tx), after = (w) => look(w, 'add', [mugs(2), plate], tx), about = async (w, item) => inCart(w, item, ['add', 'list']), where = tx ? 'in a transaction' : 'without one';
+    assert.deepEqual(await about(flow(before, insert), mugs(2)), not, `looked first, the old row, ${where}`);
+    assert.deepEqual(await about(flow(before, insert), plate), may(1), `looked first, the new row, ${where}`);
+    assert.deepEqual(await about(flow(insert, after), plate), may(1), `looked afterwards, the new row, ${where}`);
+    assert.deepEqual(await about(flow(rename, insert), mugs(2)), not, `changed another cell of the old row first, ${where}`);
+  }
+  // Another request cannot see the new row before the COMMIT, so what it sees was there.
+  const w = cart().request('add', 'POST /api/cart/add', { click: 'Add' }).tx('tx', 'begin');
+  look(insert(w, 'tx').request('other', 'GET /api/cart'), 'other', [mugs(2)], null).response('other').tx('tx', 'commit').response('add');
+  assert.deepEqual(await inCart(showCart(w, 'list', [mugs(2), plate]), mugs(2), ['add', 'list']), not, 'seen by another request between the INSERT and the COMMIT');
+});
+
 test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UPDATE did not', async () => {
   const gone = async (text) => (await inCart(showCart(cart(), 'list', [mugs(0)]).request('other', 'POST /api/cart/other').sql('other', 'app/api/cart/other/route.ts:12', text, [], { rowCount: 2 }).response('other'), mugs(0), ['list'], 'gone')).slice(1);
   assert.deepEqual(await gone('DELETE FROM cart_items WHERE qty <= 0'), ['maybe', 'This row no longer exists. I saw a write to this table but do not know which row: app/api/cart/other/route.ts:12']);
@@ -439,6 +522,88 @@ test('no write failed: the last one that changed 0 rows made the request fail', 
     .prisma('save', `${ADDRESSES}:19`, 'Address', 'update', { where: { id: 99 }, data: { city: 'Bursa' } }, null, { error: { code: 'P2025', message } }).response('save', 500);
   const [line, title] = await lastOf(prisma);
   assert.deepEqual([line, title], ['"Save", POST /api/addresses, 500, 0 rows changed', `Not saved: the write at ${ADDRESSES}:19 changed 0 rows.`]);
+});
+
+// ---- What the tool cannot see: a database that it does not watch, a server that runs without it
+
+const CANNOT_SEE = { en: "I cannot see this app's database", tr: 'bu uygulamanın veritabanını göremiyorum' };
+const FIND = { en: 'Task: Find the cause in the code, then fix it. Do not touch unrelated code.', tr: 'Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.' };
+const stockShop = (tables = null) => world(tables).request('open', 'GET /').response('open'), WATCHED = { products: { id: 'int4!', stock: 'int4' } };
+const queries = (w, id, line) => w.request(id, line).sql(id, 'api/server.ts:7', 'SELECT id, stock FROM products', [], { table: 'products', rows: [{ id: 1, stock: 87 }] });
+const seesQuery = (w) => queries(w, 'list', 'GET /api/products').response('list');
+const buys = (w, status, { answered } = {}) => {
+  w.request('buy', 'POST /api/buy', { click: 'Buy' });
+  if (answered !== undefined) w.beyond('buy', { answered });
+  return status === null ? w : w.response('buy', status);
+};
+/** All that the last action says: the line, the card without its title, the text for the AI. */
+async function lastSaid(w, lang) {
+  const last = await w.last(['open', 'list', 'buy'], '/', lang), { title, ...view } = actionView(last, lang);
+  assert.equal(title, last.line);
+  return { line: last.line, view, prompt: last.prompt };
+}
+const nothingElse = { lines: [], list: null, notes: [], causes: [] };
+
+test('a database that is not watched: the order was stored and the mail failed. Nobody says "not saved", and a good save is not "no write seen"', async () => {
+  for (const status of [500, 404, 200]) {
+    assert.deepEqual(await lastSaid(buys(stockShop(), status), 'en'), { line: `"Buy", POST /api/buy, ${status}, ${CANNOT_SEE.en}`, view: nothingElse,
+      prompt: `Last action: "Buy", POST /api/buy, ${status} (page /)\nResult: ${CANNOT_SEE.en}.\n${FIND.en}` });
+    assert.deepEqual(await lastSaid(buys(stockShop(), status), 'tr'), { line: `"Buy", POST /api/buy, ${status}, ${CANNOT_SEE.tr}`, view: nothingElse,
+      prompt: `Son işlem: "Buy", POST /api/buy, ${status} (sayfa /)\nSonuç: ${CANNOT_SEE.tr}.\n${FIND.tr}` });
+  }
+  assert.equal((await lastSaid(buys(stockShop(), null), 'en')).line, '"Buy", POST /api/buy, still running');
+  assert.equal((await lastSaid(buys(seesQuery(stockShop(WATCHED)), 500), 'en')).view.causes[0].title, 'Not saved: the request returned 500, I saw no write.', 'a query of the app was seen');
+  assert.equal((await lastSaid(buys(seesQuery(stockShop(WATCHED)), 200), 'en')).line, '"Buy", POST /api/buy, 200, no write seen');
+});
+
+const WITHOUT = {
+  en: { data: 'The data comes from a server that runs without But Why. Put npx but-why in front of that command too.', request: 'This request went on to a server that runs without But Why. Put npx but-why in front of that command too.' },
+  tr: { data: 'Veri, But Why olmadan çalışan bir sunucudan geliyor. O komutun başına da npx but-why ekle.', request: 'Bu istek, But Why olmadan çalışan bir sunucuya gitti. O komutun başına da npx but-why ekle.' },
+};
+
+test('the tool stands in front of only one of two terminals: the last action says so, and what to do', async () => {
+  for (const known of [stockShop, () => seesQuery(stockShop(WATCHED))]) for (const status of [200, 500]) {
+    assert.deepEqual(await lastSaid(buys(known(), status, { answered: true }), 'en'), { line: `"Buy", POST /api/buy, ${status}, went on to a server without But Why`,
+      view: { ...nothingElse, notes: [WITHOUT.en.request] }, prompt: `Last action: "Buy", POST /api/buy, ${status} (page /)\n${WITHOUT.en.request}\n${FIND.en}` });
+    assert.deepEqual(await lastSaid(buys(known(), status, { answered: true }), 'tr'), { line: `"Buy", POST /api/buy, ${status}, But Why olmadan çalışan bir sunucuya gitti`,
+      view: { ...nothingElse, notes: [WITHOUT.tr.request] }, prompt: `Son işlem: "Buy", POST /api/buy, ${status} (sayfa /)\n${WITHOUT.tr.request}\n${FIND.tr}` });
+  }
+  assert.equal((await lastSaid(buys(stockShop(), null, { answered: true }), 'en')).line, '"Buy", POST /api/buy, still running');
+});
+
+test('the last action went on to such a server, but what it did itself was seen: that is what it says', async () => {
+  const w = stockShop(WATCHED).request('buy', 'POST /api/buy', { click: 'Buy' }).beyond('buy')
+    .sql('buy', 'api/server.ts:12', 'UPDATE products SET stock = $1 WHERE id = $2', [86, 1], { rowCount: 1 }).response('buy');
+  const { line, view, prompt } = await lastSaid(w, 'en');
+  assert.deepEqual([line, view.notes], ['"Buy", POST /api/buy, 200, 1 write seen', []]);
+  assert.doesNotMatch(prompt, /without But Why/);
+});
+
+test('a connection that broke says nothing about the server behind it: it may have the tool and only start again', async () => {
+  assert.equal((await lastSaid(buys(stockShop(), 500, { answered: false }), 'en')).line, `"Buy", POST /api/buy, 500, ${CANNOT_SEE.en}`);
+  const { line, view, prompt } = await lastSaid(buys(seesQuery(stockShop(WATCHED)), 500, { answered: false }), 'en');
+  assert.deepEqual([line, view], ['"Buy", POST /api/buy, 500, no write seen', nothingElse], 'and nobody knows whether it was saved');
+  assert.doesNotMatch(prompt, /without But Why/);
+});
+
+test('a value from a server without the tool: the card and the text for the AI say so, and what to do', async () => {
+  const ask = (w, lang, evidence = [inAnswer('stock', 'stock', { id: 1, stock: 41 })]) => w.card(shownAs('41', { evidence }), ['open', 'list', 'stock'], undefined, { label: 'Azul', lang });
+  const fromBeyond = (w, options) => w.request('stock', 'GET /api/stock').beyond('stock', options).response('stock');
+  const source = (card, lang = 'en') => cardView(card, lang).lines[0].text;
+  for (const known of [stockShop, () => seesQuery(stockShop(WATCHED))]) {
+    const en = await ask(fromBeyond(known()), 'en'), tr = await ask(fromBeyond(known()), 'tr');
+    assert.deepEqual([en.source.kind, cardView(en, 'en').lines, cardView(tr, 'tr').lines], ['missing', [{ name: 'Source', text: WITHOUT.en.data }], [{ name: 'Kaynak', text: WITHOUT.tr.data }]]);
+    assert.ok(en.prompt.startsWith(`Value on screen: 41 (page /, next to "Azul")\nSource: ${WITHOUT.en.data}\n`), en.prompt);
+    assert.ok(tr.prompt.startsWith(`Ekrandaki değer: 41 (sayfa /, "Azul" yazısının yanında)\nKaynak: ${WITHOUT.tr.data}\n`), tr.prompt);
+  }
+
+  const noQuery = 'I have not seen this app use a database yet. I can only show where values from Postgres come from.', missing = 'I did not find this value in what the page read.';
+  assert.equal(source(await ask(fromBeyond(stockShop()), 'en', [])), WITHOUT.en.data, 'nobody knows which answer had it, and nothing else on the page could');
+  assert.equal(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [])), missing, 'it may have come from the other answer');
+  assert.match(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [inAnswer('list', 'total', { total: 41 })])), /^This did not come from the database as it is/, 'it did');
+  assert.equal(source(await ask(fromBeyond(stockShop(), { answered: false }), 'en')), noQuery, 'the connection broke');
+  const both = queries(stockShop(WATCHED), 'stock', 'GET /api/stock').beyond('stock').response('stock');
+  assert.doesNotMatch((await ask(both, 'en')).prompt, /without But Why/, 'the request asked the database too');
 });
 
 // ---- Secrets: what the page or a request on the card has met does not leave the collector, wherever it stands
@@ -636,7 +801,7 @@ test('a plain word in a column called key is hidden too if the table is one of k
 
 test('a row that was not read has no table, which may be one of keys: only the name of a setting beside its value is shown, and only if the page read no table of keys', async () => {
   for (const [table, siblings, key, isShown] of [['coupons', { on: true }, 'quiet-river-lamp'], ['coupons', { value: 40 }, 'quiet-river-lamp'], ['settings', { on: true }, 'quiet-river-lamp'],
-    ['settings', { value: 40 }, 'abcdefghijklmnop'], ['settings', { value: 40 }, 'siteName'], ['settings', { value: 40 }, 'quiet-river-lamp', true]]) {
+    ['settings', { value: 40 }, 'K7P2QX'], ['settings', { value: 40 }, 'siteName', true], ['settings', { value: 40 }, 'quiet-river-lamp', true]]) {
     const w = world({ [table]: { key: 'text!', value: 'int4' } }).request('list', 'GET /api/list').sql('list', 'app/api/list/route.ts:4', `SELECT * FROM ${table}`, [], { table, rows: [{ key: 'theme', value: 1 }], truncated: true }).response('list');
     const card = await w.card(shownAs(key, { evidence: [inAnswer('list', 'key', { key, ...siblings })] }), ['list']);
     assert.deepEqual([card.source.kind, card.text], ['missing', isShown ? key : '•••'], `${table}: ${key}`);
@@ -646,9 +811,9 @@ test('a row that was not read has no table, which may be one of keys: only the n
   assert.equal(elsewhere.text, '•••');
 });
 
-test('a value beside it does not make a key a name: the same words are shown in a table of settings as in any other', async () => {
-  for (const [key, isShown] of [['theme', true], ['hero.title.size', true], ['stripe_secret_key', true], ['a.b.c.d', false], ['siteName', false], ['SMTP_HOST', false], ['abCdEfGhIjKl', false],
-    ['abcdefghijklmnop', false], ['correct-horse-battery-staple', false], ['ABCDE-FGHIJ-KLMNO', false], ['K7P2QX', false]]) for (const as of [{}, { key: 'setting_key' }]) {
+test('with its value beside it a key of words is the name of a setting, however it is written', async () => {
+  for (const [key, isShown] of [['theme', true], ['hero.title.size', true], ['siteName', true], ['SMTP_HOST', true], ['mail.smtp.auth.user.name', true], ['stripe_secret_key', true], ['stripeSecretKey', true],
+    ['K7P2QX', false], ['sk_live_51Hq8ZbXyz', false], ['wJalrXUtnFEMI7MDENG', false]]) for (const as of [{}, { key: 'setting_key' }]) {
     const w = world({ settings: { key: 'text!', value: 'text' } }).request('list', 'GET /api/settings').sql('list', 'app/api/settings/route.ts:4', 'SELECT * FROM settings', [], { table: 'settings', rows: [{ key, value: 'dark' }], as }).response('list');
     const name = as.key ?? 'key', card = await w.card(shownAs(key, { evidence: [inAnswer('list', name, { [name]: key, value: 'dark' })] }), ['list'], key);
     assert.deepEqual([card.source.kind, card.text, card.now], ['strong', isShown ? key : '•••', { stored: isShown ? key : '•••' }], `${name}: ${key}`);
@@ -662,6 +827,15 @@ test('a file and its line are never hidden, although a password is called like t
   assert.ok(card.prompt.includes('app/checkout/actions.ts:31'), card.prompt);
   const last = await failed(w).last(['start', 'pay', 'open', 'bad'], '/checkout');
   assert.match(last.prompt, /\(page \/•••\)[^]*app\/checkout\/actions\.ts:44/);
+});
+
+test('a row whose key columns are called file and line is no place in the code: a secret in it is hidden', async () => {
+  const w = world({ logs: { file: 'text!', line: 'int4!', api_token: 'text', hits: 'int4' } }), rows = [{ file: `${LIVE}.log`, line: 31, api_token: LIVE, hits: 20 }];
+  w.request('open', 'GET /logs').sql('open', 'app/logs/page.tsx:4', 'SELECT file, line, api_token, hits FROM logs', [], { table: 'logs', rows }).response('open');
+  const picked = await w.card(shownAs('20', { evidence: [inAnswer('open', 'hits', rows[0])] }), ['open'], 20), missing = await w.card(shownAs('77'), ['open']);
+  assert.deepEqual([picked.source.kind, picked.source.read.cell.key, picked.read.site], ['strong', { file: '•••.log', line: '31' }, { file: 'app/logs/page.tsx', line: 4 }]);
+  assert.deepEqual([missing.source.kind, missing.readRows.length], ['missing', 4]);
+  for (const card of [picked, missing]) hides([card, cardView(card, 'en')], LIVE);
 });
 
 test('of other rows only numbers and generated ids go to the AI as a key', async () => {

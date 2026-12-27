@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { runScript, watchedEnv } from './support/app.mjs';
+import { runScript, startReceiver, stopTree, until, watchedEnv } from './support/app.mjs';
+import { startStranger } from './support/collector.mjs';
 import { startPostgres } from './support/postgres.mjs';
 
 const dist = new URL('../dist/', import.meta.url).href;
@@ -37,6 +39,25 @@ test('without a collector and in production the tool does nothing', async () => 
   assert.equal((await runScript('entry.cjs', { env: { ...on, BUT_WHY_URL: '' } })).tool, 'undefined');
   assert.equal((await runScript('entry.cjs', { env: { ...on, NODE_ENV: 'production' } })).tool, 'undefined');
   assert.equal((await runScript('entry.cjs', { env: { ...on, NODE_ENV: 'development' } })).tool, 'object');
+});
+
+test('a Node that is too old says so to the collector, and nothing to another program that has its port by now', async (t) => {
+  const old = (place) => {
+    const { NODE_OPTIONS, ...env } = watchedEnv(place, process.cwd());
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+      env: { ...process.env, ...env, NODE_OPTIONS: `--no-experimental-require-module ${NODE_OPTIONS}` } });
+    t.after(() => stopTree(child));
+    child.said = '';
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => { child.said += part; });
+    return child;
+  };
+  const receiver = await startReceiver(), { asked, open, url } = await startStranger(t);
+  t.after(receiver.stop);
+  const apps = [old(receiver), old({ url, token: receiver.token })];
+  await until(() => receiver.events.length, 'the line');
+  assert.deepEqual(receiver.events, [{ t: 'watching', name: `Node ${process.versions.node}`, known: false }]);
+  await until(() => asked.length && !open.size, 'the end of the connection');
+  assert.deepEqual([asked, apps.map(({ said }) => said)], [['GET /health x-but-why-question'], ['', '']]);
 });
 
 test('an app that becomes production after its start: one line, and nothing more is watched', async () => {

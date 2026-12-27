@@ -226,6 +226,13 @@ export function askedOf(request: PageRequest): string {
   return asked.get(request) ?? `${request.method} ${request.path}`;
 }
 
+const dropped = new WeakSet<PageRequest>();
+
+/** Whether the answer was too big or too slow to be read: any value of the page can be from there. */
+export function isDropped(request: PageRequest): boolean {
+  return dropped.has(request);
+}
+
 function record(method: string, { href, pathname }: URL, body: unknown): PageRequest {
   const { requests } = window.__BUT_WHY_PAGE__;
   const entry: PageRequest = { id: null, method: method.toUpperCase(), path: pathname, status: null, running: true, ...starter(), json: null };
@@ -267,6 +274,7 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   let stopped = false;
   const stop = (): void => {
     stopped = true;
+    dropped.add(entry);
     void reader.cancel().catch(() => {});                    // not awaited: it ends only when the app is done too
   };
   // Until then the app cannot end the answer: the server hears of it when both readers have stopped.
@@ -337,7 +345,8 @@ function watchXhr(): void {
     const headers = xhr.getAllResponseHeaders();
     const header = (name: string): string | null => new RegExp(`^${name}:\\s*(.*?)\\s*$`, 'im').exec(headers)?.[1] ?? null;
     if (entry.status === null) answered(entry, header(ID), xhr.status);
-    if (xhr.readyState !== 4 || size > JSON_BYTES || !JSON_TYPE.test(header('content-type') ?? '')) return;
+    if (xhr.readyState !== 4 || !JSON_TYPE.test(header('content-type') ?? '')) return;
+    if (size > JSON_BYTES) return void dropped.add(entry);
     try {
       if (xhr.responseType === 'json') keepJson(entry, structuredClone(xhr.response), size);      // the app gets the same object, and may change it
       else if (xhr.responseType === '' || xhr.responseType === 'text') keepJson(entry, JSON.parse(xhr.responseText), size);

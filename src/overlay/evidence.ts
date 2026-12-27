@@ -1,7 +1,8 @@
 import type { Scalar } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import { askedOf, type PageRequest } from './net.js';
+import { askedOf, isDropped, type PageRequest } from './net.js';
+import { CHOICE, Written } from './written.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
 const DEPTH = 6;                                             // objects in objects
@@ -52,7 +53,7 @@ interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single val
 /** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
 interface Holding extends Part { props: Part; kept: Part;    // kept: in a state or a context
   lone: Set<Scalar> }                                        // single values that are a state of their own
-interface Answer { requestId: string; walks: Walk[]; path: string;
+interface Answer { requestId: string; walks: Walk[];
   like: string }                                             // the question without its long numbers: every poll with the time in it asks alike
 /** A React key above a text. `place`: it may only be the number of this place in the list. Then it stands for nothing but the row with this id at the same place. */
 interface Key { id: string; place: number | null; element: Element | null }   // element: what it is the key of, as far as it is around the text
@@ -66,6 +67,8 @@ const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
 const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
 const plainName = (field: string): string => field.replaceAll('_', '').toLowerCase();
 const isNumber = (key: string | null): boolean => key !== null && String(Number(key)) === key;
+/** "/shop" or "q=shoe&page=2", but not "gid://shop/Pack/1" or the end of a text in base64. */
+const isAddress = (key: string): boolean => /^(?:[/?]|https?:)|=[^=]/.test(key);
 /** What React.Children makes of keys: ".$small" was "small", ".1:0" had none, and in "0/.$small" a kit gave its copy a key too. */
 const RENAMED = /^(?:(?:[^/]|\/\/)*\/)?\.(?:[\da-z]+:)*(?:[\da-z]+|\$([^]*))$/;
 /** The key as the app wrote it, also after several kits. */
@@ -133,7 +136,7 @@ class Search {
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
   private reads = 0;
   private newest: Answer[] | null = null;
-  readonly leftOut = new Set<string>();                      // the paths of which not all answers are read
+  leftOut = false;                                           // not all answers are read
 
   /**
    * The copy of this fiber that is on screen. React keeps two, and the one a DOM node points to is often one update old:
@@ -205,18 +208,31 @@ class Search {
     return box;
   }
 
+  /** Whether a kit inside of what the owner wrote took this key from its props, as in `<Tabs items={[{ key: pack.id, children: <Price /> }]} />`. One like "cell-0" it made up. */
+  private isFromKit(item: Fiber, owner: Maker): boolean {
+    const kit = item._debugOwner, key = writtenKey(item.key);
+    if (!kit || key === null) return false;
+    const values = isNumber(key) ? [key, Number(key)] : [key], { walks } = this.holding(kit.tag === undefined ? kit : this.current(kit) ?? kit).props;
+    if (!values.some((value) => walks.some(({ places, items }) => places.has(value) || items.has(value)))) return false;
+    let around = this.parent(item);
+    while (around && !isSame(around._debugOwner, owner)) around = this.parent(around);
+    return around !== null;
+  }
+
   /** See `Evidence.itemKey`. `fiber`: a text in this component. */
   itemKey(maker: Maker, fiber: Fiber | null): string | null {
     const known = this.itemKeys.get(maker);
     if (known !== undefined) return known;
     const isServer = maker.tag === undefined, owner = isServer ? maker.owner : maker._debugOwner, own = isServer ? writtenKey(maker.key ?? null) : null;
-    let found = isNumber(own) ? null : own;                  // nobody knows any more where a server component stood among the others
+    let found = isNumber(own) ? null : own, itself = isServer ? null : maker;
+    // A number may be a place. What a server component returned has its key, and there its neighbours are to be seen.
+    if (isNumber(own)) for (let at = fiber; owner && at && !isSame(at, owner) && !isSame(at._debugOwner, owner); at = this.parent(at)) if (writtenKey(at.key) === own) itself = at;
     for (let at = isServer ? fiber : maker; owner && at && found === null && !isSame(at, owner); at = this.parent(at)) {
-      const key = isSame(at._debugOwner, owner) ? writtenKey(at.key) : null;
+      const key = at === itself || isSame(at._debugOwner, owner) || this.isFromKit(at, owner) ? writtenKey(at.key) : null;
       if (key === null) continue;
       const box = this.boxOf(at, owner), parent = this.parent(box), { size, counted } = this.listIn(parent), props = parent?.memoizedProps, children = Array.isArray(props) ? props : props?.children;
-      // a key on one element alone only starts an animation or a form anew; React freezes the children that stand side by side in the JSX
-      const isItem = at === maker || size > 1 || (size === 1 && box === at && Array.isArray(children) && !Object.isFrozen(children));
+      // An address on one element alone only starts a page transition or a question anew. React freezes the children that stand side by side in the JSX, a list of one it does not.
+      const isItem = at === itself || size > 1 || !isAddress(key) || (size === 1 && box === at && Array.isArray(children) && !Object.isFrozen(children));
       const isPlace = isNumber(key) && (writtenKey(box.key) === key ? counted : [0, 1].includes(Number(key) - box.index));
       if (isItem && !isPlace) found = key;
     }
@@ -360,14 +376,16 @@ class Search {
     const asked = new Set<string>(), perPath = new Map<string, { count: number; objects: number }>(), answers: Answer[] = this.newest = [];
     for (let i = requests.length - 1; i >= 0; i--) {
       const request = requests[i]!, { id, json } = request, path = `${request.method} ${request.path}`, question = askedOf(request);
-      if (id === null || !isPlain(json) || asked.has(question)) continue;
+      if (id === null || asked.has(question)) continue;
+      if (isDropped(request)) this.leftOut = true;
+      if (!isPlain(json)) continue;
       asked.add(question);
       const { count, objects } = perPath.get(path) ?? { count: 0, objects: 0 }, left = this.left;
       if (count >= ANSWERS && objects >= SMALL) {
-        this.leftOut.add(path);
+        this.leftOut = true;
         continue;
       }
-      answers.push({ requestId: id, walks: this.walk(json, 1), path, like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
+      answers.push({ requestId: id, walks: this.walk(json, 1), like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
       perPath.set(path, { count: count + 1, objects: objects + left - this.left });
     }
     return answers;
@@ -615,7 +633,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       const list = row === 'loose' ? loose : evidence, passed = handed && !place.held.root;
       if (answer) {
         // An answer that was not read could name another row, unless React has the record itself.
-        if (row !== 'loose' && main < 0 && search.leftOut.has(answer.path)) cut = true;
+        if (row !== 'loose' && main < 0 && search.leftOut) cut = true;
         const id = idOf(place.held.object), name = `${answer.like} ${place.key} ${id}`;
         if (id !== null && !newest.has(name)) newest.set(name, answer);
         if (id !== null && newest.get(name) !== answer) return true;     // a page that polls gets the same record again and again
@@ -667,27 +685,78 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search), origin = originOf(), all = [...evidence, ...loose];
   /** What stands on the page by now in place of this value. */
   const instead = (): Scalar[] => {
+    const isCopied = evidence.some(({ from }) => from === 'react'), isOwnState = groups.some(({ from, isState }) => from === 'react' && isState);
     // Written in the code, and no object of the page says otherwise: nobody expects it to change.
-    if (origin === null && !evidence.some(({ from }) => from === 'react')) return [];
-    const held = new Set<Scalar>();
-    const add = (values: Scalar[]): void => {                // where the shown value stands too, nothing has taken its place
-      if (!isIn(new Set(values))) for (const value of values) if (!(typeof value === 'string' && value.length > BESIDE)) held.add(value);
+    if (origin === null && !isCopied) return [];
+    const held = new Set<Scalar>(), isChoice = !!node.parentElement?.closest(CHOICE);
+    const identity = (siblings: Record<string, Scalar>): [string, Scalar] | undefined => Object.entries(siblings).find(([field]) => isOwnId(field));
+    /**
+     * `isOld`: a component still has the shown value. Then the text most likely shows just that, and an input, a draft or another copy with a newer value does not
+     * refresh it. It is old on purpose if it is a choice, or if the page shows the newer value too.
+     */
+    const add = (values: Scalar[], isOld: boolean, id: Scalar | undefined): void => {
+      if (isIn(new Set(values))) return;                     // where the shown value stands too, nothing has taken its place
+      const row = isOld && !isChoice ? rowOf(keys.find((key) => key.id === String(id) && !denied.has(key) && (key.place === null || proven.has(key)))) : [];
+      for (const value of values) if (!(typeof value === 'string' && value.length > BESIDE) && (!isOld || isChoice || writtenIn(search, locales).shows(value, row))) held.add(value);
     };
     for (const { from, distance } of groups) if (from === 'react') {
-      const { props, lone } = search.holding(makers[distance - 1]!);
-      if (look(props.walks).some(({ direct }) => direct.length)) add(Array.from(lone));
+      const { props, lone } = search.holding(makers[distance - 1]!), [given] = look(props.walks).flatMap(({ direct }) => direct);
+      // One digit says nothing: it may be how many of them somebody wants to buy.
+      if (given) add(Array.from(lone).filter((value) => isChoice || !/^-?\d$/.test(String(value))), true, identity(siblingsOf(given.held))?.[1]);
     }
     // The best objects that the page still has tell: tied before loose, React before an answer. In a list only the row of the text counts.
     let best: Evidence | null = null;
+    const asked = new Set<string>();                         // many answers can have the same record
     for (const one of all) {
       if (best && (best.from !== one.from || (best.row === 'loose') !== (one.row === 'loose'))) break;
-      const [name, id] = Object.entries(one.siblings).find(([field]) => isOwnId(field)) ?? [], values = name === undefined ? [] : search.nowIn(makers, name, id!, one.key);
+      const [name, id] = identity(one.siblings) ?? [], question = `${one.from} ${one.row === 'loose'} ${name} ${id} ${one.key}`;
+      if (name !== undefined && asked.has(question)) continue;
+      asked.add(question);
+      const values = name === undefined ? alike(one) : search.nowIn(makers, name, id!, one.key);
       if (values.length) best ??= one;
-      add(values);
+      add(values, one.row !== 'loose' && (isCopied || isOwnState), id);
+      if (!values.length && name !== undefined && one.from === 'json' && one.row !== 'loose') add(answered(name, id!, one.key), true, id);
     }
     return Array.from(held).slice(0, HELD);
   };
+  /** What the key stands for, all of it: a row of the list can be two rows of a table. */
+  const rowOf = (key: Key | undefined): Element[] => {
+    let at = key ? fiber : null;
+    while (at && at.key !== key!.id) at = search.parent(at);
+    const elements: Element[] = [], collect = (one: Fiber): void => {
+      if (one.tag === ELEMENT) elements.push(one.stateNode as unknown as Element);
+      else for (let child = one.child; child; child = child.sibling) collect(child);
+    };
+    if (at) collect(at);
+    return elements;
+  };
+  const valuesOf = (objects: object[], field: string): Scalar[] => objects.map((object) => scalar(read(object, field))).filter((value) => value !== undefined);
+  /** The same for an object without an id: a state around it with the same fields is about the same thing. It may be the object itself, and that says nothing. */
+  const alike = ({ siblings, key, distance, row, asProp }: Evidence): Scalar[] => {
+    for (const maker of row === 'loose' || asProp ? [] : distance === FROM_JSON ? makers : makers.slice(distance - 1, distance)) {
+      const states = search.holding(maker).kept.walks.map(({ start }) => start).filter((state) => !Array.isArray(state) && Object.keys(siblings).every((field) => field in state));
+      const values = valuesOf(states, key);
+      if (values.length) return isIn(new Set(values)) ? [] : values;
+    }
+    return [];
+  };
+  /** The same from the newest answer with this record: a component that is not around the text may show it. */
+  const answered = (name: string, id: Scalar, field: string): Scalar[] => {
+    for (const { walks } of answers) {
+      const values = valuesOf(walks.flatMap(({ places }) => (places.get(id) ?? []).filter(({ key }) => key === name).map(({ held }) => held.object)), field);
+      if (values.length) return values;
+    }
+    return [];
+  };
   return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead() };
+}
+
+const writtenOf = new WeakMap<Search, Written>();
+/** What the page writes, for all texts of one press. */
+function writtenIn(search: Search, locales: string[]): Written {
+  let written = writtenOf.get(search);
+  if (!written) writtenOf.set(search, written = new Written(locales));
+  return written;
 }
 
 const LABEL = 40;

@@ -96,7 +96,7 @@ function Bulk() {
 /** More states than anybody needs, and one long text among them. */
 function Notes({ initial }) {
   const [status, setStatus] = useState(initial.status), notes = Array.from({ length: 25 }, (_, i) => useState(i ? `note ${i}` : 'n'.repeat(201))[0]);
-  return <main data-now={status} title={notes.join()}><b data-t="written">pending</b><button data-t="act" onClick={() => setStatus('shipped')}>Ship</button></main>;
+  return <main data-now={status} title={notes.join()}><button data-t="written">pending</button><button data-t="act" onClick={() => setStatus('shipped')}>Ship</button></main>;
 }
 
 const { order, orders, review } = window.data;

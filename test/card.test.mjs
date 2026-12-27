@@ -43,6 +43,7 @@ test('the text for the AI, Turkish', async () => {
   const card = await cardOf(buyAndDaily(), '20', { ...COINS, page: '/profile?tab=1#top', label: 'Paran', lang: 'tr' });
   assert.equal(card.prompt, `Ekrandaki değer: 20 (sayfa /profile, "Paran" yazısının yanında)
 Kaynak: users.coins, id = u1 (güçlü eşleşme)
+Okundu: GET /api/me, app/api/me/route.ts:6
 Geçmiş, yeniden eskiye:
   20   POST /api/buy    app/api/buy/route.ts:31    (50 okumuştu: route.ts:24)
   150  POST /api/daily  app/api/daily/route.ts:18
@@ -54,6 +55,7 @@ test('the text for the AI, English', async () => {
   const card = await cardOf(buyAndDaily(), '20', { ...COINS, label: 'Coins' });
   assert.equal(card.prompt, `Value on screen: 20 (page /profile, next to "Coins")
 Source: users.coins, id = u1 (strong match)
+Read: GET /api/me, app/api/me/route.ts:6
 History, newest first:
   20   POST /api/buy    app/api/buy/route.ts:31    (had read 50: route.ts:24)
   150  POST /api/daily  app/api/daily/route.ts:18
@@ -76,7 +78,7 @@ test('the card of a lost write, as in the design', async () => {
     title: 'Neden 20?',
     lines: [
       { name: 'Kaynak', text: 'users tablosu, id = u1, coins sütunu (güçlü eşleşme)' },
-      { name: 'Okundu', text: '5 sn önce, GET /api/me' },
+      { name: 'Okundu', text: '5 sn önce, GET /api/me, app/api/me/route.ts:6' },
       { name: 'Yazan', text: '5 sn önce, "Satın al", app/api/buy/route.ts:31' },
       { name: 'Önceki', text: '150, "Günlük ödül", app/api/daily/route.ts:18' },
     ],
@@ -114,6 +116,7 @@ test('a stale screen: the text for the AI', async () => {
   const en = await cardOf(saved(), 'Old mug', MUG), tr = await cardOf(saved(), 'Old mug', { ...MUG, lang: 'tr' });
   assert.equal(en.prompt, `Value on screen: Old mug (page /items/1)
 Source: items.name, id = 1 (weak match)
+Read: GET /items/1, app/items/[id]/page.tsx:12
 History, newest first:
   New mug  POST /api/items/1  app/api/items/[id]/route.ts:14
   Old mug  I did not see who wrote it
@@ -128,7 +131,7 @@ test('a stale screen: the card', async () => {
     title: 'Neden Old mug?',
     lines: [
       { name: 'Kaynak', text: 'items tablosu, id = 1, name sütunu (zayıf eşleşme)' },
-      { name: 'Okundu', text: '14 sn önce, GET /items/1' },
+      { name: 'Okundu', text: '14 sn önce, GET /items/1, app/items/[id]/page.tsx:12' },
       { name: 'Yazan', text: 'görmedim' },
       { name: 'Sonra', text: 'New mug, 14 sn önce, "Kaydet", app/api/items/[id]/route.ts:14' },
     ],
@@ -190,7 +193,8 @@ const unseen = [
   ['another row was added after the page read this one, then psql changed it', insert(readBy(story(), 50)), '500', 'yes', YES, '50'],
   ['other rows were deleted after the page read this one, then psql changed it', remove(readBy(story(), 50)), '500', 'yes', YES, '50'],
   ['a row was added before anybody saw this one', readBy(insert(story())), '500', 'maybe', MAYBE],
-  ['the request added a row, then it read this one', readBy(story()).change('me', 'users', 1, { site: GIFT, how: 'insert' }), '500', 'maybe', MAYBE],
+  ['the request added a row, then it read this one, then came the COMMIT', readBy(story()).change('me', 'users', 1, { site: GIFT, how: 'insert', ranAt: 1 }), '500', 'maybe', MAYBE],
+  ['the request read this one, then it added a row', readBy(story()).change('me', 'users', 1, { site: GIFT, how: 'insert' }), '500', 'no', null],
   ['a row was added, but the page knew this one before', readBy(insert(before('start'))), '500', 'no', null, '500', ['start', 'me']],
   ['a row was added, but an earlier page knew this one before', readBy(insert(before('earlier'))), '500', 'no', null],
   ['rows were deleted before anybody saw this one', readBy(remove(story())), '500', 'no', null],
@@ -331,11 +335,55 @@ test('missing: the rows that were read, without their texts in what goes to the 
   assert.match(viewOf(card, 'tr').list.rows[1].text, /name = Secret plan/);
   assert.equal(card.prompt, `Ekrandaki değer: 99 (sayfa /profile)
 Kaynak: Bu değeri sayfanın okuduklarında bulamadım.
+Okundu: GET /api/items, app/api/items/route.ts:7
 Okunan satırlar:
   items, id = 1: id = 1, name = …, price = 30, sold = false, added_on = 2026-12-27
   items, id = 2: id = 2, name = …, price = 30, sold = false, added_on = 2026-12-27
   items, id = 3: id = 3, name = …, price = 12.5, sold = false, added_on = 2026-12-27
 Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.`);
+});
+
+// ---- The line that read the value
+
+test('every line with which the request read the value is named, on the card and in the text for the AI. No line that read something else', async () => {
+  const store = story().send('page', 'GET /profile').read('page', user('name'), 'Ada', { site: 'app/layout.tsx:8' }).read('page', coins, 20, { site: 'app/layout.tsx:9' })
+    .read('page', coins, 20, { site: 'app/layout.tsx:9' }).read('page', coins, 20, { site: 'app/profile/page.tsx:14' }).read('page', coins, 20).read('page', cellOf('users', { id: 'u2' }, 'coins'), 20, { site: 'app/other.tsx:1' })
+    .read('page', coins, 35, { site: 'app/profile/page.tsx:22' }).send('cart', 'GET /api/cart').read('cart', coins, 20, { site: 'app/api/cart/route.ts:5' });
+  const both = 'GET /profile, app/layout.tsx:9, app/profile/page.tsx:14', evidence = [inAnswer('page', 'coins', { id: 'u1' })];
+  const card = await cardOf(store, '20', { ids: ['page', 'cart'], evidence }), tr = await cardOf(store, '20', { ids: ['page', 'cart'], evidence, lang: 'tr' });
+  assert.equal(card.read.requestId, 'page');
+  assert.match(lineOf(viewOf(card), 'Read'), new RegExp(`^\\d+ s ago, ${both.replace(/[/.]/g, '\\$&')}$`));
+  assert.ok(card.prompt.includes(`(strong match)\nRead: ${both}\nHistory: `), card.prompt);
+  assert.ok(tr.prompt.includes(`(güçlü eşleşme)\nOkundu: ${both}\nGeçmiş: `), tr.prompt);
+});
+
+test('the line that read the value is not known, or its file was saved again, or the value came back from a write', async (t) => {
+  const unknown = await cardOf(story().send('me', 'GET /api/me').read('me', coins, 20), '20', { ids: ['me'] });
+  assert.ok(unknown.prompt.includes('\nRead: GET /api/me\n'), unknown.prompt);
+  const written = await cardOf(story().send('save', 'PUT /api/items/1').write('save', itemName, 'Cup', { at: 5, site: PLACE }).read('save', itemName, 'Cup', { at: 5, fromWrite: true, site: PLACE }), 'Cup', { ids: ['save'] });
+  assert.doesNotMatch(written.prompt, /^Read: /m);
+  assert.ok(written.prompt.includes(`Cup  PUT /api/items/1  ${PLACE}`), written.prompt);
+
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'but-why-card-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  for (const [name, seconds] of [['new.ts', 100], ['old.ts', 1]]) {
+    await writeFile(path.join(folder, name), '');
+    await utimes(path.join(folder, name), seconds, seconds);
+  }
+  const store = story().send('me', 'GET /api/me', { at: 50_000 }).read('me', coins, 20, { site: 'new.ts:3' }).read('me', coins, 20, { site: 'old.ts:4' });
+  const { prompt } = await ask({ ...sourcesOf(store, '20'), root: () => folder }, 'card', { requestIds: ['me'], shown: shownAs('20'), label: null, page: '/', lang: 'en' });
+  assert.ok(prompt.includes('\nRead: GET /api/me, new.ts:3 (the file has changed since then), old.ts:4\n'), prompt);
+});
+
+test('no single source: the text for the AI names every request and line that read the rows, once', async () => {
+  const store = story().send('list', 'GET /api/items').send('one', 'GET /api/items/9');
+  for (const id of ['1', '2']) store.read('list', item('name', id), 'Cup', { site: 'app/api/items/route.ts:6' }).read('list', item('price', id), 30, { site: 'app/api/items/route.ts:6' });
+  store.read('one', item('price', '9'), 12, { site: 'app/api/items/[id]/route.ts:4' });
+  const places = ['Read: GET /api/items/9, app/api/items/[id]/route.ts:4', 'Read: GET /api/items, app/api/items/route.ts:6'];
+  const missing = await cardOf(store, '99', { ids: ['list', 'one'] }), candidates = await cardOf(store, '30', { ids: ['list', 'one'] });
+  assert.deepEqual([missing.source.kind, candidates.source.kind], ['missing', 'candidates']);
+  assert.ok(missing.prompt.includes(`what the page read.\n${places.join('\n')}\nRows that were read:\n`), missing.prompt);
+  assert.ok(candidates.prompt.includes(`this value.\n${places[1]}\nRows that were read:\n`), candidates.prompt);
 });
 
 test('missing, and the app has not used a database yet: that is what the card says', async () => {
@@ -450,6 +498,22 @@ test('last action: a retry without a click that saved takes the diagnosis back',
   const store = save({ status: 500 }).send('retry', 'POST /api/items', { tab: null }).write('retry', itemName, 'Cup');
   assert.equal((await lastOf(store)).diagnosis.kind, 'not-saved', 'nobody said yet that the retry came from this tab');
   assert.equal((await lastOf(store, { events: [{ ...CLICK, requestId: 'retry', clickId: null, label: null }] })).diagnosis, null);
+});
+
+test('last action that worked: the tables and the lines that it wrote, on the card and in the text for the AI', async () => {
+  const store = save().write('save', itemName, 'Cup', { site: PLACE }).write('save', item('price'), 30, { site: PLACE }).change('save', 'stats', null, { site: 'lib/stats.ts:7' })
+    .change('save', null, null, { site: 'lib/raw.ts:3' }).write('save', cellOf('users', { id: 'u1' }, 'coins'), 5);
+  const en = await lastOf(store), tr = await lastOf(store, { lang: 'tr' });
+  assert.equal(en.prompt, `Last action: "Save", POST /api/items, 200 (page /items)
+Result: 5 writes seen.
+Wrote to: items table, ${PLACE}
+Wrote to: stats table, lib/stats.ts:7
+Wrote to: unknown table, lib/raw.ts:3
+Wrote to: users table
+Task: Find the cause in the code, then fix it. Do not touch unrelated code.`);
+  assert.match(tr.prompt, /^Yazdığı yer: items tablosu, app\/api\/items\/route\.ts:14\nYazdığı yer: stats tablosu, lib\/stats\.ts:7\nYazdığı yer: bilinmeyen tablo, lib\/raw\.ts:3\nYazdığı yer: users tablosu$/m);
+  assert.deepEqual(actionView(en, 'en').lines, [`items table, ${PLACE}`, 'stats table, lib/stats.ts:7', 'unknown table, lib/raw.ts:3', 'users table'].map((text) => ({ name: 'Wrote to', text })));
+  assert.deepEqual(actionView(tr, 'tr').lines.map(({ name }) => name), Array(4).fill('Yazdığı yer'));
 });
 
 test('last action: the text for the AI', async () => {

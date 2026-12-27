@@ -80,7 +80,7 @@ Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin günc
 |---|---|
 | Node | 22.15 ve sonrası |
 | Veritabanı | Postgres |
-| Kütüphaneler | `pg`, Drizzle, Prisma 5, 6 ve 7 (Prisma 7'de `@prisma/adapter-pg` ile) |
+| Kütüphaneler | `pg`, Drizzle (`pg` üzerinde), Prisma 5, 6 ve 7 (Prisma 7'de `@prisma/adapter-pg` ile) |
 | Web | Turbopack ile Next.js 16, ya da Express, Fastify veya Hono ile birlikte Vite |
 | React | 18 ve 19 |
 | İşletim sistemi | Windows 11'de denendi. macOS ve Linux'ta henüz denenmedi. |
@@ -97,7 +97,6 @@ Hepsi Windows 11'de, Ryzen 7 9700X işlemcili bir bilgisayarda.
 - **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 141'i doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 225 ms, Node 22.15.0'da 341 ms daha uzun sürdü.
 
-
 ## Bilinen sınırlar
 
 macOS ve Linux'ta henüz denenmedi.
@@ -105,11 +104,14 @@ macOS ve Linux'ta henüz denenmedi.
 - Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz.
 - Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır, tek haneli bir sayıya da sebep yazılmaz.
 - Araç açılmadan önceki ya da uygulamanın dışından gelen yazmalar geçmişte yoktur.
-- Yalnız `pg`, Drizzle ve Prisma üzerinden Postgres izlenir. `pg.native`, başka veritabanları ve tarayıcıdan doğrudan Supabase izlenmez.
-- Yalnız kendi bilgisayarında çalışır. Tünel arkasında, Codespaces'te ve tarayıcıda açılan VS Code tünelinde çalışmaz.
+- Yalnız Postgres izlenir: `pg`, Prisma ve `pg` üzerindeki Drizzle. `pg.native`, başka veritabanları ve tarayıcıdan doğrudan Supabase izlenmez.
+- Yalnız kendi bilgisayarında, `localhost` ya da `127.0.0.1` ile açılan sayfada çalışır. Tünel arkasında, Codespaces'te ve tarayıcıda açılan VS Code tünelinde çalışmaz.
 - Content-Security-Policy'si betiği engelleyen sayfaya betik eklenmez. Terminale bunu yazar.
-- `next dev --webpack`, Edge ortamı, HTTPS'li Vite ve Node dışı sunucular çalışmaz.
+- Next.js 15'te `next dev` webpack ile çalışır, bu desteklenmez: `next dev --turbopack` kullan.
+- Edge ortamı, HTTPS'li Vite ve Node dışı sunucular çalışmaz.
 - Artı eksi düğmelerine art arda hızlı basmak kayıp yazma olarak görünebilir.
+- Fare gerekir. Kart klavye odağını almaz.
+- Turborepo yalnız listelenen değişkenleri geçirir: `globalPassThroughEnv` içine `NODE_OPTIONS` ve `BUT_WHY_*` ekle (belgesinden alındı, denenmedi).
 
 Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 

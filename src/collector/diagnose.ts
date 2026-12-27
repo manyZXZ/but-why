@@ -1,4 +1,4 @@
-import type { Cell, CellRead, CellWrite, Scalar } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Scalar, Site } from '../shared/protocol.js';
 import { sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
@@ -10,6 +10,7 @@ export type Diagnosis =
 
 /** The page that asks. */
 export interface Page { store: History; requestIds: string[]; requests: RequestInfo[];
+  incomplete: boolean;                                       // something that its requests read is not here
   readsOf(cell: Cell): CellRead[];                           // by the requests of this page
   asksFor(requestId: string): boolean }                      // whether this page sent a request to the same address as that one, or as the one that led to it
 
@@ -25,11 +26,14 @@ function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
   return (cell) => byCell.get(cellId(cell)) ?? [];
 }
 
-export function pageOf(store: History, requestIds: string[]): Page {
+/** `late`: events are still on their way. The answer of a request comes after all that it read, so only requests without one lack something. */
+export function pageOf(store: History, requestIds: string[], late = false): Page {
   const addressOf = ({ method, path }: RequestInfo): string => `${method} ${path}`;
   const requests = requestIds.flatMap((id) => store.request(id) ?? []), addresses = new Set(requests.map(addressOf));
+  const answered = requests.filter(({ status }) => status !== null).length;
   let readsOf: Page['readsOf'] | undefined;
   return { store, requestIds, requests,
+    incomplete: (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);
@@ -85,6 +89,24 @@ export function isLater(write: CellWrite, read: CellRead): boolean {
   return write.at > read.at && !(write.requestId !== null && write.requestId === read.requestId && write.ranAt <= read.at);
 }
 
+const isSameLine = (a: Site | null, b: Site | null): boolean => a !== null && b !== null && a.line === b.line && a.file === b.file;
+
+/** Whether the object is a row. One of a list in an answer that the page holds no more says nothing, and neither do the props of a heading or an object with this one field. */
+const isRow = ({ from, key, row, asProp, siblings }: Shown['evidence'][number]): boolean =>
+  (from === 'json' ? row !== 'loose' : Object.keys(siblings).some((name) => name !== key && (!asProp || /^(?:id|uuid|\w+(?:_id|Id|ID))$/.test(name))));
+
+/** Whether the query of this read ran again after the write, for the same address. */
+function ranAgain({ store, requests }: Page, { origin }: Shown, read: CellRead, writer: CellWrite | null): boolean {
+  const reader = store.request(store.outermost(read.requestId!)), writing = writer && writer.requestId !== null ? store.outermost(writer.requestId) : null;
+  // A server action answers with the page itself. If all queries go through one line, nobody can tell which of them it ran.
+  const byAction = origin === 'server' && !isSameLine(read.site, writer?.site ?? null);
+  return requests.some(({ id, at, method, path, queries }) => {
+    if (path !== reader?.path || !(method === 'GET' || byAction)) return false;
+    const lastAt = (of: Site | null): number => queries.map((site) => isSameLine(site, of)).lastIndexOf(true), last = lastAt(read.site);
+    return last >= 0 && (at >= (writer ?? read).at || (id === writing && last > lastAt(writer!.site)));
+  });
+}
+
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
@@ -107,6 +129,9 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   const isHeld = (stored: string | null | undefined): boolean => stored !== undefined && shown.held.some((value) =>
     (value === null || stored === null ? value === stored : sameValue(String(value), stored, shown.locales)));
   if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
+
+  // Nothing on the page is this row, so the text may be the name of a filter that the row has left. Of a number that is not likely, unless the list was loaded again.
+  if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && !isNumber(read.value) && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
 
   if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
     const digits = shown.text.match(/\p{Nd}/gu)?.length;
