@@ -46,7 +46,7 @@ function judgeValue({ site }, [text, cell, cause], { card, line, xray, text: onC
   // The card and the text for the AI name the lines that wrote. The line that read stands only in the card's data.
   const wrote = [cause?.stale, cause?.lost, cause?.over].filter(Boolean).map((place) => site(...place));
   const rightLines = wrote.every((place) => onCard.includes(place) && card.prompt.includes(place)) && (!cause?.read || siteOf(card.read) === site(...cause.read));
-  return { expected, got, line, xray,
+  return { expected, got, line, xray, label: card.label,
     rightCell: named === expected.cell,
     wrongStrong: source.kind === 'strong' && named !== expected.cell,
     wrongCauses: got.causes.filter((one) => !expected.causes.includes(one)),
@@ -132,6 +132,14 @@ test('no strong match is wrong', () => {
 test('a total that the server adds up is called computed', () => {
   const { values } = said.get('Prisma 7').get('S4');
   assert.deepEqual(values.at(-1).got, { text: '€37.50', kind: 'computed', cell: null, causes: [] });
+});
+
+test('a number in a sentence of the page comes from no cell, though a page that was open before had one like it', () => {
+  for (const { name } of sets) {
+    assert.ok(said.get(name).get('S2').values.some(({ expected }) => expected.text === '30'), 'a player has level 30');
+    const { got, label } = said.get(name).get('S5').values.at(-1);
+    assert.deepEqual([got, label], [{ text: '30', kind: 'missing', cell: null, causes: [] }, null], name);
+  }
 });
 
 test('equal values and requests at the same time still lead to the right row', () => {

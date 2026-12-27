@@ -187,6 +187,12 @@ test('literal: React got a string of digits, not a number', async () => {
   assert.deepEqual(Object.fromEntries(answers.map(({ literal }, i) => [names[i][0], literal])), { written: true, number: false, string: true, value: false, beside: true, words: true });
 });
 
+test('sentence: the number stands among words that React got as one text', async () => {
+  const expected = { due: true, turkish: true, made: true, unit: false, alone: false, name: false, short: false, own: false }, names = Object.keys(expected).map((name) => [name, '30']);
+  const answers = await askBoth('Sentences', [...names, ['money', '€30']]);
+  assert.deepEqual(Object.fromEntries(answers.map(({ sentence }, i) => [[...names, ['money']][i][0], sentence])), { ...expected, money: false });
+});
+
 test('Buy three times: each time the evidence is that of the number on screen', async () => {
   const screens = await askBoth('Shop', ['coins'], async (page) => {
     const seen = [await page.evaluate(() => window.ask('coins'))];
@@ -524,7 +530,7 @@ test('a text that React did not make: only the answers know it', async () => {
     document.body.insertAdjacentHTML('beforeend', '<p><b data-t="plain">20</b></p>');
     return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
   }));
-  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [], single: false,
+  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, sentence: false, cut: false, origin: 'server', held: [], single: false,
     evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false, itemKey: null }] });
 });
 test('a component that ran on the server: its props and those of its owner', async () => {
@@ -624,6 +630,12 @@ test('labelFor: another row of the list has no name for this one', async () => {
   const names = ['Painting', 'Inventory', 'Holiday', 'Rain', 'Snow', 'Frost', 'Storm', 'Level', 'Coins', 'Wins', 'Losses', 'Ada 1', 'Bo 1'];
   const labels = await askBoth('Unlabelled', names, (page) => page.evaluate((all) => all.map((name) => collector.labelFor(window.textIn(name))), names));
   assert.deepEqual(labels, ['Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Level', 'Coins', 'Wins', 'Losses', 'Ada', 'Bo']);
+});
+test('labelFor: a number in a sentence is not named by what stands before the sentence', async () => {
+  const asked = [['due', '30'], ['turkish', '30'], ['money', '€30'], ['due', 'Payment due within 30 days.'], ['unit', '30'], ['alone', '30']];
+  const labels = await askBoth('Sentences', asked, (page) => page.evaluate((all) => all.map(([name, text]) => collector.labelFor(window.textIn(name), text)), asked));
+  assert.deepEqual(labels.slice(0, 4), [null, null, null, 'Price per seat']);
+  assert.ok(labels.slice(4).every((label) => label !== null), 'an amount keeps the words before it');
 });
 test('labelFor: what a person would call the value', async () => {
   const long = 'The number of coins that this player has collected so far';

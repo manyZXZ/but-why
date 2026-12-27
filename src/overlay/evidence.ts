@@ -588,6 +588,12 @@ function isWritten(node: Text, shown: string, locales: string[], fiber: Fiber, s
   return (isPlainNumber ? !beside || /[\p{L}\p{N}/]/u.test(beside) : !!beside && isShortened(shown, locales)) && gotString(node, fiber, search);
 }
 
+/** Whether words stand on both sides of this number, and more than its name and its unit: not in "30 coins", "Level 30 reached" or "Price per seat 30". */
+function isInSentence(text: string, shown: string): boolean {
+  const at = text.lastIndexOf(shown), [before, after] = [text.slice(0, Math.max(at, 0)), text.slice(at + shown.length)].map((part) => part.match(/[\p{L}'’]+/gu)?.length ?? 0);
+  return at >= 0 && before! > 0 && after! > 0 && before! + after! >= 3;
+}
+
 let searching: Search | null = null;
 
 /** Call it when Alt is pressed or a text is clicked: from here on, everything is read again. */
@@ -791,7 +797,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
+  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();
@@ -868,8 +874,8 @@ function tableHeading(cell: HTMLTableCellElement): string | null {
   return words(row.querySelector('th')?.textContent);
 }
 
-/** What stands next to this text on the page: its label. */
-export function labelFor(node: Text): string | null {
+/** What stands next to this text on the page: its label. `shown`: the part of it that is asked for. */
+export function labelFor(node: Text, shown = node.data): string | null {
   let box = node.parentElement;
   if (!box) return null;
   for (;;) {                                                 // the elements around this text that hold nothing else
@@ -885,7 +891,8 @@ export function labelFor(node: Text): string | null {
   const parts = node.data.split(/[:：=]/);                   // "Coins: 20" is one text
   const own = parts.length === 2 && !/\d/.test(parts[0]!) ? words(parts[0]) : null;
   if (own) return own;
-  for (let around: Element | null = box, up = 0; around && up < 4; around = around.parentElement, up++) {
+  const most = isInSentence(node.data, shown.trim()) ? 1 : 4;  // what stands before a sentence names something else
+  for (let around: Element | null = box, up = 0; around && up < most; around = around.parentElement, up++) {
     const before = wordsNear(node, around, 'previousNode');
     if (before || wordsNear(node, around, 'nextNode')) return before;
   }
