@@ -157,7 +157,7 @@ test('two columns with one name: an object keeps the last, a row in order keeps 
 
 test('a claimed query goes to its owner, a hidden one only shows in the transaction', async () => {
   const events = [];
-  const asked = await runScript('pg-claims.mjs', { watch: true, env, events });
+  const { asked, pools } = await runScript('pg-claims.mjs', { watch: true, env, events });
   assert.deepEqual(asked.map(([text, values]) => [text, values]), [['begin', []], ['select 1 as hidden', []], ['select $1::int as claimed', [5]], ['commit', []], ['select 2 as own', []]]);
   assert.ok(asked.every(([, , line]) => typeof line === 'number'), 'the frames begin where the app calls `pg`');
   const [claimed, commit, own, ...more] = events.filter(({ t }) => t === 'sql' || t === 'tx');
@@ -165,6 +165,7 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   assert.deepEqual([commit.t, commit.state, commit.tx], ['tx', 'commit', claimed.tx]);
   assert.deepEqual([own.text, own.requestId, own.tx, own.site.file, more], ['select 2 as own', null, null, 'test/fixtures/pg-claims.mjs', []]);
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
+  assert.deepEqual(pools, [null, own.db], 'the database of a pool is known after its first query');
 });
 
 for (const [HOW, sourcemap] of [['import', true], ['require', 'inline']]) test(`a compiled ES module, by ${HOW}: the line of its source, also when its files changed after it was loaded`, async () => {

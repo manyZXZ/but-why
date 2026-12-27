@@ -1,6 +1,7 @@
-// Says whose each query is, the way the Prisma part does it. Prints how often it was asked, and the first line it was given.
+// Says whose each query is, the way the Prisma part does it. Prints how often it was asked, the first line it was given,
+// and what is known of the pool's database before and after its first query.
 import pg from 'pg';
-import { claimQueries } from '../../dist/preload/pg.js';
+import { claimQueries, dbOfPool } from '../../dist/preload/pg.js';
 
 const asked = [];
 claimQueries((text, values, frames) => {
@@ -16,6 +17,8 @@ await client.query('select 1 as hidden');
 await client.query('select $1::int as claimed', [5]);
 await client.query('commit');
 client.release();
+const pools = [dbOfPool(pool)];
 await pool.query('select 2 as own');
+pools.push(dbOfPool(pool));
 await pool.end();
-process.stdout.write(JSON.stringify(asked));
+process.stdout.write(JSON.stringify({ asked, pools }));

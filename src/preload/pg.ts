@@ -32,7 +32,7 @@ const MAX_TEXT = 2_000;
 
 let claimer: Claimer | null = null;
 const connections = new WeakMap<object, Connection>();
-const dbOfPool = new WeakMap<object, string>();
+const databases = new WeakMap<object, string>();             // of the pools that had a connection
 const introduced = new Set<string>();
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
@@ -45,10 +45,10 @@ export function claimQueries(claim: Claimer): void {
 }
 
 export function watchPool(Pool: Function): void {
-  const pool = Pool.prototype as { query: Method; connect: Method };
-  const { query, connect } = pool;
+  const prototype = Pool.prototype as { query: Method; connect: Method };
+  const { query, connect } = prototype;
 
-  pool.query = function (...args) {
+  prototype.query = function (...args) {
     toConnect = isOn() ? quietly(() => ask(args)) ?? null : null;
     try {
       return query.apply(this, args);
@@ -57,7 +57,7 @@ export function watchPool(Pool: Function): void {
     }
   };
 
-  pool.connect = function (...args) {
+  prototype.connect = function (...args) {
     const asked = toConnect;
     const [callback] = args;
     toConnect = null;
@@ -65,7 +65,7 @@ export function watchPool(Pool: Function): void {
     const pool = this as object;
     return connect.call(this, bindContext(function (this: unknown, ...results: unknown[]) {
       const [error, client] = results;
-      if (asked) quietly(() => reached(pool, asked, error, client as Client | undefined));
+      quietly(() => reached(pool, asked, error, client as Client | undefined));
       try {
         return callback.apply(this, results);
       } finally {
@@ -75,15 +75,17 @@ export function watchPool(Pool: Function): void {
   };
 }
 
-/** The pool has a connection for the query, or none. */
-function reached(pool: object, asked: Asked, error: unknown, client: Client | undefined): void {
-  if (client) {
-    dbOfPool.set(pool, connectionOf(client).db);
-    toClient = { client, asked };
-    return;
-  }
-  const db = dbOfPool.get(pool);
-  if (db) report(asked, db, null, error, []);
+/** The database of a pool. Null: it had no connection yet. */
+export function dbOfPool(pool: object): string | null {
+  return databases.get(pool) ?? null;
+}
+
+/** The pool has a connection for the app's callback, or none. `asked`: for a query of the pool. */
+function reached(pool: object, asked: Asked | null, error: unknown, client: Client | undefined): void {
+  if (client) databases.set(pool, connectionOf(client).db);
+  if (!asked) return;
+  if (client) toClient = { client, asked };
+  else if (databases.has(pool)) report(asked, databases.get(pool)!, null, error, []);
 }
 
 export function watchClient(Client: Function): void {
