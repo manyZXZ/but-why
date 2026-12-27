@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { findSource } from '../dist/collector/match.js';
-import { sameValue } from '../dist/shared/value.js';
+import { HistoryStore } from '../dist/collector/store.js';
 import { first, rest } from './fixtures/evidence/sets.mjs';
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -179,6 +179,9 @@ test('dates become ISO text and bigints text, long texts stay out', async () => 
   const siblings = { id: '12', at: '2026-12-27T09:00:00.000Z', big: '9007199254740993', none: null, ok: true };
   assert.deepEqual([big, at, ok].map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), ['big', 'at', 'ok'].map((key) => [{ key, siblings }]));
 });
+test('an array with four billion holes does not hold up the page', { timeout: 20_000 }, async () => {
+  assert.deepEqual(brief((await askBoth('Holes', ['mine']))[0]), ['u1.coins at 1: loose', 'u2.coins at 1: loose']);
+});
 test('row hints: every key above the text from the inside out, without those that count', async () => {
   assert.deepEqual((await askBoth('Keyed', ['b']))[0].rowHints, ['b', 'outer']);
 });
@@ -265,24 +268,38 @@ test('labelFor: what a person would call the value', async () => {
 
 // ---- 348 texts of ordinary pages, to the end: which cell does the collector name?
 
-/** What the history knows after the requests of this page. */
-function historyOf({ reads, data }) {
-  const requests = new Set([...reads.map(({ requestId }) => requestId), ...Object.keys(data).map((url) => `GET ${url}`)]), rows = new Map();
-  for (const { cell, codeName, value } of reads) if (cell.key) {
-    const id = `${cell.table} ${JSON.stringify(cell.key)}`;
-    if (!rows.has(id)) rows.set(id, { table: { db: cell.db, schema: cell.schema, table: cell.table }, key: cell.key, values: {} });
-    rows.get(id).values[codeName] = value;
+/** The history after the requests of this page: every read of the page's data comes in through a SELECT. */
+async function historyOf({ reads, data }) {
+  const ids = [...new Set([...Object.keys(data).map((url) => `GET ${url}`), ...reads.map(({ requestId }) => requestId)])], tables = new Map(), queries = new Map();
+  for (const { table, key, column, value } of reads) {
+    const columns = tables.get(table) ?? new Map();
+    if (!columns.has(column)) columns.set(column, { type: { number: 'int4', boolean: 'bool' }[typeof value] ?? 'text', primaryKey: key !== null && column in key });
+    tables.set(table, columns);
   }
-  return {
-    ids: [...requests],
-    find: (text) => reads.filter(({ value }) => sameValue(text, value, LOCALES)),
-    known: {
-      request: (id) => (requests.has(id) ? { id, run: 'run', method: 'GET', path: id.slice(4), status: 200, at: 1, tab: null, clickId: null, label: null, writes: 0, tableWrites: [], rolledBack: null,
-        queries: [{ file: 'api.ts', line: 1 }], errors: [], truncated: false, unanswered: false } : undefined),
-      reads: (ids) => reads.filter(({ requestId }) => ids.includes(requestId)),
-      rowsWithKey: (value) => [...rows.values()].filter(({ key }) => Object.values(key).includes(value)),
-    },
-  };
+  // The reads of a row stand one after the other and start with its key. Rows with the same columns come from one query.
+  const rows = [];
+  for (const read of reads) {
+    const last = rows.at(-1);
+    if (last && read.key && last[0].key === read.key) last.push(read);
+    else rows.push([read]);
+  }
+  for (const row of rows) {
+    const { requestId, table } = row[0], names = row.map(({ column }) => column), id = JSON.stringify([requestId, table, names]);
+    if (!queries.has(id)) queries.set(id, { requestId, table, names, values: [] });
+    queries.get(id).values.push(row.map(({ value }) => value));
+  }
+  const tableIds = [...tables.keys()], position = (table, name) => [...tables.get(table).keys()].indexOf(name) + 1, store = new HistoryStore();
+  await store.add([
+    { t: 'catalog', db: 'd', identity: 'test:5432:1', name: 'test', searchPath: ['public'], timeZone: null, columns: [...tables].flatMap(([table, columns]) => [...columns].map(([column, more]) =>
+      ({ tableId: 20_000 + tableIds.indexOf(table), schema: 'public', table, columnId: position(table, column), column, ...more }))) },
+    ...ids.flatMap((id) => [{ t: 'request', id, method: 'GET', path: id.slice(4), at: 1 }, { t: 'response', id, status: 200, at: 3 }]),
+    ...[...queries.values()].map(({ requestId, table, names, values }, i) => ({ t: 'sql', via: null, db: 'd', tx: null, text: `select ${names.map((name) => `"${name}"`).join(', ')} from "${table}"`, params: [],
+      fields: names.map((name) => ({ name, codeName: null, tableId: 20_000 + tableIds.indexOf(table), columnId: position(table, name) })), rows: values, truncated: false, rowCount: values.length, error: null,
+      requestId, site: { file: 'api.ts', line: i + 1 }, at: 2 })),
+  ], 'run');
+  const told = ({ requestId, table, key, column, value }) => JSON.stringify([requestId, table, key, column, value]);
+  assert.deepEqual([...new Set(store.reads(ids).map((read) => told({ ...read, ...read.cell })))].sort(), [...new Set(reads.map(told))].sort(), 'the history knows what the page\'s data says');
+  return { ids, store };
 }
 const nameOf = ({ table, column, key }) => `${table}.${column}[${key ? Object.values(key).join() : '?'}]`;
 function verdict(source, truth) {
@@ -299,10 +316,10 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at
     const tab = await browser.newPage();
     try {
       for (let next = queue.shift(); next; next = queue.shift()) {
-        const names = Object.keys(next.truth), history = historyOf(next);
+        const names = Object.keys(next.truth), { ids, store } = await historyOf(next);
         await open(version, next.file, next.page, { data: next.data, texts: names, tab });
         for (const [i, shown] of (await tab.evaluate((all) => all.map((name) => window.ask(name)), names)).entries()) {
-          const source = findSource(shown, history.find(shown.text), [], history.ids, history.known);
+          const { fed, older } = store.find(shown.text, LOCALES, ids), source = findSource(shown, fed, older, ids, store);
           results.push({ name: `${next.page} ${names[i]}`, early: next.early, verdict: verdict(source, next.truth[names[i]]) });
         }
       }

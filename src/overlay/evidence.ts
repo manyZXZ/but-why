@@ -55,7 +55,7 @@ function isPlain(value: unknown): value is Record<string, unknown> {
 }
 
 /** Reads one field, but never runs a getter: React warns when `key` is read from props. */
-function read(object: object, field: string | number): unknown {
+function read(object: object, field: string): unknown {
   return Object.getOwnPropertyDescriptor(object, field)?.value;
 }
 
@@ -217,9 +217,9 @@ class Search {
         seen.add(object);
         if (Array.isArray(object)) {
           walk.lengths.add(String(object.length));
-          for (let index = 0; index < object.length; index++) {
+          for (const index of Object.keys(object)) {         // by its keys: an array can be long and nearly empty
             const value = read(object, index);
-            if (isPlain(value)) next.push([value, [...path, { index, object: value, ids: [] }]]);
+            if (isPlain(value)) next.push([value, [...path, { index: Number(index), object: value, ids: [] }]]);
           }
           continue;
         }
