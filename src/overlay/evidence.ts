@@ -120,7 +120,7 @@ class Search {
   private readonly counting = new Map<Fiber | null, number | null>();           // by the parent of the list
   private readonly lists = new Map<Fiber | null, { size: number; counted: boolean }>();        // by the parent too
   private readonly itemKeys = new Map<Maker, string | null>();
-  private readonly shown = new Map<Element, { all: string; names: Set<string> }>();
+  private readonly shown = new Map<Element, { all: string; names: Set<string> | null; others: Map<Step, boolean> }>();
   private readonly walks: Map<object, Walk[]>[] = [];          // by the depth they start at
   private readonly values = new ValueIndex<Scalar>();        // every value once: what a text can mean is worked out here
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
@@ -218,10 +218,12 @@ class Search {
 
   /** The fields that hold this text in the objects of a list. Worked out once: a word like "active" stands in every row. */
   private fieldsWith(text: string, list: object, walk: Walk): string[] {
+    const places = walk.places.get(text);
+    if (!places) return [];
     let lists = walk.fields.get(text);
     if (!lists) {
       walk.fields.set(text, lists = new Map());
-      for (const { held, key } of walk.places.get(text) ?? []) {
+      for (const { held, key } of places) {
         const row = held.path.at(-1);
         if (row?.object !== held.object) continue;
         const fields = lists.get(row.list);
@@ -239,16 +241,16 @@ class Search {
   showsAnother({ element }: Key, row: Step, walks: Walk[]): boolean {
     if (!element) return false;
     let shown = this.shown.get(element);
-    if (!shown) {
-      this.shown.set(element, shown = { all: element.textContent ?? '', names: new Set() });
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) shown.names.add(words(walker.currentNode.textContent) ?? '');
-    }
-    const { all, names } = shown, isMissing = (field: string): boolean => {
+    if (!shown) this.shown.set(element, shown = { all: element.textContent ?? '', names: null, others: new Map() });
+    let another = shown.others.get(row);
+    if (another !== undefined) return another;
+    const { all } = shown, missing = new Set(Object.keys(row.object).filter((field) => {
       const own = read(row.object, field);
       return typeof own === 'string' && !all.includes(own);
-    };
-    return Array.from(names).some((name) => walks.some((walk) => this.fieldsWith(name, row.list, walk).some(isMissing)));
+    }));
+    another = missing.size > 0 && Array.from(shown.names ??= namesIn(element)).some((name) => walks.some((walk) => this.fieldsWith(name, row.list, walk).some((field) => missing.has(field))));
+    shown.others.set(row, another);
+    return another;
   }
 
   /** The component that made the text, then the one that made that component, and so on. */
@@ -650,9 +652,20 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
 const LABEL = 40;
 
 /** What a person would read out as a name: no lone numbers, no colon at the end. */
-function words(text: string | null | undefined): string | null {
+function words(text: string | null | undefined, most = LABEL): string | null {
   const clean = (text ?? '').replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})?!.%]+$/gu, '');
-  return /\p{L}/u.test(clean) ? Array.from(clean).slice(0, LABEL).join('').trim() : null;
+  if (!/\p{L}/u.test(clean)) return null;
+  return clean.length > most ? Array.from(clean).slice(0, most).join('').trim() : clean;
+}
+
+/** Everything in this element that can be a name in the data, also with the signs around it. */
+function namesIn(element: Element): Set<string> {
+  const names = new Set<string>(), walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const text = walker.currentNode.textContent!, name = words(text, LONG);
+    if (name !== null) names.add(name).add(text.trim());
+  }
+  return names;
 }
 
 /** The nearest words before or after this text in a container. */

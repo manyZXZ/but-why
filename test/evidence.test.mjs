@@ -551,7 +551,7 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: a key that on
   // Ada has other coins than the rest, so she needs no key.
   assert.deepEqual(told(await verdictsOf(version, counting)), { 'RankedByServer 1': 'no claim', 'RankedByServer 2': 'no claim', 'OnlyNumbers 1': 'no claim', 'OnlyNumbers 2': 'no claim',
     'WithTotal 1': 'no claim', 'WithTotal 2': 'no claim', 'WithHead 1': 'no claim', 'WithHead 2': 'no claim', 'Teams 7': 'no claim', 'Teams 8': 'no claim', 'Teams 9': 'right weak',
-    'RankedHere 1': 'right weak', 'RankedHere 2': 'no claim', 'RankedHere 3': 'no claim', 'RankedHere 4': 'no claim', 'RankedHere 5': 'no claim',
+    ...Object.fromEntries(['RankedHere', 'RankedHere, long names'].flatMap((page) => [1, 2, 3, 4, 5].map((id) => [`${page} ${id}`, id === 1 ? 'right weak' : 'no claim']))),
     'Window 3': 'no claim', 'Window 4': 'no claim', 'Window 5': 'no claim' });
   assert.deepEqual(told(await verdictsOf(version, byId)), { 'Profile 2': 'right strong 2', ...Object.fromEntries(['ById', 'ByIdSorted', 'ByIdSorted, the newest first']
     .flatMap((page) => [1, 2, 3, 4, 5].map((id) => [`${page} ${id}`, `right strong ${id}`]))) });
