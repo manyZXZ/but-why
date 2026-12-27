@@ -14,7 +14,8 @@ export interface Collector { url: string; token: string; store: HistoryStore; re
   root(run: string): string | null;                          // the project root of that command
   onWatching(run: string, listener: (event: Watching) => void): void; close(): Promise<void> }
 
-const PATIENCE = 2_000;                                      // ms for an answer of the app
+const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
+const ARRIVAL = 2_000;                                       // ms for events that are on their way
 
 /** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it, and only with the token. */
 export async function startCollector(): Promise<Collector> {
@@ -38,7 +39,7 @@ export async function startCollector(): Promise<Collector> {
         questions.delete(id);
         resolve(answer);
       };
-      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), PATIENCE).unref();
+      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), ANSWER).unref();
       questions.set(id, done);
       for (const [stream] of asked) stream.write(lineOf({ id, ...question }));
     });
@@ -138,7 +139,7 @@ export async function startCollector(): Promise<Collector> {
     if (!name) return void response.writeHead(404).end();
     const result = await (async () => {
       // The answer knows everything that was sent before the question. An app that stands at a breakpoint may never finish its batch.
-      const earlier = Promise.race([Promise.allSettled(taking), sleep(PATIENCE, undefined, { ref: false })]);
+      const earlier = Promise.race([Promise.allSettled(taking), sleep(ARRIVAL, undefined, { ref: false })]);
       const body = await bodyOf(request);
       await earlier;
       await store.settled();

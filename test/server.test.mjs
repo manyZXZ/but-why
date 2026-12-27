@@ -135,14 +135,16 @@ test('two commands on one database: the one that can answer does', async (t) => 
   assert.deepEqual(await collector.readNow(cell()), { stored: '7' });
 });
 
-test('no answer within two seconds: timeout', async (t) => {
+test('no answer: timeout, but not before a database far away had its time', async (t) => {
   const collector = await start(t);
   await collector.call('/events', { body: [catalog] });
   await connect(t, collector, () => undefined);
-  const start_ = performance.now();
-  assert.deepEqual(await collector.readNow(cell()), { error: 'timeout' });
-  const took = performance.now() - start_;
-  assert.ok(took > 1_900 && took < 3_000, `${took} ms`);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const now = collector.readNow(cell());
+  t.mock.timers.tick(7_000);
+  assert.equal(await Promise.race([now, new Promise((resolve) => { setImmediate(resolve, 'still waiting'); })]), 'still waiting');
+  t.mock.timers.tick(500);
+  assert.deepEqual(await now, { error: 'timeout' });
 });
 
 test('a column that Postgres does not have: the app is asked for a new catalog', async (t) => {
