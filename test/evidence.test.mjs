@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { findSource } from '../dist/collector/match.js';
 import { HistoryStore } from '../dist/collector/store.js';
-import { first, rest } from './fixtures/evidence/sets.mjs';
+import { first, grouped, rest } from './fixtures/evidence/sets.mjs';
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
@@ -266,7 +266,7 @@ test('labelFor: what a person would call the value', async () => {
   }
 });
 
-// ---- 348 texts of ordinary pages, to the end: which cell does the collector name?
+// ---- To the end: which cell does the collector name?
 
 /** The history after the requests of this page: every read of the page's data comes in through a SELECT. */
 async function historyOf({ reads, data }) {
@@ -307,12 +307,10 @@ function verdict(source, truth) {
   return source.kind === 'strong' || source.kind === 'weak' ? `${right ? 'right' : 'wrong'} ${source.kind}` : right ? 'right' : 'no claim';
 }
 
-/** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */
-const UNSEEN = ['order-plain row-u2', 'Profile static', 'F9 sum-1', 'H5 pct', 'H5 left', 'ProductPage avg', 'Usage mb'];
-
-for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at most 7 wrong strong matches and none that is not known`, async (t) => {
-  const queue = [...first.map((page) => ({ ...page, early: true })), ...rest], results = [];
-  await Promise.all(Array.from({ length: 6 }, async () => {
+/** What becomes of every text on these pages. */
+async function verdictsOf(version, pages) {
+  const queue = [...pages], results = [];
+  await Promise.all(Array.from({ length: Math.min(6, pages.length) }, async () => {
     const tab = await browser.newPage();
     try {
       for (let next = queue.shift(); next; next = queue.shift()) {
@@ -320,14 +318,37 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at
         await open(version, next.file, next.page, { data: next.data, texts: names, tab });
         for (const [i, shown] of (await tab.evaluate((all) => all.map((name) => window.ask(name)), names)).entries()) {
           const { fed, older } = store.find(shown.text, LOCALES, ids), source = findSource(shown, fed, older, ids, store);
-          results.push({ name: `${next.page} ${names[i]}`, early: next.early, verdict: verdict(source, next.truth[names[i]]) });
+          results.push({ name: `${next.page} ${names[i]}`, page: next, verdict: verdict(source, next.truth[names[i]]) });
         }
       }
     } finally {
       await tab.close();
     }
   }));
-  const count = (list, kind) => list.filter((result) => result.verdict === kind).length, early = results.filter((result) => result.early);
+  return results;
+}
+
+/** All other texts on the pages with groups are strong matches on the right row. */
+const DOUBTFUL = {
+  // The quantity of this line is also the total of its order.
+  'OrderGroups quantity-l2': 'no claim', 'OrderGroups total-l2': 'no claim', 'OrderLines quantity-l2': 'no claim', 'OrderLines total-l2': 'no claim',
+  // A reply or a comment refers to it and has as many likes.
+  'Comments c1': 'right weak', 'CommentTree c1': 'right weak', 'Posts p1': 'right weak',
+  // Quantity 2 in the second row: it could be the number of the row.
+  'LoadedLines quantity-l2': 'right weak',
+};
+for (const version of Object.keys(REACTS)) test(`React ${version}: rows that also carry the id of their group`, async () => {
+  const verdicts = Object.fromEntries((await verdictsOf(version, grouped)).map(({ name, verdict }) => [name, verdict]));
+  assert.equal(Object.keys(verdicts).length, 35);
+  assert.deepEqual(verdicts, Object.fromEntries(Object.keys(verdicts).map((name) => [name, DOUBTFUL[name] ?? 'right strong'])));
+});
+
+/** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */
+const UNSEEN = ['order-plain row-u2', 'Profile static', 'F9 sum-1', 'H5 pct', 'H5 left', 'ProductPage avg', 'Usage mb'];
+
+for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at most 7 wrong strong matches and none that is not known`, async (t) => {
+  const results = await verdictsOf(version, [...first, ...rest]), early = results.filter(({ page }) => first.includes(page));
+  const count = (list, kind) => list.filter((result) => result.verdict === kind).length;
   t.diagnostic(`strong: ${count(results, 'right strong')} right, ${count(results, 'wrong strong')} wrong; of the first 117: ${count(early, 'right strong')} right, ${count(early, 'wrong strong')} wrong`);
   assert.deepEqual([early.length, results.length], [117, 348]);
   assert.deepEqual(results.filter((result) => result.verdict === 'wrong strong').map(({ name }) => name).filter((name) => !UNSEEN.includes(name)), [], 'a new wrong strong match');
