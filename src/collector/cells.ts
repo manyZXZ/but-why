@@ -167,7 +167,8 @@ class SqlCells {
     for (const table of new Set(this.fields.map((field) => field.table))) {
       const fields = this.fields.filter((field) => field.table === table), keyOf = this.keyOf(table, statement);
       const fromWrite = write !== null || statement?.sources.find((ref) => this.find(ref) === table)?.written === true;
-      const names = Object.fromEntries(table.key.map((column) => [column.column, fields.find((field) => field.column === column)?.codeName ?? column.column]));
+      const nameOf = (column: CatalogColumn) => fields.find((field) => field.column === column && !this.isOther(statement, field))?.codeName ?? column.column;
+      const names = Object.fromEntries(table.key.map((column) => [column.column, nameOf(column)]));
       const isMoved = write !== null && this.target(write) === table && this.isMoved(write, table);
       for (const [index, row] of this.event.rows.entries()) {
         const rowKey = keyOf(row, index);
@@ -286,7 +287,7 @@ class SqlCells {
   }
 
   private isMoved(write: Write, table: Table): boolean {
-    return write.sets.some(({ column: name, term }) => term !== 'kept' && table.key.some(({ column }) => column === name));
+    return this.sets(write, table).some((set) => table.key.some(({ column }) => column === set.column));
   }
 
   /** What an UPDATE sets, and the columns that Postgres computes from these. Those can only be set to DEFAULT, which changes nothing. */
@@ -349,7 +350,7 @@ class SqlCells {
   /** What the query says about a column of its row `index`, as it is afterwards. */
   private said(statement: Statement, table: Table, column: CatalogColumn, index: number): Text {
     const write = isWrite(statement) && this.target(statement) === table ? statement : null;
-    const set = write?.sets.find((one) => one.column === column.column && one.term !== 'kept');
+    const set = write && this.sets(write, table).find((one) => one.column === column.column);
     // A trigger may have written another text.
     if ((set || write?.verb === 'insert') && column.triggered && isText(column.type)) return undefined;
     if (write?.verb === 'insert') {

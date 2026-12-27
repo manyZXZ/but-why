@@ -188,6 +188,10 @@ test('UPDATE of the key itself: the row is known by its new key', async () => {
   assert.deepEqual(written(await run('UPDATE users SET id = $1, coins = 5 WHERE id = $2', ['u9', 'u1'], { count: 1 })), [['users.u9.id', 'u9', 'literal'], ['users.u9.coins', 5, 'literal']]);
   assert.deepEqual(written(await run('UPDATE users SET id = lower(id) WHERE id = $1', ['U1'], { count: 1 })), []);
 });
+test('UPDATE of a column that the key is computed from', async () => {
+  const from = catalogOf({ codes: 'id text*=part, part text, n int4' }), changes = await run('UPDATE codes SET part = $1 WHERE id = $2', ['b', 'A'], { count: 1, from });
+  assert.deepEqual([changes.writes, changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key])], [[], [[['part', 'id'], 1, null]]]);
+});
 test('UPDATE of 0 rows', async () => {
   const changes = await run('UPDATE users SET coins = $1 WHERE id = $2', [20, 'u1'], { count: 0 });
   assert.deepEqual([changes.writes, toTable(changes)], [[], [{ table: 'users', columns: ['coins'], rows: 0, zeroIsFine: false }]]);
@@ -591,6 +595,8 @@ test('Postgres 18: old and new, when a name stands twice or the key itself chang
   assert.deepEqual([written(moved), read(moved)], [[['users.u9.id', 'u9', 'literal']], [['users.null.id', 'u1'], ['users.u9.name', 'Ada']]]);
   const both = await run('UPDATE users SET id = lower(id) WHERE coins > 5 RETURNING old.id, old.coins, new.id, new.coins', [], { columns: 'users.id, users.coins, users.id, users.coins', rows: [['U1', 50, 'u1', 50]] });
   assert.deepEqual([written(both), read(both)], [[['users.u1.id', 'u1', 'computed']], [['users.null.id', 'U1'], ['users.null.coins', 50], ['users.u1.id', 'u1'], ['users.u1.coins', 50]]]);
+  const name = async (list, ids) => (await run(`UPDATE users SET coins = 5 WHERE coins > 5 RETURNING ${list}`, [], { columns: 'users.id as before, users.id as after', rows: [ids] })).reads[0].keyNames;
+  assert.deepEqual([await name('old.id AS before, new.id AS after', ['u1', 'u1']), await name('new.id AS before, old.id AS after', ['u1', 'u1'])], [{ id: 'after' }, { id: 'before' }]);
   // The key of the other table in the query is what it was.
   const joined = await run('UPDATE users u SET id = $1 FROM orders o WHERE o.user_id = u.id AND o.id = 7 RETURNING old.id, o.total', ['u9'], { columns: 'users.id, orders.total', rows: [['u1', 5]] });
   assert.deepEqual(read(joined), [['users.null.id', 'u1'], ['orders.7.total', 5]]);
