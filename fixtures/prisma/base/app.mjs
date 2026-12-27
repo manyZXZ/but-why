@@ -3,6 +3,7 @@ import { AsyncResource } from 'node:async_hooks';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { open, Prisma, typed } from './client.mjs';
+import mistakes from './mistakes.cjs';
 
 const seven = Prisma.prismaVersion.client.startsWith('7');
 const prisma = open();
@@ -257,7 +258,7 @@ const routes = {
     return prisma.user.update({ where: { id }, data: { orders }, select: { orders: { where: { id: 901 }, select: { data: true, total: true } } } });
   },
   rawObject: ({ id }) => prisma.$queryRaw`SELECT ${{ __proto__: null, id, big: 5n }}::jsonb AS "value"`,
-  wrongField: () => swallow(pretty.user.findMany({ where: { nofield: 1 } })),
+  mistake: ({ name, format }) => swallow(mistakes[name](format === 'pretty' ? pretty : minimal)),
   invalidDate: () => swallow(prisma.user.findFirst({ where: { createdAt: new Date('nonsense') } })).then(() => 'fine'),
   raw: ({ id }) => prisma.$queryRaw`SELECT id, coin_balance FROM users WHERE id = ${id}`,
 };

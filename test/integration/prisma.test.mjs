@@ -121,6 +121,34 @@ const statesIn7 = {
 };
 const rawIn7 = ['raw, commit', 'raw, the app throws', 'raw in an array', 'raw in an array that fails later',
   'raw, inner one throws, outer one goes on', 'raw, savepoint by hand'];
+
+/** What the tool says about the calls of mistakes.cjs: Prisma's own sentence, without the call and its values. */
+function reasons(v) {
+  const check = 'new row for relation "users" violates check constraint "users_coin_balance_check"';
+  const raw = (code, message) => `Raw query failed. Code: \`${code}\`. Message: \`${message}\``;
+  return {
+    'a unique constraint': `Unique constraint failed on the ${v < 7 ? 'fields: (`id`)' : 'constraint: `users_pkey`'}`,
+    'a missing value': 'Argument `email` is missing.',
+    'a foreign key': `Foreign key constraint violated${v < 6 ? ': `orders_user_id_fkey (index)`' : ' on the constraint: `orders_user_id_fkey`'}`,
+    'a wrong type': 'Argument `coins`: Invalid value provided. Expected Int or IntFieldUpdateOperationsInput, provided String.',
+    'a create with many fields': 'Unknown argument `nofield`.',
+    'a plain field in include': 'Invalid scalar field `name` for include statement on model User. '
+      + 'Note that include statements only accept relation fields.',
+    'a CHECK of the table': v < 7 ? check : `Database error. Code: \`23514\`. Message: \`${check}\``,
+    ...(v < 7 ? {
+      'raw SQL, a wrong table': raw('42P01', 'relation "nothing" does not exist'),
+      'raw SQL, a CHECK of the table': raw('23514', `ERROR: ${check}`),
+      'raw SQL, a missing value': raw('23502', 'Failing row contains (…).'),
+      'raw SQL, a unique constraint': raw('23505', 'Key (email)=(…) already exists.'),
+    } : {
+      'raw SQL, a wrong table': 'relation "nothing" does not exist',
+      'raw SQL, a CHECK of the table': check,
+      'raw SQL, a missing value': 'null value in column "email" of relation "users" violates not-null constraint',
+      'raw SQL, a unique constraint': 'duplicate key value violates unique constraint "users_email_key"',
+    }),
+  };
+}
+
 // Routes of the example that send one query, with their name at the end of its line.
 const lines = ['returned', 'rawReturned', 'rawBatch', 'typed', 'unsafe', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'];
 let tags = 0;
@@ -225,15 +253,17 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     assert.deepEqual(objects.map((e) => [e.action, e.error?.code]).sort(), [['create', 'P2002'], ['update', undefined], ['update', undefined]]);
   });
 
-  test('an error carries its code and its text', async () => {
+  test('an error carries its code and its line', async () => {
     const { objects } = await runCase(app, db, 'P2002 swallowed');
     const [{ error, site, result }] = objects.filter((e) => e.action === 'create');
-    assert.equal(error.code, 'P2002');
-    assert.match(error.message.split('\n').at(-1), /^Unique constraint failed/);
-    assert.equal(result, null);
-    assert.equal(site.file, 'app.mjs');
-    const { objects: [wrong] } = await ask(app, '/wrongField');
-    assert.match(wrong.error.message.split('\n').at(-1), /^Unknown argument `nofield`/);          // without the colours of the terminal
+    assert.deepEqual([error.code, result, site.file], ['P2002', null, 'app.mjs']);
+  });
+
+  for (const [name, reason] of Object.entries(reasons(v))) test(`the reason of an error, without the call: ${name}`, async () => {
+    for (const format of ['pretty', 'minimal']) {                             // with colours and the code before the call, and without
+      const { events } = await ask(app, `/mistake?${new URLSearchParams({ name, format })}`);
+      assert.deepEqual(events.filter((e) => e.error).map((e) => e.error.message), [reason], format);
+    }
   });
 
   test('odd values do not turn the tool off', async () => {
