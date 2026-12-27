@@ -16,7 +16,7 @@ const packages = `${root}\\node_modules`;
 const siteOf = (folder, ...frames) => siteFromFrames(frames.map(([file, line, column = 1]) => ({ file, line, column })), folder);
 
 function vlq(number) {
-  let rest = number * 2;
+  let rest = number < 0 ? -number * 2 + 1 : number * 2;
   let text = '';
   do {
     const digit = rest % 32;
@@ -26,11 +26,18 @@ function vlq(number) {
   return text;
 }
 
-/** A source map that leads from the line `from` to the line `to` of `source`. */
-const mapTo = (source, from, to, more = {}) => JSON.stringify({ version: 3, sources: [source], names: [],
-  mappings: ';'.repeat(from - 1) + [0, 0, to - 1, 0].map(vlq).join(''), ...more });
-/** The text of a file with a query in this line. */
-const queryIn = (line) => `${'\n'.repeat(line - 1)}a query\n`;
+/** A source map that leads from the line `from` to the line `to` of `source`. Several: from the lines after it to the next ones, each a line, or line and column. */
+function mapTo(source, from, to, more = {}) {
+  let last = [1, 0];
+  const mappings = [to].flat().map((place) => {
+    const [line, column = 0] = [place].flat(), segment = [0, 0, line - last[0], column - last[1]].map(vlq).join('');
+    last = [line, column];
+    return segment;
+  });
+  return JSON.stringify({ version: 3, sources: [source], names: [], mappings: ';'.repeat(from - 1) + mappings.join(';'), ...more });
+}
+/** The text of a file with a query in this line, in a function that is another one for each line. */
+const queryIn = (line) => `function from${line}() {${'\n'.repeat(line - 1)}  a query\n}\n`;
 const inline = (map) => `//# sourceMappingURL=data:application/json;charset=utf-8;base64,${Buffer.from(map).toString('base64')}`;
 
 test('a plain path', () => {
@@ -166,10 +173,19 @@ test('Next.js reads a chunk after the update of a module in it: the new code has
   assert.equal(lineOf(route), null);
 });
 
-test('code that nothing told is old: its line counts as long as it is at the same place in the file', async () => {
+/** The lines that old code gets after each of these edits of its file. `text` is what it was made of, and `places` the lines of its queries, or line and column. */
+async function linesAfter(name, text, places, edits) {
+  const source = path.join(folder, `src/${name}.ts`), chunk = path.join(folder, `.next/dev/server/chunks/${name}.js`), seen = {};
+  keepSource(chunk, `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, places, { sourcesContent: [text] }))}`);
+  for (const [how, now] of Object.entries(edits)) {
+    await writeFile(source, now);
+    seen[how] = places.map((_, i) => siteOf(folder, [chunk, 5 + i])?.line ?? null);
+  }
+  return seen;
+}
+
+test('code that nothing told is old: the line where its statement stands in the file now', async () => {
   // Next.js without its fast refresh reads a new chunk after some edits. An object of the old one lives on.
-  const source = path.join(folder, 'src/finders.ts');
-  const chunk = path.join(folder, '.next/dev/server/chunks/finders.js');
   const finder = (name) => `export async function ${name}(value: string) {
   const [row] = await db
     .select()
@@ -181,42 +197,107 @@ test('code that nothing told is old: its line counts as long as it is at the sam
   const text = finder('id') + finder('name');
   const line = 10;
   assert.equal(text.split('\n')[line - 1], '    .select()');
-  keepSource(chunk, `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, line, { sourcesContent: [text] }))}`);
   const edits = {
     'none yet': [text, line],
     'lines added below': [`${text}// more\n`, line],
     'a line above is another one': [text.replace('value', 'id'), line],
+    'a line above in the same function is another one': [finder('id') + finder('name').replace('[row]', '[first]'), line],
     'other ends of lines, and a mark at the start': [`\uFEFF${text.replaceAll('\n', '\r\n')}`, line],
-    'a line added above': [`// more\n${text}`, null],
-    'a function of the same shape added above, so that the line is the same by chance': [finder('mail') + text, null],
-    'two functions have changed places': [finder('name') + finder('id'), null],
+    'a line added above': [`// more\n${text}`, line + 1],
+    'a function of the same shape added above, so that the line is the same by chance': [finder('mail') + text, line + 7],
+    'two functions have changed places': [finder('name') + finder('id'), line - 7],
+    'the function above is gone': [finder('name'), line - 7],
+    'its function is gone': [finder('id') + finder('mail'), null],
     'the line itself is another one': [finder('id') + finder('name').replace('.select()', '.select({ id: users.id })'), null],
+    'the lines around it are other ones': [finder('id') + finder('name').replace(/row\b/g, 'first'), null],
+    'a line in the same function is another one, and one is added above': [`// more\n${finder('id')}${finder('name').replace('[row]', '[first]')}`, null],
   };
-  const seen = {};
-  for (const [how, [now]] of Object.entries(edits)) {
-    await writeFile(source, now);
-    seen[how] = siteOf(folder, [chunk, 5])?.line ?? null;
+  const seen = await linesAfter('finders', text, [line], Object.fromEntries(Object.entries(edits).map(([how, [now]]) => [how, now])));
+  assert.deepEqual(seen, Object.fromEntries(Object.entries(edits).map(([how, [, expected]]) => [how, [expected]])));
+
+  // Two functions that end in the same way. Their places tell nothing, only their names do.
+  const job = (name) => `export async function ${name}() {\n  await pool.query('delete from jobs');\n}\n\n`, jobs = job('first') + job('second');
+  assert.deepEqual(await linesAfter('jobs', jobs, [2, 6], {
+    'they have changed places': job('second') + job('first'),
+    'one more above, and the first one is gone': job('third') + job('second'),
+    'they have changed places, and one has another name': job('third') + job('first'),
+    'one more with the same name and text': jobs + job('second'),
+  }), {
+    'they have changed places': [6, 2],
+    'one more above, and the first one is gone': [null, 6],
+    'they have changed places, and one has another name': [6, null],
+    'one more with the same name and text': [2, null],
+  });
+  const twice = `${"await pool.query('delete from jobs');\n".repeat(2)}await pool.end();\n`;
+  assert.deepEqual(await linesAfter('twice', twice, [1, 2, 3], { 'one of two that look the same is gone': twice.replace(/.*\n/, '') }), { 'one of two that look the same is gone': [null, null, 2] });
+
+  // Some loaders give a map that does not fit to their text: a line behind its end, or a column behind the end of the line.
+  assert.deepEqual(await linesAfter('unfit', jobs, [12, [2, 500]], { 'another name above': `// more\n${jobs.replace('second', 'third')}` }), { 'another name above': [null, 3] });
+});
+
+test('a save that changes only the layout, of which a dev server tells nothing: the line in the file as it is now', async () => {
+  const text = `import { eq } from 'drizzle-orm';
+import { db, pool } from './db';
+
+export const newest = async (tag: string) => (await pool.query('select 1', [tag])).rows;
+
+export async function one(tag: string) {
+  const table = 'orders';
+  const { rows } = await pool.query('select 2', [table, tag]);
+  return rows[0];
+}
+
+export class Orders {
+  async find(tag: string) {
+    return (await pool.query('select 3', [tag])).rows;
   }
-  assert.deepEqual(seen, Object.fromEntries(Object.entries(edits).map(([how, [, expected]]) => [how, expected])));
+
+  both = (tag: string) => Promise.all([pool.query('select 4', [tag]), pool.query('select 5', [tag])]);
+}
+`;
+  const formatted = text.replaceAll("'", '"').replaceAll(/;$/gm, '').replaceAll(/^ {2}/gm, '\t');
+  const note = '// a note\n/**\n * More about it: "quoted";\n */\n', type = 'interface Order {\n  id: number;\n}\n';
+  const edits = {
+    'saved again': text,
+    'empty lines': `\n\n${text.replaceAll('{\n', '{\n\n')}`,
+    'notes above and inside': note + text.replaceAll(/^(export|  const table|  async find)/gm, `${note}$1`),
+    'notes behind lines': text.replaceAll(/([;{])$/gm, '$1 // a note'),
+    'a type at the top': `import type { Order } from './types';\n${text}`,
+    'types between the functions': text.replaceAll(/^(?=export)/gm, `${type}\n`),
+    'quotes, semicolons and indentation': formatted,
+    'an import on several lines': text.replace('{ db, pool }', '{\n  db,\n  pool,\n}'),
+    'calls on several lines': text.replaceAll(/query\((.*?), (\[.*?\])\)/g, 'query(\n      $1,\n      $2,\n    )'),
+    'a statement on two lines': text.replace('} = await', '} =\n    await'),
+    'other ends of lines, and a mark at the start': `\uFEFF${text.replaceAll('\n', '\r\n')}`,
+    'all of it': `\uFEFF${note}${type}${formatted.replaceAll(/^(?=export)/gm, `${note}${type}\n`)}`.replaceAll('\n', '\r\n'),
+  };
+  const queries = (now) => [...now.matchAll(/query\(/g)].map(({ index }) => now.slice(0, index).split('\n')).map((before) => [before.length, before.at(-1).length]);
+  const linesOf = (now) => queries(now).map(([line]) => line);
+  assert.deepEqual(await linesAfter('orders', text, queries(text), edits), Object.fromEntries(Object.entries(edits).map(([how, now]) => [how, linesOf(now)])));
+
+  // The code from before an edit runs beside the new one, and both had a query at the same place.
+  const source = path.join(folder, 'src/versions.ts'), chunk = (name) => path.join(folder, `.next/dev/server/chunks/versions-${name}.js`);
+  const versions = { old: 'export const all = () => query(1);\n', new: 'export const some = () => query(2);\n' };
+  for (const [name, sourcesContent] of Object.entries(versions)) keepSource(chunk(name), `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, 1, { sourcesContent: [sourcesContent] }))}`);
+  await writeFile(source, `// both\n${versions.new}${versions.old}`);
+  assert.deepEqual(['old', 'new'].map((name) => siteOf(folder, [chunk(name), 5])?.line), [3, 2]);
 });
 
 test('a loader that adds to the lines and gives no map of its own: the line stays, until the file is another one', async () => {
   // Tools that mark each element of a page do this. The map of Next.js then holds the text that the loader made.
-  const source = path.join(folder, 'src/marked.tsx');
-  const chunk = path.join(folder, '.next/dev/server/chunks/marked.js');
-  const part = (name) => `async function ${name}() {\n  const rows = await all();\n  return <p>🛒 {rows.length} ${name}</p>;\n}\n`;
-  const text = part('Orders') + part('Users');
-  const marked = text.replaceAll('<p', '<p data-at="1"');
-  keepSource(chunk, `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, 6, { sourcesContent: [marked] }))}`);
-  const lineIn = async (now) => {
-    await writeFile(source, now);
-    return siteOf(folder, [chunk, 5])?.line ?? null;
-  };
-  assert.equal(await lineIn(text), 6);
-  assert.equal(await lineIn(`// more\n${text}`), null);
-  assert.equal(await lineIn(text.trimEnd()), null, 'a file with fewer lines');
-  assert.equal(await lineIn(part('Users') + part('Orders')), null, 'the line is the same by chance');
-  assert.equal(await lineIn(text.replace(/all(?!.*all)/s, 'al')), null, 'the line itself is another one');
+  const part = (name) => `async function ${name}() {\n  const title = <p>🛒 ${name}</p>;\n  const rows = await all();\n  return <p>{title} {rows.length}</p>;\n}\n`;
+  const text = part('Orders') + part('Users'), marked = (each) => each.replaceAll('<p', '<p data-at="1"');
+  assert.deepEqual(await linesAfter('marked', marked(text), [8], {
+    'none yet': text,
+    'one more line above': `// more\n${text}`,
+    'a file with fewer lines': text.trimEnd(),
+    'the line is the same by chance': part('Users') + part('Orders'),
+    'the line itself is another one': text.replace(/all(?!.*all)/s, 'al'),
+  }), { 'none yet': [8], 'one more line above': [null], 'a file with fewer lines': [null], 'the line is the same by chance': [null], 'the line itself is another one': [null] });
+
+  // Up to the first mark, a function is as it was written.
+  const before = text.replaceAll(/^.*title = .*\n/gm, '');
+  assert.deepEqual(await linesAfter('marked-later', marked(before), [6], { 'none yet': before, 'one more line above': `// more\n${before}` }), { 'none yet': [6], 'one more line above': [7] });
 });
 
 test('versions that cannot be told apart, because the map does not hold the source: the line as it stands in the map', () => {
