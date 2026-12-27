@@ -3,7 +3,7 @@ import type { Source } from '../collector/match.js';
 import { actionView, cardView, openLine, type CardView } from '../shared/sentences.js';
 import { texts, type Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
-import { Box, type Look, type Mark } from './box.js';
+import { Box, noteToggle, type Look, type Mark } from './box.js';
 import { beginSearch, evidenceFor, labelFor } from './evidence.js';
 import { ask, listen, onRemove, quietly, settled, type PageRequest } from './net.js';
 import { areasOf, piecesAt, piecesOf, textAt, visibleTexts, type Area, type Clips, type Piece } from './pick.js';
@@ -167,6 +167,11 @@ export function startUi(): void {
   }
 
   listen('scroll', moved);
+  listen('toggle', (event) => {                              // a menu opens and closes without a change in the document
+    if (event.target === box?.host) return;
+    noteToggle(event);
+    moved();
+  });
   listen('resize', () => {
     moved();
     box?.stay();
@@ -178,7 +183,7 @@ export function startUi(): void {
     frame ||= requestAnimationFrame(() => quietly(() => {
       frame = 0;
       if (mode === 'off' && !box!.card) return;
-      box!.raise(true);                                      // a dialog has opened, or closed with the box in it
+      box!.raise(true);                                      // a dialog or a menu has opened, or closed with the box in it
       box!.follow();
     }));
     if (mode === 'off') return;

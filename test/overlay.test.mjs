@@ -484,6 +484,57 @@ test('a dialog that opens or closes while the tool is on: the box stays where it
   await card.waitFor();
 });
 
+/** Two menus, the second one opened from the first and before it in the document, and a message that no click closes. */
+const menus = `<div id="more" popover style="width: 200px">Level <b id="level">42</b></div>
+  <button id="open" popovertarget="menu">Menu</button><div id="menu" popover style="width: 200px; margin-top: 200px">Coins <b id="coins">20</b> <button popovertarget="more">More</button></div>`;
+const opened = (page) => page.evaluate(() => [...document.querySelectorAll('div:popover-open')].map(({ id }) => id));
+
+test('a click in the card leaves the open menus of the page open, and the card stays when they close', async (t) => {
+  const { page, card, corner } = await open(t, menus);
+  await page.click('#open');
+  await page.click('#menu button');
+  for (const press of ['The text for your AI', 'Close']) {
+    await altClick(page, '#level');
+    await card.getByRole('button', { name: press }).click();
+    assert.deepEqual(await opened(page), ['more', 'menu']);
+  }
+  await altClick(page, '#level');
+  await card.waitFor();
+  await page.keyboard.press('Escape');
+  await gone(card);
+  assert.deepEqual(await opened(page), ['more', 'menu']);
+
+  await page.keyboard.down('Alt');
+  await corner.getByRole('button').click();
+  await page.keyboard.up('Alt');
+  await card.waitFor();
+  assert.deepEqual(await opened(page), ['more', 'menu']);
+  await page.evaluate(() => document.getElementById('menu').hidePopover());                  // closes the other one too
+  await page.locator('body > but-why').waitFor();
+  await card.getByRole('button', { name: 'The text for your AI' }).click();
+  await card.locator('pre').waitFor();
+});
+
+test('a menu that opens while the mode is locked gets its lines, though nothing in the document changes', async (t) => {
+  const { page, corner, lines } = await open(t, menus);
+  await page.focus('#open');
+  await page.keyboard.press('Alt');
+  await page.keyboard.press('Alt');
+  await corner.waitFor();
+  assert.equal(await lines.count(), 0);
+  await page.keyboard.press('Enter');
+  await lines.first().waitFor();
+  await corner.getByRole('button').click();
+  assert.deepEqual(await opened(page), ['menu']);
+});
+
+test('a message above a modal dialog does not take the box out of the dialog, where it can be clicked', async (t) => {
+  const { page, card } = await open(t, `<div id="message" popover="manual" style="margin-top: 0">Saved</div><dialog id="own"><b id="coins">20</b></dialog><script>message.showPopover(); own.showModal();</script>`);
+  await altClick(page, '#coins');
+  await card.getByRole('button', { name: 'Close' }).click();
+  await gone(card);
+});
+
 test('an older answer that comes late does not replace what was clicked since', async (t) => {
   let release;
   const { page, server, card } = await open(t, `${shop}<input id="field" value="41" style="margin-top: 300px">`, { answers: { card: (question) => new Promise((resolve) => { release = () => resolve(lostWrite(question)); }) } });
