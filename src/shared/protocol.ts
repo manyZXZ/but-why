@@ -42,6 +42,7 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
+  | { t: 'dropped'; requestId: string | null }                                     // more waited than an app keeps: something that this request read did not come; null: a write did not
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
