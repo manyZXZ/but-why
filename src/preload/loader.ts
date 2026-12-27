@@ -13,9 +13,9 @@ export interface LoaderHooks {
   /**
    * For every file outside node_modules, before it runs. A file may be given again, for example as read and then as
    * compiled: the last text counts. On Node versions with hooks on another thread (see `hooksRunInThread`) the text of
-   * an imported ES module waits in a message: call `receiveTexts` before looking for one.
+   * an imported ES module waits in a message: call `receiveTexts` before looking for one. `text` is `source` with the tool's calls.
    */
-  source(file: string, source: string): void;
+  source(file: string, source: string, text: string): void;
 }
 
 /** Takes the text of a file and returns the text to run. */
@@ -40,7 +40,7 @@ export function installLoader(hooks: LoaderHooks): void {
     reported.add(info.file);
     hooks.loaded(info);
   };
-  const rewrite = rewriter({ loaded, source: (file, source) => hooks.source(file, source) });
+  const rewrite = rewriter({ loaded, source: (file, source, text) => hooks.source(file, source, text) });
 
   // What the load hook returned last. After a `require`, Node passes exactly this on to `_compile`.
   let done: { file: string; text: string } | null = null;
@@ -64,8 +64,8 @@ export function installLoader(hooks: LoaderHooks): void {
     });
   } else {
     const { port1, port2 } = new MessageChannel();
-    const take = (message: Loaded | { file: string; source: string }): void => {
-      if ('source' in message) hooks.source(message.file, message.source);
+    const take = (message: Loaded | { file: string; source: string; text?: string }): void => {
+      if ('source' in message) hooks.source(message.file, message.source, message.text ?? message.source);
       else loaded(message);
     };
     port1.on('message', take);
@@ -129,8 +129,8 @@ const asBuffer = (bytes: Uint8Array): Buffer =>
 
 /** Gives the text of the app's own files to `source`, and adds the tool's calls to every file that needs them. */
 export const rewriter = (hooks: LoaderHooks): Rewrite => (file, source) => {
-  if (!/[\\/]node_modules[\\/]/.test(file)) hooks.source(file, source);
   const { text, libraries } = patchSource(file, source);
+  if (!/[\\/]node_modules[\\/]/.test(file)) hooks.source(file, source, text);
   const name = unwatched(file, source);
   if (text !== source || name) hooks.loaded({ file, patched: text !== source, libraries, unwatched: name });
   return text;

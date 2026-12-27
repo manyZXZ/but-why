@@ -6,6 +6,7 @@ import { bindContext, current, runInRequest, takeCall, tick, type Call } from '.
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { readWithPg } from './reader.js';
+import { mayChangePath, SearchPath } from './search-path.js';
 import { framesOf, type Frame } from './site.js';
 
 export interface Claim { call: Call; db: string }
@@ -16,24 +17,26 @@ export interface Claim { call: Call; db: string }
  */
 export type Claimer = (text: string, values: unknown[], frames: Frame[]) => Claim | 'hidden' | null;
 
-interface Target { host?: string; port?: number; database?: string; user?: string }
+interface Target { host?: string; port?: number; database?: string; user?: string; options?: string }
 interface Client extends EventEmitter { connectionParameters: Target }
 interface Config { text?: unknown; values?: unknown; callback?: unknown; submit?: unknown }
 interface Field { name: string; tableID?: number; columnID?: number; dataTypeID?: number }
-interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[] }
+type Parser = (text: string) => unknown;
+interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[]; _parsers?: Parser[] }
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 
 /** What is known when the app calls `pg`, before Postgres has answered. */
 interface Asked { text: string; params: Stored[]; call: Call; via: SqlEvent['via']; claim: Claim | 'hidden' | null }
-interface Connection { db: string; tx: string | null; heard: boolean }
+interface Connection { db: string; tx: string | null; heard: boolean; path: SearchPath }
 
 const MAX_ROWS = 200;
 const MAX_TEXT = 2_000;
 
 let claimer: Claimer | null = null;
+let settings: { parseInputDatesAsUTC?: boolean } = {};
 const connections = new WeakMap<object, Connection>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
-const introduced = new Set<string>();
+const introduced = new Map<string, string>();                // by database: the options of the client whose settings the catalog comes from
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
 // and these two hand it over: first to `connect`, then to `query` of the client. Both steps are synchronous.
@@ -62,9 +65,18 @@ export function watchPool(Pool: Function): void {
     const asked = toConnect;
     const [callback] = args;
     toConnect = null;
-    if (typeof callback !== 'function' || !isOn()) return connect.apply(this, args);
+    const pool = this as object;
+    if (!isOn() || (!callback && databases.has(pool))) return connect.apply(this, args);
+    if (typeof callback !== 'function') {
+      const result = connect.apply(this, args) as Promise<Client> | undefined;
+      if (typeof result?.then !== 'function') return result;
+      return result.then((client) => {                       // the app gets this promise, see `query` of the client
+        quietly(() => reached(pool, null, null, client));
+        return client;
+      });
+    }
     return connect.call(this, bindContext(callback as Method, ([error, client]) => {
-      quietly(() => reached(this as object, asked, error, client as Client | undefined));
+      quietly(() => reached(pool, asked, error, client as Client | undefined));
     }, () => {
       toClient = null;
     }));
@@ -76,7 +88,7 @@ export function dbOfPool(pool: object): string | null {
   return databases.get(pool) ?? null;
 }
 
-/** The pool has a connection for the app's callback, or none. `asked`: for a query of the pool. */
+/** The pool has a connection for the app, or none. `asked`: for a query of the pool. */
 function reached(pool: object, asked: Asked | null, error: unknown, client: Client | undefined): void {
   if (client) databases.set(pool, connectionOf(client).db);
   if (!asked) return;
@@ -84,7 +96,8 @@ function reached(pool: object, asked: Asked | null, error: unknown, client: Clie
   else if (databases.has(pool)) report(asked, databases.get(pool)!, null, error, []);
 }
 
-export function watchClient(Client: Function): void {
+export function watchClient(Client: Function, defaults: object = {}): void {
+  settings = defaults;
   const prototype = Client.prototype as { query: Method; connect: Method };
   const { query, connect } = prototype;
 
@@ -147,7 +160,8 @@ function ask([config, second]: unknown[]): Asked | null {
   const claim = claimer?.(text, list, frames) ?? null;
   if (claim === 'hidden') return { text, params: [], call: { requestId, site: null }, via: null, claim };
   const call = claim?.call ?? known ?? takeCall(frames);
-  return { text, params: list.map((value) => stored(value)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
+  const { parseInputDatesAsUTC = false } = settings;
+  return { text, params: list.map((value) => stored(value, 0, parseInputDatesAsUTC)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
 }
 
 /** What reaches the client while the pool hands it `given`: that query, or a statement that the client sends for it. */
@@ -160,25 +174,32 @@ function askInPool(given: Asked, args: unknown[]): Asked | null {
 
 function answered(client: Client, asked: Asked, error: unknown, result: Result | Result[] | undefined): void {
   const connection = connectionOf(client);
-  const { text, claim } = asked;
-  if (!claim && !introduced.has(connection.db) && (!error || typeof (error as { severity?: unknown }).severity === 'string')) {
-    introduced.add(connection.db);                           // only now is it sure that somebody listens at that address
-    readWithPg(connection.db, client);
+  const { db, path } = connection;
+  const { text, params, claim } = asked;
+  const { options = '' } = client.connectionParameters;
+  if (!claim && !introduced.has(db) && (!error || typeof (error as { severity?: unknown }).severity === 'string')) {
+    introduced.set(db, options);                             // only now is it sure that somebody listens at that address
+    readWithPg(db, client);
   }
 
   const results = Array.isArray(result) ? result : result ? [result] : [];
-  const first = txWord(text);
-  let words = [first];
-  if (results.length > 1 || (error && first)) {
-    words = statementsOf(text).map(txWord);
-    if (error && words.length > 1) words = [];               // how far it came is not known
+  const moves = mayChangePath(text);
+  const statements = results.length > 1 || (error && txWord(text)) || moves ? statementsOf(text) : [text];
+  let words = statements.map(txWord);
+  if (error && words.length > 1) {                           // how far it came is not known
+    if (moves && words.some((word) => word && word.state !== 'begin')) path.lose();
+    words = [];
   }
+  const seen = introduced.get(db) ?? options;
+  let ownPath = path.own || (seen !== options && /search_path/i.test(seen + options));
 
   // `ROLLBACK TO` answers with `ROLLBACK` as well.
   const ends = results.map(({ command }) => command).filter((command) => command === 'COMMIT' || command === 'ROLLBACK');
   const changes: { tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null }[] = [];
   let { tx } = connection;
-  for (const word of words) {
+  for (const [i, word] of words.entries()) {
+    if (moves && !error) path.follow(statements[i]!, params);
+    ownPath ||= path.own;
     if (!word || word.state === 'release') continue;
     if (word.state === 'begin') {
       if (!error) open(client, connection);
@@ -189,24 +210,29 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
     const end = state === 'savepoint' ? null : ends.shift();
     if (!connection.tx) continue;
     if (state === 'savepoint' || state === 'rollback-to') {
-      if (!error) changes.push({ tx: connection.tx, state, savepoint });
+      if (error) continue;
+      changes.push({ tx: connection.tx, state, savepoint });
+      if (state === 'savepoint') path.savepoint(savepoint);
+      else path.rollbackTo(savepoint);
       continue;
     }
     changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
+    path.end(end === 'COMMIT');
     connection.tx = word.chain && !error ? randomUUID() : null;
   }
+  if (!connection.tx) path.end(!error);
 
   // What these words did is told by their `tx` events.
   const onlyWords = !error && words.every((word) => word);
-  if (claim !== 'hidden' && !onlyWords) report(asked, claim?.db ?? connection.db, tx, error, results);
+  if (claim !== 'hidden' && !onlyWords) report(asked, claim?.db ?? db, tx, error, results, ownPath);
   for (const change of changes) send({ t: 'tx', ...change, at: tick() });
 }
 
-function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[]): void {
+function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[], ownPath = false): void {
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
   send({
     t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
-    rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null,
+    rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
   });
 }
 
@@ -221,14 +247,14 @@ function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEven
   return {
     fields: columns.map(({ name, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? null, tableId: tableID, columnId: columnID })),
     rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ name, i, dataTypeID }) =>
-      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID))),
+      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID, readsUtc(dataTypeID, result?._parsers?.[i])))),
     truncated: rows.length > MAX_ROWS,
   };
 }
 
 function connectionOf(client: Client): Connection {
   let connection = connections.get(client);
-  if (!connection) connections.set(client, connection = { db: dbOf(client.connectionParameters), tx: null, heard: false });
+  if (!connection) connections.set(client, connection = { db: dbOf(client.connectionParameters), tx: null, heard: false, path: new SearchPath() });
   return connection;
 }
 
@@ -287,19 +313,42 @@ const failureOf = (error: unknown): Failure => {
 const LEFT_OUT = new Set([17, 114, 143, 199, 629, 651, 719, 775, 791, 1115, 1182, 1183, 1185, 1186, 1187, 1231, 1270, 1561, 1563, 2951, 3802, 3807]);
 const isLeftOut = (type: number): boolean => LEFT_OUT.has(type) || (type >= 1000 && type <= 1041 && type !== 1033);
 
-function stored(value: unknown, type = 0): Stored {
+// `pg` reads `date` and `timestamp` as local time, and apps often change that. In many places one of these two days has no offset.
+const KNOWN: Record<number, { inUtc: Record<string, number>; answers: WeakMap<Parser, boolean> }> = {
+  1082: { inUtc: { '2026-01-15': Date.UTC(2026, 0, 15), '2026-07-15': Date.UTC(2026, 6, 15) }, answers: new WeakMap() },
+  1114: { inUtc: { '2026-01-15 12:34:56': Date.UTC(2026, 0, 15, 12, 34, 56), '2026-07-15 12:34:56': Date.UTC(2026, 6, 15, 12, 34, 56) }, answers: new WeakMap() },
+};
+
+/** Whether this function, perhaps the app's own, reads such a text as UTC. */
+function readsUtc(type = 0, parser?: Parser): boolean {
+  const known = KNOWN[type];
+  if (!known || !parser) return false;
+  let answer = known.answers.get(parser);
+  if (answer === undefined) {
+    try {
+      answer = Object.entries(known.inUtc).every(([text, moment]) => Number(parser(text)) === moment);
+    } catch {
+      answer = false;                                        // it is made for other texts
+    }
+    known.answers.set(parser, answer);
+  }
+  return answer;
+}
+
+/** `utc`: the text of a date is in UTC, not in local time. */
+function stored(value: unknown, type = 0, utc = false): Stored {
   if (value === null || value === undefined) return null;
   if (isLeftOut(type)) return { omitted: true };
   if (typeof value === 'string') return value.length > MAX_TEXT ? { omitted: true } : value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return String(value);
-  if (isDate(value) && !Number.isNaN(value.getTime())) return localTime(value);
+  if (isDate(value) && !Number.isNaN(value.getTime())) return utc ? value.toISOString().replace('Z', '+00:00') : localTime(value);
   const { toFixed } = value as { toFixed?: unknown };        // a decimal number of some library
   return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
 }
 
-/** A date as `pg` sends it to Postgres. */
+/** A date as `pg` sends it to Postgres, unless the app has set `parseInputDatesAsUTC`. */
 function localTime(date: Date): string {
   const pad = (number: number, length = 2): string => String(Math.abs(Math.trunc(number))).padStart(length, '0');
   const year = date.getFullYear();

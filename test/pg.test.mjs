@@ -45,7 +45,7 @@ test('the app sees the same with and without the tool', async () => {
   const watched = await run({ watch: true, events });
   const plain = await run({});
   assert.deepEqual(watched, plain);
-  assert.equal(plain.unhandled.length, 2);
+  assert.equal(plain.unhandled.length, 3);
   assert.equal(plain['the same key again'].code, '23505');
   assert.match(plain['the same key again'].stack, /pg-behaviour\.mjs/);
   assert.deepEqual(events.filter(({ text }) => /^insert into "?things/.test(text)).map(({ rowCount, error }) => rowCount ?? error?.code ?? 'several').join(' '),
@@ -92,6 +92,18 @@ test('words of a transaction', () => {
   const words = { 'start transaction isolation level serializable': 'begin', ' -- why\n COMMIT;': 'commit', End: 'commit', 'abort work': 'rollback', 'ROLLBACK': 'rollback',
     'release a': 'release', 'commit prepared \'x\'': undefined, 'rollback prepared \'x\'': undefined, 'select 1': undefined, 'begins': undefined, 'update t set a = \'commit\'': undefined };
   for (const [text, state] of Object.entries(words)) assert.equal(txWord(text)?.state, state, text);
+});
+
+test('a connection with a search path of its own: known as well as Postgres knows it', async () => {
+  const { sql } = await visit('/search-path');
+  const start = '"$user", public';
+  const asked = sql.flatMap(({ text, fields, rows, ownPath }, i) => (fields[0]?.name === 'path' ? [{ after: i && sql[i - 1].text, text, path: rows[0][0], own: ownPath === true }] : []));
+  assert.ok(asked.length > 40);
+  assert.ok(asked.filter(({ path }) => path !== start).length > 12);
+  for (const { path, own, ...where } of asked) assert.equal(own, path !== start, JSON.stringify(where));
+
+  const other = await visit('/path-of-its-own');
+  assert.deepEqual(other.sql.filter(({ fields }) => fields.length).map(({ rows, ownPath }) => [rows[0][0], ownPath]), [['a', true], ['a', true]], 'set where it connects');
 });
 
 test('10,000 rows: 200 are kept', async () => {
@@ -168,6 +180,25 @@ test('every kind of value', async () => {
   assert.deepEqual(given.params, [moment, '1152921504606846976', omitted, omitted, omitted, null, '2.50', omitted, 'Infinity']);
 });
 
+for (const [TZ, offset, moment] of [['Europe/Istanbul', '+03:00', '23:30'], ['America/New_York', '-04:00', '23:30']]) test(`dates in ${TZ}: the text is what the column holds, however the app reads and sends them`, async () => {
+  const events = [];
+  const { held, calls } = await runScript('pg-dates.mjs', { watch: true, env: { ...env, TZ, PGOPTIONS: `-c TimeZone=${TZ}` }, events });
+  const rowOf = (how) => events.find(({ text }) => text?.endsWith(`-- ${how}`)).rows[0];
+  const own = (time, zone) => `2026-07-27T${time}:00.000${zone}`;
+  assert.deepEqual(rowOf('as pg does'), [own('23:30', offset), own('00:00', offset), own(moment, offset)]);
+  for (const how of ['in UTC', 'in UTC again']) assert.deepEqual(rowOf(how), [own('23:30', '+00:00'), own('00:00', '+00:00'), own(moment, offset)]);
+  assert.equal(calls, 2 + 2, 'the parser of the app is asked once');
+  assert.deepEqual(rowOf('types of the query').slice(0, 2), [own('23:30', '+00:00'), '2026-07-27']);
+  assert.deepEqual(rowOf('strict'), [own('23:30', offset), own('00:00', '+00:00'), own(moment, offset)], 'a parser that throws on another text');
+
+  assert.deepEqual(rowOf('plain'), [own('23:30', offset), own('00:00', '+00:00'), own(moment, offset)]);
+
+  const sent = events.filter(({ text }) => text?.endsWith('-- sent')).map(({ params: [date] }) => date);
+  assert.equal(held.length, 2);
+  assert.notEqual(held[0].at, held[1].at);
+  assert.deepEqual(sent.map((date) => ({ at: date.slice(0, 19).replace('T', ' '), day: date.slice(0, 10) })), held);
+});
+
 test('two columns with one name: an object keeps the last, a row in order keeps both', async () => {
   const { sql: [object] } = await visit('/same-names');
   assert.deepEqual([object.fields.map(({ name }) => name), object.rows], [['name', 'id'], [['a', 2]]]);
@@ -185,7 +216,7 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   assert.deepEqual([commit.t, commit.state, commit.tx], ['tx', 'commit', claimed.tx]);
   assert.deepEqual([own.text, own.requestId, own.tx, own.site.file, more], ['select 2 as own', null, null, 'test/fixtures/pg-claims.mjs', []]);
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
-  assert.deepEqual(pools, [null, own.db], 'the database of a pool is known after its first query');
+  assert.deepEqual(pools, [null, own.db, own.db], 'the database of a pool is known after its first connection');
 });
 
 for (const [HOW, sourcemap] of [['import', true], ['require', 'inline']]) test(`a compiled ES module, by ${HOW}: the line of its source, also when its files changed after it was loaded`, async () => {
