@@ -55,6 +55,16 @@ const routes = {
   '/json': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.end('{"html":"<head>"}'); },
   '/json-head': (request, response) => { response.writeHead(201, 'Made', Object.entries({ 'Content-Type': 'application/json', 'X-Case': '1', 'Set-Cookie': 'a=1' })).end('{}'); },
   '/json-parts': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.write('{"a":'); response.end('1}'); },
+  // A library that looks after the headers at the last moment, as `on-headers` does.
+  '/late-type': (request, response) => {
+    const { writeHead } = response;
+    response.writeHead = function (...args) {
+      this.setHeader('Content-Type', 'text/html');
+      return writeHead.apply(this, args);
+    };
+    response.write('<!doctype html><html><head><title>Shop</title><script>');
+    response.end('const text = "<p>20</p>";</script></head></html>');
+  },
   '/bad-header': (request, response) => {
     let code = '';
     response.setHeader('X-Before', '1');

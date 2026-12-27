@@ -5,6 +5,7 @@ const en = {
   /** Lines the tool writes into the app's terminal. */
   tool: {
     off: (reason: string) => `switched off, your app goes on without it (${reason})`,
+    production: 'NODE_ENV is production',
     noReader: (reason: string) => `could not read your database on a connection of its own, so values have no source until it can (${reason})`,
   },
   /** The command `but-why`. */
@@ -30,6 +31,7 @@ const en = {
 const tr: typeof en = {
   tool: {
     off: (reason: string) => `kendini kapattı, uygulaman onsuz sürüyor (${reason})`,
+    production: 'NODE_ENV production oldu',
     noReader: (reason: string) => `veritabanını kendi bağlantısından okuyamadı, okuyana kadar değerlerin kaynağı görünmez (${reason})`,
   },
   command: {
