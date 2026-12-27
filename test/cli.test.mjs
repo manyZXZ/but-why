@@ -348,21 +348,24 @@ require('node:module').syncBuiltinESMExports();`;
     assert.deepEqual([...new Set(asked)], ['GET /health without the token']);
   });
 
-  test('the terminal with the collector closes: another one starts its own within 2 seconds', async (t) => {
+  // How long a computer takes for these two says nothing about the tool. What must not happen would last for ever here.
+  /** Runs in the command: its clock stands still, so a time that it gives a collector never runs out. */
+  const STILL = 'Date.now = () => 0;';
+
+  test('the terminal with the collector closes: another one starts its own, and waits for nothing', async (t) => {
     const app = await project(t);
     const first = app.run(stay);
     await first.said('collector');
-    const others = [app.run(stay), app.run(stay)];
+    const others = [app.run(stay, { inside: STILL }), app.run(stay, { inside: STILL })];
     await Promise.all(others.map((terminal) => terminal.said('collector')));
     const before = app.collector();
     assert.equal(before.pid, first.child.pid);
-    const start = Date.now();
     await stopTree(first.child);                             // as when its window is closed: nothing is tidied up
+    // It never comes if they give the one that is gone time to answer.
     const now = await until(() => {
       const found = app.collector();
       return found && found.pid !== before.pid && found;
     }, 'a new collector');
-    assert.ok(Date.now() - start < 2_000, `${Date.now() - start} ms`);
     assert.ok(others.some(({ child }) => child.pid === now.pid));
     const answer = await fetch(`${now.url}/health`, { headers: { 'x-but-why-question': 'who?' } });
     assert.deepEqual([answer.status, answer.headers.get('x-but-why-proof')], [200, proofOf(now.token, 'who?')]);
@@ -372,13 +375,12 @@ require('node:module').syncBuiltinESMExports();`;
     const app = await project(t, { 'until.cjs': "console.log('collector ' + process.env.BUT_WHY_URL); setInterval(() => { if (require('fs').existsSync('stop')) process.exit(5); }, 20);" });
     const first = app.run(['node', 'until.cjs']);
     await first.said('collector');
-    const second = app.run(stay);
+    const second = app.run(stay, { inside: STILL });
     await second.said('collector');
     writeFileSync(path.join(app.folder, 'stop'), '');
-    const asked = Date.now();
-    assert.equal(await first.ended, 5);
-    assert.ok(Date.now() - asked < 1_500, `${Date.now() - asked} ms`);
-    await until(() => app.collector()?.pid === second.child.pid, 'a new collector', 2_000);
+    await until(() => first.code !== null, 'the end of the command');                    // it never comes if it waits until the other one hangs up
+    assert.equal(first.code, 5);
+    await until(() => app.collector()?.pid === second.child.pid, 'a new collector');
     assert.deepEqual([...first.lines(), ...second.lines()], []);
   });
 
@@ -390,8 +392,8 @@ require('node:module').syncBuiltinESMExports();`;
     const pids = (await terminal.said('pids')).split(' ').map(Number);
     assert.equal(await answers(port), true);
     await pressCtrlC(terminal.child);
-    await until(() => terminal.code !== null, 'the end of the command', 10_000);
-    await until(() => !pids.some(isAlive), 'the end of the app', 5_000);
+    await until(() => terminal.code !== null, 'the end of the command');                 // it never comes if the terminal asks something
+    await until(() => !pids.some(isAlive), 'the end of the app');
     assert.equal(await answers(port), false);
     assert.equal(existsSync(app.entry), false);
   });
@@ -688,8 +690,10 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     return response.json();
   };
 
-  test('page and API in two terminals, then the first one closes', async (t) => {
-    const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': api() });
+  test('page and API in two terminals, then the first one closes', { timeout: 120_000 }, async (t) => {
+    /** From the moment that there is a file "still", the clock of the API stands still. */
+    const clock = "import { existsSync } from 'node:fs';\nconst { now } = Date;\nlet end;\nDate.now = () => (end ??= existsSync('still') ? now() : undefined) ?? now();\n";
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': clock + api() });
     const port = await freePort();
     const pages = app.run(['node', 'web.mjs'], { env: { API: String(port) }, inside: HOLD });
     const webPort = await pages.said('listening');
@@ -716,11 +720,10 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     assert.deepEqual(pages.lines(), ['will watch: pg', READY]);
     assert.deepEqual(apis.lines(), ['will watch: pg', 'watching: pg 8.23.1']);
 
-    const closed = Date.now();
+    writeFileSync(path.join(app.folder, 'still'), '');       // so the 2 seconds that the API looks for the next collector are enough on every computer
     await stopTree(pages.child);
     assert.equal((await cardOf(port, [randomUUID()], '20')).error, undefined);          // a question that comes right then is answered too
     assert.equal(app.collector().pid, apis.child.pid);
-    assert.ok(Date.now() - closed < 2_000);
     await get(port, '/api/set/30', { method: 'POST' });
     const again = await get(port, '/api/me');
     const later = await strong(() => cardOf(port, [idOf(again)], '30'));
