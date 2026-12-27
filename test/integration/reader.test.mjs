@@ -223,6 +223,27 @@ describe('the reader', { concurrency: 3 }, () => {
       assert.deepEqual(await app.read(), { value: '50' });
     });
 
+    test('a card is told why there is no answer', async (t) => {
+      const { url } = await database(t);
+      const { hostname, port } = new URL(url);
+      const open = new Set();
+      const gate = net.createServer((client) => {
+        const server = net.connect(Number(port), hostname);
+        for (const [one, other] of [[client, server], [server, client]]) open.add(one.pipe(other).on('error', () => {}));
+      }).listen(0, '127.0.0.1');
+      await once(gate, 'listening');
+      t.after(() => gate.close());
+      const place = `127.0.0.1:${gate.address().port}`;
+
+      const app = await start(t, Object.assign(new URL(url), { host: place }).href);
+      await app.get('/coins');
+      assert.deepEqual(await app.read(), { value: '50' });
+      gate.close();
+      for (const socket of open) socket.destroy();
+      const { error } = await app.read();
+      assert.match(error.message, new RegExp(`^Can't reach database server at [^\\n]*${place}[^\\n]*$`));
+    });
+
     test('a read cannot write', async (t) => {
       const db = await database(t);
       await db.sql(`create table notes (text text);

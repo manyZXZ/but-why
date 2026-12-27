@@ -250,7 +250,8 @@ function askPrisma(app: object, reasonOf: (error: Error) => string): Ask {
   // What Postgres said, if it said something: Prisma 5 and 6 keep it in one place, 7 in another.
   const explain = (error: PrismaError): never => {
     const cause = error.meta?.driverAdapterError?.cause;
-    throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reasonOf(error)), { code: cause?.originalCode ?? error.meta?.code });
+    const reason = reasonOf(error).replace(/^Raw query failed\. Code: `N\/A`\. Message: `(.*)`$/, '$1');                          // 7, without an answer of Postgres
+    throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reason), { code: cause?.originalCode ?? error.meta?.code });
   };
   return overOneLine(() => {
     const { client, connect, cut } = twin();
