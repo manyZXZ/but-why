@@ -41,16 +41,32 @@ export async function startNext(orm, node) {
     const url = await takeDatabase();
     const client = new pg.Client({ connectionString: url });
     await client.connect();
+    undo.push(() => client.end());
     await client.query(await readFile(path.join(folder, 'schema.sql'), 'utf8'));
-    await client.end();
     const next = path.join(folder, '../../node_modules/next/dist/bin/next');
     const app = await startApp([await nodeBinary(node), next, 'dev'], { cwd: folder, env: { DATABASE_URL: url } });
     undo.push(app.stop);
-    return { ...app, folder, stop };
+    return { ...app, folder, stop, getAtOnce: (addresses, connections) => getAtOnce(app, client, addresses, connections) };
   } catch (error) {
     await stop();
     throw error;
   }
+}
+
+/**
+ * Sends these requests while nobody can read `users`, and lets them go on when all have come and so many connections wait.
+ * Without this each query is done before the next one starts, and a pool never has to hand a connection on.
+ */
+async function getAtOnce(app, client, addresses, connections) {
+  const before = app.events.length;
+  await client.query('begin; lock table users');
+  const answers = Promise.all(addresses.map((address) => app.get(address)));
+  await until(async () => {
+    const { rows: [{ waiting }] } = await client.query("select count(*)::int as waiting from pg_locks where relation = 'users'::regclass and not granted");
+    return waiting >= connections && app.events.slice(before).filter(({ t }) => t === 'request').length >= addresses.length;
+  }, 'the waiting queries');
+  await client.query('commit');
+  return answers;
 }
 
 /** Resolves when everything these requests did is among the events: the end of a request is told last. */

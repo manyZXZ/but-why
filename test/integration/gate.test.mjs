@@ -8,6 +8,9 @@ import { ended, idsReadBy, startNext, trace } from '../support/trace.mjs';
 
 const range = (count) => Array.from({ length: count }, (_, n) => n);
 
+/** Whatever stops the tool or a part of it, it says so in the app's terminal. */
+const stillOn = (app) => assert.doesNotMatch(app.output.join(''), /but-why:/);
+
 let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
 after(() => browser?.close());
@@ -34,9 +37,11 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
       await page.goto(`${app.url}/server`);
       assert.deepEqual(await fromScreen(), { read: app.site('app/server/page.tsx', 'READ:me'), write });
 
-      const hits = await Promise.all(range(20).map((n) => app.get(`/api/me?id=u${n + 1}`)));
+      // Drizzle's pool has 10 connections. Prisma may ask for several rows with one query.
+      const hits = await app.getAtOnce(range(20).map((n) => `/api/me?id=u${n + 1}`), orm === 'drizzle' ? 10 : 1);
       await ended(app.events, hits.map(({ requestId }) => requestId));
       for (const { id, requestId } of hits) assert.deepEqual(idsReadBy(app.events, requestId), [id]);
+      stillOn(app);
     });
   }
 
@@ -68,6 +73,7 @@ ${before.replace(answer, `const rows = await db.select().from(users).where(eq(us
       assert.deepEqual(await queriesOf('/api/health'), [{ via, site: app.site('app/api/health/route.ts', 'READ:health') }]);
       assert.deepEqual(await queriesOf('/api/buy', { method: 'POST' }),
         ['READ:buy', 'WRITE:buy'].map((mark) => ({ via, site: app.site('app/api/buy/route.ts', mark) })));
+      stillOn(app);
     });
   }
 });
