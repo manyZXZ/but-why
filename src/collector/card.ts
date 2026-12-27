@@ -4,7 +4,7 @@ import type { CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableWrite } f
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { diagnoseAction, diagnoseValue, holds, isLater, onlyReads, pageOf, type Diagnosis } from './diagnose.js';
+import { diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, onlyReads, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
@@ -131,7 +131,7 @@ async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sour
 /** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. */
 function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[]): Pick<Card, 'unseen' | 'suspect'> {
   if (now === null || 'error' in now) return { unseen: 'no', suspect: null };
-  const gone = 'gone' in now, asRead = !gone && now.stored === read.stored;
+  const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read));
   if (last && (last.how === 'deleted') === gone && (gone || last.stored === undefined || holds(last.stored, now.stored))) return { unseen: 'no', suspect: null };
 
   const readLast = !last || !isLater(last, read);
@@ -172,7 +172,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
       const writer = older[0];
       facts.writes = older.slice(0, MOST_WRITES);
       facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
-      facts.writerSeen = writer !== undefined && writer.how !== 'deleted' && (writer.stored === undefined || holds(writer.stored, read.stored));
+      facts.writerSeen = writer !== undefined && writer.how !== 'deleted' && (writer.stored === undefined || holds(writer.stored, read.stored) || isSameMoment(writer.stored, read));
       facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
       Object.assign(facts, explain(facts.now, read, writes[0], store.tableWrites(read.cell)));
     }

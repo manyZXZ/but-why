@@ -73,6 +73,13 @@ export function holds(written: string | null | undefined, stored: string | null)
   return (written.split('.')[1] ?? '').length > 2 && Math.abs(Number(written) - Number(stored)) < 0.005 + 1e-9;
 }
 
+/** Whether both are the same moment, although the clocks differ: an app may take a date without a zone for UTC, Postgres and `pg` do not. */
+export function isSameMoment(stored: string | null | undefined, { value }: CellRead): boolean {
+  if (typeof stored !== 'string' || typeof value !== 'string' || !/^\d{4}-.*T.*[+-]\d\d:\d\d$/.test(value)) return false;
+  const moment = new Date(value);
+  return !Number.isNaN(moment.getTime()) && [stored, `${stored} 00:00:00.000`].includes(moment.toISOString().replace('T', ' ').slice(0, -1));
+}
+
 /** Whether this write came after the read. A request sees its own write before the COMMIT that gives the write its time. */
 export function isLater(write: CellWrite, read: CellRead): boolean {
   return write.at > read.at && !(write.requestId !== null && write.requestId === read.requestId && write.ranAt <= read.at);
@@ -82,7 +89,7 @@ export function isLater(write: CellWrite, read: CellRead): boolean {
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
   const isShown = (stored: string | null): boolean => stored === read.stored || sameValue(shown.text, stored, shown.locales);
-  const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !holds(stored, read.stored);
+  const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !(holds(stored, read.stored) || isSameMoment(stored, read));
   // What a page does by itself is no surprise to it: the request that read the value changes it too, or an effect counts the visit.
   const quiet = new Set([store.outermost(read.requestId!), ...page.requests.filter(({ clickId }) => clickId === null).map(({ id }) => id)]);
   const isOwn = ({ requestId }: CellWrite): boolean => requestId !== null && quiet.has(store.outermost(requestId));
@@ -110,22 +117,38 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   return { kind: 'stale', now, writer };
 }
 
+const newestOf = (reads: CellRead[]): CellRead | undefined => reads.reduce<CellRead | undefined>((newest, read) => (newest && newest.at >= read.at ? newest : read), undefined);
+
+/** What the cell held before this moment, as far as anybody saw it. Undefined: nobody did, or the last write left a value that is not known. `writes`: newest first. */
+function heldBefore(moment: number, writes: CellWrite[], reads: CellRead[]): string | null | undefined {
+  const write = writes.find(({ at }) => at < moment), read = newestOf(reads.filter(({ at }) => at < moment));
+  return write && (!read || write.at > read.at) ? write.stored : read?.stored;
+}
+
+const LATE = 100;                                            // ms by which a busy process may record its own result too late
+
 /** The newest write is built on a value that another request had changed in the meantime. */
-function lostUpdate({ store }: Page, { read }: Found, writes: CellWrite[]): Diagnosis | null {
-  const winner = writes[0];
+function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis | null {
+  const { store } = page, winner = writes[0];
   if (!winner || winner.how !== 'literal' || winner.requestId === null || winner.value === undefined || !holds(winner.stored, read.stored)) return null;
-  const writerReads = readsByCell(store.reads([winner.requestId]))(read.cell);
+  const place = writes.findIndex(({ requestId }) => requestId !== winner.requestId), overwritten = writes[place], own = writes.slice(1, place);
+  if (!overwritten || overwritten.requestId === null || holds(overwritten.stored, read.stored)) return null;
+  if (own.some(({ how }) => how === 'computed')) return null;                        // built on the other value by the database itself
 
-  let readBefore: CellRead | null = null;
-  for (const own of writerReads) {
-    if (own.fromWrite || own.requestId === null || own.at >= winner.ranAt) continue;
-    if (!readBefore || own.at > readBefore.at) readBefore = own;
+  // What the winner's request got to know about the cell. A value that it chose itself tells it nothing.
+  const readsOf = (id: string): CellRead[] => readsByCell(store.reads([id]))(read.cell);
+  const chosen = new Set(writes.filter(({ requestId, how }) => requestId === winner.requestId && how === 'literal').map(({ ranAt }) => ranAt));
+  const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
+  const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
+  if (!readBefore || known.some(({ at, stored }) => at >= overwritten.at || holds(overwritten.stored, stored))) return null;
+
+  if (overwritten.stored === undefined) {
+    if (overwritten.how !== 'computed') return null;
+    // Close to each other their order says little: a locked read waits for the other COMMIT, but its answer may be recorded first. The value tells whether it saw the other write.
+    const others = known.filter(({ stored }) => stored !== readBefore.stored);
+    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter(({ requestId }) => requestId !== winner.requestId), ...others, ...readsOf(overwritten.requestId)]);
+    if (overwritten.ranAt < readBefore.at + LATE && (before === undefined ? overwritten.ranAt <= readBefore.at : before !== readBefore.stored)) return null;
   }
-  const overwritten = writes.find(({ requestId }) => requestId !== winner.requestId);
-  if (!readBefore || !overwritten || overwritten.requestId === null || overwritten.at <= readBefore.at) return null;
-  if (overwritten.stored === undefined ? overwritten.how !== 'computed'
-    : holds(overwritten.stored, readBefore.stored) || holds(overwritten.stored, read.stored)) return null;
-
   const wroteItBack = holds(winner.stored, readBefore.stored);
   return wroteItBack || (isNumber(winner.value) && isNumber(readBefore.value)) ? { kind: 'lost-update', winner, readBefore, overwritten } : null;
 }

@@ -133,6 +133,103 @@ test('the list still shows a row that was deleted: stale', async () => {
   assert.equal(await w.cause('Old mug', ['list', 'del'], 'gone', { origin: 'state', evidence: [inReact('name', mug)] }), `stale: ${ITEM}:7`);
 });
 
+// ---- Lost writes: what the request that wrote last knew about the value
+
+const BUY = 'app/api/buy/route.ts', DAILY = 'app/api/daily/route.ts';
+const users = () => world({ users: { id: 'text!', name: 'text', coins: 'int4', level: 'int4' } }, { User: ['users', { id: 'String', name: 'String', coins: 'Int', level: 'Int' }] });
+const SELECT = 'SELECT id, coins FROM users WHERE id = $1', SET = 'UPDATE users SET coins = $1 WHERE id = $2';
+const look = (w, id, place, coins, options, more = '') => w.sql(id, place, SELECT + more, ['u1'], { table: 'users', rows: [{ id: 'u1', coins }], ...options });
+const wallet = (w, id, coins) => look(w.request(id, 'GET /api/me'), id, 'app/api/me/route.ts:6', coins).response(id);
+/** The page shows what is left. */
+const left = (w, coins, ids = ['me', 'buy', 'daily', 'again']) => wallet(w, 'again', coins).cause(coins, ids, coins, { origin: 'state', evidence: [inReact('coins', { id: 'u1', coins })] });
+/** "Buy" and "Daily reward" are at work at the same time, and both have read 50. */
+const both = () => {
+  const w = wallet(users(), 'me', 50).request('buy', 'POST /api/buy', { click: 'Buy' }).request('daily', 'POST /api/daily', { click: 'Daily reward' });
+  return look(look(w, 'buy', `${BUY}:20`, 50), 'daily', `${DAILY}:8`, 50);
+};
+const LOST = `lost: ${BUY}:31 over ${DAILY}:12`;
+
+test('an atomic write gave the fresh value back, then a limit was written: nothing is lost', async () => {
+  const add = (w, returned) => w.sql('daily', `${DAILY}:12`, `UPDATE users SET coins = coins + 100 WHERE id = $1${returned ? ' RETURNING coins' : ''}`, ['u1'], returned ? { table: 'users', rows: [{ coins: 150 }] } : { rowCount: 1 }).response('daily');
+  for (const returned of [true, false]) {
+    const take = add(both(), returned).sql('buy', `${BUY}:25`, 'UPDATE users SET coins = coins - 30 WHERE id = $1 RETURNING coins', ['u1'], { table: 'users', rows: [{ coins: 120 }] });
+    assert.equal(await left(take.sql('buy', `${BUY}:31`, SET, [100, 'u1'], { rowCount: 1 }).response('buy'), 100), 'no', 'coins - 30 RETURNING coins, then at most 100');
+    const blind = add(both(), returned).sql('buy', `${BUY}:31`, SET, [20, 'u1'], { rowCount: 1 }).response('buy');
+    assert.equal(await left(blind, 20), LOST, 'for comparison: without the atomic write');
+  }
+});
+
+test('two clicks on Buy, each with an atomic write, then the balance is kept at 0 or more', async () => {
+  const w = wallet(users(), 'me', 50);
+  for (const id of ['one', 'two']) look(w.request(id, 'POST /api/buy', { click: 'Buy' }), id, 'lib/auth.ts:5', 50);
+  for (const [id, coins] of [['one', 20], ['two', -10]]) w.sql(id, `${BUY}:20`, 'UPDATE users SET coins = coins - $1 WHERE id = $2 RETURNING coins', [30, 'u1'], { table: 'users', rows: [{ coins }] });
+  w.sql('two', `${BUY}:22`, SET, [0, 'u1'], { rowCount: 1 }).response('one').response('two');
+  assert.equal(await left(w, 0, ['me', 'one', 'two', 'again']), 'no');
+});
+
+test('Prisma: decrement gives the fresh value back, then the value is capped', async () => {
+  const user = (coins, level = 1) => ({ id: 'u1', name: 'Ali', coins, level }), save = (w, id, place, data, result) => w.prisma(id, place, 'User', 'update', { where: { id: 'u1' }, data }, result);
+  const w = save(both(), 'daily', `${DAILY}:12`, { coins: { increment: 100 } }, user(150)).response('daily');
+  save(w, 'buy', `${BUY}:25`, { coins: { decrement: 30 } }, user(120));
+  assert.equal(await left(save(w, 'buy', `${BUY}:31`, { coins: 100, level: 2 }, user(100, 2)).response('buy'), 100), 'no');
+});
+
+test('a write to another column gave the fresh value back: nothing is lost', async () => {
+  const daily = () => both().sql('daily', `${DAILY}:12`, SET, [150, 'u1'], { rowCount: 1 }).response('daily');
+  const told = daily().sql('buy', `${BUY}:25`, 'UPDATE users SET level = 2 WHERE id = $1 RETURNING coins', ['u1'], { table: 'users', rows: [{ coins: 150 }] });
+  assert.equal(await left(told.sql('buy', `${BUY}:31`, SET, [120, 'u1'], { rowCount: 1 }).response('buy'), 120), 'no');
+  const untold = daily().sql('buy', `${BUY}:25`, SET, [45, 'u1'], { rowCount: 1 });
+  assert.equal(await left(untold.sql('buy', `${BUY}:31`, SET, [20, 'u1'], { rowCount: 1 }).response('buy'), 20), LOST, 'what it wrote itself before tells it nothing');
+});
+
+test('SELECT … FOR UPDATE waited for the other COMMIT, which was recorded only after it: nothing is lost', async () => {
+  const add = 'UPDATE users SET coins = coins + 100 WHERE id = $1';
+  /** `seen`: whether the page read the value before. `read`: what the locked read brought. */
+  const race = (seen, read, { returned = false } = {}) => {
+    const w = seen ? wallet(users(), 'me', 50) : users();
+    w.request('daily', 'POST /api/daily', { click: 'Daily reward' }).tx('t1', 'begin').sql('daily', `${DAILY}:12`, returned ? `${add} RETURNING coins` : add, ['u1'], { tx: 't1', ...(returned ? { table: 'users', rows: [{ coins: 150 }] } : { rowCount: 1 }) });
+    look(w.request('buy', 'POST /api/buy', { click: 'Buy' }).tx('t2', 'begin'), 'buy', `${BUY}:20`, read, { tx: 't2' }, ' FOR UPDATE');
+    return w.tx('t1', 'commit').response('daily').sql('buy', `${BUY}:31`, SET, [read - 30, 'u1'], { rowCount: 1, tx: 't2' }).tx('t2', 'commit').response('buy');
+  };
+  for (const returned of [true, false]) assert.equal(await left(race(true, 150, { returned }), 120), 'no', 'it read 150, which only the other request can have written');
+  assert.equal(await left(race(false, 150), 120), 'no', 'nobody knows what was there before');
+  assert.equal(await left(race(true, 50), 20), LOST, 'a plain SELECT does not wait: it read the 50 that was there before');
+});
+
+test('two processes, and the one with the atomic write records it a little late: the value tells whether Buy saw it', async () => {
+  const flow = (before, read, wait) => {
+    const w = look(wallet(users(), 'me', before).request('daily', 'POST /api/daily', { click: 'Daily reward' }).request('buy', 'POST /api/buy', { click: 'Buy' }), 'buy', `${BUY}:20`, read);
+    return w.wait(wait).sql('daily', `${DAILY}:12`, 'UPDATE users SET coins = coins + 100 WHERE id = $1', ['u1'], { rowCount: 1 }).response('daily')
+      .sql('buy', `${BUY}:31`, SET, [read - 30, 'u1'], { rowCount: 1 }).response('buy');
+  };
+  assert.equal(await left(flow(50, 150, 5), 120), 'no', 'it read the 150 that the atomic write had left');
+  assert.equal(await left(flow(50, 50, 5), 20), LOST, 'it read the 50 from before');
+  assert.equal(await left(flow(50, 80, 1_500), 50), LOST, 'somebody had set 80 in psql, and the atomic write came long after the read');
+});
+
+test('one locked read did not see the other write because it came first: the other one waited, nothing is lost', async () => {
+  const w = wallet(users(), 'me', 50).request('buy', 'POST /api/buy', { click: 'Buy' }).request('daily', 'POST /api/daily', { click: 'Daily reward' });
+  look(w.tx('t2', 'begin'), 'buy', `${BUY}:20`, 50, { tx: 't2' }, ' FOR UPDATE').sql('buy', `${BUY}:31`, SET, [20, 'u1'], { rowCount: 1, tx: 't2' }).tx('t2', 'commit').response('buy');
+  w.sql('daily', `${DAILY}:12`, 'UPDATE users SET coins = coins + 100 WHERE id = $1', ['u1'], { rowCount: 1 }).response('daily');
+  assert.equal(await left(w, 120), 'no');
+});
+
+// ---- An app that reads a timestamp without a zone as UTC: `setTypeParser(1114, (text) => new Date(text + 'Z'))`
+
+test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has changed, and the write was seen', async () => {
+  const MOVE = 'app/api/meetings/[id]/route.ts:9', asRead = '2026-12-27T12:00:00.000+03:00', shown = shownAs('12/27/2026, 12:00:00 PM', { origin: 'state', evidence: [inReact('starts_at', { id: 1, starts_at: '2026-12-27T09:00:00.000Z' })] });
+  const meeting = () => world({ meetings: { id: 'int4!', starts_at: 'timestamp' } });
+  const open = (w) => w.request('open', 'GET /api/meetings/1').sql('open', 'app/api/meetings/[id]/route.ts:4', 'SELECT id, starts_at FROM meetings WHERE id = $1', [1], { table: 'meetings', rows: [{ id: 1, starts_at: asRead }] }).response('open');
+  const move = (w, to) => w.request('move', 'PUT /api/meetings/1', { click: 'Move' }).sql('move', MOVE, 'UPDATE meetings SET starts_at = $1 WHERE id = $2', [to, 1], { rowCount: 1 }).response('move');
+  const say = async (w, ids, now) => { const { unseen, writerSeen, diagnoses } = await w.card(shown, ids, now); return [unseen, writerSeen, diagnoses.length]; };
+
+  assert.deepEqual(await say(open(meeting()), ['open'], '2026-12-27 09:00:00.000'), ['no', false, 0], 'no write was seen, none is missing');
+  assert.deepEqual(await say(open(move(meeting(), '2026-12-27T09:00:00.000Z')), ['move', 'open'], '2026-12-27 09:00:00.000'), ['no', true, 0], 'the write is the one that wrote it');
+  assert.deepEqual(await say(open(meeting()), ['open'], '2026-12-27 09:30:00.000'), ['yes', false, 1], 'half an hour later is a change');
+  const again = move(open(meeting()), '2026-12-27T09:00:00.000Z');
+  assert.equal(await again.cause(shown.text, ['open', 'move'], '2026-12-27 09:00:00.000', shown), 'no', 'the same moment was written again');
+});
+
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows
 
 const cents = (value) => `€${(value / 100).toFixed(2)}`;

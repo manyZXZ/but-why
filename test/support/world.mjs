@@ -41,6 +41,7 @@ export function world(tables, models = {}) {
       return steps;
     },
     response: (id, status = 200) => tell({ t: 'response', id, status }),
+    wait: (ms) => { at += ms; return steps; },
     tx: (tx, state) => tell({ t: 'tx', tx, state, savepoint: null }),
     /** `rows`: what came back, all of it from `table`. `as`: the names in the code of columns that have another one. */
     sql(requestId, place, text, params = [], { table, rows = [], as = {}, rowCount, tx = null, error = null, at: given } = {}) {
