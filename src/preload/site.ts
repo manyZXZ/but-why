@@ -189,7 +189,17 @@ function hasMoved({ file: loaded, script }: Frame, { file, line, source }: Retur
   const [before, after] = [then, now].map((text) => text.split('\n').map((each) => each.trim())) as [string[], string[]];
   const isSame = (from: number, to?: number): boolean => isDeepStrictEqual(before.slice(from, to), after.slice(from, to));
   // One line alone can be the same by chance. So this asks for all lines up to it, or for all after it in a file of the same length.
-  return !isSame(0, line) && !(before.length === after.length && isSame(line - 1));
+  if (isSame(0, line)) return false;
+  if (before.length !== after.length || !isSame(line - 1, line)) return true;
+  // The text of a loader that gives no map differs without any edit. Those that mark the elements of a page only add to the lines.
+  return !isSame(line) && !before.every((text, i) => holds(text, after[i]!));
+}
+
+/** Whether `text` is `part` with something added, at any places. */
+function holds(text: string, part: string): boolean {
+  let found = 0;
+  for (let i = 0; i < text.length; i++) if (text[i] === part[found]) found++;
+  return found === part.length;
 }
 
 function addressOf(source: string, base: string): string {

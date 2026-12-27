@@ -120,7 +120,14 @@ test('code that nothing told is old: its line counts as long as it is at the sam
   // Next.js without its fast refresh reads a new chunk after some edits. An object of the old one lives on.
   const source = path.join(folder, 'src/finders.ts');
   const chunk = path.join(folder, '.next/dev/server/chunks/finders.js');
-  const finder = (name) => `export async function ${name}(value: string) {\n  const [row] = await db\n    .select()\n    .from(users).where(eq(users.${name}, value));\n  return row;\n}\n\n`;
+  const finder = (name) => `export async function ${name}(value: string) {
+  const [row] = await db
+    .select()
+    .from(users).where(eq(users.${name}, value));
+  return row;
+}
+
+`;
   const text = finder('id') + finder('name');
   const line = 10;
   assert.equal(text.split('\n')[line - 1], '    .select()');
@@ -141,6 +148,25 @@ test('code that nothing told is old: its line counts as long as it is at the sam
     seen[how] = siteOf(folder, [chunk, 5])?.line ?? null;
   }
   assert.deepEqual(seen, Object.fromEntries(Object.entries(edits).map(([how, [, expected]]) => [how, expected])));
+});
+
+test('a loader that adds to the lines and gives no map of its own: the line stays, until the file is another one', async () => {
+  // Tools that mark each element of a page do this. The map of Next.js then holds the text that the loader made.
+  const source = path.join(folder, 'src/marked.tsx');
+  const chunk = path.join(folder, '.next/dev/server/chunks/marked.js');
+  const part = (name) => `async function ${name}() {\n  const rows = await all();\n  return <p>🛒 {rows.length} ${name}</p>;\n}\n`;
+  const text = part('Orders') + part('Users');
+  const marked = text.replaceAll('<p', '<p data-at="1"');
+  keepSource(chunk, `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, 6, { sourcesContent: [marked] }))}`);
+  const lineIn = async (now) => {
+    await writeFile(source, now);
+    return siteOf(folder, [chunk, 5])?.line ?? null;
+  };
+  assert.equal(await lineIn(text), 6);
+  assert.equal(await lineIn(`// more\n${text}`), null);
+  assert.equal(await lineIn(text.trimEnd()), null, 'a file with fewer lines');
+  assert.equal(await lineIn(part('Users') + part('Orders')), null, 'the line is the same by chance');
+  assert.equal(await lineIn(text.replace(/all(?!.*all)/s, 'al')), null, 'the line itself is another one');
 });
 
 test('versions that cannot be told apart, because the map does not hold the source: the line as it stands in the map', () => {
