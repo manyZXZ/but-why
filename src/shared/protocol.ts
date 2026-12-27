@@ -33,7 +33,8 @@ export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: st
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
-  action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null }
+  action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
+  ownPath?: true }                                           // as in SqlEvent: a model without a schema tells nothing
 export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
   | { t: 'response'; id: string; status: number; at: number }
