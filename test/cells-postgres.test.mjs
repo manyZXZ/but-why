@@ -116,7 +116,8 @@ before(async () => {
     create table nets (net cidr primary key, n int); insert into nets values ('10.0.0.0/8', 1);
     create table bookings (room text, day date, start time, guest text, primary key (room, day, start));
     create table rounds (id int primary key, n0 numeric(20, 0), n1 numeric(20, 1), n3 numeric(20, 3), hundreds numeric(20, -2), plain numeric, made0 timestamp(0), made1 timestamp(1),
-      made3 timestamp(3), made4 timestamp(4), made timestamp, seen0 timestamptz(0), seen2 timestamptz(2), seen timestamptz, clock0 time(0), clock2 time(2), clock time, short varchar(3), code char(3));
+      made3 timestamp(3), made4 timestamp(4), made timestamp, seen0 timestamptz(0), seen2 timestamptz(2), seen timestamptz,
+      clock0 time(0), clock2 time(2), clock time, short varchar(3), code char(3));
     create table big (id int8 primary key, name text); insert into big values (9007199254740993, 'a'), (9007199254740992, 'b');`);
   // The session's time zone is neither that of this machine nor that of the reader.
   client = watch(new pg.Client({ connectionString: database.url, options: '-c timezone=America/St_Johns' }));
@@ -328,7 +329,8 @@ test('written and read by pg and Drizzle: the stored form equals what the table 
     assert.deepEqual([write.writes.filter((one) => one.stored !== undefined).length, read.reads.length], [written, count]);
     for (const { cell, stored } of [...write.writes.filter((one) => one.stored !== undefined), ...read.reads]) assert.equal(stored, await now(cell), JSON.stringify(cell));
   };
-  for (const iso of ['2026-12-27T09:00:00.000Z', '2026-12-27T22:30:00.123Z', '2026-07-01T00:00:00.000Z', '2026-03-29T01:30:00.570Z']) for (const [price, f8, done] of [['12.5', 1e-7, true], ['30', 0.1, false], ['100.00', 1e21, true]]) {
+  for (const iso of ['2026-12-27T09:00:00.000Z', '2026-12-27T22:30:00.123Z', '2026-07-01T00:00:00.000Z', '2026-03-29T01:30:00.570Z'])
+    for (const [price, f8, done] of [['12.5', 1e-7, true], ['30', 0.1, false], ['100.00', 1e21, true]]) {
     const when = new Date(iso);
     await client.query('insert into kinds values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
       [++id, price, f8 === 0.1 ? 1e-7 : price, '9007199254740993', f8, 13 / 3, done, 'TR', '192.168.1.1', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', when, when, when, 'sad', 'Ali']);
