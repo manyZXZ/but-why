@@ -132,9 +132,13 @@ export function readWithPg(db: string, client: object): void {
   else addReader(db, askPg(client, stream));
 }
 
-/** The same for a Prisma client. `reasonOf` makes one line of an error of Prisma. It is handed over, because an import would go round in a circle. */
-export function readWithPrisma(db: string, client: object, reasonOf: (error: Error) => string): void {
-  addReader(db, askPrisma(client, reasonOf), Boolean((client as PrismaClient)._originalClient._engineConfig.adapter));
+/**
+ * The same for a Prisma client. `address`: of a client without an adapter. `reasonOf` makes one line of an error of Prisma.
+ * Both are handed over, because an import would go round in a circle.
+ */
+export function readWithPrisma(db: string, client: object, address: Address, reasonOf: (error: Error) => string): void {
+  const app = (client as PrismaClient)._originalClient;
+  addReader(db, askPrisma(app, address, reasonOf), Boolean(app._engineConfig.adapter));
 }
 
 /** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. */
@@ -328,11 +332,8 @@ export function askPg(app: object, stream?: Stream): Ask {
 
 interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
-interface PrismaClient {
-  _originalClient: PrismaClient;
-  _engineConfig: { adapter?: PrismaAdapter; env?: Record<string, string>; overrideDatasources?: Record<string, { url?: string }>;
-    inlineDatasources?: Record<string, { url: { value?: string | null; fromEnvVar?: string | null } }> };                       // not in 7
-}
+interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter } }
+type Address = [source: string, address: string];            // empty: not known
 /** A client of our own. `cut` ends its connection in the middle of a query, where that is possible. */
 interface Twin { client: any; connect(): Promise<unknown>; cut?(): void }
 
@@ -340,8 +341,8 @@ const LIMITS = `select set_config('transaction_read_only', 'on', true), set_conf
   set_config('idle_in_transaction_session_timeout', '${LIMIT}', true)`;
 
 /** Asks the database of this Prisma client, through a second client. A new one each time: the last one may still be closing. */
-function askPrisma(app: object, reasonOf: (error: Error) => string): Ask {
-  const twin = twinsOf((app as PrismaClient)._originalClient);
+function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error) => string): Ask {
+  const twin = twinsOf(app, address);
   // What Postgres said, if it said something: Prisma 5 and 6 keep it in one place, 7 in another.
   const explain = (error: PrismaError & { code?: string }): never => {
     if (error.code === NO_WAY) throw error;
@@ -366,11 +367,11 @@ function askPrisma(app: object, reasonOf: (error: Error) => string): Ask {
   });
 }
 
-function twinsOf(app: PrismaClient): () => Twin {
+function twinsOf(app: PrismaClient, address: Address): () => Twin {
   const { adapter } = app._engineConfig;
   const Client = classOf(app, '_request');
   if (!adapter) {
-    const datasources = addressOf(app);
+    const datasources = withLimits(address);
     return () => {
       const client = new Client({ log: [], datasources });
       return { client, connect: () => client.$connect() };
@@ -408,14 +409,9 @@ function twinsOf(app: PrismaClient): () => Twin {
   };
 }
 
-/**
- * Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one.
- * The engine cannot be let go, it keeps the app alive until it gives up. Its limits stand in the address, in seconds, and the last of a name counts.
- */
-function addressOf({ _engineConfig: { inlineDatasources = {}, overrideDatasources = {}, env } }: PrismaClient): Record<string, { url: string }> | undefined {
-  const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
-  const address = overrideDatasources[name]?.url ?? source?.url.value ?? { ...env, ...process.env }[source?.url.fromEnvVar ?? ''];
+/** The engine cannot be let go, it keeps the app alive until it gives up. Its limits stand in the address, in seconds, and the last of a name counts. */
+function withLimits([source, address]: Address): Record<string, { url: string }> | undefined {
   if (!address) return undefined;                            // Prisma says it best
   const ours = `connection_limit=1&connect_timeout=${CONNECT / 1_000}&pool_timeout=${CONNECT / 1_000}&socket_timeout=${LIMIT / 1_000}&application_name=but-why`;
-  return { [name]: { url: /^postgres(ql)?:/.test(address) ? `${address}${address.includes('?') ? '&' : '?'}${ours}` : address } };
+  return { [source]: { url: /^postgres(ql)?:/.test(address) ? `${address}${address.includes('?') ? '&' : '?'}${ours}` : address } };
 }
