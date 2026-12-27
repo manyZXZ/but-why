@@ -7,6 +7,7 @@ import { open, Prisma, typed } from './client.mjs';
 const seven = Prisma.prismaVersion.client.startsWith('7');
 const prisma = open();
 const minimal = open({ errorFormat: 'minimal' });
+const pretty = open({ errorFormat: 'pretty' });
 
 const setName = (client, id, name) => client.user.update({ where: { id }, data: { name } });
 const setNameRaw = (client, id, name) => client.$executeRaw`UPDATE users SET name = ${name} WHERE id = ${id}`;
@@ -48,12 +49,19 @@ const cases = {
   'too slow, then more work': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    await setName(tx, 'u2', name);
+    await Promise.all([setName(tx, 'u2', name), setName(tx, 'u3', name)]);
   }, { timeout: 100 }),
   'too slow': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await new Promise((resolve) => setTimeout(resolve, 300));
   }, { timeout: 100 }),
+  'a write after the end': async (name) => {
+    const ended = await prisma.$transaction(async (tx) => {
+      await setName(tx, 'u1', name);
+      return { tx };
+    });
+    await swallow(setName(ended.tx, 'u2', name));
+  },
   'savepoint by hand': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await tx.$executeRawUnsafe('SAVEPOINT "My ""point"');
@@ -246,6 +254,7 @@ const routes = {
     return prisma.user.update({ where: { id }, data: { orders }, select: { orders: { where: { id: 901 }, select: { data: true, total: true } } } });
   },
   rawObject: ({ id }) => prisma.$queryRaw`SELECT ${{ __proto__: null, id, big: 5n }}::jsonb AS "value"`,
+  wrongField: () => swallow(pretty.user.findMany({ where: { nofield: 1 } })),
   invalidDate: () => swallow(prisma.user.findFirst({ where: { createdAt: new Date('nonsense') } })).then(() => 'fine'),
   raw: ({ id }) => prisma.$queryRaw`SELECT id, coin_balance FROM users WHERE id = ${id}`,
 };
@@ -281,7 +290,7 @@ if (seven) {
     same: async ({ id, how }) => {
       await together(6);
       if (how === 'outside') return sameText(prisma, id);
-      if (how === 'array') return prisma.$transaction([sameText(prisma, id)]);
+      if (how === 'array') return prisma.$transaction([sameText(prisma, id), prisma.user.count()]);   // for one query alone, Prisma sends no BEGIN
       return prisma.$transaction(async (tx) => {
         await sameText(tx, id);
         await sameText(tx, id);

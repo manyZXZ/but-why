@@ -38,7 +38,7 @@ async function example(name, set) {
 }
 
 async function start(folder, url) {
-  const app = await startApp(['node', 'app.mjs'], { cwd: folder, env: { DATABASE_URL: url } });
+  const app = await startApp(['node', 'app.mjs'], { cwd: folder, env: { DATABASE_URL: url, FORCE_COLOR: '1' } });
   cleanUp.push(() => app.stop());
   return app;
 }
@@ -98,6 +98,7 @@ const states = {
   'a wrong field, swallowed': ['commit'],
   'too slow, then more work': ['rollback'],
   'too slow': ['rollback'],
+  'a write after the end': ['commit'],
   'savepoint by hand': ['savepoint My "point', 'rollback-to My "point', 'commit'],
   'savepoint by hand, never used': ['savepoint later', 'rollback'],
   'array': ['commit'],
@@ -229,6 +230,8 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     assert.match(error.message.split('\n').at(-1), /^Unique constraint failed/);
     assert.equal(result, null);
     assert.equal(site.file, 'app.mjs');
+    const { objects: [wrong] } = await ask(app, '/wrongField');
+    assert.match(wrong.error.message.split('\n').at(-1), /^Unknown argument `nofield`/);          // without the colours of the terminal
   });
 
   test('odd values do not turn the tool off', async () => {
