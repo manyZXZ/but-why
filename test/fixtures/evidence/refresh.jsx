@@ -1,6 +1,6 @@
 // A click has changed a row, and an old value is still on the page: on purpose, or because somebody forgot to refresh it.
 // What is right for each page stands in test/refresh.test.mjs.
-import React, { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { show } from './page.jsx';
 
@@ -215,7 +215,53 @@ function DeletedOrder({ order }) {
   return isGone ? <main><p>The order of <b data-t="gone">{order.customer}</b> is deleted.</p><a href="#orders">Back to all orders</a></main> : <main><h1>{order.customer}</h1><button data-t="act" onClick={remove}>Delete</button></main>;
 }
 
+/** What was in the cart is listed once more after paying. Paying has emptied the cart. */
+function Receipt() {
+  const [cart, setCart] = useLoaded('/api/cart_items'), [bought, setBought] = useState(null);
+  const pay = async () => {
+    await drop('/api/cart_items');
+    setBought(cart);
+    setCart([]);
+  };
+  if (bought) return <main><h1>Thank you!</h1><p>You bought:</p><ul>{bought.map((line) => <li key={line.id}>{line.qty} × <b data-t={line.id === 31 ? 'line' : undefined}>{line.product}</b></li>)}</ul></main>;
+  return cart && <main><ul>{cart.map((line) => <li key={line.id}>{line.product}</li>)}</ul><button data-t="act" onClick={pay}>Pay</button></main>;
+}
+/** Every message is an entry of a list, with a number of its own. `Paged`: the page keeps its items in an object. */
+const Paged = () => <Messages paged />;
+function Messages({ paged = false }) {
+  const [data, setData] = useState(null), items = paged ? data?.items : data, [messages, setMessages] = useState([]);
+  const setItems = (change) => setData((old) => (paged ? { ...old, items: change(old.items) } : change(old)));
+  useEffect(() => { call('/api/items').then((all) => setData(paged ? { page: 1, items: all } : all)); }, [paged]);
+  const remove = async (item) => {
+    await drop(`/api/items/${item.id}`);
+    setItems((all) => all.filter(({ id }) => id !== item.id));
+    setMessages((all) => [...all, { no: all.length + 1, item }]);
+  };
+  return items && <main><Items items={items} onDelete={remove} /><div role="status">{messages.map(({ no, item }) => <p key={no}>Deleted <b data-t="gone">{item.name}</b> <button>Undo</button></p>)}</div></main>;
+}
+/** Two reviews are counted, and by chance two are in stock. The page only says "In stock". */
+function Reviews({ product, reviews }) {
+  const [has, setHas] = useState(product.stock > 0);
+  const buy = async () => setHas((await call(`/api/products/${product.id}`, { stock: 1 })).stock > 0);
+  return <main><h1>{product.name}</h1><p>{has ? 'In stock' : 'Sold out'}</p><button data-t="act" onClick={buy}>Buy one</button><h2><b data-t="count">{reviews.length}</b> reviews</h2><ul>{reviews.map((text) => <li key={text}>{text}</li>)}</ul></main>;
+}
+
 // ---- Stale: the old value should be gone.
+
+/** The cart is paid, and nobody empties it on the screen. */
+function PaidStays() {
+  const [cart] = useLoaded('/api/cart_items');
+  return cart && <main><ul>{cart.map((line) => <li key={line.id}><b data-t={line.id === 31 ? 'line' : undefined}>{line.product}</b></li>)}</ul><button data-t="act" onClick={() => drop('/api/cart_items')}>Pay</button></main>;
+}
+/** The status stands in a store of the app, alone, and the answer is thrown away. */
+const store = { order: null, listeners: new Set(), set(order) { this.order = order; this.listeners.forEach((listen) => listen()); } };
+const useStore = (pick) => useSyncExternalStore((listen) => { store.listeners.add(listen); return () => store.listeners.delete(listen); }, () => pick(store.order));
+const StoreStatus = () => <p>Status: <b data-t="status">{useStore((order) => order.status)}</b></p>;
+function OwnStore() {
+  const order = useStore((one) => one);
+  useEffect(() => { call('/api/orders/12').then((one) => store.set(one)); }, []);
+  return order && <main><h1>Order {order.id}</h1><StoreStatus /><button data-t="act" onClick={() => ship(12)}>Ship</button></main>;
+}
 
 /** The list still has the row. What is marked in it is a list too. */
 function Listed() {
@@ -339,7 +385,7 @@ const { account, booking, cart, items, order, orders, plenty, product, review } 
 if (window.page === 'DeletedBelow') {
   const root = createRoot(document.getElementById('root')), draw = (now) => root.render(<DeletedBelow items={now} refresh={draw} />);
   draw(items);
-} else show({ SaleNine: <Sale product={product} to={9} />, Rated: <Average review={review} to={4.25} />, Limit: <Limit product={plenty} limit={10} />, Paid: <Paid cart={cart} />, PaidLater, SoldOut: <SoldOut product={plenty} />, Room, Deleted, DeletedOrder: <DeletedOrder order={order} />,
+} else show({ SaleNine: <Sale product={product} to={9} />, Rated: <Average review={review} to={4.25} />, Limit: <Limit product={plenty} limit={10} />, Paid: <Paid cart={cart} />, PaidLater, SoldOut: <SoldOut product={plenty} />, Room, Receipt, Messages, Paged, Reviews: <Reviews product={product} reviews={['Great', 'Fine']} />, PaidStays, OwnStore, Deleted, DeletedOrder: <DeletedOrder order={order} />,
   Listed, ListedByIndex, ServerRows: fromServer(<ul>{items.map((item) => <ItemRow key={item.id} item={item} />)}</ul>),
   ServerList: fromServer(<ul>{items.map((item) => <li key={item.id}><span data-t={`item-${item.id}`}>{item.name}</span> <Delete id={item.id} /></li>)}</ul>),
   ServerNames: fromServer(<ul>{items.map((item) => <li key={`item-${item.id}`}><Name text={item.name} /> <Delete id={item.id} /></li>)}</ul>), Price: <Price product={product} />,

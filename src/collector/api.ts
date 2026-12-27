@@ -87,7 +87,7 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
   return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
-    { requestIds: page.requestIds, incomplete: page.incomplete, older: page.older, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
+    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
 function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string, lang: Lang): ReturnType<typeof actionCardFor> {

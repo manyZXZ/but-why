@@ -688,6 +688,10 @@ test('a file that was saved again is marked, in the project of the request', asy
   assert.match((await card(folder, 'en', nobodyWrote)).prompt, /^ {2}50 {2}read with GET \/api\/me {2}app\/api\/buy\/route\.ts:24 \(the file has changed since then\)$/m, 'the line that had read the value before');
   store.read('again', user('api_token'), 'route.ts');
   assert.match((await card(folder, 'en')).prompt, /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)/, 'a secret that is called like a file');
+  const both = story().send('pay', 'POST /api/pay', { at: 50_000, click: 'c1', label: 'Pay' }).change('pay', 'orders', 1, { site: 'app/api/daily/route.ts:18' })
+    .send('track', 'POST /api/track', { click: 'c1', label: 'Pay' }).change('track', 'logs', 1, { site: 'app/api/buy/route.ts:24' });
+  const last = await ask({ ...sourcesOf(both), root: () => folder }, 'last', { tab: 'tab', page: '/', lang: 'en' });
+  assert.deepEqual(actionView(last, 'en').lines.map(({ text }) => text).filter((text) => text.includes('table')), ['orders table, app/api/daily/route.ts:18', 'logs table, app/api/buy/route.ts:24 (the file has changed since then)'], 'also of the second request of a click');
   for (const nowhere of [null, path.join(folder, 'missing')]) assert.doesNotMatch((await card(nowhere, 'en')).prompt, /has changed/);
 });
 
