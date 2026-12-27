@@ -231,6 +231,64 @@ test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has chan
   assert.equal(await again.cause(shown.text, ['open', 'move'], '2026-12-27 09:00:00.000', shown), 'no', 'the same moment was written again');
 });
 
+// ---- Who changed it, if the history does not say: a write whose row is not known may have
+
+const players = () => world({ users: { id: 'text!', name: 'text', coins: 'int4', level: 'int4' }, gifts: { id: 'int4!', user_id: 'text' } }, { User: ['users', { id: 'String', name: 'String', coins: 'Int', level: 'Int' }] });
+const LOGIN = 'lib/auth.ts:12', BONUS = 'app/api/admin/bonus/route.ts:9';
+const signIn = (w, id) => w.request('login', 'POST /api/auth/callback').prisma('login', LOGIN, 'User', 'upsert', { where: { id }, update: { name: 'Bora' }, create: { id, name: 'Bora' } }, { id, name: 'Bora', coins: 50, level: 1 }).response('login');
+const gift = (w, id) => w.request('gift', 'POST /api/gift').sql('gift', 'app/api/gift/route.ts:8', 'WITH g AS (UPDATE users SET coins = 10 WHERE id = $1 RETURNING id) INSERT INTO gifts (user_id) SELECT id FROM g', [id], { rowCount: 1 }).response('gift');
+const bonus = (w, column = 'coins') => w.request('bonus', 'POST /api/admin/bonus').sql('bonus', BONUS, `UPDATE users SET ${column} = 500 WHERE level >= $1`, [3], { rowCount: 4 }).response('bonus');
+const buy = (w, set = 'coins - 30') => w.request('buy', 'POST /api/buy', { click: 'Buy' }).sql('buy', `${BUY}:31`, `UPDATE users SET coins = ${set} WHERE id = $1`, ['u1'], { rowCount: 1 }).response('buy');
+/** What the card and the text for the AI say about the writer of the value and about the current one. */
+async function told(w, coins, now, { ids = ['me', 'buy', 'again'], lang = 'en' } = {}) {
+  const card = await w.card(shownAs(String(coins), { origin: 'state', evidence: [inReact('coins', { id: 'u1', coins })] }), ids, now, { lang });
+  const { lines, notes } = cardView(card, lang), line = (name) => lines.find((one) => one.name === name)?.text.replace(/^(just now|\d+ .*? ago|0 s), /, '');
+  if (notes.length && !card.diagnoses.length) assert.ok(card.prompt.includes(notes[0]), card.prompt);
+  return { unseen: card.unseen, written: line('Written'), before: line('Before'), notes };
+}
+const UNKNOWN_ROW = `Current value: 500. I saw a write to this table but do not know which row: ${BONUS}`;
+
+test('a write that surely went to another row is no suspect', async () => {
+  for (const [name, write] of [['upsert', signIn], ['UPDATE inside of WITH', gift]]) {
+    const other = wallet(write(wallet(players(), 'me', 50), 'u2'), 'again', 500);
+    assert.deepEqual(await told(other, 500, 500), { unseen: 'no', written: 'not seen', before: undefined, notes: [] }, `${name}: changed in Prisma Studio`);
+    const after = write(wallet(buy(players(), '50'), 'again', 50), 'u2');
+    assert.deepEqual(await told(after, 50, 500), { unseen: 'yes', written: `"Buy", ${BUY}:31`, before: undefined, notes: ['Current value: 500. I did not see this change.'] }, name);
+  }
+});
+
+test('a write to the same row whose effect is not known is one, and the card does not say that the row is unknown', async () => {
+  for (const [write, place] of [[signIn, LOGIN], [gift, 'app/api/gift/route.ts:8']]) {
+    const w = () => write(wallet(players(), 'me', 50), 'u1');
+    assert.deepEqual(await told(w(), 50, 500), { unseen: 'maybe', written: 'not seen', before: undefined, notes: [`Current value: 500. I saw a write to this row but do not know if it changed this value: ${place}`] });
+    assert.deepEqual((await told(w(), 50, 500, { lang: 'tr' })).notes, [`Şimdiki değer: 500. Bu satıra bir yazma gördüm, bu değeri değiştirip değiştirmediğini bilmiyorum: ${place}`]);
+  }
+});
+
+test('the key of a row has two columns', async () => {
+  const line = { order_id: 7, no: 2, amount: 3 }, items = () => world({ order_items: { order_id: 'int4!', no: 'int4!', amount: 'int4' }, log: { id: 'int4!' } }).request('open', 'GET /api/orders/7')
+    .sql('open', 'app/api/orders/[id]/route.ts:4', 'SELECT order_id, no, amount FROM order_items', [], { table: 'order_items', rows: [line] }).response('open');
+  const unseen = async (no) => {
+    const w = items().request('pack', 'POST /api/pack').sql('pack', 'app/api/pack/route.ts:6', 'WITH p AS (UPDATE order_items SET amount = 9 WHERE no = $1 AND order_id = $2) INSERT INTO log DEFAULT VALUES', [no, 7], { rowCount: 1 }).response('pack');
+    return (await w.card(shownAs('3', { evidence: [inAnswer('open', 'amount', line)] }), ['open'], 9)).unseen;
+  };
+  assert.deepEqual([await unseen(2), await unseen(1)], ['maybe', 'yes']);
+});
+
+test('an atomic write, then an UPDATE for a whole level: Buy may not be the one who wrote the value', async () => {
+  const after = (w, coins = 500) => wallet(w, 'again', coins), start = () => wallet(players(), 'me', 100);
+  const unsure = { unseen: 'maybe', written: 'not seen', before: `unknown value, "Buy", ${BUY}:31`, notes: [UNKNOWN_ROW] };
+  assert.deepEqual(await told(after(bonus(buy(start()))), 500, 500), unsure);
+  assert.deepEqual(await told(after(bonus(buy(start(), '70'))), 500, 500), { ...unsure, before: `70, "Buy", ${BUY}:31` }, 'for comparison: a plain number');
+  const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: undefined, notes: [] };
+  assert.deepEqual(await told(after(bonus(buy(start()), 'level'), 70), 70, 70), sure, 'another column');
+  assert.deepEqual(await told(after(buy(bonus(start())), 470), 470, 470), sure, 'Buy came after it');
+  assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 70), sure, 'the page had read it before, and it is still the same');
+  assert.deepEqual(await told(after(bonus(buy(start()))), 500, undefined), { ...unsure, unseen: 'no', notes: ['I could not read the current value.'] }, 'the database gives no answer');
+  assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 500), { ...sure, unseen: 'maybe', notes: [UNKNOWN_ROW] }, 'changed after the page read it');
+  assert.deepEqual(await told(after(buy(start()), 70), 70, 500), { ...sure, unseen: 'yes', notes: ['Current value: 500. I did not see this change.'] }, 'the page read what Buy left, so somebody else did it');
+});
+
 // ---- Secrets: what the page or a request on the card has met does not leave the collector, wherever it stands
 
 const hides = (answer, secret) => assert.ok(!JSON.stringify(answer).includes(secret.slice(0, 12)), `${secret} in ${JSON.stringify(answer)}`);

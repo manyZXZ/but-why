@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableName, TableWrite } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableName, TableWrite } from '../shared/protocol.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
@@ -222,18 +222,31 @@ async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sour
 
 // ---- The card of a value
 
+/** Whether this write may have changed the cell, although its row or what it wrote is not known. */
+const mayChange = ({ key, columns }: TableWrite, cell: Cell): boolean => (columns === null || columns.includes(cell.column))
+  && (key === null || Object.entries(cell.key!).every(([column, value]) => key[column] === value));
+/** The request that read the value may have written it before: its COMMIT gives the write a later time. */
+const isBefore = ({ at, requestId }: TableWrite, read: CellRead): boolean => at < read.at || (requestId !== null && requestId === read.requestId);
+
 /** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. */
 function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[]): Pick<Card, 'unseen' | 'suspect'> {
   if (now === null || 'error' in now) return { unseen: 'no', suspect: null };
-  const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read));
-  if (last && (last.how === 'deleted') === gone && (gone || last.stored === undefined || holds(last.stored, now.stored))) return { unseen: 'no', suspect: null };
+  const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read)), readLast = !last || !isLater(last, read);
+  const since = readLast && !asRead ? read.at : last?.at ?? -Infinity;
+  const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayChange(write, read.cell)) ?? null;
 
-  const readLast = !last || !isLater(last, read);
-  const since = readLast && !asRead ? read.at : last?.at ?? -Infinity, until = readLast && asRead ? read.at : Infinity;
-  const suspect = tableWrites.find(({ at, columns, requestId }) => at > since && (at < until || (requestId !== null && requestId === read.requestId))
-    && (columns === null || columns.includes(read.cell.column)));
+  // An atomic write explains any value, but not that it is another one than the page read after it.
+  const isResult = last && (last.how === 'deleted') === gone && (gone || (last.stored === undefined ? !suspect && (asRead || !readLast) : holds(last.stored, now.stored)));
+  if (isResult) return { unseen: 'no', suspect: null };
   if (suspect) return { unseen: 'maybe', suspect };
   return { unseen: !last && asRead ? 'no' : 'yes', suspect: null };
+}
+
+/** Whether this write left the value that was read. */
+function isWriter(write: CellWrite | undefined, read: CellRead, tableWrites: TableWrite[]): boolean {
+  if (!write || write.how === 'deleted') return false;
+  if (write.stored !== undefined) return holds(write.stored, read.stored) || isSameMoment(write.stored, read);
+  return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && mayChange(other, read.cell));
 }
 
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
@@ -256,13 +269,12 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
     if (read.cell.key) {
       facts.now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const writes = store.writes(read.cell);                    // only now: a write may have arrived while the database was asked
-      const older = writes.filter((write) => !isLater(write, read));
-      const writer = older[0];
+      const older = writes.filter((write) => !isLater(write, read)), tableWrites = store.tableWrites(read.cell);
       facts.writes = older.slice(0, MOST_WRITES);
       facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
-      facts.writerSeen = writer !== undefined && writer.how !== 'deleted' && (writer.stored === undefined || holds(writer.stored, read.stored) || isSameMoment(writer.stored, read));
+      facts.writerSeen = isWriter(older[0], read, tableWrites);
       facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
-      Object.assign(facts, explain(facts.now, read, writes[0], store.tableWrites(read.cell)));
+      Object.assign(facts, explain(facts.now, read, writes[0], tableWrites));
     }
   } else {
     const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);

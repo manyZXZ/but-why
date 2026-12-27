@@ -76,11 +76,11 @@ function whoAndWhere(card: Card, seen: Seen, t: Texts): string {
 
 // ---- The current value
 
-/** The write that may have changed the value, although its row or table is not known. */
+/** The write that may have changed the value: its table, its row or its effect is not known. */
 function suspectText(card: Card, t: Texts): string {
   const suspect = card.suspect!;
   const place = placeText(suspect, card.changedFiles, t) ?? (suspect.requestId === null ? null : requestText(card, suspect.requestId, t));
-  return suspect.table === null ? t.unknownTable(place) : t.unknownRow(place);
+  return suspect.table === null ? t.unknownTable(place) : suspect.key ? t.unknownChange(place) : t.unknownRow(place);
 }
 
 /** What the current value says about changes that the history does not explain. */
