@@ -226,8 +226,8 @@ test('a click that no pointer made reaches the app while the tool is on: an acce
   assert.deepEqual(await page.evaluate(() => window.log), []);
 });
 
-/** A script with which React takes over the whole document. */
-async function takeover(version) {
+/** A script with which React takes over the whole document. `around`: the tags around its content. */
+async function takeover(version, around = ['', '']) {
   const root = fileURLToPath(new URL('..', import.meta.url)), suffix = version === 19 ? '' : `-${version}`;
   const { outputFiles: [{ text }] } = await build({
     stdin: { resolveDir: root, loader: 'jsx', contents: `
@@ -236,7 +236,7 @@ async function takeover(version) {
       const App = () => {
         const [coins, setCoins] = React.useState(20);
         React.useEffect(() => { window.taken = true; }, []);
-        return <html lang="en"><head><link rel="icon" href="data:," /></head><body><b id="coins">{coins}</b><button id="buy" onClick={() => setCoins(coins - 1)}>Buy</button></body></html>;
+        return <html lang="en"><head><link rel="icon" href="data:," /></head><body>${around[0]}<b id="coins">{coins}</b><button id="buy" onClick={() => setCoins(coins - 1)}>Buy</button>${around[1]}</body></html>;
       };
       hydrateRoot(document, <App />);` },
     bundle: true, write: false, format: 'iife', charset: 'utf8', logLevel: 'error', define: { 'process.env.NODE_ENV': '"development"' },
@@ -283,6 +283,29 @@ for (const version of [18, 19]) {
     assert.equal(await value.evaluate((element) => element.isConnected), true);
     assert.deepEqual(said.filter((line) => !line.includes('React DevTools')), []);
     assert.equal(await page.locator('html > but-why').count(), 1);
+  });
+}
+
+for (const version of [18, 19]) for (const [name, open_, attributes] of [['div', '', ' popover="auto"'], ['dialog', ' open', '']]) {
+  test(`React ${version} takes over the whole page while a ${name === 'div' ? 'menu' : 'modal dialog'} is open with the card in it: it finds what the server wrote`, async (t) => {
+    const script = await takeover(version, [`<${name} id="own"${attributes}${open_}>`, `</${name}>`]);
+    const { page, box, card, said, arrive } = await open(t, `<${name} id="own"${attributes}>${served}</${name}><script type="module">import('/react.js')</script>`, { late: { '/react.js': script } });
+    await page.waitForLoadState('load');
+    await page.evaluate(() => (own.showModal ?? own.showPopover).call(own));
+    const value = await page.$('#coins');
+    await altClick(page, '#coins');
+    await card.getByRole('heading', { name: 'Why 20?' }).waitFor();
+    arrive['/react.js']();
+    await page.waitForFunction(() => window.taken);
+    assert.equal(await value.evaluate((element) => element.isConnected), true);
+    assert.deepEqual(said.filter((line) => !line.includes('React DevTools')), []);
+    await card.getByRole('button', { name: 'The text for your AI' }).click();
+    await card.locator('pre').waitFor();
+    await card.getByRole('button', { name: 'Close' }).click();
+    await gone(box);
+    assert.equal(await page.evaluate(() => own.matches(':popover-open, :modal')), true);
+    await page.click('#buy');
+    assert.equal(await page.textContent('#coins'), '19');
   });
 }
 
