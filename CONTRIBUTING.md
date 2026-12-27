@@ -34,6 +34,13 @@ To run a command on another Node version:
 node scripts/with-node.mjs 22.15.0 npm test
 ```
 
+To try the tool by hand on the shop shown in the README:
+
+```sh
+npm run build
+node scripts/demo.mjs
+```
+
 ## Change code
 
 - Write the failing test first. Use real libraries, a real Postgres and a real browser.

@@ -62,6 +62,9 @@ export class Box {
   private marks: Mark[] = [];
 
   constructor() {
+    // The box can be in a menu or a dialog of the page before React has taken it over. React then compares what is there with what it
+    // would have made itself, and skips every node that says it is neither an element nor a text.
+    Object.defineProperty(this.host, 'nodeType', { value: Node.PROCESSING_INSTRUCTION_NODE });
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(css);
     this.root.adoptedStyleSheets = [sheet];
@@ -164,7 +167,7 @@ export class Box {
       show.ariaExpanded = 'false';
       card.append(make('footer', '', show, copied, button('copy', 'copy', words.copy)));
     }
-    card.role = 'dialog';
+    card.role = 'dialog';                                    // without taking the focus: a `blur` can save or close something in the app
     card.ariaLabel = view.title;
     if (this.card) card.style.animation = 'none';            // it changes in place
     this.card?.remove();

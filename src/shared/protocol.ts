@@ -16,7 +16,8 @@ export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined;
 export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
   key: RowKey | null;                                        // the primary key when WHERE gives exactly that
-  how: 'insert' | 'delete' | 'change' }                     // insert: only added rows; delete: only took rows away; change: anything else, or not known
+  how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away; change: anything else, or not known
+  ranAt?: number }                                           // as in CellWrite, from the COMMIT on
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
 export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum
