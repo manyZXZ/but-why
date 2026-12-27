@@ -65,7 +65,35 @@ let wake;
 
 let left;
 
+// One class for all tables, as many apps have it.
+class Repository {
+  constructor(name) {
+    this.name = name;
+    this.table = schema[name];
+  }
+  async find(id) {
+    const [row] = await db.select().from(this.table).where(eq(this.table.id, id));
+    return row;
+  }
+  first(id) {
+    return db.query[this.name].findFirst({ where: eq(this.table.id, id) });
+  }
+}
+const repositories = { users: new Repository('users'), notes: new Repository('notes') };
+
 const routes = {
+  async findUser(id) {
+    return await repositories.users.find(id); // findUser
+  },
+  async findNote() {
+    return await repositories.notes.find('n1'); // findNote
+  },
+  async firstUser(id) {
+    return await repositories.users.first(id); // firstUser
+  },
+  async firstNote() {
+    return await repositories.notes.first('n1'); // firstNote
+  },
   async awaited(id) {
     await db.update(users).set({ coins: 1 }).where(eq(users.id, id)); // awaited
   },

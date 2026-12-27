@@ -610,14 +610,16 @@ test('a value from a server without the tool: the card and the text for the AI s
 // ---- Secrets: what the page or a request on the card has met does not leave the collector, wherever it stands
 
 const hides = (answer, secret) => assert.ok(!JSON.stringify(answer).includes(secret.slice(0, 12)), `${secret} in ${JSON.stringify(answer)}`);
-const LIVE = 'sk-live-4f9a8b7c6d5e', LONG = 'sk-proj-Zr8mK2vQ9xT4bN7cW1yL5hJ3gF6dS0aPqRtUvXz', TOKEN = '8f3b2c1d9e4a7f60';
+const LIVE = 'sk-live-4f9a8b7c6d5e', LONG = 'sk-proj-Zr8mK2vQ9xT4bN7cW1yL5hJ3gF6dS0aPqRtUvXz', TOKEN = '8f3b2c1d9e4a7f60', PHRASE = 'correct horse battery staple and a quiet river lamp';
 
 test('a secret as the label of the value', async () => {
   const list = (key) => world({ api_keys: { id: 'int4!', key: 'text', uses: 'int4' } }).request('list', 'GET /api/keys')
     .sql('list', 'app/api/keys/route.ts:5', 'SELECT id, key, uses FROM api_keys', [], { table: 'api_keys', rows: [{ id: 1, key, uses: 20 }] }).response('list');
   // The page cuts a label after 40 characters.
   for (const [key, label, safe] of [[LIVE, LIVE, '•••'], ['K7P2QX', 'K7P2QX', '•••'], [LONG, LONG.slice(0, 40), '•••'], [LIVE, `Key ${LIVE} (old)`, 'Key ••• (old)'],
-    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', 'K7P2QX-B, second door']]) {
+    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', 'K7P2QX-B, second door'],
+    // Nothing but words: only the database says that these are secrets.
+    [PHRASE, PHRASE.slice(0, 40), '•••'], [PHRASE, `Production ${PHRASE}`.slice(0, 40), 'Production •••'], [PHRASE, `correct hat? ${PHRASE}`.slice(0, 40), 'correct hat? •••']]) {
     const card = await list(key).card(shownAs('20', { evidence: [inAnswer('list', 'uses', { id: 1, key, uses: 20 })] }), ['list'], 20, { label, page: '/keys' });
     assert.deepEqual([card.source.kind, card.text, card.label], ['strong', '20', safe]);
     if (safe !== label) hides(card, key);
@@ -670,6 +672,11 @@ test('what looks like a key is hidden in a label, wherever it comes from', async
       .request('copy', 'POST /api/copy', { click: `Copy ${LIVE}` }).response('copy').last(['open', 'copy'], '/', lang);
     assert.ok(last.line.startsWith('"Copy •••", POST /api/copy, 200'), last.line);
     hides(last, LIVE);
+    const w = users().request('save', 'POST /api/coins', { click: `Use ${LIVE}` }).sql('save', 'app/api/coins/route.ts:9', 'UPDATE users SET coins = $1 WHERE id = $2', [20, 'u1'], { rowCount: 1 }).response('save')
+      .request('me', 'GET /api/me').sql('me', 'app/api/me/route.ts:4', 'SELECT id, coins FROM users', [], { table: 'users', rows: [{ id: 'u1', coins: 20 }] }).response('me');
+    const card = await w.card(shownAs('20', { evidence: [inAnswer('me', 'coins', { id: 'u1', coins: 20 })] }), ['me'], 20, { lang });
+    assert.equal(card.requests.save.label, 'Use •••');
+    hides(card, LIVE);
   }
 });
 
@@ -679,9 +686,11 @@ test('a value that is written like a key is hidden, whatever its column is calle
   const read = await w.card(shownAs('sk_live_51Hq8ZbXyz', { evidence: [inAnswer('list', 'setup', { id: 1, provider: 'stripe', setup: 'sk_live_51Hq8ZbXyz' })] }), ['list'], 'sk_live_51Hq8ZbXyz');
   assert.deepEqual([read.source.kind, read.text, read.now], ['strong', '•••', { stored: '•••' }]);
   hides(read, 'sk_live_51Hq8ZbXyz');
-  const created = await w.card(shownAs(LIVE), ['list'], undefined, { page: `/keys/${LIVE}` });
-  assert.deepEqual([created.source.kind, created.text, created.page], ['missing', '•••', '/keys/•••']);
-  hides(created, LIVE);
+  for (const [page, safe] of [['/keys', '/keys'], [`/keys/${LIVE}`, '/keys/•••']]) {
+    const created = await w.card(shownAs(LIVE), ['list'], undefined, { page });
+    assert.deepEqual([created.source.kind, created.text, created.page], ['missing', '•••', safe]);
+    hides(created, LIVE);
+  }
 });
 
 const INVITE = 'app/api/invites/[token]/route.ts';
@@ -915,6 +924,51 @@ test('of other rows only numbers and generated ids go to the AI as a key', async
   assert.deepEqual(await rowsOf('username', ['ayse_yilmaz90', 'mehmet', 'user-42', 'Mehmet_Yilmaz_1990_TR', 'ayseyilmaz1990istanbul12', 'cemyilmaz1990istanbul1234', '1MEHMETHARKAN1990ANKARA345']), Array(7).fill('…'));
   assert.deepEqual(await rowsOf('account', ['TR330006100519786457841326']), ['…']);
   assert.deepEqual(await rowsOf('iban', ['TR330006100519786457841326']), ['•••']);      // the name of the column says that it is one to hide
+});
+
+// ---- An import: thousands of queries in one request
+
+const SYNC = 'app/api/sync/route.ts:12', RETRY = 'app/api/sync/route.ts:20', RESTOCK = 'UPDATE stock SET qty = $1 WHERE sku = $2';
+/** `act`: what the import does for each of its 1,000 rows. */
+const imported = (act, status = 200) => {
+  const w = world({ stock: { sku: 'text!', qty: 'int4' } }, { Stock: ['stock', { sku: 'String', qty: 'Int' }] }).request('sync', 'POST /api/sync', { click: 'Sync' });
+  for (let i = 0; i < 1000; i++) act(w, `SKU-${i}`, i);
+  return w.response('sync', status);
+};
+const isSmall = (answer) => assert.ok(JSON.stringify(answer).length < 6_000, `${JSON.stringify(answer).length} characters`);
+
+test('a card after an import is small, and still says how much was written', async () => {
+  const row = { sku: 'SKU-7', qty: 5 }, w = imported((all, sku) => all.sql('sync', SYNC, 'INSERT INTO stock (sku, qty) VALUES ($1, $2) ON CONFLICT (sku) DO UPDATE SET qty = excluded.qty', [sku, 5], { rowCount: 1 }))
+    .request('list', 'GET /api/stock').sql('list', 'app/api/stock/route.ts:4', 'SELECT sku, qty FROM stock WHERE sku = $1', ['SKU-7'], { table: 'stock', rows: [row] }).response('list');
+  const card = await w.card(shownAs('5', { evidence: [inAnswer('list', 'qty', row)] }), ['sync', 'list'], 5), last = await w.last(['sync', 'list']);
+  const { writes, tableWrites } = card.requests.sync;
+  assert.deepEqual([card.source.kind, writes, tableWrites, last.line], ['strong', 1000, [], '"Sync", POST /api/sync, 200, 1000 writes seen']);
+  isSmall(card);
+  isSmall(last);
+});
+
+test('the last action after an import that failed is small, and names the same line and the same error', async () => {
+  const none = (w, sku, place = SYNC) => w.sql('sync', place, RESTOCK, [5, sku], { rowCount: 0 });
+  const ignored = (w, sku) => w.sql('sync', SYNC, 'INSERT INTO stock (sku, qty) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sku, 5], { rowCount: 0 });
+  const failed = (w, code, message) => w.sql('sync', SYNC, RESTOCK, [-5, 'SKU-1'], { error: { code, message } });
+  const notFound = (w, sku) => w.prisma('sync', SYNC, 'Stock', 'update', { where: { sku }, data: { qty: 5 } }, null, { error: { code: 'P2025', message: 'No record was found for an update.' } });
+  const said = async (act, status) => {
+    const last = await imported(act, status).last(['sync']);
+    isSmall(last);
+    for (const lang of ['en', 'tr']) assert.equal(actionView(last, lang).causes.length, 1, lang);
+    const [{ title, text }] = actionView(last, 'en').causes;
+    assert.ok(last.prompt.includes([title, ...text].join('\n')), last.prompt);
+    return [title, ...text];
+  };
+  // The first and the last write come from a line that has others between them.
+  assert.deepEqual(await said((w, sku, i) => none(w, sku, i % 3 === 1 ? RETRY : SYNC)), [`Not saved: the write at ${SYNC} changed 0 rows.`]);
+  assert.deepEqual(await said((w, sku, i) => none(w, sku, i % 3 === 2 ? RETRY : SYNC), 500), [`Not saved: the write at ${SYNC} changed 0 rows.`]);
+  assert.deepEqual(await said((w, sku, i) => none(w, sku, i < 999 ? SYNC : RETRY), 500), [`Not saved: the write at ${RETRY} changed 0 rows.`], 'a request ends with an error at its last write');
+  assert.deepEqual(await said((w, sku, i) => failed(w, '23514', `stock_qty_check, row ${i}`), 500), ['Not saved: the request returned 500, I saw no write.', `Database error: stock_qty_check, row 0 (${SYNC})`]);
+  // Many apps send every query from one line. What differs in between counts too.
+  assert.deepEqual(await said((w, sku, i) => (i === 500 ? none : ignored)(w, sku)), [`Not saved: the write at ${SYNC} changed 0 rows.`], 'the others may change nothing');
+  assert.deepEqual(await said((w, sku, i) => (i === 500 ? failed(w, '23514', 'stock_qty_check') : notFound(w, sku)), 500),
+    ['Not saved: the request returned 500, I saw no write.', `Database error: No record was found for an update. (${SYNC})`], 'the others only found no row');
 });
 
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows

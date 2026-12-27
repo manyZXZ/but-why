@@ -10,3 +10,4 @@ const pg = new PrismaPg({ connectionString }, schema ? { schema } : undefined);
 // With a name: an adapter that only offers what Prisma asks for.
 const adapter = name ? { provider: 'postgres', adapterName: name, connect: () => pg.connect() } : pg;
 export const open = (options = {}) => new PrismaClient({ adapter, ...options });
+export const openAt = (connectionString, { Client = PrismaClient, ...settings } = {}) => new Client({ adapter: new PrismaPg({ connectionString, ...settings }) });

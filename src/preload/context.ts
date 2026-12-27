@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Site } from '../shared/protocol.js';
-import { framesOf, projectRoot, siteFromFrames, type Frame } from './site.js';
+import type { Site, SqlEvent } from '../shared/protocol.js';
+import { framesOf, projectRoot, siteFromFrames, stackOf, type Frame } from './site.js';
 
 /** names: what Drizzle calls the columns of the result. db: the name of the Prisma client. */
 export interface Call { requestId: string | null; site: Site | null; names?: (string | null)[]; db?: string }
@@ -41,6 +41,11 @@ export function runInRequest<T>(requestId: string | null, fn: () => T): T {
 /** The request and the line of code that are running now. */
 export function takeCall(frames: Frame[] = framesOf()): Call {
   return { requestId: current().requestId, site: siteFromFrames(frames, projectRoot) };
+}
+
+/** What an event says about where it comes from. */
+export function originOf({ requestId, site }: Call): Pick<SqlEvent, 'requestId' | 'site' | 'stack'> {
+  return { requestId, site, stack: stackOf(site) };
 }
 
 /** Runs `fn` for this call, and in its request. */

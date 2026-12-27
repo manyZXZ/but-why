@@ -13,6 +13,7 @@ import { systemTexts } from '../../dist/shared/text.js';
 import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
 import { startCollector } from '../support/collector.mjs';
 import { startGate } from '../support/gate.mjs';
+import { FAST_CLOCK, startPooler, waitsUntil } from '../support/pooler.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 
 let postgres;
@@ -95,26 +96,6 @@ setInterval(gc, 100);`,
 };
 
 const cell = { schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coin_balance' };
-
-/** A pooler with a single connection to give away. It lets the next clients in too, and then never answers them. */
-async function fullPooler(t, url) {
-  const { hostname, port } = new URL(url);
-  let taken = false;
-  const pooler = net.createServer((client) => {
-    const server = net.connect(Number(port), hostname);
-    let mine = false, ready = false;
-    client.once('data', (startup) => { mine = !taken && !startup.includes('but-why'); taken ||= mine; });
-    client.on('data', (part) => { if (mine || !ready) server.write(part); });
-    server.on('data', (part) => {
-      ready ||= part.includes(Buffer.from('Z\0\0\0\x05I'));    // ready for the first query
-      client.write(part);
-    });
-    for (const [one, other] of [[client, server], [server, client]]) one.on('error', () => {}).on('close', () => other.destroy());
-  }).listen(0, '127.0.0.1');
-  await once(pooler, 'listening');
-  t.after(() => pooler.close());
-  return Object.assign(new URL(url), { port: String(pooler.address().port) }).href;
-}
 
 /**
  * Prisma's service in front of a database: a client of 5 or 6 asks it over HTTP, with `queryRaw` for the tool and `findUnique` for the app here.
@@ -234,14 +215,27 @@ describe('the reader', { concurrency: 3 }, () => {
 
     test('a pooler that has no connection left for the reader does not hold a script, and the app is told', async (t) => {
       const { url } = await database(t);
-      const { stdout } = await runScript({ DATABASE_URL: await fullPooler(t, url), CONNECT_FIRST: '1' }, await startCollector(t));
+      const { stdout } = await runScript({ DATABASE_URL: await startPooler(t, url), CONNECT_FIRST: '1' }, await startCollector(t));
       assert.ok(Number(stdout) < 6_000, stdout);
 
-      const app = await start(t, await fullPooler(t, url), { CONNECT_FIRST: '1' });
+      const app = await start(t, await startPooler(t, url), { CONNECT_FIRST: '1' });
       await app.get('/coins');
       await until(() => app.output.length, 'the line in the terminal', 12_000);
       assert.match(app.output.join(''), /^but-why: [^\n]+\n$/);
       assert.equal((await app.get('/coins')).body, '51');
+    });
+
+    // Each attempt of Prisma 5 and 6 leaves its connection open at such a pooler. Their engine does not tell when the app gets a new one.
+    test(`after five attempts without an answer there are no more${version === 7 ? ', until the app has a new connection' : ''}`, async (t) => {
+      const { NODE_OPTIONS } = watchedEnv({}, folder);
+      const app = await start(t, await startPooler(t, (await database(t)).url), { NODE_OPTIONS: `${FAST_CLOCK} ${NODE_OPTIONS}` });
+      await app.get('/coins');
+      const waits = [10_000, 20_000, 40_000];                // the first one is 5000
+      assert.deepEqual(await waitsUntil(app, 40_000), waits);
+      if (version !== 7) return;
+      await app.get('/disconnect');
+      await app.get('/coins');
+      assert.deepEqual(await waitsUntil(app, 60_000), [...waits, ...waits, 60_000]);
     });
 
     test('a locked table keeps neither a question in the database nor the app alive', async (t) => {

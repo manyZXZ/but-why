@@ -51,12 +51,27 @@ export function send(event: AppEvent): void {
   if (!target || !isOn()) return;
   const key = lastingKey(event);
   if (key) lasting.set(key, event);
+  if (event.t === 'models' || event.t === 'catalog') lasting.delete(`gone ${event.db}`);                 // it is back
   waiting.push(event, key !== null);
   deliver();
 }
 
 function lastingKey(event: AppEvent): string | null {
-  return event.t === 'catalog' || event.t === 'models' ? `${event.t} ${event.db}` : event.t === 'watching' ? `watching ${event.name}` : null;
+  return event.t === 'catalog' || event.t === 'models' || event.t === 'gone' ? `${event.t} ${event.db}` : event.t === 'watching' ? `watching ${event.name}` : null;
+}
+
+/** This process cannot be asked about a database any more. */
+export function forget(db: string): void {
+  if (!target || !isOn()) return;
+  const word: AppEvent = { t: 'gone', db };
+  send(word);
+  waiting.push(() => letGo(word));
+}
+
+/** Only while something about a forgotten database waits, a new collector needs its catalog. */
+function letGo(word: AppEvent): void {
+  if (word.t !== 'gone' || lasting.get(`gone ${word.db}`) !== word) return;
+  for (const kind of ['models', 'catalog', 'gone']) lasting.delete(`${kind} ${word.db}`);
 }
 
 whenOff(() => {
@@ -89,6 +104,7 @@ function deliver(): void {
       if (Date.now() - lostAt > GONE) {
         waiting.putBack(items);
         waiting.clear();
+        lasting.forEach((event) => letGo(event));
         sent = null;
       }
       if (leaving) break;

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
@@ -39,6 +40,7 @@ type Change = Extract<AppEvent, { t: 'tx' }>;
 /** A database under the name that the events of one command give it. */
 export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
   processes: Set<string>;                                    // that use this name
+  gone: boolean;                                             // nobody can be asked under it before its next catalog
   names: Map<string, string>;                                // by column: what the code called it last
   askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
   arrived: () => void }                                      // ends the wait for the first one
@@ -74,7 +76,7 @@ class Owner {
   readonly reads = new Set<KeptRead>();                      // the oldest first
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
-  readonly wrote: (RequestInfo['wrote'][number] & { line: string; at: number })[] = [];                      // line: names the table and the place. It stays when the cells are forgotten
+  readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
@@ -122,6 +124,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
+  private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
   private held = new Set<Owner>();                           // who has read something that still waits
@@ -199,7 +202,7 @@ export class HistoryStore implements History {
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
         ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
-      wrote: wrote.filter(({ line }, i) => wrote.findIndex((one) => one.line === line) === i).map(({ table, site }) => ({ table, site })),
+      wrote: wrote.filter(({ id, site }, i) => wrote.findIndex((one) => one.id === id && isSameLine(one.site, site)) === i).map(({ table, site }) => ({ table, site })),
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
       truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
@@ -245,7 +248,7 @@ export class HistoryStore implements History {
 
   /** Every name under which the app's processes know this database. */
   known(identity: string): Database[] {
-    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && this.isUsed(one));
+    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && !one.gone && this.isUsed(one));
   }
 
   /** Whether one of its processes is still there, or ended less than `late` ms ago. */
@@ -259,7 +262,7 @@ export class HistoryStore implements History {
   /** Asks for a new catalog, at most every five seconds. Null: not now. */
   refresh(database: Database): Promise<void> | null {
     if (database.answer) return database.answer;
-    if (Date.now() - database.askedAt < REFRESH) return null;
+    if (database.gone || Date.now() - database.askedAt < REFRESH) return null;
     const answer = this.askCatalog(database.run, database.db)?.then(() => {}, () => {});
     if (!answer) return null;
     database.askedAt = Date.now();
@@ -285,6 +288,7 @@ export class HistoryStore implements History {
   // ---- What comes in
 
   private async take(event: AppEvent, run: string, from: string): Promise<void> {
+    if (event.t === 'sql' || event.t === 'objects') event = await this.lines.place(event);
     this.changed();
     switch (event.t) {
       case 'request': {
@@ -313,10 +317,18 @@ export class HistoryStore implements History {
         if (event.t === 'models') database.models = event.models;
         else {
           database.catalog = this.sameCatalog(event) ?? event;
+          database.gone = false;
           database.answer = null;
           database.arrived();
         }
         learnNames(database);
+        return;
+      }
+      case 'gone': {
+        const database = this.databaseOf(run, event.db, from);
+        database.gone = true;
+        database.answer = null;                              // there will be none
+        database.arrived();
         return;
       }
       case 'dropped': {
@@ -388,7 +400,7 @@ export class HistoryStore implements History {
         arrived = resolve;
         setTimeout(resolve, FIRST).unref();
       });
-      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer, arrived });
+      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, gone: false, names: new Map(), askedAt: -Infinity, answer, arrived });
     }
     database.processes.add(from);
     return database;
@@ -396,7 +408,7 @@ export class HistoryStore implements History {
 
   /** Every start of an app with Prisma brings the same catalog under a new name. It is kept once. */
   private sameCatalog({ identity, searchPath, timeZone, columns }: Catalog): Catalog | undefined {
-    return this.known(identity).map(({ catalog }) => catalog!).find((known) => known.timeZone === timeZone
+    return [...this.databases.values()].flatMap(({ catalog }) => catalog ?? []).find((known) => known.identity === identity && known.timeZone === timeZone
       && isDeepStrictEqual(known.searchPath, searchPath) && isDeepStrictEqual(known.columns, columns));
   }
 
@@ -545,8 +557,9 @@ export class HistoryStore implements History {
       tables.set(write.table ? `${write.table.schema}.${write.table.table}` : '', write.table);
     }
     for (const table of tables.values()) {
-      const line = JSON.stringify([table && tableIdOf(table), site?.file, site?.line]);
-      if (!owner.wrote.some((one) => one.line === line)) owner.wrote.push({ line, table, site, at });
+      const id = table && tableIdOf(table);
+      // Not by what the line is now: `Lines` may still change it.
+      if (!owner.wrote.some((one) => one.id === id && one.site === site)) owner.wrote.push({ id, table, site, at });
     }
     for (const read of reads) this.keepRead(read, owner, database);
   }
