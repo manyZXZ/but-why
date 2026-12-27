@@ -54,7 +54,7 @@ export function world(tables, models = {}) {
 
     card: (shown, requestIds, now, more) => ask('card', { requestIds, shown, label: null, page: '/', lang: 'en', ...more }, now),
     xray: (items, requestIds) => ask('xray', { requestIds, items }),
-    last: (page = '/', lang = 'en') => ask('last', { tab: 'tab', page, lang }),
+    last: (requestIds, page = '/', lang = 'en') => ask('last', { requestIds, tab: 'tab', page, lang }),
     /** The likely cause and the lines it names, or "no". The card, its text for the AI and the X-ray have to agree. */
     async cause(text, requestIds, now, more) {
       const shown = shownAs(String(text), more), card = await steps.card(shown, requestIds, now), [mark] = await steps.xray([shown], requestIds);

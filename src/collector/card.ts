@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
+import type { CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableName, TableWrite } from '../shared/protocol.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
@@ -19,6 +19,7 @@ export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
 export interface Question { requestIds: string[]; shown: Shown; label: string | null; page: string; lang: Lang }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
+const LONG = 8;                                              // letters of a secret that no ordinary text has by chance
 
 const withoutQuery = (address: string): string => address.replace(/^https?:\/\/[^/?#]*/i, '').replace(/[?#].*$/s, '') || '/';
 
@@ -32,49 +33,123 @@ function errorLine({ code, message }: Failure): string {
   return oneLine(/^P\d{4}$/.test(code ?? '') || /^\s*Invalid `[^`]*` invocation/.test(text) ? lastLine(text) : text);
 }
 
-/** Takes the values of secret columns out of everything that goes to the page or into the text for the AI. */
+const tableOf = ({ db, schema, table }: TableName): string => JSON.stringify([db, schema, table]);
+/** Without a key all rows of one query count as one. */
+const rowOf = ({ cell, requestId, at }: CellRead): string => tableOf(cell) + JSON.stringify(cell.key ? Object.entries(cell.key).sort() : [requestId, at]);
+
+/** Of a table like settings(key, value): these columns hold the name of the value beside them. */
+const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Set(['value', 'val', 'content', 'data', 'setting', 'deger', 'değer']);
+const lastWord = (column: string): string => column.replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
+const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
+const isWords = (name: string): boolean => name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
+/** Without a value beside it only a name as code writes it counts: "Sea salt" is a product. */
+const namesSecret = (name: Scalar, besideValue: boolean): boolean =>
+  typeof name === 'string' && name.length <= 80 && isSecret(name) && (besideValue || /^\S*(?:[\p{L}\d][_.:-]\p{L}|\p{Ll}\p{Lu})\S*$/u.test(name));
+
+const decoded = (part: string): string => {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+};
+/** Letters and digits in turns, as in a token. In the name of a page they stand in words of their own. */
+const isRandom = (part: string): boolean => part.length >= 16 && (part.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= 3;
+/** How the page shortens the words beside a value. */
+const asLabel = (text: string): string => text.replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})?!.%]+$/gu, '');
+
+/** What the card is made of, besides the reads: `like` is a read of the cell that `writes` and `now` belong to. */
+interface Met { like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; evidence?: Shown['evidence'] }
+
+/** Knows from the start which secrets the page and the requests on the card have met. Takes them out of everything that goes to the page or into the text for the AI. */
 class Mask {
   private readonly secrets = new Set<string>();
+  private readonly settings = new Set<string>();             // tables with a value beside a name
+  private readonly secretRows = new Set<string>();           // rows whose name is the name of a secret
+  private readonly secretColumns = new Map<string, boolean>();
 
-  private isHidden({ cell, codeName }: CellRead): boolean {
-    return isSecret(cell.column) || isSecret(codeName);
+  constructor(reads: CellRead[], { like = null, writes = [], now = null, tableWrites = [], addresses, evidence = [] }: Met) {
+    for (const { cell } of reads) if (isValueColumn(cell.column) || Object.keys(cell.key ?? {}).some(isValueColumn)) this.settings.add(tableOf(cell));
+    for (const read of reads) {
+      const { cell, value } = read, besideValue = this.settings.has(tableOf(cell));
+      if ([[cell.column, value] as const, ...Object.entries(cell.key ?? {})].some(([column, name]) => NAMES.has(lastWord(column)) && namesSecret(name, besideValue))) this.secretRows.add(rowOf(read));
+    }
+    if (like && evidence.some((object) => this.isBesideSecret(object))) this.secretRows.add(rowOf(like));
+
+    const learn = (...values: (Scalar | undefined)[]): void => values.forEach((value) => { if (value !== null && value !== undefined && value !== '') this.secrets.add(String(value)); });
+    const learnKey = (table: TableName, key: RowKey | null, names?: Record<string, string>): void =>
+      Object.entries(key ?? {}).forEach(([column, value]) => { if (this.isSecretKey(table, column, value, names)) learn(value); });
+    for (const read of reads) {
+      learnKey(read.cell, read.cell.key, read.keyNames);
+      if (this.isHidden(read, read.value)) learn(read.value, read.stored);
+    }
+    if (like) for (const { value, stored } of writes) if (value !== undefined && this.isHidden(like, value)) learn(value, stored);
+    if (like && now && 'stored' in now && this.isHiddenNow(like, now)) learn(now.stored);
+    for (const { table, key } of tableWrites) if (table) learnKey(table, key);
+    // Only WHERE may have seen the token that opens a page. The id of a row looks the same, but was read.
+    for (const part of addresses.flatMap((address) => address.split('/')).map(decoded)) {
+      if (isRandom(part) && !reads.some(({ cell, value }) => value === part || Object.values(cell.key ?? {}).includes(part))) learn(part);
+    }
   }
 
-  private hide(value: Scalar): string {
-    if (value !== null) this.secrets.add(String(value));
-    return HIDDEN;
+  private isSecretColumn(column: string): boolean {
+    let secret = this.secretColumns.get(column);
+    if (secret === undefined) this.secretColumns.set(column, secret = isSecret(column));
+    return secret;
   }
 
-  private key(key: RowKey | null, names: Record<string, string> = {}): RowKey | null {
-    return key && Object.fromEntries(Object.entries(key).map(([column, value]) =>
-      [column, isSecret(column) || isSecret(names[column] ?? '') ? this.hide(value) : value]));
+  /** The name of a setting stands in a column called `key`, and is no key itself. */
+  private isName(table: TableName, column: string, value: Scalar): boolean {
+    return NAMES.has(lastWord(column)) && typeof value === 'string' && this.settings.has(tableOf(table)) && isWords(value);
+  }
+
+  private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
+    return (this.isSecretColumn(column) || this.isSecretColumn(names[column] ?? '')) && !this.isName(table, column, value);
+  }
+
+  /** Whether this value of the cell must not be shown. `like`: a read of the cell, which knows its name in the code too. */
+  private isHidden(like: CellRead, value: Scalar): boolean {
+    const { cell, codeName } = like;
+    if (this.isSecretColumn(cell.column) || this.isSecretColumn(codeName)) return !this.isName(cell, cell.column, value);
+    return typeof value === 'string' && !/^\d{4}-\d\d-\d\d/.test(value) && this.secretRows.size > 0 && !NAMES.has(lastWord(cell.column)) && this.secretRows.has(rowOf(like));
+  }
+
+  /** The database gives every value as text. What was read tells whether it is one. */
+  private isHiddenNow(like: CellRead, { stored }: { stored: string | null }): boolean {
+    return this.isHidden(like, like.value === null || typeof like.value === 'string' ? stored : like.value);
+  }
+
+  /** An object on the page that holds the value, and beside it the name of a secret. */
+  private isBesideSecret({ key, siblings }: Shown['evidence'][number]): boolean {
+    const besideValue = [key, ...Object.keys(siblings)].some(isValueColumn);
+    return !NAMES.has(lastWord(key)) && Object.entries(siblings).some(([column, name]) => NAMES.has(lastWord(column)) && namesSecret(name, besideValue));
+  }
+
+  private key(table: TableName, key: RowKey | null, names?: Record<string, string>): RowKey | null {
+    return key && Object.fromEntries(Object.entries(key).map(([column, value]) => [column, this.isSecretKey(table, column, value, names) ? HIDDEN : value]));
   }
 
   read(read: CellRead): CellRead {
-    const cell = { ...read.cell, key: this.key(read.cell.key, read.keyNames) };
-    if (!this.isHidden(read)) return { ...read, cell };
-    this.hide(read.stored);
-    return { ...read, cell, value: this.hide(read.value), stored: HIDDEN };
+    const cell = { ...read.cell, key: this.key(read.cell, read.cell.key, read.keyNames) };
+    return this.isHidden(read, read.value) ? { ...read, cell, value: HIDDEN, stored: HIDDEN } : { ...read, cell };
   }
 
-  /** `like`: a read of the same cell, which knows its name in the code too. */
   write(write: CellWrite, like: CellRead): CellWrite {
-    const cell = { ...write.cell, key: this.key(write.cell.key, like.keyNames) };
-    if (!this.isHidden(like) || write.value === undefined) return { ...write, cell };
-    this.hide(write.stored ?? null);
-    return { ...write, cell, value: this.hide(write.value), stored: write.stored === undefined ? undefined : HIDDEN };
+    const cell = { ...write.cell, key: this.key(write.cell, write.cell.key, like.keyNames) };
+    if (write.value === undefined || !this.isHidden(like, write.value)) return { ...write, cell };
+    return { ...write, cell, value: HIDDEN, stored: write.stored === undefined ? undefined : HIDDEN };
   }
 
   now(now: Now | null, like: CellRead | null): Now | null {
-    return now && 'stored' in now && like && this.isHidden(like) ? { stored: this.hide(now.stored) } : now;
+    return now && 'stored' in now && like && this.isHiddenNow(like, now) ? { stored: HIDDEN } : now;
   }
 
   tableWrite(write: TableWrite): TableWrite {
-    return { ...write, key: this.key(write.key) };
+    return write.table ? { ...write, key: this.key(write.table, write.key) } : write;
   }
 
   request(request: RequestInfo): RequestInfo {
-    return { ...request, path: withoutQuery(request.path), label: request.clickId === null ? null : request.label,
+    return { ...request, path: this.address(request.path), label: request.clickId === null ? null : this.label(request.label),
       tableWrites: request.tableWrites.map((write) => this.tableWrite(write)), errors: request.errors.map((error) => ({ ...error, message: errorLine(error) })) };
   }
 
@@ -89,27 +164,46 @@ class Mask {
     return { ...diagnosis, winner: this.write(diagnosis.winner, like!), readBefore: this.read(diagnosis.readBefore), overwritten: this.write(diagnosis.overwritten, like!) };
   }
 
-  /** Only some of these reads go to the page, but the value on screen may be the secret of any of them. */
-  learn(reads: CellRead[], { text, locales }: Shown): void {
-    for (const read of reads) if (this.isHidden(read) && sameValue(text, read.value, locales)) this.hide(read.value);
+  /** Every part of an address by itself: a short secret counts here too, and it may be written as %2B. */
+  address(address: string): string {
+    return withoutQuery(address).split('/').map((part) => {
+      const plain = decoded(part);
+      return (plain.length >= 4 && this.secrets.has(plain)) || this.everywhere(plain) !== plain ? HIDDEN : part;
+    }).join('/');
+  }
+
+  /** The page cuts a label after 40 characters, maybe in the middle of a secret. */
+  label(label: string | null): string | null {
+    if (label === null) return null;
+    const text = asLabel(label);
+    for (const secret of [...this.secrets].map(asLabel)) {
+      if (secret && secret === text) return HIDDEN;
+      const start = secret.length < LONG ? -1 : text.indexOf(secret.slice(0, LONG));
+      if (start < 0) continue;
+      let end = start + LONG;
+      while (end < text.length && text[end] === secret[end - start]) end++;
+      return text.slice(0, start) + HIDDEN + text.slice(end);
+    }
+    return label;
   }
 
   /** The value on screen. Without a single source it is a secret if it has the name or the value of one. */
   text({ text, locales, evidence }: Shown, source: Source): string {
-    if ('read' in source) return this.isHidden(source.read) ? HIDDEN : text;
-    const names = [...evidence.map(({ key }) => key), ...('key' in source ? [source.key] : [])];
-    return names.some(isSecret) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
+    if ('read' in source) return this.isHidden(source.read, source.read.value) ? HIDDEN : text;
+    const isNamed = evidence.some((object) => (isSecret(object.key) && !(isWords(text) && Object.keys(object.siblings).some(isValueColumn))) || this.isBesideSecret(object));
+    return isNamed || ('key' in source && isSecret(source.key)) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
   }
 
-  /** A secret may also stand inside a path or an error. Short ones are left: they are parts of ordinary words and numbers. */
+  /** A secret may also stand inside an error or another text. Short ones are left: they are parts of ordinary words and numbers. */
   everywhere<T>(value: T): T {
-    const long = [...this.secrets].filter((secret) => secret.length >= 8);
+    const whole = JSON.stringify(value);
+    const inside = [...this.secrets].filter((secret) => secret.length >= LONG && whole.includes(JSON.stringify(secret).slice(1, -1))).sort((a, b) => b.length - a.length);
     const walk = (part: unknown): unknown => {
-      if (typeof part === 'string') return long.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
+      if (typeof part === 'string') return inside.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
       if (Array.isArray(part)) return part.map(walk);
       return part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, walk(inner)])) : part;
     };
-    return long.length ? walk(value) as T : value;
+    return inside.length ? walk(value) as T : value;
   }
 }
 
@@ -142,23 +236,17 @@ function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, t
   return { unseen: !last && asRead ? 'no' : 'yes', suspect: null };
 }
 
-function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History, mask: Mask): Record<string, RequestInfo> {
+function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
   const { source } = card;
   const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.suspect, ...card.writes, ...card.later, ...card.readRows,
     ...('read' in source ? [source.read] : 'reads' in source ? source.reads : 'requestId' in source ? [source] : []),
     ...card.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.readBefore, diagnosis.winner, diagnosis.overwritten] : []))];
-  const requests: Record<string, RequestInfo> = {};
-  for (const id of new Set(seen.map((one) => one?.requestId))) {
-    const request = id ? store.request(id) : undefined;
-    if (request) requests[request.id] = mask.request(request);
-  }
-  return requests;
+  return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
 export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
   const { store } = sources;
-  const mask = new Mask();
-  const facts = { source, page: withoutQuery(page), label, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
+  const facts = { source, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
     truncated: !('read' in source) && pageOf(store, requestIds).requests.some(({ truncated }) => truncated), forgotWrites: store.forgotWrites };
 
@@ -177,41 +265,44 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
       Object.assign(facts, explain(facts.now, read, writes[0], store.tableWrites(read.cell)));
     }
   } else {
-    const reads = store.reads(requestIds);
-    mask.learn(reads, shown);
-    const newest = [...(source.kind === 'computed' ? store.reads([source.requestId]) : reads)].sort((a, b) => b.at - a.at);
+    const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);
     facts.readRows = 'reads' in source ? source.reads : rowsOf(newest).slice(0, MOST_ROWS).flat();
   }
 
   const like = 'read' in source ? source.read : null;
-  const { suspect } = facts;
-  const requests = requestsOf(facts, store, mask);
+  const { suspect } = facts, writes = [...facts.writes, ...facts.later];
+  const requests = requestsOf(facts, store);
   const counted = 'requestId' in source ? store.request(source.requestId) : undefined;
-  const changedFiles = await findChanged([...facts.writes, ...facts.later, ...(suspect ? [suspect] : []),
+  const changedFiles = await findChanged([...writes, ...(suspect ? [suspect] : []),
     ...facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.readBefore] : [])),
     ...(counted ? [newestQuery(counted)] : [])], sources);
 
-  const card: Card = { ...facts, source: mask.source(source), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
+  // A lost write names writes that may be too old for the list.
+  const lost = facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.winner, diagnosis.overwritten] : []));
+  const reads = [...store.reads([...requestIds, ...requests.map(({ id }) => id)]), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : [])];
+  const mask = new Mask(reads, { like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
+    addresses: [withoutQuery(page), ...requests.map(({ path }) => withoutQuery(path))], evidence: shown.evidence });
+  const card: Card = { ...facts, page: mask.address(page), label: mask.label(label), source: mask.source(source), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
     writes: facts.writes.map((write) => mask.write(write, like!)), later: facts.later.map((write) => mask.write(write, like!)),
     readRows: facts.readRows.map((read) => mask.read(read)), suspect: suspect && mask.tableWrite(suspect),
-    diagnoses: facts.diagnoses.map((diagnosis) => mask.diagnosis(diagnosis, like)), requests, changedFiles, text: '', prompt: '' };
-  card.text = oneLine(mask.text(shown, source));
+    diagnoses: facts.diagnoses.map((diagnosis) => mask.diagnosis(diagnosis, like)), requests: Object.fromEntries(requests.map((request) => [request.id, mask.request(request)])),
+    changedFiles, text: oneLine(mask.text(shown, source)), prompt: '' };
   const safe = mask.everywhere(card);
   return { ...safe, prompt: cardPrompt(safe, lang) };
 }
 
 // ---- The card of the last action
 
-/** `sameClick` and `later` as in `diagnoseAction`. */
-export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], page: string, lang: Lang): Promise<ActionCard | null> {
+/** `sameClick` and `later` as in `diagnoseAction`, `requestIds`: what the page has asked for. */
+export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], requestIds: string[], page: string, lang: Lang): Promise<ActionCard | null> {
   const sent = sameClick.filter(({ method }) => !onlyReads(method)).sort((a, b) => a.at - b.at);
   const found = diagnoseAction(sent, later);
   const shown = found?.kind === 'not-saved' ? found.request : sent.filter(({ writes }) => writes > 0).at(-1) ?? sent.at(-1);
   if (!shown) return null;
-  const mask = new Mask();
+  const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: shown.tableWrites, addresses: [withoutQuery(page), withoutQuery(shown.path)] });
   const request = mask.request(shown);
   const sites = [shown.rolledBack, ...shown.errors.map(({ site }) => site), ...shown.tableWrites.map(({ site }) => site)];
   const changedFiles = await findChanged(sites.map((site) => ({ requestId: shown.id, site, at: shown.at })), sources);
   const action = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles });
-  return { ...action, line: actionLine(action.request, lang), prompt: actionPrompt(action, withoutQuery(page), lang) };
+  return { ...action, line: actionLine(action.request, lang), prompt: actionPrompt(action, mask.address(page), lang) };
 }

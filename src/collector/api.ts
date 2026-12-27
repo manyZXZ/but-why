@@ -87,14 +87,13 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
     { requestIds: page.requestIds, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
-function last(sources: Sources, tab: string, page: string, lang: Lang): ReturnType<typeof actionCardFor> {
-  const { store } = sources;
+function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string, lang: Lang): ReturnType<typeof actionCardFor> {
   const sameClick = store.action(tab), ids = new Set(sameClick.map(({ id }) => id)), start = Math.min(...sameClick.map(({ at }) => at));
   const later = (sentBy.get(store)?.get(tab) ?? []).flatMap((id): RequestInfo[] => {
     const request = ids.has(id) ? undefined : store.request(id);
     return request && request.at > start && !onlyReads(request.method) ? [request] : [];
   });
-  return actionCardFor(sources, sameClick, later, page, lang);
+  return actionCardFor(sources, sameClick, later, requestIds, address, lang);
 }
 
 /** Answers `POST /api/<name>` from the page. An error in here becomes `{ error }` with status 200. */
@@ -105,6 +104,6 @@ export async function answerPage(collector: Sources, name: string, body: unknown
   const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText));
   if (name === 'xray') return xray(page, listOf(asked.items).map(shownOf));
   if (name === 'card') return card(collector, page, asked, lang);
-  if (name === 'last') return last(collector, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);
+  if (name === 'last') return last(collector, page, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);
   throw new Error(`Unknown request: ${name}`);
 }

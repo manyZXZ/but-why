@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shownAs } from './support/history.mjs';
+import { cardView } from '../dist/shared/sentences.js';
 import { inAnswer, inReact, world } from './support/world.mjs';
 
 // Flows that only the real history delivers: child requests, rows that come back from a write, table writes whose row is known.
@@ -228,6 +229,144 @@ test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has chan
   assert.deepEqual(await say(open(meeting()), ['open'], '2026-12-27 09:30:00.000'), ['yes', false, 1], 'half an hour later is a change');
   const again = move(open(meeting()), '2026-12-27T09:00:00.000Z');
   assert.equal(await again.cause(shown.text, ['open', 'move'], '2026-12-27 09:00:00.000', shown), 'no', 'the same moment was written again');
+});
+
+// ---- Secrets: what the page or a request on the card has met does not leave the collector, wherever it stands
+
+const hides = (answer, secret) => assert.ok(!JSON.stringify(answer).includes(secret.slice(0, 12)), `${secret} in ${JSON.stringify(answer)}`);
+const LIVE = 'sk-live-4f9a8b7c6d5e', LONG = 'sk-proj-Zr8mK2vQ9xT4bN7cW1yL5hJ3gF6dS0aPqRtUvXz', TOKEN = '8f3b2c1d9e4a7f60';
+
+test('a secret as the label of the value', async () => {
+  const list = (key) => world({ api_keys: { id: 'int4!', key: 'text', uses: 'int4' } }).request('list', 'GET /api/keys')
+    .sql('list', 'app/api/keys/route.ts:5', 'SELECT id, key, uses FROM api_keys', [], { table: 'api_keys', rows: [{ id: 1, key, uses: 20 }] }).response('list');
+  // The page cuts a label after 40 characters.
+  for (const [key, label, safe] of [[LIVE, LIVE, '•••'], ['K7P2QX', 'K7P2QX', '•••'], [LONG, LONG.slice(0, 40), '•••'], [LIVE, `Key ${LIVE} (old)`, 'Key ••• (old)'],
+    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', 'K7P2QX-B, second door']]) {
+    const card = await list(key).card(shownAs('20', { evidence: [inAnswer('list', 'uses', { id: 1, key, uses: 20 })] }), ['list'], 20, { label, page: '/keys' });
+    assert.deepEqual([card.source.kind, card.text, card.label], ['strong', '20', safe]);
+    if (safe !== label) hides(card, key);
+    assert.ok(card.prompt.includes(`"${safe}"`), card.prompt);
+  }
+});
+
+const INVITE = 'app/api/invites/[token]/route.ts';
+/** `columns`: what the SELECT asks for. */
+const invites = (token, columns = ['id', 'email', 'token', 'used'], part = token) => {
+  const row = { id: 7, email: 'ali@example.com', token, used: false };
+  return world({ invites: { id: 'int4!', email: 'text', token: 'text', used: 'bool' } }).request('page', `GET /api/invites/${part}`)
+    .sql('page', `${INVITE}:6`, `SELECT ${columns.join(', ')} FROM invites WHERE token = $1`, [token], { table: 'invites', rows: [Object.fromEntries(columns.map((column) => [column, row[column]]))] }).response('page');
+};
+const invited = (w, page, ids = ['page']) => w.card(shownAs('ali@example.com', { evidence: [inAnswer('page', 'email', { id: 7, email: 'ali@example.com' })] }), ids, 'ali@example.com', { label: 'Invited', page });
+
+test('a secret in the address of the page and of its requests', async () => {
+  const card = await invited(invites(TOKEN), `/invite/${TOKEN}`);
+  hides(card, TOKEN);
+  assert.deepEqual([card.text, card.page, card.requests.page.path], ['ali@example.com', '/invite/•••', '/api/invites/•••']);
+  const encoded = await invited(invites('ab+/cd12==', undefined, 'ab%2B%2Fcd12%3D%3D'), '/invite/ab%2B%2Fcd12%3D%3D');
+  assert.deepEqual([encoded.page, encoded.requests.page.path], ['/invite/•••', '/api/invites/•••'], 'written for an address');
+  const short = await invited(invites('4839'), '/verify/4839');
+  assert.deepEqual([short.page, short.requests.page.path], ['/verify/•••', '/api/invites/•••'], 'four digits');
+});
+
+test('a secret in the address of the request that wrote the value, which belongs to another page', async () => {
+  const w = invites(TOKEN).request('change', `POST /api/invites/${TOKEN}/email`, { page: false })
+    .sql('change', `${INVITE}:31`, 'UPDATE invites SET email = $1 WHERE token = $2 RETURNING id, email, token', ['ayse@example.com', TOKEN], { table: 'invites', rows: [{ id: 7, email: 'ayse@example.com', token: TOKEN }] }).response('change')
+    .request('open', 'GET /api/team').sql('open', 'app/api/team/route.ts:4', 'SELECT id, email FROM invites', [], { table: 'invites', rows: [{ id: 7, email: 'ayse@example.com' }] }).response('open');
+  const card = await w.card(shownAs('ayse@example.com', { evidence: [inAnswer('open', 'email', { id: 7, email: 'ayse@example.com' })] }), ['open'], 'ayse@example.com', { page: '/team' });
+  assert.equal(card.requests.change.path, '/api/invites/•••/email');
+  hides(card, TOKEN);
+});
+
+test('a secret in the address of the last action, in its label and in its error', async () => {
+  const accept = (w, { label = 'Accept', message = 'column "used" does not exist' } = {}) => w.request('accept', `POST /api/invites/${TOKEN}`, { click: label })
+    .sql('accept', `${INVITE}:20`, 'UPDATE invites SET used = true WHERE token = $1', [TOKEN], { error: { code: '42703', message } }).response('accept', 500);
+  for (const lang of ['en', 'tr']) for (const [more, line] of [[{}, '"Accept"'], [{ label: TOKEN }, '"•••"'], [{ message: `invalid input syntax for type uuid: "${TOKEN}"` }, '"Accept"']]) {
+    const last = await accept(invites(TOKEN), more).last(['page', 'accept'], `/invite/${TOKEN}`, lang);
+    hides(last, TOKEN);
+    assert.ok(last.line.startsWith(`${line}, POST /api/invites/•••, 500`), last.line);
+    assert.ok(last.prompt.includes('/invite/•••'), last.prompt);
+  }
+});
+
+test('a token that only WHERE has seen is hidden too, the id of a row and the name of a post are not', async () => {
+  const w = invites(TOKEN, ['id', 'email']);
+  const card = await invited(w, `/invite/${TOKEN}`);
+  hides(card, TOKEN);
+  assert.equal(card.page, '/invite/•••');
+  w.request('accept', `POST /api/invites/${TOKEN}`, { click: 'Accept' }).sql('accept', `${INVITE}:20`, 'UPDATE invites SET used = true WHERE token = $1', [TOKEN], { error: { code: '22P02', message: `invalid input syntax for type uuid: "${TOKEN}"` } }).response('accept', 500);
+  hides(await w.last(['page', 'accept'], `/invite/${TOKEN}`), TOKEN);
+
+  const id = '3f2b8c9e-1d4a-4c5b-9e8f-0a1b2c3d4e5f', order = world({ orders: { id: 'uuid!', status: 'text' } }).request('open', `GET /api/orders/${id}`)
+    .sql('open', 'app/api/orders/[id]/route.ts:4', 'SELECT id, status FROM orders WHERE id = $1', [id], { table: 'orders', rows: [{ id, status: 'pending' }] }).response('open');
+  const shown = shownAs('pending', { evidence: [inAnswer('open', 'status', { id, status: 'pending' })] });
+  for (const page of [`/orders/${id}`, '/posts/10-tips-for-better-sleep-2024', '/orders/1042/items/20261227']) {
+    const { page: said, requests } = await order.card(shown, ['open'], 'pending', { page });
+    assert.deepEqual([said, requests.open.path], [page, `/api/orders/${id}`]);
+  }
+});
+
+test('a row that names a secret: the name is shown, the other texts are not', async () => {
+  const SETTINGS = 'app/api/settings/route.ts', secret = 'sk_live_51Hq8ZbXyz', old = 'sk_live_00Aa1BbCc';
+  const flows = {
+    'settings(key, value)': { key: 'text!', value: 'text' },
+    'settings(id, name, value)': { id: 'int4!', name: 'text', value: 'text' },
+    'ayarlar(id, anahtar, deger)': { id: 'int4!', anahtar: 'text', deger: 'text' },
+  };
+  for (const [name, columns] of Object.entries(flows)) {
+    const [, table, names] = /(\w+)\((.*)\)/.exec(name), all = names.split(', '), [nameColumn, column] = all.slice(-2), byId = all.length === 3;
+    const row = (id, key, value) => ({ ...(byId ? { id } : {}), [nameColumn]: key, [column]: value }), where = (key) => (byId ? 'id = $2' : `${nameColumn} = '${key}'`);
+    const rows = [row(1, 'stripe_secret_key', secret), row(2, 'theme', 'dark')], key = byId ? { id: '1' } : { [nameColumn]: 'stripe_secret_key' };
+    const open = () => world({ [table]: columns }).request('old', 'PUT /api/settings', { click: 'Save' })
+      .sql('old', `${SETTINGS}:12`, `UPDATE ${table} SET ${column} = $1 WHERE ${where('stripe_secret_key')}`, byId ? [old, 1] : [old], { rowCount: 1 }).response('old')
+      .request('s', 'GET /api/settings').sql('s', `${SETTINGS}:4`, `SELECT ${names} FROM ${table}`, [], { table, rows }).response('s');
+    const ask = (text, [siblings], more) => open().card(shownAs(text, { evidence: [inAnswer('s', column, siblings)], ...more }), ['s'], text, { page: '/settings', label: 'stripe_secret_key' });
+
+    const card = await ask(secret, rows);
+    assert.deepEqual([card.source.kind, card.text, card.now, card.label, card.source.read.cell.key], ['strong', '•••', { stored: '•••' }, 'stripe_secret_key', key], name);
+    hides(card, secret);
+    hides(card, old);
+    const { text } = cardView(card, 'en').lines[0];
+    if (!byId) assert.ok(text.includes('key = stripe_secret_key') && card.prompt.includes('key = stripe_secret_key'), text);
+
+    const theme = await ask('dark', rows.slice(1));
+    assert.deepEqual([theme.text, theme.now], ['dark', { stored: 'dark' }], `${name}: an ordinary setting`);
+    const total = await open().card(shownAs('77', { evidence: [inAnswer('s', 'total', { total: 77 })] }), ['s'], undefined, { page: '/settings' });
+    hides(total, secret);
+    assert.deepEqual([total.source.kind, cardView(total, 'en').list.rows[0].text.includes('stripe_secret_key'), cardView(total, 'en').list.rows[1].text.includes('dark')], ['computed', true, true], name);
+    // The value came from a file, the answer names it all the same.
+    const file = await open().card(shownAs('whsec_9QxT4b', { evidence: [inAnswer('s', column, row(9, 'webhook_secret', 'whsec_9QxT4b'))] }), ['s'], undefined, { page: '/settings' });
+    assert.equal(file.text, '•••', name);
+  }
+});
+
+test('salt is a product, and a list of keys keeps its keys', async () => {
+  const goods = [{ id: 1, name: 'Sea salt', category: 'Spices' }, { id: 2, name: 'Salt', category: 'Basics' }];
+  const shop = world({ products: { id: 'int4!', name: 'text', category: 'text' } }).request('list', 'GET /api/products')
+    .sql('list', 'app/api/products/route.ts:3', 'SELECT id, name, category FROM products', [], { table: 'products', rows: goods }).response('list');
+  for (const one of goods) assert.equal((await shop.card(shownAs(one.category, { evidence: [inAnswer('list', 'category', one)] }), ['list'], one.category)).text, one.category);
+  const keys = [{ id: 1, name: 'Shop', key: 'secret_abcdefghijkl' }], list = world({ api_keys: { id: 'int4!', name: 'text', key: 'text' } }).request('list', 'GET /api/keys')
+    .sql('list', 'app/api/keys/route.ts:5', 'SELECT id, name, key FROM api_keys', [], { table: 'api_keys', rows: keys }).response('list');
+  const card = await list.card(shownAs(keys[0].key, { evidence: [inAnswer('list', 'key', keys[0])] }), ['list'], keys[0].key);
+  assert.equal(card.text, '•••');
+  hides(card, keys[0].key);
+});
+
+test('of other rows only numbers and generated ids go to the AI as a key', async () => {
+  const rowsOf = async (column, values, table = 'things') => {
+    const w = world({ [table]: { [column]: 'text!', points: 'int4' } }).request('list', 'GET /api/list')
+      .sql('list', 'app/api/list/route.ts:5', `SELECT ${column}, points FROM ${table}`, [], { table, rows: values.map((value) => ({ [column]: value, points: 3 })) }).response('list');
+    const { source, prompt } = await w.card(shownAs('25', { evidence: [inAnswer('list', 'total', { total: 25 })] }), ['list'], undefined, { label: 'Total' });
+    assert.equal(source.kind, 'computed');
+    return [...prompt.matchAll(new RegExp(`^  ${table}, ${column} = (.*?): `, 'gm'))].map(([, value]) => value);
+  };
+  // 7, a whole number of nine digits, UUID (4 and 7), cuid, cuid2, nanoid, ulid
+  const generated = ['7', '123456789', '3f2b8c9e-1d4a-4c5b-9e8f-0a1b2c3d4e5f', '01941f29-7c00-7a3b-8d2e-5f6a7b8c9d0e', 'cjld2cjxh0000qzrmn831i7rn', 'tz4a98xxat96iws9zmbrgj3a', 'V1StGXR8_Z5jdHi6B-myT', '01HQZX3Y7K8M9N2P4R5S6T7V8W'];
+  assert.deepEqual(await rowsOf('id', generated), generated);
+  assert.deepEqual(await rowsOf('phone', ['05321234567', '1234567890', '+905321234567']), ['…', '…', '…']);
+  assert.deepEqual(await rowsOf('email', ['ali42@example.com', 'ali@example.com']), ['…', '…']);
+  // The last ones are as long as a nanoid, a cuid2, a cuid and a ulid.
+  assert.deepEqual(await rowsOf('username', ['ayse_yilmaz90', 'mehmet', 'user-42', 'Mehmet_Yilmaz_1990_TR', 'ayseyilmaz1990istanbul12', 'cemyilmaz1990istanbul1234', '1MEHMETHARKAN1990ANKARA345']), Array(7).fill('…'));
+  assert.deepEqual(await rowsOf('iban', ['TR330006100519786457841326']), ['…']);
 });
 
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows

@@ -311,7 +311,6 @@ export function startUi(): void {
   /** Asks it once it knows of every request that the page has seen the answer of. */
   async function question(name: 'xray' | 'card' | 'last', body: object): Promise<any> {
     await settled();
-    if (name === 'last') return ask(name, body);
     return ask(name, { requestIds: window.__BUT_WHY_PAGE__.requests.map(({ id }) => id).filter((id) => id !== null), ...body });
   }
 
