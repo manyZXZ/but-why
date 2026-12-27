@@ -71,6 +71,12 @@ const yes = {
   'a function with type parameters': ["function byId<Row, Key>(id: Key): Statement<Row, Key> { return text('" + BY_ID + "', id); }\n§run(byId<User, string>(7));", BY_ID],
   'an arrow function with a type': ["const byId: (id: string) => string = <Key, Row>(id: Key): Map<Key, Row> => text('" + BY_ID + "');\n§run(byId('u1'));", BY_ID],
   'after a comparison': ["const isFew = a < b;\nawait §one(isFew ? '" + BY_ID + "' : other, [a < b, c > d]);", BY_ID],
+  'an arrow function without braces that is handed on': ["await §retry(() => pool.query('" + BY_ID + "', [id]));", BY_ID],
+  'a pattern with a quote after an arrow': ["const clean = (text) => text.split(',').map((one) => /['\"`]/.test(one));\n§run('" + BY_ID + "');", BY_ID],
+  'a parameter that gets a text in its function': ["function f(text) { text = '" + BY_ID + "'; return §run(text); }", BY_ID],
+  'a constant beside a parameter of another function': ["const f = (text) => text.trim();\nconst text = '" + BY_ID + "'\nawait §run(text)", BY_ID],
+  'a constant in a function whose outer one has a parameter of that name': ["function f(sql) { return async () => { const sql = '" + BY_ID + "'; return await §run(sql); }; }", BY_ID],
+  'after a case': ["switch (a) { case 1: text = other; break; default: text = '" + BY_ID + "'; §run(text); }", BY_ID],
   'a text that grows': ["function f() { let text = 'select id from players'; if (id) text += ' where id = $1'; return §run(text); }", BY_ID],
   'a function that makes the text': ["const byId = (id) => `select id from players where id = ${id}`;\n§run(byId(7))", 'select id from players where id = 7'],
   'a promise that is awaited later': ["const mine = run('select id from players');\nawait other();\nconst rows = §await mine;", 'select id from players'],
@@ -89,6 +95,14 @@ const no = {
   'a helper that adds what to do with a double': ["const save = (text) => pool.§query(text + ' on conflict (id) do update set at = now()');", 'insert into players values ($1) on conflict (id) do update set at = now()'],
   'a helper that sets something first': ["const run = (text) => pool.§query('set local role app; ' + text);", 'set local role app; select id from players'],
   'the text stands after the comma of a comparison': ["const f = (text) => [pool.§query(text) < 1, run('" + BY_ID + "') > (2)];", BY_ID],
+  'it stands in a function that is handed on': ["await §libraryCall(async () => { await pool.query('select * from people'); await find(1); });", 'select * from people'],
+  'it stands in a method that is handed on': ["await §use({ async find(id: string): Promise<Row[]> { return await run('" + BY_ID + "', [id]); } });", BY_ID],
+  'a function that is handed on names it': ["const Q = '" + BY_ID + "';\nawait §libraryCall(async function () { await run(Q); });", BY_ID],
+  'a parameter has the name of a constant of the file': ["const sql = '" + BY_ID + "';\nasync function run(sql: string, params: unknown[] = []): Promise<Row[]> { const { rows } = await §pool.query(sql, params); return rows; }", BY_ID],
+  'a parameter of an arrow function has it': ["const sql = '" + BY_ID + "';\nexport const run = async (sql, ...params) => (await §pool.query(sql, params)).rows;", BY_ID],
+  'a parameter without brackets has it': ["const sql = '" + BY_ID + "';\nconst run = sql => §pool.query(sql);", BY_ID],
+  'a parameter in braces has it, in a function around the call': ["const sql = '" + BY_ID + "';\nfunction run({ sql, params }) { return retry(async () => { return await §pool.query(sql, params); }); }", BY_ID],
+  'another function has a parameter with this text': ["const run = (text) => §pool.query(text);\nconst all = (text = '" + BY_ID + "') => run(text);", BY_ID],
   'the text stands between two comparisons': ["f(§size(text) < most, '" + BY_ID + "', a > b);", BY_ID],
   'the constant comes from another file': ["import { TEXT } from './texts';\n§run(TEXT);", BY_ID],
   'a helper that gets the name of the text': ["const Q = { rich: 'select id from players' };\nconst run = (key) => pool.§query(Q[key]);", 'select id from players'],
@@ -110,6 +124,8 @@ test('the function around a call, not a block of another kind and not one that i
     'function f(send: (text: string) => void, [a]: string[] = []): asserts a is string «{ §run(a); }': 'with a function as parameter',
     'function f(a) «{ switch (a) { case g(a): { §run(a); } } const b = a ? g(a) : { c: 1 }; }': 'a case',
     'function f(a) «{ while (a > 1) { if (a < 2) { §run(a); } } }': 'comparisons',
+    'function f(a: A): (b: B) => Row[] «{ §run(a); }': 'a function as its type',
+    'function f(a: A): B { return a; }\nclass C { rows = §run(1); }': 'none, but a class after a function',
     'const f = async (id) => await §run(id);': 'none',
   };
   for (const [marked, name] of Object.entries(cases)) {
@@ -148,6 +164,41 @@ test('a place that is not in the source: nothing is known, and nothing waits', (
     assert.deepEqual(textsAt(source, at), { own: [], named: [] });
   }
 });
+
+/** Sources that nobody writes, but an app can hold: each as long as the longest that is read. */
+const most = (part, before = '', after = '') => before + part.repeat(Math.floor((999_999 - before.length - after.length) / part.length)) + after;
+const madeUp = {
+  'comparisons without semicolons': most('x = a < b\n'), 'comparisons in one line': most('a<b&&'), 'comparisons and commas': most('a<b,'), 'types in types': most('A<', '', 'B'),
+  'types that never end': most('a:<b '), 'keys': most('a:'), 'keys in one line': most('a: b '), 'types before a value': most('a: A<B, C> | (b) = 1, '),
+  'comments without an end': most('/* '), 'apostrophes that are escaped': most("\\'", "'"), 'quotes in lines': most("a'\n"), 'patterns without an end': most('=/['), 'patterns': most('(/a/'),
+  'templates in templates': most('`${'), 'templates without an end': most('`${a}'), 'one name': most('x = 1;'), 'one name in one statement': most('x = x + '), 'one name in brackets': most('x = ('),
+  'many names': Array.from({ length: 70_000 }, (_, i) => `a${i}=a${i + 1};`).join(''), 'names of names': Array.from({ length: 70_000 }, (_, i) => `a${i % 190}=[a${(i * 7) % 190}]`).join(' + '),
+  'blocks in blocks': most('{'), 'closed blocks in blocks': most('{'.repeat(450_000) + '}'.repeat(450_000) + 'x=1;x;'), 'brackets that close nothing': most(')]}'), 'brackets of other kinds': most('([{)'),
+  'functions in functions': most('a=>{'), 'functions that return functions': most('a=>'), 'functions with parameters': most('function f(a: A, b: B): C { '), 'objects in objects': most('{a:'),
+  'functions that are handed on': most('f(() => { a(); }), '), 'words before a block': most('a {'), 'long words before an arrow': most('a'.repeat(120) + '=>{'), 'one word': most('a'), 'spaces': most(' ', 'a', 'a'),
+  'empty lines': most('\n', 'a', '.b()'), 'lines that go on': most('a\n.'), 'a line and spaces': most('a\n' + ' '.repeat(300) + '.'), 'waiting': most('await a '), 'waiting for nothing': most(' ', 'await', 'a'),
+  'texts': most("f('select a from b');"), 'texts in one call': most("'select a from b',", 'f('), 'empty texts': most("'',", 'f('), 'texts that start with a table': most('from "', "f('"),
+  'texts of one name': most("x='select a from b';"), 'a text of spaces': most(' ', "f('from", "a')"), 'lines without anything': most('a;\n'),
+};
+for (const [name, code] of Object.entries(madeUp)) {
+  test(`made up: ${name}, no place takes more than 100 ms`, () => {
+    assert.ok(code.length > 700_000 && code.length < 1_000_000, `${code.length}`);
+    // The time of this thread, because the machine can be busy. The first query of a file has to read all of it.
+    const now = () => { const { user, system } = process.threadCpuUsage?.() ?? process.cpuUsage(); return (user + system) / 1_000; };
+    for (const at of [0, code.length >> 1, code.search(/.{0,9}$/)]) {
+      let best = Infinity;
+      for (let tries = 0; tries < 3 && best > 100; tries++) {
+        const start = now(), source = readSource(code);
+        if (source) {
+          textsAt(source, at);
+          unitAround(source, at, 0);
+        }
+        best = Math.min(best, now() - start);
+      }
+      assert.ok(best <= 100, `${Math.round(best)} ms at ${at}`);
+    }
+  });
+}
 
 test('of several calls the innermost that wrote it', () => {
   const texts = [[], [['select id from players']], [['select id from players']]];
