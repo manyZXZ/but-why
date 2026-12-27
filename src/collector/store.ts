@@ -448,17 +448,26 @@ export class HistoryStore implements History {
     const open = this.open.get(tx);
     if (!open) return;
     this.changed();
-    if (state !== 'rollback-to') this.open.delete(tx);
+    const { steps } = open;
     if (state === 'commit') {
-      for (const step of open.steps) if ('owner' in step) this.save(step, at);
+      this.open.delete(tx);
+      for (const step of steps) if ('owner' in step) this.save(step, at);
       this.forgetCells();
       return;
     }
-    // The last mark of that name counts. It stays: the app can go back to it again.
-    const mark = state === 'rollback' ? -1 : open.steps.map((step) => 'mark' in step && step.mark === savepoint).lastIndexOf(true);
-    // A mark that is not here was dropped, or another collector saw it. Everything that is here came after it.
-    if (state === 'rollback-to' && mark < 0) this.forgotWrites = true;
-    for (const step of open.steps.splice(mark + 1)) {
+    // The newest mark of that name counts. One that is not here was dropped, or another collector saw it. Everything that is here came after it.
+    const isIt = (step: Step): boolean => 'mark' in step && step.mark === savepoint;
+    let mark = state === 'rollback' ? -1 : steps.length - 1;
+    while (mark >= 0 && !isIt(steps[mark]!)) mark--;
+    if (state === 'release') {
+      // It is gone, and those after it too. What was written since then belongs to the transaction.
+      for (const step of steps.splice(Math.max(mark, 0))) if ('owner' in step) steps.push(step);
+      return;
+    }
+    if (state === 'rollback') this.open.delete(tx);
+    else if (mark < 0) this.forgotWrites = true;
+    // The mark stays: the app can go back to it again.
+    for (const step of steps.splice(mark + 1)) {
       open.cells -= cellsIn(step);
       if ('owner' in step && step.at >= (step.owner.rolledBack?.at ?? -Infinity)) step.owner.rolledBack = { site: step.site, at: step.at };
     }
