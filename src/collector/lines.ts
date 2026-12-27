@@ -4,63 +4,66 @@ import { isWrite, readSql } from './sql.js';
 
 type Query = SqlEvent | ObjectsEvent;
 
-/** One call in the app's code, wherever its line is after an edit. `kinds`: what it sent. `stacks`: those it stands in. */
-interface Call { id: string; kinds: Set<string>; stacks: Set<Stack> }
-/** The calls that led to some queries, the innermost first, and their lines. `site`: the line these queries belong to, one object for all of them. */
-interface Stack { calls: Call[]; places: Place[]; site: Site }
+/** A call in the app's code, or the block of code around it, wherever its line is after an edit. `kinds`: what it sent. `stacks`: those it stands in. */
+interface Code { id: string; kinds: Set<string>; stacks: Set<Stack> }
+/** The calls that led to some queries, the innermost first, with the block around each. `site`: the line these queries belong to, one object for all. */
+interface Stack { calls: Code[]; blocks: Code[]; places: Place[]; site: Site }
 
 const MOST_STACKS = 10_000;
-const MOST_KINDS = 100;                                      // of one call: a table for each tenant would never end
+const MOST_KINDS = 100;                                      // of one call or block: a table for each tenant would never end
 const MOST_TEXTS = 10_000;
 const HEAD = 5_000;                                          // characters: a long text is a list of values, its command and table come first
 
 /**
  * Which line of the app a query belongs to. In most apps on plain `pg` one function sends every query, as the docs of `pg` recommend.
- * Its line would stand for all of them. A line that sends queries of different kinds is such a one, and what called it counts.
+ * Its line would stand for all of them. Who wrote the text of a query is known at once. Without a text, a line is such a function when it
+ * sends queries of a kind that never came from the code which called it now: then that call counts. A loop over some tables sends all
+ * of them for whoever calls it.
  * That shows only after some queries. So everything the history keeps holds the one `site` of its stack, and that changes in place.
  */
 export class Lines {
-  private readonly calls = new Map<string, Call>();
+  private readonly codes = new Map<string, Code>();
   private readonly stacks = new Map<string, Stack>();        // those that were used last come last
   private readonly kinds = new Map<string, string | null>(); // by the hash of the text
 
   /** The event with the line it belongs to. */
   async place(event: Query): Promise<Query> {
-    const { stack: known, ...query } = event, places = known ?? (query.site ? [{ ...query.site, spot: '' }] : []);
+    const { stack: known, ...query } = event, places = known ?? (query.site ? [{ ...query.site, block: '', spot: `${query.site.line}` }] : []);
     if (!places.length) return query;
     const stack = this.stackOf(places), kind = await this.kindOf(query);
-    if (kind !== null) for (const { kinds, stacks } of stack.calls) {
+    if (kind !== null) for (const { kinds, stacks } of [...stack.blocks, ...stack.calls]) {
       if (kinds.has(kind) || kinds.size === MOST_KINDS) continue;
       kinds.add(kind);
-      if (kinds.size > 1) for (const each of stacks) choose(each);
+      for (const each of stacks) choose(each);
     }
     return { ...query, site: stack.site };
   }
 
   private stackOf(places: Place[]): Stack {
     const id = JSON.stringify(places), known = this.stacks.get(id);
-    const stack = known ?? { calls: places.map((place) => this.callOf(place)), places, site: { file: '', line: 0 } };
+    const stack = known ?? { places, site: { file: '', line: 0 },
+      calls: places.map(({ file, block, spot }) => this.codeOf(file, block, spot)), blocks: places.map(({ file, block }) => this.codeOf(file, block)) };
     this.stacks.delete(id);
     this.stacks.set(id, stack);
     if (known) return known;
-    for (const { stacks } of stack.calls) stacks.add(stack);
+    for (const { stacks } of [...stack.calls, ...stack.blocks]) stacks.add(stack);
     choose(stack);
     if (this.stacks.size > MOST_STACKS) this.forget(this.stacks.entries().next().value!);
     return stack;
   }
 
-  private callOf({ file, spot }: Place): Call {
-    const id = JSON.stringify([file, spot]);
-    let call = this.calls.get(id);
-    if (!call) this.calls.set(id, call = { id, kinds: new Set(), stacks: new Set() });
-    return call;
+  private codeOf(...names: string[]): Code {
+    const id = JSON.stringify(names);
+    let code = this.codes.get(id);
+    if (!code) this.codes.set(id, code = { id, kinds: new Set(), stacks: new Set() });
+    return code;
   }
 
   private forget([id, stack]: [string, Stack]): void {
     this.stacks.delete(id);
-    for (const { id, stacks } of stack.calls) {
+    for (const { id, stacks } of [...stack.calls, ...stack.blocks]) {
       stacks.delete(stack);
-      if (!stacks.size) this.calls.delete(id);
+      if (!stacks.size) this.codes.delete(id);
     }
   }
 
@@ -79,9 +82,11 @@ export class Lines {
   }
 }
 
-/** The call that sent the fewest kinds, of equal ones the innermost: a line that sends the same two queries each time is no helper. */
-function choose({ calls, places, site }: Stack): void {
-  const counts = calls.map(({ kinds }) => Math.max(kinds.size, 1)), { file, line } = places[counts.indexOf(Math.min(...counts))]!;
+/** The call that wrote the text of the query. If none is known to, the innermost that sent nothing but what came through the code around the next call too. */
+function choose({ calls, blocks, places, site }: Stack): void {
+  const isAll = (kinds: Set<string>, next: Set<string>): boolean => next.size === MOST_KINDS || [...kinds].every((kind) => next.has(kind));
+  const at = calls.findIndex(({ kinds }, i) => !blocks[i + 1] || isAll(kinds, blocks[i + 1]!.kinds));
+  const { file, line } = places.find(({ wrote }) => wrote) ?? places[at]!;
   Object.assign(site, { file, line });
 }
 

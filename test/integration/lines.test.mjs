@@ -75,11 +75,9 @@ test('Next.js with `pg`: one function for all queries and another on top of it, 
   await change('app/api/me/route.ts', (text) => `// one line more\n${text.replace('{ one,', '{ edit, one,').replace('json(user)', 'json({ ...user, edit })')}`);
   assert.deepEqual((await answers('/api/me?id=u2', 'beside it')).lines(), [route('me', 'READ:me')]);
 
-  // The function itself is another one now. The next kind of query that comes through it tells what it is.
+  // The function itself is another one now, and nothing else came through it yet.
   await change('lib/users.ts', (text) => text.replace('return rows[0]', "return rows[0] && { ...rows[0], name: 'in it' }"));
   const edited = await answers('/api/me?id=u3', 'in it');
-  assert.deepEqual(edited.lines(), [site('lib/users.ts', 'HELPER:one')]);
-  await visit('/api/daily?id=u3', 'POST');
   assert.deepEqual(edited.lines(), [route('me', 'READ:me')]);
   assert.doesNotMatch(output.join(''), /but-why:/);
 });
