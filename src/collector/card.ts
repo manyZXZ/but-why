@@ -37,11 +37,12 @@ const tableOf = ({ db, schema, table }: TableName): string => JSON.stringify([db
 /** Without a key all rows of one query count as one. */
 const rowOf = ({ cell, requestId, at }: CellRead): string => tableOf(cell) + JSON.stringify(cell.key ? Object.entries(cell.key).sort() : [requestId, at]);
 
-/** Of a table like settings(key, value): these columns hold the name of the value beside them. */
+/** Of a table like settings(key, value): these columns hold the name of the value beside them. `api_key` holds a key. */
+const SETTING = /^(?:(?:setting|config|option|ayar)_?)?(?:key|anahtar)$/i;
 const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Set(['value', 'val', 'content', 'data', 'setting', 'deger', 'değer']);
 const lastWord = (column: string): string => column.replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
 const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
-const isWords = (name: string): boolean => name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
+const isWords = (name: Scalar): boolean => typeof name === 'string' && name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
 /** Without a value beside it only a name as code writes it counts: "Sea salt" is a product. */
 const namesSecret = (name: Scalar, besideValue: boolean): boolean =>
   typeof name === 'string' && name.length <= 80 && isSecret(name) && (besideValue || /^\S*(?:[\p{L}\d][_.:-]\p{L}|\p{Ll}\p{Lu})\S*$/u.test(name));
@@ -64,6 +65,7 @@ interface Met { like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; 
 /** Knows from the start which secrets the page and the requests on the card have met. Takes them out of everything that goes to the page or into the text for the AI. */
 class Mask {
   private readonly secrets = new Set<string>();
+  private readonly long: string[];                           // of the secrets, the longest first: one may be the start of another
   private readonly settings = new Set<string>();             // tables with a value beside a name
   private readonly secretRows = new Set<string>();           // rows whose name is the name of a secret
   private readonly secretColumns = new Map<string, boolean>();
@@ -79,17 +81,20 @@ class Mask {
     const learn = (...values: (Scalar | undefined)[]): void => values.forEach((value) => { if (value !== null && value !== undefined && value !== '') this.secrets.add(String(value)); });
     const learnKey = (table: TableName, key: RowKey | null, names?: Record<string, string>): void =>
       Object.entries(key ?? {}).forEach(([column, value]) => { if (this.isSecretKey(table, column, value, names)) learn(value); });
+    // That a password is set is not shown, but "true" is no secret elsewhere.
+    const learnIf = (isHidden: boolean, value: Scalar, stored?: string | null): void => { if (isHidden && typeof value !== 'boolean') learn(value, stored); };
     for (const read of reads) {
       learnKey(read.cell, read.cell.key, read.keyNames);
-      if (this.isHidden(read, read.value)) learn(read.value, read.stored);
+      learnIf(this.isHidden(read, read.value), read.value, read.stored);
     }
-    if (like) for (const { value, stored } of writes) if (value !== undefined && this.isHidden(like, value)) learn(value, stored);
-    if (like && now && 'stored' in now && this.isHiddenNow(like, now)) learn(now.stored);
+    if (like) for (const { value, stored } of writes) if (value !== undefined) learnIf(this.isHidden(like, value), value, stored);
+    if (like && now && 'stored' in now && typeof like.value !== 'boolean') learnIf(this.isHiddenNow(like, now), now.stored);
     for (const { table, key } of tableWrites) if (table) learnKey(table, key);
     // Only WHERE may have seen the token that opens a page. The id of a row looks the same, but was read.
     for (const part of addresses.flatMap((address) => address.split('/')).map(decoded)) {
       if (isRandom(part) && !reads.some(({ cell, value }) => value === part || Object.values(cell.key ?? {}).includes(part))) learn(part);
     }
+    this.long = [...this.secrets].filter(({ length }) => length >= LONG).sort((a, b) => b.length - a.length);
   }
 
   private isSecretColumn(column: string): boolean {
@@ -98,19 +103,19 @@ class Mask {
     return secret;
   }
 
-  /** The name of a setting stands in a column called `key`, and is no key itself. */
-  private isName(table: TableName, column: string, value: Scalar): boolean {
-    return NAMES.has(lastWord(column)) && typeof value === 'string' && this.settings.has(tableOf(table)) && isWords(value);
+  /** `names`: what the database and the code call the column. The name of a setting stands in a column called `key`, and is no key itself. */
+  private isSecretValue(table: TableName, names: string[], value: Scalar): boolean {
+    return names.some((name) => this.isSecretColumn(name)) && !(names.every((name) => SETTING.test(name)) && this.settings.has(tableOf(table)) && isWords(value));
   }
 
   private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
-    return (this.isSecretColumn(column) || this.isSecretColumn(names[column] ?? '')) && !this.isName(table, column, value);
+    return this.isSecretValue(table, [column, names[column] ?? column], value);
   }
 
   /** Whether this value of the cell must not be shown. `like`: a read of the cell, which knows its name in the code too. */
   private isHidden(like: CellRead, value: Scalar): boolean {
     const { cell, codeName } = like;
-    if (this.isSecretColumn(cell.column) || this.isSecretColumn(codeName)) return !this.isName(cell, cell.column, value);
+    if (this.isSecretValue(cell, [cell.column, codeName], value)) return true;
     return typeof value === 'string' && !/^\d{4}-\d\d-\d\d/.test(value) && this.secretRows.size > 0 && !NAMES.has(lastWord(cell.column)) && this.secretRows.has(rowOf(like));
   }
 
@@ -168,7 +173,7 @@ class Mask {
   address(address: string): string {
     return withoutQuery(address).split('/').map((part) => {
       const plain = decoded(part);
-      return (plain.length >= 4 && this.secrets.has(plain)) || this.everywhere(plain) !== plain ? HIDDEN : part;
+      return (plain.length >= 4 && this.secrets.has(plain)) || this.long.some((secret) => plain.includes(secret)) ? HIDDEN : part;
     }).join('/');
   }
 
@@ -190,14 +195,14 @@ class Mask {
   /** The value on screen. Without a single source it is a secret if it has the name or the value of one. */
   text({ text, locales, evidence }: Shown, source: Source): string {
     if ('read' in source) return this.isHidden(source.read, source.read.value) ? HIDDEN : text;
-    const isNamed = evidence.some((object) => (isSecret(object.key) && !(isWords(text) && Object.keys(object.siblings).some(isValueColumn))) || this.isBesideSecret(object));
+    const isNamed = evidence.some((object) => (isSecret(object.key) && !(SETTING.test(object.key) && isWords(text) && Object.keys(object.siblings).some(isValueColumn))) || this.isBesideSecret(object));
     return isNamed || ('key' in source && isSecret(source.key)) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
   }
 
   /** A secret may also stand inside an error or another text. Short ones are left: they are parts of ordinary words and numbers. */
   everywhere<T>(value: T): T {
     const whole = JSON.stringify(value);
-    const inside = [...this.secrets].filter((secret) => secret.length >= LONG && whole.includes(JSON.stringify(secret).slice(1, -1))).sort((a, b) => b.length - a.length);
+    const inside = this.long.filter((secret) => whole.includes(JSON.stringify(secret).slice(1, -1)));
     const walk = (part: unknown): unknown => {
       if (typeof part === 'string') return inside.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
       if (Array.isArray(part)) return part.map(walk);

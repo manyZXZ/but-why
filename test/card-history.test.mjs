@@ -447,6 +447,19 @@ test('salt is a product, and a list of keys keeps its keys', async () => {
   hides(card, keys[0].key);
 });
 
+test('a column of keys is not taken for the names of settings, and "true" is no secret', async () => {
+  const row = { id: 1, api_key: 'abcdefghijklmnop', data: 'eu', has_password: true };
+  const w = world({ integrations: { id: 'int4!', api_key: 'text', data: 'text', has_password: 'bool' } }).request('list', 'GET /api/integrations/true')
+    .sql('list', 'app/api/integrations/route.ts:5', 'SELECT id, api_key, data, has_password FROM integrations', [], { table: 'integrations', rows: [row] }).response('list');
+  const card = await w.card(shownAs(row.api_key, { evidence: [inAnswer('list', 'api_key', row)] }), ['list'], row.api_key, { page: '/integrations/true' });
+  assert.deepEqual([card.source.kind, card.text, card.page, card.requests.list.path], ['strong', '•••', '/integrations/true', '/api/integrations/true']);
+  hides(card, row.api_key);
+  // No column holds it, only the name in the object tells.
+  const typed = await w.card(shownAs('hunter', { evidence: [inReact('password', { password: 'hunter', value: 3 })] }), ['list']);
+  assert.equal(typed.text, '•••');
+  assert.equal((await w.card(shownAs('theme', { evidence: [inReact('key', { key: 'theme', value: 'dark' })] }), ['list'])).text, 'theme');
+});
+
 test('of other rows only numbers and generated ids go to the AI as a key', async () => {
   const rowsOf = async (column, values, table = 'things') => {
     const w = world({ [table]: { [column]: 'text!', points: 'int4' } }).request('list', 'GET /api/list')
