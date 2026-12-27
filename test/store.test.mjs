@@ -77,6 +77,24 @@ test('rollback and savepoint', async () => {
   assert.deepEqual([store.request('r1').writes, store.request('r1').rolledBack], [3, site(9)]);
 });
 
+test('release: the newest savepoint of that name goes, and those opened after it. What they hold stays with the transaction', async () => {
+  const saved = async (...events) => {
+    store = new HistoryStore();
+    let no = 0;
+    const inOrder = events.map((one) => typeof one === 'number' ? write(one, { tx: 'tx1', at: ++no }) : tx(one[0], ++no, { savepoint: one[1] }));
+    await store.add([catalogOf(), request('r1', { method: 'POST' }), ...inOrder, tx('commit', ++no)], 'run1');
+    return [stored().map(Number).reverse(), store.request('r1').writes, store.forgotWrites];
+  };
+  const [open, back, release] = ['savepoint', 'rollback-to', 'release'].map((state) => (name) => [state, name]);
+  // Two `tx.transaction()` of Drizzle side by side both open `sp1`. The first one fails after the second one is done.
+  assert.deepEqual(await saved(1, open('sp1'), 2, open('sp1'), 3, release('sp1'), back('sp1'), 4), [[1, 4], 2, false]);
+  assert.deepEqual(await saved(1, open('sp1'), 2, release('sp1'), open('sp1'), 3, back('sp1'), 4), [[1, 2, 4], 3, false], 'one after the other');
+  assert.deepEqual(await saved(1, open('b'), 2, open('a'), 3, open('b'), 4, release('a'), back('b'), 5), [[1, 5], 2, false], 'the inner b went with a');
+  assert.deepEqual(await saved(1, open('a'), 2, open('b'), 3, release('b'), 4, release('a'), 5), [[1, 2, 3, 4, 5], 5, false]);
+  // Another collector saw how `a` was opened, and before it another `b`.
+  assert.deepEqual(await saved(1, open('b'), 2, release('a'), back('b'), 3), [[3], 1, true]);
+});
+
 test('going back to a savepoint that the history does not have undoes everything it has', async () => {
   const back = [tx('rollback-to', 8, { savepoint: 'a' }), tx('commit', 9)];
   await store.add([request('r1', { method: 'POST' }), write(20, { tx: 'tx1', at: 5, line: 5 }), ...back], 'run1');       // another collector saw the mark
@@ -128,6 +146,33 @@ test('two requests write a cell at the same moment: the first read after them te
   assert.deepEqual(await after(one, { ...two, requestId: 'one' }, read(20, 150)), ['40', '20'], 'one request knows its own order');
 });
 
+test('two requests write a cell at the same moment: a read that may have seen something else does not decide which write was the last, the next one does', async () => {
+  const one = write(20, { requestId: 'one', at: 100 }), two = write(40, { requestId: 'two', at: 112 }), began = request('page', { at: 60 });
+  const read = (coins, at, more) => select([{ id: 'u1', coins }], { requestId: 'page', at, ...more });
+  const third = { requestId: 'three', at: 201, tx: 'tx3' }, own = { ...read(20, 201, third), text: 'update users set coins = 20 where id = $1 returning id, coins', params: ['u1'] };
+  const after = async (...events) => {
+    store = new HistoryStore();
+    for (const event of [catalogOf(), request('three', { method: 'POST', at: 200 }), ...events]) await store.add([event], 'run1');
+    return stored();
+  };
+  const later = [request('later', { at: 500 }), read(20, 501, { requestId: 'later' })];
+  for (const [what, ...events] of [
+    ['a slow query that began before both', began, one, two, read(20, 360)],
+    ['what an UPDATE gave back that did not stay', one, two, own, tx('rollback', 203, { tx: 'tx3' })],
+    ['what a transaction read of its own write that did not stay', one, two, { ...write(20), ...third }, read(20, 202, third), tx('rollback', 203, { tx: 'tx3' })],
+    ['a transaction that keeps seeing what was there at its start', one, two, read(20, 250, { tx: 'tx4' })],
+  ]) {
+    assert.deepEqual(await after(...events), ['40', '20'], what);
+    assert.deepEqual(await after(...events, ...later), ['20', '40'], `${what}, then a page that shows 20`);
+  }
+  assert.deepEqual((await after(one, two, { ...own, tx: null })).slice(1), ['40', '20'], 'what an UPDATE gave back, and it stayed');
+  // It is decided once. What such a read tells in between does not open the question again.
+  const decided = [one, two, request('page', { at: 150 }), read(20, 152)];
+  assert.deepEqual(await after(...decided, read(20, 260, { tx: 'tx4' }), request('later', { at: 500 }), read(40, 501, { requestId: 'later' })), ['20', '40'], 'somebody else set it back later');
+  // The read that decides came first, the writes are reported late.
+  assert.deepEqual(await after(two, request('page', { at: 150 }), read(20, 152), read(20, 260, { tx: 'tx4' }), one), ['20', '40']);
+});
+
 test('a query that arrives before its catalog is processed when the catalog comes', async () => {
   store = new HistoryStore();
   await store.add([request('r1'), select([{ id: 'u1', coins: 20 }]), write(30, { tx: 'tx1', at: 3 }), tx('commit', 4)], 'run1');
@@ -170,8 +215,8 @@ test('an operation of an ORM waits for its models too, and what the same request
   assert.deepEqual(store.reads(['r1']).map(({ codeName }) => codeName), ['id', 'balance', 'balance']);
 });
 
-test('a database whose catalog never comes holds up nothing of the others, and the request says that something is missing', async () => {
-  const elsewhere = (more) => sql('insert into events (kind) values ($1)', ['x'], { db: 'analytics', ...more });
+test('a database whose catalog never comes holds up nothing of the others, and the request that read from it says that something is missing', async () => {
+  const elsewhere = (more) => sql('insert into events (kind) values ($1) returning id', ['x'], { db: 'analytics', fields: [{ name: 'id', codeName: null, tableId: 1, columnId: 1 }], rows: [['7']], ...more });
   await store.add([request('r1', { method: 'POST' }), elsewhere({ at: 1 }), write(7, { at: 2 }), elsewhere({ requestId: null, at: 3 }), write(8, { requestId: null, at: 4 }),
     request('page'), { t: 'child', parent: 'page', id: 'r1', at: 5 }, request('r2'), select([{ id: 'u1' }], { requestId: 'r2', at: 6 })], 'run1');
   assert.deepEqual(stored(), ['8', '7']);
@@ -179,6 +224,15 @@ test('a database whose catalog never comes holds up nothing of the others, and t
   assert.deepEqual([known('r1'), known('page'), known('r2')], [[1, true], [1, true], [0, false]]);
   await store.add([catalogOf({ db: 'analytics', identity: 'other:6:1' })], 'run1');
   assert.deepEqual([known('r1'), known('page')], [[2, false], [2, false]]);
+
+  // What brings nothing back is missing in no page: a line that every request writes into a log.
+  store = new HistoryStore({ requests: 2_000, cells: 100 });
+  const log = (requestId) => sql('insert into events (kind) values ($1)', ['x'], { db: 'analytics', requestId });
+  const many = { t: 'objects', via: 'prisma', db: 'analytics', tx: null, model: 'Event', action: 'createMany', args: { data: [{ kind: 'x' }] }, result: { count: 1 }, truncated: false, error: null, requestId: 'r2', site: site(2), at: 1 };
+  await store.add([catalogOf(), request('r1'), log('r1'), request('r2'), many, request('r3'), { ...many, action: 'create', result: { id: 7, kind: 'x' }, requestId: 'r3' }], 'run1');
+  assert.deepEqual([known('r1'), known('r2'), known('r3')], [[0, false], [0, false], [0, true]]);
+  await store.add(Array.from({ length: 50 }, () => log(null)), 'run1');                                            // more than may wait
+  assert.deepEqual([known('r1'), known('r2'), known('r3'), store.forgotWrites], [[0, false], [0, false], [0, true], true]);
 });
 
 test('a relational query of Drizzle comes twice: it is one query, and every read is listed once', async () => {
@@ -392,11 +446,40 @@ test('what a request read of a cell before it wrote it stays, also when it does 
   assert.deepEqual([values(store.reads(['r0'])), store.forgotWrites], [['users.u1.coins=20', 'users.u1.coins=50'], false]);
 });
 
+test('a request whose writes are forgotten before its reads: the reads go later', async () => {
+  store = new HistoryStore({ requests: 2_000, cells: 100 });
+  await store.add([catalogOf(), request('r1', { method: 'POST' }), write(20), select([{ id: 'u1', coins: 20 }]), ...Array.from({ length: 100 }, (_, i) => write(i, { id: `w${i}`, requestId: null, at: 2 }))], 'run1');
+  assert.deepEqual([stored(), store.reads(['r1']).length], [[], 3], 'its reads are the newest');
+  for (let i = 0; i < 20; i++) await store.add([request(`q${i}`, { path: `/${i}`, at: 3 }), select(Array.from({ length: 10 }, (_, n) => ({ id: `o${i}.${n}`, coins: n })), { table: 'orders', requestId: `q${i}`, at: 3 })], 'run1');
+  assert.deepEqual([store.reads(['r1']).length, store.request('r1').incomplete], [0, true]);
+});
+
 test('only writes are left to forget: the oldest go, and the history says so', async () => {
   store = new HistoryStore({ requests: 2_000, cells: 10 });
   await store.add([catalogOf(), ...Array.from({ length: 12 }, (_, i) => write(i, { requestId: null, at: i }))], 'run1');
   assert.deepEqual([stored().length, stored().at(-1), store.forgotWrites], [10, '2', true]);
 });
+
+for (const [what, limits, idOf] of [
+  ['one request', { requests: 2_000, cells: 1_000 }, () => 'import'],
+  ['a script', { requests: 2_000, cells: 1_000 }, () => null],
+  ['many requests', { requests: 100, cells: 100_000 }, (i) => `import${i}`],
+]) {
+  test(`${what} has filled the history with writes: it keeps what the next pages read, and the newest writes`, async () => {
+    store = new HistoryStore(limits);
+    await store.add([catalogOf(), ...Array.from({ length: 1_200 }, (_, i) => i).flatMap((i) => [...(idOf(i) ? [request(idOf(i), { method: 'POST' })] : []), write(i, { id: `u${i}`, requestId: idOf(i), at: 2 + i / 1_000 })])], 'run1');
+    const coins = (i) => 5_000 + 100 * i, isThere = (i) => {
+      assert.deepEqual(values(store.find(String(coins(i)), ['en'], [`page${i}`]).fed), [`orders.o${i}.0.coins=${coins(i)}`]);
+      assert.equal(store.request(`page${i}`).incomplete, false);
+    };
+    for (let i = 0; i < 40; i++) {
+      const rows = Array.from({ length: 30 }, (_, n) => ({ id: `o${i}.${n}`, coins: coins(i) + n }));
+      await store.add([request(`page${i}`, { path: `/orders/${i}`, at: 10 + i }), select(rows, { table: 'orders', requestId: `page${i}`, at: 10 + i })], 'run1');
+      for (const page of [i - 2, i - 1, i]) if (page >= 0) isThere(page);
+    }
+    assert.deepEqual([stored(cellOf('coins', 'u1199')), store.forgotWrites], [['1199'], true]);
+  });
+}
 
 test('find: older has nothing from the run of another project', async () => {
   await store.add([catalogOf()], 'run2');
