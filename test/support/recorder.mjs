@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
+import { proofOf } from '../../dist/shared/proof.js';
 
 /** A collector that keeps the events of the app and the calls of the page. `env` leads an app to it, `hold` makes it slow to take events. */
 export async function startRecorder() {
@@ -11,6 +12,8 @@ export async function startRecorder() {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', async () => {
       const { method, url, headers } = request;
+      response.setHeader('x-but-why-proof', proofOf(token));
+      if (url === '/health') return response.end();
       if (url === '/events') {
         await recorder.hold();
         events.push(...JSON.parse(body));

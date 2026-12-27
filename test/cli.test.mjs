@@ -88,7 +88,7 @@ import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(
   };
 }
 
-/** What only the collector with this token answers to `/health`. */
+/** What only the collector with this token knows. Every answer of it has this in a header, and `/health` also as its text. */
 const proofOf = (token) => createHash('sha256').update(token).digest('hex');
 
 /** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. */
@@ -98,6 +98,7 @@ async function otherTerminal(t, { entry }) {
   const streams = [];
   const server = http.createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+    response.setHeader('x-but-why-proof', proofOf(token));
     if (request.url === '/health') return response.end(proofOf(token));
     if (request.url.startsWith('/watching')) streams.push(response);
     if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
