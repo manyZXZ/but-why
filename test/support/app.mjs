@@ -53,12 +53,15 @@ export async function stopTree(child) {
 export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) {
   const receiver = await startReceiver();
   const port = await freePort();
+  // Not 127.0.0.1: `next dev` refuses its own socket there, and its pages never come alive.
+  const url = `http://localhost:${port}`;
   const output = [];
   const child = spawn(command[0], command.slice(1), { cwd, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...watchedEnv(receiver, cwd), PORT: String(port), ...env } });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => output.push(part));
+  // By its name, because an app may listen on ::1 only or on 127.0.0.1 only: Node tries both.
   const answers = () => new Promise((resolve) => {
-    const socket = net.connect(port, '127.0.0.1').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
+    const socket = net.connect(port, 'localhost').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
   });
   await until(async () => {
     if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}:\n${output.join('')}`);
@@ -71,10 +74,10 @@ export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) 
     return { file, line };
   };
   return {
-    url: `http://127.0.0.1:${port}`, events: receiver.events, output, site,
+    url, events: receiver.events, output, site,
     lineOf: (name) => site(entry, name).line,
     async get(address, options) {
-      const response = await fetch(`http://127.0.0.1:${port}${address}`, options);
+      const response = await fetch(url + address, options);
       return { id: new URL(address, 'http://a').searchParams.get('id'), requestId: response.headers.get('x-but-why-request'),
         status: response.status, body: await response.text() };
     },

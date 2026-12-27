@@ -1,5 +1,12 @@
-import type { Call } from './context.js';
-import type { Frame } from './site.js';
+import { randomUUID } from 'node:crypto';
+import type { EventEmitter } from 'node:events';
+import { isDate } from 'node:util/types';
+import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
+import { bindContext, current, takeCall, tick, type Call } from './context.js';
+import { isOn, quietly } from './guard.js';
+import { send } from './link.js';
+import { readWithPg } from './reader.js';
+import { framesOf, type Frame } from './site.js';
 
 export interface Claim { call: Call; db: string }
 
@@ -9,13 +16,282 @@ export interface Claim { call: Call; db: string }
  */
 export type Claimer = (text: string, values: unknown[], frames: Frame[]) => Claim | 'hidden' | null;
 
-export function claimQueries(_claimer: Claimer): void {}
+interface Target { host?: string; port?: number; database?: string; user?: string }
+interface Client extends EventEmitter { connectionParameters: Target }
+interface Config { text?: unknown; values?: unknown; callback?: unknown; submit?: unknown }
+interface Field { name: string; tableID?: number; columnID?: number; dataTypeID?: number }
+interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[] }
+type Method = (this: unknown, ...args: unknown[]) => unknown;
 
-export function watchClient(_Client: Function): void {}
+/** What is known when the app calls `pg`, before Postgres has answered. */
+interface Asked { text: string; params: Stored[]; call: Call; via: SqlEvent['via']; claim: Claim | 'hidden' | null }
+interface Connection { db: string; tx: string | null; heard: boolean }
 
-export function watchPool(_Pool: Function): void {}
+const MAX_ROWS = 200;
+const MAX_TEXT = 2_000;
 
-/** One name per database a connection points to. */
-export function dbOf(config: { host?: string; port?: number; database?: string; user?: string }): string {
-  return `${config.host ?? 'localhost'}:${config.port ?? 5432}/${config.database ?? config.user ?? ''}`;
+let claimer: Claimer | null = null;
+const connections = new WeakMap<object, Connection>();
+const dbOfPool = new WeakMap<object, string>();
+const introduced = new Set<string>();
+
+// `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
+// and these two hand it over: first to `connect`, then to `query` of the client. Both steps are synchronous.
+let toConnect: Asked | null = null;
+let toClient: { client: unknown; asked: Asked } | null = null;
+
+export function claimQueries(claim: Claimer): void {
+  claimer = claim;
+}
+
+export function watchPool(Pool: Function): void {
+  const pool = Pool.prototype as { query: Method; connect: Method };
+  const { query, connect } = pool;
+
+  pool.query = function (...args) {
+    toConnect = isOn() ? quietly(() => ask(args)) ?? null : null;
+    try {
+      return query.apply(this, args);
+    } finally {
+      toConnect = null;
+    }
+  };
+
+  pool.connect = function (...args) {
+    const asked = toConnect;
+    const [callback] = args;
+    toConnect = null;
+    if (typeof callback !== 'function' || !isOn()) return connect.apply(this, args);
+    const pool = this as object;
+    return connect.call(this, bindContext(function (this: unknown, ...results: unknown[]) {
+      const [error, client] = results;
+      if (asked) quietly(() => reached(pool, asked, error, client as Client | undefined));
+      try {
+        return callback.apply(this, results);
+      } finally {
+        toClient = null;
+      }
+    }));
+  };
+}
+
+/** The pool has a connection for the query, or none. */
+function reached(pool: object, asked: Asked, error: unknown, client: Client | undefined): void {
+  if (client) {
+    dbOfPool.set(pool, connectionOf(client).db);
+    toClient = { client, asked };
+    return;
+  }
+  const db = dbOfPool.get(pool);
+  if (db) report(asked, db, null, error, []);
+}
+
+export function watchClient(Client: Function): void {
+  const prototype = Client.prototype as { query: Method };
+  const { query } = prototype;
+
+  prototype.query = function (...args) {
+    let asked: Asked | null | undefined;
+    if (toClient && toClient.client === this) {
+      asked = toClient.asked;
+      toClient = null;
+    }
+    if (isOn()) asked ??= quietly(() => ask(args));
+    const callback = callbackOf(args);
+    if (!asked || (callback && typeof callback !== 'function')) return query.apply(this, args);
+
+    const client = this as Client;
+    const answer = (error: unknown, result?: unknown): void => {
+      quietly(() => answered(client, asked, error, result as Result | Result[] | undefined));
+    };
+    if (callback) {
+      const goOn = bindContext(callback as Method);
+      return query.call(this, args[0], args[1], function (this: unknown, ...results: unknown[]) {
+        answer(results[0], results[1]);
+        return goOn.apply(this, results);
+      });
+    }
+    const result = query.apply(this, args) as Promise<unknown> | undefined;
+    if (typeof result?.then !== 'function') return result;
+    // The app gets this promise. A branch beside it would hide a rejection that the app forgot to handle.
+    return result.then((value) => {
+      answer(null, value);
+      return value;
+    }, (error: unknown) => {
+      answer(error);
+      throw error;
+    });
+  };
+}
+
+/** The callback `pg` would call: the last one given wins. */
+function callbackOf([config, values, callback]: unknown[]): unknown {
+  return callback || (typeof values === 'function' ? values : (config as Config | null)?.callback) || undefined;
+}
+
+/** Null: not a query to report. */
+function ask([config, second]: unknown[]): Asked | null {
+  const { requestId, call: given, owner } = current();
+  const { text, values, submit }: Config = typeof config === 'string' ? { text: config } : (config ?? {});
+  if (owner === 'tool' || typeof submit === 'function' || typeof text !== 'string') return null;
+  const sent = second && typeof second !== 'function' ? second : values;
+  const list = Array.isArray(sent) ? sent : [];
+  // Inside a Prisma operation the call is Prisma's. A query of the app's own there, in an extension, has its own line.
+  const known = owner === 'prisma' ? null : given;
+  const frames = claimer || !known ? framesOf() : [];
+  const claim = claimer?.(text, list, frames) ?? null;
+  if (claim === 'hidden') return { text, params: [], call: { requestId, site: null }, via: null, claim };
+  const call = claim?.call ?? known ?? takeCall(frames);
+  return { text, params: list.map((value) => stored(value)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
+}
+
+function answered(client: Client, asked: Asked, error: unknown, result: Result | Result[] | undefined): void {
+  const connection = connectionOf(client);
+  const { text, claim } = asked;
+  if (!claim && !introduced.has(connection.db) && (!error || typeof (error as { severity?: unknown }).severity === 'string')) {
+    introduced.add(connection.db);                           // only now is it sure that somebody listens at that address
+    readWithPg(connection.db, client);
+  }
+
+  const results = Array.isArray(result) ? result : result ? [result] : [];
+  const first = txWord(text);
+  let words = [first];
+  if (results.length > 1 || (error && first)) {
+    words = statementsOf(text).map(txWord);
+    if (error && words.length > 1) words = [];               // how far it came is not known
+  }
+
+  // `ROLLBACK TO` answers with `ROLLBACK` as well.
+  const ends = results.map(({ command }) => command).filter((command) => command === 'COMMIT' || command === 'ROLLBACK');
+  const changes: { tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null }[] = [];
+  let { tx } = connection;
+  for (const word of words) {
+    if (!word || word.state === 'release') continue;
+    if (word.state === 'begin') {
+      if (!error) open(client, connection);
+      tx ??= connection.tx;
+      continue;
+    }
+    const { state, savepoint } = word;
+    const end = state === 'savepoint' ? null : ends.shift();
+    if (!connection.tx) continue;
+    if (state === 'savepoint' || state === 'rollback-to') {
+      if (!error) changes.push({ tx: connection.tx, state, savepoint });
+      continue;
+    }
+    changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
+    connection.tx = word.chain && !error ? randomUUID() : null;
+  }
+
+  // What these words did is told by their `tx` events.
+  const onlyWords = !error && words.every((word) => word);
+  if (claim !== 'hidden' && !onlyWords) report(asked, claim?.db ?? connection.db, tx, error, results);
+  for (const change of changes) send({ t: 'tx', ...change, at: tick() });
+}
+
+function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[]): void {
+  const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
+  send({
+    t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
+    rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null,
+  });
+}
+
+function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEvent, 'fields' | 'rows' | 'truncated'> {
+  const all = result?.fields ?? [];
+  const rows = result?.rows ?? [];
+  const inOrder = Array.isArray(rows[0]);
+  // A row that is an object has lost all but the last of the columns with one name.
+  const last = new Map(all.map(({ name }, i) => [name, i]));
+  const columns = all.map((field, i) => ({ ...field, name: field.name, i })).filter(({ name, i }) => inOrder || last.get(name) === i);
+  const codeNames = names?.length === all.length ? names : [];
+  return {
+    fields: columns.map(({ name, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? null, tableId: tableID, columnId: columnID })),
+    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ name, i, dataTypeID }) =>
+      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID))),
+    truncated: rows.length > MAX_ROWS,
+  };
+}
+
+function connectionOf(client: Client): Connection {
+  let connection = connections.get(client);
+  if (!connection) connections.set(client, connection = { db: dbOf(client.connectionParameters), tx: null, heard: false });
+  return connection;
+}
+
+function open(client: Client, connection: Connection): void {
+  connection.tx ??= randomUUID();
+  if (connection.heard) return;
+  connection.heard = true;
+  client.once('end', () => quietly(() => {
+    if (connection.tx) send({ t: 'tx', tx: connection.tx, state: 'rollback', savepoint: null, at: tick() });
+    connection.tx = null;
+  }));
+}
+
+/** One name per database and user a connection points to. */
+export function dbOf({ host, port, database, user }: Target): string {
+  return `${user ?? ''}@${host ?? 'localhost'}:${port ?? 5432}/${database ?? user ?? ''}`;
+}
+
+export interface TxWord { state: 'begin' | 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null;
+  chain: boolean }                                           // chain: the next transaction starts at once
+
+const START = String.raw`^(?:\s|--.*\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
+const mark = new RegExp(String.raw`${START}(savepoint|rollback\s+(?:(?:work|transaction)\s+)?to(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)`, 'i');
+const block = new RegExp(String.raw`${START}(begin|start\s+transaction|commit|end|rollback|abort|release)\b(?!\s+prepared\b)`, 'i');
+
+/** What this statement does to the transaction. Null: it is none of the words for that. */
+export function txWord(text: string): TxWord | null {
+  const [, how, name] = mark.exec(text) ?? [];
+  if (how && name) {
+    const savepoint = name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name.toLowerCase();
+    return { state: /^s/i.test(how) ? 'savepoint' : 'rollback-to', savepoint, chain: false };
+  }
+  const word = block.exec(text)?.[1]?.toLowerCase();
+  if (!word) return null;
+  const state = /^[bs]/.test(word) ? 'begin' : /^[ce]/.test(word) ? 'commit' : word === 'release' ? 'release' : 'rollback';
+  return { state, savepoint: null, chain: /\band\s+chain\b/i.test(text) };
+}
+
+/** The statements of a text that holds several. */
+function statementsOf(text: string): string[] {
+  const statements = [''];
+  for (const [piece] of text.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$\w*\$)[\s\S]*?\1|--.*|\/\*(?:[^*]|\*(?!\/))*\*\/|[^'"$;/-]+|[\s\S]/g)) {
+    if (piece === ';') statements.push('');
+    else if (!/^(?:--|\/\*)/.test(piece)) statements[statements.length - 1] += piece;
+  }
+  return statements.filter((statement) => statement.trim());
+}
+
+const failureOf = (error: unknown): Failure => {
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return { code: typeof code === 'string' ? code : null, message: String(message || code || error) };
+};
+
+// By their type and not by the value: Drizzle asks `pg` for intervals and some arrays as text.
+// Binary data, JSON, intervals and the arrays of Postgres's own types; 1000 to 1041 are all arrays but one.
+const LEFT_OUT = new Set([17, 114, 143, 199, 629, 651, 719, 775, 791, 1115, 1182, 1183, 1185, 1186, 1187, 1231, 1270, 1561, 1563, 2951, 3802, 3807]);
+const isLeftOut = (type: number): boolean => LEFT_OUT.has(type) || (type >= 1000 && type <= 1041 && type !== 1033);
+
+function stored(value: unknown, type = 0): Stored {
+  if (value === null || value === undefined) return null;
+  if (isLeftOut(type)) return { omitted: true };
+  if (typeof value === 'string') return value.length > MAX_TEXT ? { omitted: true } : value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return String(value);
+  if (isDate(value) && !Number.isNaN(value.getTime())) return localTime(value);
+  const { toFixed } = value as { toFixed?: unknown };        // a decimal number of some library
+  return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
+}
+
+/** A date as `pg` sends it to Postgres. */
+function localTime(date: Date): string {
+  const pad = (number: number, length = 2): string => String(Math.abs(Math.trunc(number))).padStart(length, '0');
+  const year = date.getFullYear();
+  const offset = -date.getTimezoneOffset();
+  return `${pad(year < 1 ? year - 1 : year, 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    + `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+    + `${offset < 0 ? '-' : '+'}${pad(offset / 60)}:${pad(offset % 60)}${year < 1 ? ' BC' : ''}`;
 }
