@@ -222,6 +222,11 @@ function Listed() {
   const [items] = useLoaded('/api/items'), [marked] = useState([]);
   return items && <main><p>{marked.length} marked</p><ul>{items.map((item) => <ItemRow key={item.id} item={item} />)}</ul></main>;
 }
+/** The same with keys that only count the rows. */
+function ListedByIndex() {
+  const [items] = useLoaded('/api/items');
+  return items && <ul>{items.map((item, i) => <ItemRow key={i} item={item} />)}</ul>;
+}
 const Delete = ({ id }) => <button data-t={id === 1 ? 'act' : undefined} onClick={() => drop(`/api/items/${id}`)}>Delete</button>;
 const ItemRow = ({ item }) => <li><span data-t={`item-${item.id}`}>{item.name}</span> <Delete id={item.id} /></li>;
 const Name = ({ text }) => <b data-t={text === 'Old mug' ? 'item-1' : undefined}>{text}</b>;
@@ -335,7 +340,7 @@ if (window.page === 'DeletedBelow') {
   const root = createRoot(document.getElementById('root')), draw = (now) => root.render(<DeletedBelow items={now} refresh={draw} />);
   draw(items);
 } else show({ SaleNine: <Sale product={product} to={9} />, Rated: <Average review={review} to={4.25} />, Limit: <Limit product={plenty} limit={10} />, Paid: <Paid cart={cart} />, PaidLater, SoldOut: <SoldOut product={plenty} />, Room, Deleted, DeletedOrder: <DeletedOrder order={order} />,
-  Listed, ServerRows: fromServer(<ul>{items.map((item) => <ItemRow key={item.id} item={item} />)}</ul>),
+  Listed, ListedByIndex, ServerRows: fromServer(<ul>{items.map((item) => <ItemRow key={item.id} item={item} />)}</ul>),
   ServerList: fromServer(<ul>{items.map((item) => <li key={item.id}><span data-t={`item-${item.id}`}>{item.name}</span> <Delete id={item.id} /></li>)}</ul>),
   ServerNames: fromServer(<ul>{items.map((item) => <li key={`item-${item.id}`}><Name text={item.name} /> <Delete id={item.id} /></li>)}</ul>), Price: <Price product={product} />,
   Undo, Sale: <Sale product={product} />, Stars: <Stars review={review} />, Queue, Routed, Aside, Changed, UndoRows: <UndoRows orders={orders} />, Details: <Details orders={orders} />, Moved: <Moved booking={booking} />, Average: <Average review={review} />, Cleared, Plans: <Plans account={account} />,
