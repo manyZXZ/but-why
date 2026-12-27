@@ -56,8 +56,9 @@ test('npm is also found when the script itself runs on such a version', async ()
 });
 
 test('a version that is not there is an error and leaves nothing behind', async () => {
+  const before = readdirSync(cache);      // may hold the folder of a download that is running elsewhere
   await assert.rejects(nodeBinary('22'), /Not a full Node version: 22/);
   await assert.rejects(nodeBinary('../../22.15.0'), /Not a full Node version/);
   await assert.rejects(nodeBinary('22.15.99'), /22\.15\.99/);
-  assert.deepEqual(readdirSync(cache).filter((name) => !/^\d+\.\d+\.\d+$/.test(name) || name === '22.15.99'), []);
+  assert.deepEqual(readdirSync(cache).filter((name) => !before.includes(name)), []);
 });
