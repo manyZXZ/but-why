@@ -1,6 +1,6 @@
 # But Why: tasarım belgesi
 
-27 Aralık 2026, ikinci hâli: Prisma eklendi. Durum: kullanıcı onayladı. "But Why" çalışma adı; `but-why` npm'de boş.
+27 Aralık 2026. İkinci hâlini (Prisma eklendi) kullanıcı onayladı; yapıma başlamadan önceki denetimde ölçülenler sonda, "Ön denetimde değişenler" altında. "But Why" çalışma adı; `but-why` npm'de boş.
 
 ## Ne yapıyoruz, neden
 
@@ -23,8 +23,8 @@ Neden 20?
 
 Kaynak    users tablosu, id = u1, coins sütunu (güçlü eşleşme)
 Okundu    5 sn önce, GET /api/me
-Yazan     14 sn önce, "Satın al" düğmesi, app/api/buy/route.ts:31
-Önceki    150, "Günlük ödül" düğmesi, app/api/daily/route.ts:18
+Yazan     14 sn önce, "Satın al", app/api/buy/route.ts:31
+Önceki    150, "Günlük ödül", app/api/daily/route.ts:18
 
 Olası sebep: kayıp yazma
 "Satın al" 50 okudu, araya "Günlük ödül" girip 150 yazdı.
@@ -41,7 +41,7 @@ Kaynak: users.coins, id = u1 (güçlü eşleşme)
 Geçmiş, yeniden eskiye:
   20   POST /api/buy    app/api/buy/route.ts:31    (50 okumuştu: route.ts:24)
   150  POST /api/daily  app/api/daily/route.ts:18
-Olası sebep: kayıp yazma. /api/buy, /api/daily'nin yazdığı 150'yi görmeden üstüne yazdı.
+Olası sebep: kayıp yazma. /api/daily 150 yazdı, /api/buy bunu görmeden üstüne yazdı.
 Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.
 ```
 
@@ -66,9 +66,9 @@ Satırın kimliği sorgunun sonucunda ya da koşulunda olur (SQL'de `WHERE id = 
 
 | Teşhis | Nerede | Ne zaman söylenir |
 |---|---|---|
-| **Kayıt olmadı** | Son işlemde | Son tıklama ya da form gönderimi GET dışı bir istek başlattı ve araç bu istekte onaylanmış bir yazma görmedi. Üstelik istek hata döndü ya da bir yazma sorgusu 0 satır değiştirdi (Prisma'nın "kayıt bulunamadı" hatası `P2025` de böyle sayılır). Veritabanı sorguyu reddettiyse hata metni ve kod satırı da yazılır. |
-| **Ekran eski** | Değer kartında | Değer okunduktan sonra aynı hücre değişti, ekranda hâlâ eskisi duruyor. |
-| **Kayıp yazma** | Değer kartında | Hücreyi son yazan istek onu önce okumuştu. Arada başka bir istek farklı bir değer yazdı. Son yazma, `coins = coins - 30` ya da Prisma'daki `decrement: 30` gibi bir işlem değil, hazır bir değerdi. |
+| **Kayıt olmadı** | Son işlemde | Son tıklama ya da form gönderimi GET dışı bir istek başlattı ve araç bu istekte onaylanmış bir yazma görmedi. Üstelik istek hata döndü, bir yazma hata verdi (istek 200 dönse de; "zaten var" hatası hariç) ya da bir yazma sorgusu 0 satır değiştirdi (Prisma'nın "kayıt bulunamadı" hatası `P2025` de böyle sayılır). 0 satırın olağan olduğu yazmalar sayılmaz: "varsa dokunma" eklemesi, satırın kimliğini vermeyen silme ("okunanları sil"), zaten silinmiş satırı silme, zaten istenen durumda olanı güncelleme. Veritabanı sorguyu reddettiyse hata metni ve kod satırı da yazılır. |
+| **Ekran eski** | Değer kartında | Değer okunduktan sonra aynı hücre değişti, ekranda hâlâ eskisi duruyor. Sayfayı açan isteğin kendi yaptığı değişiklik (sayaç artırma gibi) sayılmaz. |
+| **Kayıp yazma** | Değer kartında | Hücreyi son yazan istek onu önce okumuştu. Arada başka bir istek farklı bir değer yazdı. Son yazma, `coins = coins - 30` ya da Prisma'daki `decrement: 30` gibi bir işlem değil, hazır bir değerdi. Son yazanın okuduğu ve yazdığı değer sayıysa ya da okuduğunu aynen geri yazdıysa söylenir. |
 
 "Kayıt olmadı" yalnız aracın gördüğünü söyler: "istek 500 döndü, yazma görmedim". Öbür ikisi eşleşmeye dayandığı için hep "olası sebep" diye yazılır ve yanında eşleşmenin gücü görünür. Adaylar, Hesaplanmış ve Bulunamadı sonuçlarında teşhis verilmez. Hiçbir teşhis tutmazsa araç sebep söylemez, yalnız geçmişi gösterir.
 
@@ -80,7 +80,7 @@ Tıklama ile istek arasındaki bağ zamana dayanır. İstek, tıklamadan sonraki
 |---|---|
 | **Var** | Node 22.15+ (22, 24 ve 26'da test edilir), Windows, macOS ve Linux. Next.js, ya da Vite ile Node sunucusu (Express, Fastify, Hono). React 18 ve 19. Postgres: `pg` ile düz SQL, Drizzle, Prisma 5, 6 ve 7 (her birinin son sürümü). |
 | **Sonra** | Önce MongoDB. Ardından Redis, AI'ın geçmişi kendisinin sorması (MCP) ve kaynağı deneyle kanıtlama: değeri geçici değiştirip ekranın değişip değişmediğine bakma. |
-| **Yok** | Canlı ortam, kodu kendiliğinden düzeltme, Node dışı sunucular, Next.js'in edge ortamı, tarayıcıdan doğrudan Supabase, hesap, bulut, telemetri. Prisma 5 ve 6'da elle yazılan SQL'in (`$queryRaw`) tablosu bilinemez; orada yalnız istek ve kod satırı görünür. |
+| **Yok** | Canlı ortam, kodu kendiliğinden düzeltme, Node dışı sunucular, Next.js'in edge ortamı, Vite'ın HTTPS sunucusu, form alanlarındaki (henüz kaydedilmemiş olabilecek) değerler, tarayıcıdan doğrudan Supabase, hesap, bulut, telemetri. Prisma 5 ve 6'da elle yazılan SQL'in (`$queryRaw`) tablosu bilinemez; orada yalnız istek ve kod satırı görünür. |
 
 ## Uyulacak kurallar
 
@@ -151,3 +151,13 @@ Henüz bilinmiyor:
 ## Yapıcıya bırakılanlar
 
 Geçmişin yapısı ve süreçler arası iletişim. Yazılan tablo satırını öğrenme yöntemi. Next.js'in içine aldığı kütüphaneyi görme yöntemi. Kartın görsel tasarımı. Biçim sadeleştirmenin ayrıntıları. Alt tuşunun çakıştığı yerde yedek kısayol.
+
+## Ön denetimde değişenler
+
+Kod yazılmadan önce plan gerçek Next.js, Vite, Prisma 5, 6 ve 7, Drizzle, Postgres ve Chrome üzerinde denendi. Bu belgede yalnız şu cümleler değişti; öbür düzeltmeler plandadır.
+
+- **Kartta "düğmesi" kelimesi yok.** Ad bir formun adı da olabiliyor; tırnak içindeki ad yeterli.
+- **Kopyalanan metindeki sebep cümlesi.** "150'yi", "/api/daily'nin" gibi ekler değere göre değişir ve çoğunda yanlış çıkar. Yeni cümlede ek gerekmiyor.
+- **Kayıt olmadı, istek 200 dönse de söylenebilir.** AI'ın yazdığı kod veritabanı hatasını çoğu kez yakalayıp ekrana mesaj basıyor; ilk hâliyle araç bu hatayı kaçırırdı.
+- **Ekran eski ve Kayıp yazma daraldı.** İlk hâlleri sağlam sayfalarda da teşhis veriyordu: çift tıklanan kaydet düğmesi, sayfayı açan isteğin artırdığı ziyaret sayacı. Bedeli: metin tutan bir sütunda kaybolan değişiklik, satır bütünüyle geri yazılmadıysa söylenmez.
+- **Kapsam dışına iki şey yazıldı:** Vite'ın HTTPS sunucusu ve form alanlarındaki değerler. Araç ikisini de görünce söyler.
