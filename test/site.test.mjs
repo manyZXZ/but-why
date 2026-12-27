@@ -107,6 +107,18 @@ test('behind a library a call only counts when it holds the text itself', async 
   assert.deepEqual(wrote(undefined, 7), [2]);
 });
 
+test('a call around the one that wrote the query does not count, although it holds a text that fits too', async () => {
+  const file = path.join(folder, 'calls/around.mjs');
+  const code = ["const FIND = 'select * from people where id = $1';", 'const find = (id) => pool.query(FIND, [id]);', 'const both = () => inTurn(() => Promise.all([',
+    "  pool.query('select * from people'),", '  find(1),', ']));', "const traced = () => traceOf({ text: 'select * from people' }, async () => {", '  await find(1);', '});'];
+  await writeFile(file, code.join('\n'));
+  const at = (line, call) => [file, line, code[line - 1].indexOf(call) + 1];
+  for (const calls of [[at(5, 'find('), at(3, 'inTurn(')], [at(8, 'find('), at(7, 'traceOf(')]]) {
+    const places = stackOf(siteOf(folder, at(2, 'query('), ...calls), 'select * from people where id = $1');
+    assert.deepEqual(places.filter(({ wrote }) => wrote).map(({ line }) => line), [2]);
+  }
+});
+
 test('a call is the same one in every chunk with its module and after an edit beside it, not after an edit in its function', async () => {
   const names = ['db', 'buy', 'page'], source = (name) => path.join(folder, `calls/${name}.ts`);
   const chunk = (name) => path.join(folder, `.next/dev/server/chunks/calls-${name}.js`);
@@ -301,6 +313,21 @@ export class Orders {
   assert.deepEqual(['old', 'new'].map((name) => siteOf(folder, [chunk(name), 5])?.line), [3, 2]);
 });
 
+test('a large file that was saved is read once, and not again for each place in it', async () => {
+  const text = Array.from({ length: 6_000 }, (_, i) => `export const f${i} = async (id) => {\n  await query(${i}, id);\n};\n`).join('');
+  const source = path.join(folder, 'large.ts'), js = path.join(folder, 'large.js'), lines = Array.from({ length: 31 }, (_, i) => i * 300 + 2);
+  await writeFile(source, text);
+  keepSource(js, `compiled\n${inline(mapTo('large.ts', 1, lines, { sourcesContent: [text] }))}`);
+  await writeFile(source, `// more\n${text}`);
+  const times = lines.map((line, i) => {
+    const start = performance.now();
+    assert.equal(siteOf(folder, [js, i + 1, 1]).line, line + 1);
+    return performance.now() - start;
+  });
+  const others = times.slice(1).toSorted((a, b) => a - b);
+  assert.ok(others[15] < times[0] / 4, `the first place took ${times[0].toFixed(1)} ms, half of the others more than ${others[15].toFixed(1)} ms`);
+});
+
 test('old code never gets a line in another function, however much they look alike', async () => {
   const query = (indent) => `${indent}await pool.query(text, [id]);\n`;
   const method = (name) => `  async ${name}(id) {\n    const text = 'select * from ${name}';\n${query('    ')}  },\n`;
@@ -309,7 +336,8 @@ test('old code never gets a line in another function, however much they look ali
   const flat = (name) => `app.get('/${name}',\nasync (id) => {\n${query('')}});\n`;
   const sql = (name) => `export async function ${name}(id) {\n  await pool.query(\`\nselect * from ${name}\nwhere id = $1\n\`, [id]);\n  await pool.query(text, [id]);\n}\n`;
   const inObject = (make) => (...names) => `export const repo = {\n${names.map(make).join('')}};\n`, inFile = (make) => (...names) => names.map(make).join('');
-  const shapes = { 'methods': inObject(method), 'methods with a long head': inObject(long), 'routes': inFile(route), 'code without indentation': inFile(flat), 'SQL at the left edge': inFile(sql) };
+  const outside = (name) => `export const ${name} = sql\`\nselect * from log\n\` + query(text);\n`;
+  const shapes = { 'methods': inObject(method), 'methods with a long head': inObject(long), 'routes': inFile(route), 'code without indentation': inFile(flat), 'SQL at the left edge': inFile(sql), 'SQL in no brackets': inFile(outside) };
   for (const [shape, make] of Object.entries(shapes)) {
     const linesOf = (text) => text.split('\n').flatMap((each, i) => (each.includes('query(text') ? i + 1 : [])), text = make('users', 'orders'), places = linesOf(text);
     /** The lines of these two in the file as it is then, if they are there. */
@@ -373,8 +401,13 @@ test('a file without a map: old code of it, and the text of a loader', async () 
   await writeFile(file, typed);
   keepSource(file, text);
   assert.deepEqual(lines(), [2, 6], 'it has as many lines');
+  await writeFile(file, typed.replaceAll('one', 'three'));
+  assert.deepEqual(lines(), [null, null], 'as many lines, but an edit in between');
+  await writeFile(file, typed);
   keepSource(file, `"use strict";\n${text}`);
   assert.deepEqual(lines(), [null, null], 'its lines are other ones');
+  keepSource(file, `${text.trimEnd()}${inline(mapTo('plain.ts', 6, 1, { sourcesContent: ['query();'] })).replace(/^/, '\n')}`);
+  assert.equal(lines()[0], null, 'a place that the map does not name');
 });
 
 test('a loader that adds to the lines and gives no map of its own: the line stays, until the file is another one', async () => {
@@ -486,9 +519,9 @@ test('the map file changed after loading: the line of the map the code was loade
 
 test('code that runs under the name of a file with another text: no line in that file, only the one that Node itself has from its map', async () => {
   const asTheyAre = process.features.typescript ? 2 : 1;      // the ways that run the lines of the file
-  for (const [NODE_OPTIONS, known] of [['', asTheyAre], ['--enable-source-maps', asTheyAre + 9]]) {
+  for (const [NODE_OPTIONS, known] of [['', asTheyAre + 2], ['--enable-source-maps', asTheyAre + 11]]) {
     const seen = Object.entries(await runScript('evaluated.mjs', { env: { BUT_WHY_ROOT: folder, NODE_OPTIONS } }));
-    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (14 + asTheyAre), 2 * known], 'in two folders');
+    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (19 + asTheyAre), 2 * known], 'in two folders');
     for (const [way, { sites, isKnown, file, line }] of seen) assert.deepEqual(sites, isKnown ? [{ file, line }, { file, line }] : [null, null], `${way} ${NODE_OPTIONS}`);
   }
 });
