@@ -1,6 +1,7 @@
 generator client {
-  provider = "prisma-client-js"
-  output   = "../generated/prisma"
+  provider        = "prisma-client-js"
+  output          = "../generated/prisma"
+  previewFeatures = ["typedSql"]
 }
 
 datasource db {
@@ -35,6 +36,7 @@ model User {
 model Order {
   id     Int     @id
   total  Decimal @db.Decimal(10, 2)
+  data   Json?   // named like an argument of Prisma
   userId String  @map("user_id")
   user   User    @relation(fields: [userId], references: [id])
 

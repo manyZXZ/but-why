@@ -2,7 +2,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { open, Prisma } from './client.mjs';
+import { open, Prisma, typed } from './client.mjs';
 
 const seven = Prisma.prismaVersion.client.startsWith('7');
 const prisma = open();
@@ -24,6 +24,10 @@ const cases = {
   'P2002 swallowed': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await swallow(taken(tx));
+  }),
+  'a CHECK of the table fails, swallowed': (name) => prisma.$transaction(async (tx) => {
+    await setName(tx, 'u1', name);
+    await swallow(tx.user.update({ where: { id: 'u2' }, data: { coins: -5000 } }));
   }),
   'raw SQL that fails, swallowed': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
@@ -97,6 +101,33 @@ if (seven) Object.assign(cases, {
     }));
     await setName(outer, 'u3', name);
   }),
+  'inner one swallows P2002, outer one goes on': (name) => prisma.$transaction(async (outer) => {
+    await setName(outer, 'u1', name);
+    await swallow(outer.$transaction(async (inner) => {
+      await setName(inner, 'u2', name);
+      await swallow(taken(inner));
+    }));
+    await setName(outer, 'u3', name);
+  }),
+  'innermost one swallows P2002, the others go on': (name) => prisma.$transaction(async (outer) => {
+    await setName(outer, 'u1', name);
+    await swallow(outer.$transaction(async (middle) => {
+      await setName(middle, 'u2', name);
+      await swallow(middle.$transaction(async (inner) => {
+        await setName(inner, 'u3', name);
+        await swallow(taken(inner));
+      }));
+      await setName(middle, 'u4', name);
+    }));
+    await setName(outer, 'u5', name);
+  }),
+  'inner one too slow': (name) => prisma.$transaction(async (outer) => {
+    await setName(outer, 'u1', name);
+    await outer.$transaction(async (inner) => {
+      await setName(inner, 'u2', name);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  }, { timeout: 100 }),
   'three levels, the middle one throws': (name) => prisma.$transaction(async (outer) => {
     await swallow(outer.$transaction(async (middle) => {
       await setName(middle, 'u1', name);
@@ -148,6 +179,7 @@ if (prisma.$use) {
   middleware.$use((params, next) => next(params.action === 'delete' ? { ...params, action: 'update', args: { ...params.args, data: { name: 'deleted' } } } : params));
 }
 
+const nameById = typed('SELECT name FROM users WHERE id = $1');
 const beforeAnyRequest = prisma.user.findUnique({ where: { id: 'u1' } }); // early
 const worker = new AsyncResource('worker');
 
@@ -178,6 +210,8 @@ const routes = {
     prisma.user.findUnique({ where: { id } }),
     prisma.$executeRaw`UPDATE users SET name = 'raw' WHERE id = ${id}`, // rawBatch
   ]),
+  typed: ({ id }) => prisma.$queryRawTyped(nameById(id)), // typed
+  unsafe: ({ id }) => prisma.$queryRawUnsafe('SELECT name FROM users WHERE id = $1', id), // unsafe
   minimal: ({ id }) => viaMinimal(id),
   method: ({ id }) => new Users(prisma).first(id),
   stored: async () => {
@@ -200,11 +234,18 @@ const routes = {
   chained: () => prisma.order.findUnique({ where: { id: 1 } }).user(),
   chainedList: ({ id }) => prisma.user.findUnique({ where: { id } }).orders({ where: { id: { lt: 4 } }, select: { id: true } }),
   many: () => prisma.order.findMany({ orderBy: { id: 'asc' } }),
+  noArguments: () => prisma.user.findMany(),
   nested: () => prisma.user.findMany({ where: { id: { in: ['u0', 'u1'] } }, include: { orders: true }, orderBy: { id: 'asc' } }),
   manyIds: () => prisma.order.findMany({ where: { id: { in: Array.from({ length: 1000 }, (_, i) => i + 1) } }, take: 1 }),
   write: ({ id }) => prisma.user.update({ where: { id }, select: { id: true },
     data: { price: new Prisma.Decimal('19.90'), big: 5n, createdAt: new Date('2026-01-02T03:04:05.006Z'), role: 'ADMIN',
       meta: { set: { increment: 1 } }, tags: ['z'], photo: Buffer.from([1]), bio: 'y'.repeat(3000), coins: { decrement: 30 } } }),
+  fieldNamedData: async ({ id }) => {
+    const orders = { createMany: { data: [{ id: 901, total: 1, data: { b: 1 } }] }, update: { where: { id: 901 }, data: { data: { c: 1 }, total: 2 } } };
+    await prisma.order.update({ where: { id: 300 }, data: { data: { a: 1 }, total: 3 } });
+    return prisma.user.update({ where: { id }, data: { orders }, select: { orders: { where: { id: 901 }, select: { data: true, total: true } } } });
+  },
+  rawObject: ({ id }) => prisma.$queryRaw`SELECT ${{ __proto__: null, id, big: 5n }}::jsonb AS "value"`,
   invalidDate: () => swallow(prisma.user.findFirst({ where: { createdAt: new Date('nonsense') } })).then(() => 'fine'),
   raw: ({ id }) => prisma.$queryRaw`SELECT id, coin_balance FROM users WHERE id = ${id}`,
 };
@@ -240,6 +281,7 @@ if (seven) {
     same: async ({ id, how }) => {
       await together(6);
       if (how === 'outside') return sameText(prisma, id);
+      if (how === 'array') return prisma.$transaction([sameText(prisma, id)]);
       return prisma.$transaction(async (tx) => {
         await sameText(tx, id);
         await sameText(tx, id);

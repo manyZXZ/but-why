@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isDate } from 'node:util/types';
 import type { AppEvent, Models } from '../shared/protocol.js';
 import { current, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
-import { claimQueries, type Claim } from './pg.js';
+import { claimQueries, txWord, type Claim } from './pg.js';
 import { readWithPrisma } from './reader.js';
 import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './site.js';
 
@@ -35,7 +36,6 @@ interface Operation {
   args?: unknown;
   dataPath?: string[];
   transaction?: { kind: 'itx'; id: string } | { kind: 'batch'; index: number; lock: object };
-  argsMapper?(args: unknown): { query: string };                                                  // only in raw SQL
 }
 type Execute = (this: Client, operation: Operation) => Promise<unknown>;
 type Finish = (outcome: { result: unknown } | { error: unknown }) => void;
@@ -98,6 +98,7 @@ function start(client: Client): string | null {
     && !!owner && typeof client._engine.transaction === 'function';
   const db = known ? `prisma:${randomUUID()}` : null;
   names.set(client, db);
+  hasAdapter ||= !!adapter;
 
   const watching = { t: 'watching', name: `Prisma ${client._clientVersion}`, known } as const;
   if (!told.has(JSON.stringify(watching))) send(watching);
@@ -151,7 +152,7 @@ function schemaOfConnection({ inlineDatasources = {}, overrideDatasources = {}, 
 // ---- Transactions
 
 type State = Extract<AppEvent, { t: 'tx' }>['state'];
-interface Transaction { tx: string; used: boolean; aborted: boolean; marks: boolean[] }     // marks: one per inner transaction of 7, `aborted` at its start
+interface Transaction { tx: string; used: boolean; aborted: boolean; marks: boolean[] }       // marks: `aborted` at the start of each inner one
 
 const transactions = new Map<string, Transaction>();
 const batches = new WeakMap<object, { tx: string; open: number; failed: boolean }>();
@@ -202,20 +203,22 @@ function mark(transaction: Transaction): void {
   tell(transaction.tx, 'savepoint', `sp${transaction.marks.length}`);
 }
 
+/** Prisma leaves an inner transaction also when its commit fails. The rollback that comes next goes to the one around it. */
 function ended(tx: string, action: 'commit' | 'rollback', succeeded: boolean): void {
   const transaction = transactions.get(tx);
   if (!transaction) return;
-  const depth = transaction.marks.length;
-  if (!depth) {
-    transactions.delete(tx);
-    // 7 also runs `$transaction([...])` this way. Its parts do not carry this id.
-    if (transaction.used) tell(tx, succeeded && action === 'commit' && !transaction.aborted ? 'commit' : 'rollback');
-  } else if (succeeded) {
-    const before = transaction.marks.pop()!;
-    if (action === 'commit') return;
+  const before = transaction.marks.pop();
+  if (before === undefined || (action === 'rollback' && !succeeded)) {
+    close(transaction, succeeded && action === 'commit' && !transaction.aborted ? 'commit' : 'rollback');
+  } else if (action === 'rollback') {
     transaction.aborted = before;
-    tell(tx, 'rollback-to', `sp${depth}`);
+    tell(tx, 'rollback-to', `sp${transaction.marks.length + 1}`);
   }
+}
+
+function close({ tx, used }: Transaction, state: 'commit' | 'rollback'): void {
+  transactions.delete(tx);
+  if (used) tell(tx, state);           // 7 also runs `$transaction([...])` this way, and its parts do not carry this id
 }
 
 /** The transaction that this client stands for. */
@@ -227,7 +230,6 @@ function transactionOf(client: Client, tx: string): Transaction {
     const depth = client[scope]?.scopeState.stack.length ?? 1;
     while (transaction.marks.length < depth - 1) mark(transaction);
   }
-  transaction.used = true;
   return transaction;
 }
 
@@ -236,14 +238,6 @@ function batchOf(lock: object): { tx: string; open: number; failed: boolean } {
   let batch = batches.get(lock);
   if (!batch) batches.set(lock, batch = { tx: randomUUID(), open: 0, failed: false });
   return batch;
-}
-
-/** SAVEPOINT x and ROLLBACK TO x, written by hand. */
-function savepointIn(text: string): { state: State; savepoint: string } | null {
-  const [, words, name] = /^\s*(savepoint|rollback\s+(?:work\s+|transaction\s+)?to(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)/i.exec(text) ?? [];
-  if (!words || !name) return null;
-  return { state: /^s/i.test(words) ? 'savepoint' : 'rollback-to',
-    savepoint: name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name.toLowerCase() };
 }
 
 // ---- Operations
@@ -271,34 +265,36 @@ function begin(client: Client, operation: Operation): Finish | undefined {
   const batch = transaction?.kind === 'batch' ? batchOf(transaction.lock) : null;
   if (batch) batch.open++;
 
-  const text = operation.model ? null : operation.argsMapper?.(operation.args).query ?? null;
-  const byHand = inside && text !== null ? savepointIn(text) : null;
+  const sql = operation.model ? null : sqlOf(operation);
   // Through an adapter, raw SQL is seen in `pg`, with its tables. There it is found again by what is kept here.
-  const raw = text !== null && client._engineConfig.adapter ? { text, values: valuesOf(operation.args), call, db } : null;
+  const raw = sql && client._engineConfig.adapter ? { ...sql, call, db } : null;
   if (raw) waiting.add(raw);
 
   const { models } = client._runtimeDataModel;
   const asked = rowsOf(models, operation);
-  const args = plain(asked.args, asked.model, models);
+  const args = plain(asked.args, asked.model, models, 'arguments');
 
   return (outcome) => {
-    const error = 'error' in outcome ? outcome.error : null;
     const failed = 'error' in outcome;
+    const error = (failed ? outcome.error : null) as { code?: string; message?: string; batchRequestIdx?: number } | null;
     // In 5 and 6 all parts of a batch are given the error of one of them.
-    const at = (error as { batchRequestIdx?: number } | null)?.batchRequestIdx;
+    const at = error?.batchRequestIdx;
     const own = failed && (transaction?.kind !== 'batch' || at === undefined || at === transaction.index);
     if (raw) waiting.delete(raw);
     else {
-      const result = plain('result' in outcome ? outcome.result : null, asked.model, models);
+      const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
-        args: args.data, result: result.data ?? null, truncated: args.cut || result.cut,
-        error: own ? { code: (error as { code?: string })?.code ?? null, message: String((error as Error)?.message ?? error) } : null,
+        args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
+        error: own ? { code: error?.code ?? null, message: String(error?.message ?? error).slice(-longest) } : null,
         requestId: call.requestId, site: call.site, at: tick() });
     }
-    if (inside && refused(error)) inside.aborted = true;
-    if (inside && byHand && !failed) {
-      if (byHand.state === 'rollback-to') inside.aborted = false;
-      tell(inside.tx, byHand.state, byHand.savepoint);
+    if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
+    else if (inside && failed) inside.aborted ||= refused(error);
+    else if (inside) {
+      inside.used = true;
+      const { state, savepoint = null } = (sql && txWord(sql.text)) ?? {};
+      if (state === 'rollback-to') inside.aborted = false;
+      if (state === 'savepoint' || state === 'rollback-to') tell(inside.tx, state, savepoint);
     }
     if (batch) {
       batch.failed ||= failed;
@@ -325,16 +321,26 @@ const most = 200;
 const longest = 2000;
 const omitted = { omitted: true } as const;
 
+/** What the keys of an object are: the fields of a row, fields in an argument, or arguments such as `where` and `data`. */
+type Keys = 'row' | 'fields' | 'arguments';
+
+/** Whether this argument holds arguments again, and not fields. */
+function holdsArguments(key: string, value: unknown): boolean {
+  if (key !== 'update') return ['connectOrCreate', 'createMany', 'updateMany', 'upsert'].includes(key);
+  const one: unknown = Array.isArray(value) ? value[0] : value;
+  return typeof one === 'object' && one !== null && 'where' in one && 'data' in one;
+}
+
 /** A copy that can be sent: at most 200 objects, and without long texts, binary data, JSON and lists in columns. */
-function plain(top: unknown, topModel: string | null, models: DataModel['models']): { data: unknown; cut: boolean } {
+function plain(top: unknown, topModel: string | null, models: DataModel['models'], topKeys: Keys): { data: unknown; cut: boolean } {
   let room = most;
   let cut = false;
-  const copy = (value: unknown, model: string | null): unknown => {
+  const copy = (value: unknown, model: string | null, keys: Keys): unknown => {
     if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
     if (typeof value === 'string') return value.length > longest ? omitted : value;
     if (typeof value === 'bigint') return String(value);
     if (typeof value !== 'object') return undefined;
-    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+    if (isDate(value)) return Number.isNaN(value.getTime()) ? null : value.toISOString();
     if (ArrayBuffer.isView(value)) return omitted;
     if (Array.isArray(value)) {
       if (value.length > most && (value[0] === null || typeof value[0] !== 'object')) return omitted;      // `in: [ids]`, no rows
@@ -344,7 +350,7 @@ function plain(top: unknown, topModel: string | null, models: DataModel['models'
           cut = true;
           break;
         }
-        list.push(copy(item, model));
+        list.push(copy(item, model, keys));
       }
       return list;
     }
@@ -355,14 +361,15 @@ function plain(top: unknown, topModel: string | null, models: DataModel['models'
     }
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      const field = model === null ? undefined : models[model]?.fields.find(({ name }) => name === key);
-      if (field?.kind === 'object') result[key] = copy(item, field.type);
+      const field = model === null || keys === 'arguments' ? undefined : models[model]?.fields.find(({ name }) => name === key);
+      if (field?.kind === 'object') result[key] = copy(item, field.type, keys === 'row' ? 'row' : 'arguments');
       else if (field && (Array.isArray(item) || (field.type === 'Json' && item !== null && typeof item !== 'boolean'))) result[key] = omitted;
-      else result[key] = copy(item, field ? null : model);
+      else if (field) result[key] = copy(item, null, keys);
+      else result[key] = copy(item, model, keys === 'arguments' && !holdsArguments(key, item) ? 'fields' : keys);
     }
     return result;
   };
-  return { data: copy(top, topModel), cut };
+  return { data: copy(top, topModel, topKeys), cut };
 }
 
 // ---- Raw SQL through @prisma/adapter-pg
@@ -370,22 +377,27 @@ function plain(top: unknown, topModel: string | null, models: DataModel['models'
 interface Raw extends Claim { text: string; values: unknown[] }
 
 const waiting = new Set<Raw>();
+let hasAdapter = false;                                      // whether a client with an adapter is known
 
-function valuesOf(args: unknown): unknown[] {
-  return Array.isArray(args) ? args.slice(1) : (args as { values?: unknown[] } | undefined)?.values ?? [];
+/** The arguments of `$queryRawUnsafe` are a list. The others give one object; only that of `$queryRawTyped` has no `text`. */
+function sqlOf({ args }: Operation): { text: string; values: unknown[] } {
+  if (Array.isArray(args)) return { text: String(args[0]), values: args.slice(1) };
+  const { text, sql, values = [] } = (args ?? {}) as { text?: string; sql?: string; values?: unknown[] };
+  return { text: text ?? sql ?? '', values };
 }
 
 /** A parameter the way adapter-pg writes it. */
 function written(value: unknown): string {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'null' : value.toISOString().slice(0, 23).replace('T', ' ').replace('.000', '');
+  if (isDate(value)) return Number.isNaN(value.getTime()) ? 'null' : value.toISOString().slice(0, 23).replace('T', ' ').replace('.000', '');
   if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
   if (Array.isArray(value)) return `[${value.map(written)}]`;
-  return value && Object.getPrototypeOf(value) === Object.prototype ? JSON.stringify(value) : String(value);
+  if (typeof value !== 'object' || value === null || (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype) return String(value);
+  return JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? String(item) : item));
 }
 
 const inAdapter = (file: string): boolean => /[\\/]@prisma[\\/]adapter-pg[\\/]/.test(file);
-// Next.js packs the adapter into its own files.
-const fromAdapter = (frame: Frame): boolean => inAdapter(frame.file) || (/[\\/]\.next[\\/]/.test(frame.file) && inAdapter(mapFrame(frame).file));
+/** Next.js packs the adapter into files of its own, and only their source maps tell. */
+const fromAdapter = (frame: Frame): boolean => inAdapter(frame.file) || (hasAdapter && inAdapter(mapFrame(frame).file));
 
 // Prisma sends the work of one moment in the context of its first query. So the stack says whether a query is Prisma's,
 // and text and parameters say which raw call it belongs to.
