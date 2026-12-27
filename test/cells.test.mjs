@@ -493,7 +493,9 @@ test('a trigger can change what is written: only the result tells', async () => 
   assert.deepEqual([stored(back), table(back)], [[['u1.email', 'ada@x.y', 'ada@x.y']], [more]]);
   const kept = await run('UPDATE users SET name = COALESCE($1, name) WHERE id = $2', [null, 'u1'], { count: 1, from });
   assert.deepEqual([kept.writes, table(kept)], [[], [[['id', 'name', 'email', 'coins', 'active', 'manager_id'], null, { id: 'u1' }]]]);
-  assert.deepEqual(table(await run('UPDATE users SET coins = 0 WHERE coins < 0', [], { count: 3, from })), [[null, 3, null]]);
+  // Every column by its name: a write without columns can be a DELETE.
+  assert.deepEqual(table(await run('UPDATE users SET coins = 0 WHERE coins < 0', [], { count: 3, from })), [[['id', 'name', 'email', 'coins', 'active', 'manager_id'], 3, null]]);
+  assert.deepEqual(table(await run('DELETE FROM users WHERE coins < 0', [], { count: 3, from })), [[null, 3, null]]);
   assert.deepEqual(table(await run(sql, params, { count: 0, from })), [[['email'], 0, { id: 'u1' }]]);
   const insert = await run('INSERT INTO users (id, email) VALUES ($1, $2)', ['u1', 'Ada@X.Y'], { count: 1, from });
   assert.deepEqual([stored(insert).filter(([, value]) => value), table(insert)], [[['u1.id', 'u1', undefined], ['u1.email', 'Ada@X.Y', undefined]], []]);
@@ -532,7 +534,7 @@ test('a generated column whose source is only suspected is only suspected too', 
   };
   assert.deepEqual(await change('UPDATE lines SET note = $1 WHERE id = 1', ['x'], 1), [[['lines.1.note', 'x', 'literal']], [[['id', 'qty', 'price', 'total'], null, { id: '1' }]]]);
   assert.deepEqual(await change('UPDATE lines SET qty = $1 WHERE id = 1', [5], 1), [[['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']], [[['id', 'price', 'note'], null, { id: '1' }]]]);
-  assert.deepEqual(await change('UPDATE lines SET note = NULL', [], 3), [[], [[null, 3, null]]]);
+  assert.deepEqual(await change('UPDATE lines SET note = NULL', [], 3), [[], [[['id', 'qty', 'price', 'total', 'note'], 3, null]]]);
 });
 test('a write through a view: the table behind it is not known, nor are its columns', async () => {
   const from = marked(catalogOf({ ...TABLES, active_users: 'user_id text, balance int4' }), 'active_users', 'view');

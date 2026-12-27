@@ -235,39 +235,77 @@ test('other nested writes: which columns, not how many rows', () => {
   assert.deepEqual(nested({ update: { where: { id: 7 }, data: { total: 5 } } }), [['orders', ['total'], null]]);
   assert.deepEqual(nested({ updateMany: [{ where: {}, data: { total: 5 } }] }), [['orders', ['total'], null]]);
   assert.deepEqual(nested({ upsert: [{ where: { id: 7 }, update: {}, create: {} }] }), [['orders', ORDER, null]]);
-  assert.deepEqual(nested({ connectOrCreate: [{ where: { id: 7 }, create: {} }] }), [['orders', ORDER, null], ['orders', ['user_id'], null]]);
+  assert.deepEqual(nested({ connectOrCreate: [{ where: { id: 7 }, create: {} }] }), [['orders', ORDER, null], ['orders', ORDER, null]]);
   assert.deepEqual(nested({ delete: { id: 7 } }), [['orders', null, null]]);
   assert.deepEqual(nested({ deleteMany: {} }), [['orders', null, null]]);
   assert.deepEqual(nested({ createMany: { data: [{ total: 1 }, { total: 2 }], skipDuplicates: true } }), [['orders', ORDER, null]]);
 });
-test('connect, disconnect and set change a foreign key', () => {
-  const nested = (operation, args, more) => toRows(run(operation, args, {}, more));
-  const ofUser = (orders, more) => nested('User.update', { where: { id: 'u1' }, data: { orders } }, more), ofOrder = (user, more) => nested('Order.update', { where: { id: 7 }, data: { user } }, more);
-  // An order has `user` and `userId`: the key is there, whichever side the write starts from.
-  const key = (row) => [['orders', ['user_id'], null, row && { id: row }]];
-  assert.deepEqual([ofUser({ connect: [{ id: 7 }] }), ofUser({ disconnect: [{ id: 7 }, { id: 8 }] }), ofUser({ set: [{ id: 7 }] })], [key('7'), key(null), key(null)]);
-  assert.deepEqual([ofOrder({ connect: { id: 'u1' } }), ofOrder({ disconnect: true })], [key('7'), key('7')]);
-  assert.deepEqual(ofOrder({ delete: true }), [['users', null, null, null], ...key('7')]);
-  const created = run('Order.create', { data: { total: 5, user: { connect: { id: 'u1' } } } }, { id: 7, userId: 'u1', total: '5' });
+test('connect, disconnect and set change a foreign key: which column it is, only the row that came back tells', () => {
+  const nested = (operation, args, result = {}, more) => toRows(run(operation, args, result, more)), row = (id, columns = ORDER) => ['orders', columns, null, id && { id }];
+  const ofUser = (orders, more) => nested('User.update', { where: { id: 'u1' }, data: { orders } }, {}, more);
+  const ofOrder = (user, result, more) => nested('Order.update', { where: { id: 7 }, data: { user } }, result, more);
+  // An order has `user` and `userId`: the key is in this table, whichever side the write starts from.
+  assert.deepEqual([ofUser({ connect: [{ id: 7 }, { id: 8 }] }), ofUser({ disconnect: [{ id: 7 }] })], [[row('7'), row('8')], [row('7')]]);
+  // Of rows that nobody names only that key can change. `set` lets go of such rows.
+  const unknown = row(null, ['user_id']);
+  assert.deepEqual([ofUser({ connect: [{ total: 5 }] }), ofUser({ set: [{ id: 7 }] }), ofUser({ set: [] })], [[unknown], [row('7'), unknown], [unknown]]);
+  assert.deepEqual(ofUser({ connect: Array.from({ length: 201 }, (_, id) => ({ id })) }), [unknown]);
+  const back = (userId, more) => ({ id: 7, userId, total: '5', ...more }), key = [row('7', ['user_id'])], any = [row('7')];
+  assert.deepEqual([ofOrder({ connect: { id: 'u1' } }, back('u1')), ofOrder({ connect: { id: 'u1' } }, { id: 7, userId: 'u1' }), ofOrder({ connect: { id: 'u1' } }, back('u2'))], [key, any, any]);
+  assert.deepEqual([ofOrder({ connect: { email: 'a@b.c' } }, back('u1')), ofOrder({ disconnect: true }, back(null)), ofOrder({ disconnect: true })], [any, key, any]);
+  assert.deepEqual([ofOrder({ create: { id: 'u9' } }, back('u9')), ofOrder({ create: { name: 'Ada' } }, back('u9'))], [[['users', USER, 1, null], ...key], [['users', USER, 1, null], ...any]]);
+  assert.deepEqual(ofOrder({ connectOrCreate: { where: { id: 'u9' }, create: { id: 'u9' } } }, back('u9')), [['users', USER, null, null], ...key]);
+  assert.deepEqual(ofOrder({ upsert: { create: { id: 'u9' }, update: {} } }, back('u9')), [['users', USER, null, null], ...any]);
+  assert.deepEqual(ofOrder({ delete: true }, back(null)), [['users', null, null, null], ...key]);
+  assert.deepEqual([ofOrder({ disconnect: false }, back('u1')), ofOrder({ delete: false }, back('u1')), ofOrder({ update: { name: 'Ada' } }, back('u1'))], [[], [], [['users', ['name'], null, null]]]);
+  const created = run('Order.create', { data: { total: 5, user: { connect: { id: 'u1' } } } }, back('u1'));
   assert.deepEqual([written(created).map(([name]) => name), created.tableWrites], [ORDER.map((column) => `orders.7.${column}`), []]);
-  // Under any other name it can be any column of the two tables.
-  const other = { models: { ...models, Order: { ...models.Order, fields: fieldsOf('id Int, buyer=user_id String, total Decimal, user [User]') } } };
-  const user = ['users', null, null, { id: 'u1' }], order = ['orders', null, null, { id: '7' }];
-  assert.deepEqual([ofUser({ connect: { id: 7 } }, other), ofOrder({ connect: { id: 'u1' } }, other)], [[order, user], [user, order]]);
-  // A list: the key is not in the row around it.
-  assert.deepEqual(ofUser({ connect: [{ id: 7 }] }, other), [order]);
+  const upsert = (result) => nested('Order.upsert', { where: { id: 7 }, create: { id: 7 }, update: { user: { connect: { id: 'u1' } } } }, result);
+  assert.deepEqual([upsert(back('u1')), upsert({})], [[row('7'), ...key], [row('7'), ...any]]);
+
+  // The key of the row itself is no candidate, though it is the same number.
+  const Page = { schema: null, table: 'pages', fields: fieldsOf('id Int, authorId=author_id Int, views Int, author [Author]') }, Author = { schema: null, table: 'authors', fields: fieldsOf('id Int, pages [Page]') };
+  const pages = { models: { Page, Author }, catalog: catalogOf({ pages: { id: 'int4*', author_id: 'int4', views: 'int4' }, authors: { id: 'int4*' } }) };
+  assert.deepEqual(nested('Page.update', { where: { id: 1 }, data: { author: { connect: { id: 1 } } } }, { id: 1, authorId: 1, views: 0 }, pages), [['pages', ['author_id'], null, { id: '1' }]]);
+
+  // `userId` belongs to another relation, and `user` hangs on `reviewerId`.
+  const reviewed = { catalog: catalogOf({ users: TABLES.users, orders: { ...TABLES.orders, reviewer_id: 'text' } }),
+    models: { User: models.User, Order: { ...models.Order, fields: fieldsOf('id Int, userId=user_id String, reviewerId=reviewer_id String, total Decimal, writer [User], user [User]') } } };
+  const review = (result) => ofOrder({ connect: { id: 'u3' } }, result, reviewed), columns = [...ORDER, 'reviewer_id'];
+  assert.deepEqual([review(back('u1', { reviewerId: 'u3' })), review(back('u3', { reviewerId: 'u3' })), review({ id: 7 })],
+    [[row('7', ['reviewer_id'])], [row('7', ['user_id', 'reviewer_id'])], [row('7', columns)]]);
+
+  // Under any other name it can be in both tables. A list means that it is not in the row around it.
+  const other = { models: { ...models, Order: { ...models.Order, fields: fieldsOf('id Int, buyer=user_id String, total Decimal, user [User]') } } }, user = ['users', USER, null, { id: 'u1' }];
+  assert.deepEqual([ofUser({ connect: { id: 7 } }, other), ofUser({ connect: [{ id: 7 }] }, other), ofUser({ set: [] }, other)], [[row('7'), user], [row('7')], [row(null)]]);
+  assert.deepEqual([ofOrder({ connect: { id: 'u1' } }, {}, other), ofOrder({ connect: { id: 'u1' } }, { id: 7, buyer: 'u1', total: '5' }, other)], [[user, ...any], [user, ...key]]);
   // A model that belongs to itself, and one without a key of its own for the relation.
   const Node = { schema: null, table: 'nodes', fields: fieldsOf('id Int, parentId=parent_id Int, updatedAt=updated_at DateTime, parent [Node], children [Node], tags [Tag]') };
   const Tag = { schema: null, table: 'tags', fields: fieldsOf('id Int, nodes [Node]') };
   const tree = { models: { Node, Tag }, catalog: catalogOf({ nodes: { id: 'int4*', parent_id: 'int4', updated_at: 'timestamp' }, tags: { id: 'int4*' } }) };
-  const ofNode = (data) => nested('Node.update', { where: { id: 1 }, data }, tree), moved = ['parent_id', 'updated_at'];
-  assert.deepEqual([ofNode({ parent: { connect: { id: 2 } } }), ofNode({ children: { connect: [{ id: 3 }] } })], [[['nodes', moved, null, { id: '1' }]], [['nodes', moved, null, { id: '3' }]]]);
-  assert.deepEqual(ofNode({ tags: { connect: [{ id: 5 }] } }), [['tags', null, null, { id: '5' }]]);
+  const ofNode = (data, result) => nested('Node.update', { where: { id: 1 }, data }, result, tree), all = ['id', 'parent_id', 'updated_at'];
+  assert.deepEqual([ofNode({ parent: { connect: { id: 2 } } }), ofNode({ parent: { connect: { id: 2 } } }, { id: 1, parentId: 2, updatedAt: '1970-01-01T00:00:00.007Z' })],
+    [[['nodes', all, null, { id: '1' }]], [['nodes', ['parent_id', 'updated_at'], null, { id: '1' }]]]);
+  assert.deepEqual([ofNode({ children: { connect: [{ id: 3 }] } }), ofNode({ children: { set: [] } })], [[['nodes', all, null, { id: '3' }]], [['nodes', ['parent_id', 'updated_at'], null, null]]]);
+  assert.deepEqual(ofNode({ tags: { connect: [{ id: 5 }] } }), [['tags', ['id'], null, { id: '5' }]]);
 });
 
+test('many to many: only the table that Prisma keeps between the two changes', () => {
+  const Order = { ...models.Order, fields: [...models.Order.fields, ...fieldsOf('tags [Tag]')] }, Tag = { schema: null, table: 'tags', fields: fieldsOf('id Int, name String, orders [Order]') };
+  const tables = { ...TABLES, tags: { id: 'int4*', name: 'text' } }, more = { models: { ...models, Order, Tag }, catalog: catalogOf({ ...tables, _OrderToTag: { A: 'int4*', B: 'int4*' } }) };
+  const entries = (operation, data, options = more) => run(operation, { where: { id: 7 }, data }, { id: 7 }, options).tableWrites.map(({ table, columns, key, how }) => [table.table, columns, key && key.id, how]);
+  const ofOrder = (tags, options) => entries('Order.update', { tags }, options), link = ['_OrderToTag', ['A', 'B'], null, 'change'], tag = ['id', 'name'];
+  for (const tags of [{ connect: [{ id: 1 }] }, { connect: { id: 1 } }, { disconnect: [{ id: 1 }] }, { set: [{ id: 1 }] }, { set: [] }]) assert.deepEqual(ofOrder(tags), [link], JSON.stringify(tags));
+  assert.deepEqual([ofOrder({ create: { name: 'x' } }), ofOrder({ connectOrCreate: { where: { id: 1 }, create: {} } })], Array(2).fill([['tags', tag, null, 'insert'], link]));
+  assert.deepEqual([ofOrder({ delete: [{ id: 1 }] }), ofOrder({ update: { where: { id: 1 }, data: { name: 'x' } } })], [[['tags', null, '1', 'delete'], link], [['tags', ['name'], '1', 'change']]]);
+  assert.deepEqual([entries('Tag.update', { orders: { connect: [{ id: 7 }] } }), entries('Order.create', { id: 7, tags: { connect: { id: 1 } } })], [[link], [link]]);
+  // Without that table the key can be in the tag. With a second relation between the two models nobody knows which of them the table belongs to.
+  const own = ['tags', tag, '1', 'change'], main = { ...Order, fields: [...Order.fields, ...fieldsOf('main [Tag]')] };
+  assert.deepEqual([ofOrder({ connect: [{ id: 1 }] }, { ...more, catalog: catalogOf(tables) }), ofOrder({ connect: [{ id: 1 }] }, { ...more, models: { ...more.models, Order: main } })], [[own], [own]]);
+});
 test('one to one: the child that was there loses its parent when another one takes its place', () => {
   const nested = (operation, data, result = { id: 'u1' }) => toRows(run(operation, { where: { id: 'u1' }, data }, result)), left = ['orders', ['user_id'], null, null];
-  const connected = ['orders', ['user_id'], null, { id: '7' }], where = { id: 7 };
+  const connected = ['orders', ORDER, null, { id: '7' }], where = { id: 7 };
   assert.deepEqual(nested('User.update', { orders: { create: {} } }), [['orders', ORDER, 1, null], left]);
   assert.deepEqual(nested('User.update', { orders: { connect: where } }), [connected, left]);
   assert.deepEqual(nested('User.update', { orders: { connectOrCreate: { where, create: {} } } }), [['orders', ORDER, null, null], connected, left]);
@@ -427,7 +465,7 @@ test('a trigger can change what is written: only the result tells', () => {
   assert.deepEqual([cellsOf(price), toRows(price)], [[['price', undefined, 'literal'], ['total', undefined, 'computed']], [['prices', ['id', 'rate', 'at', 'name'], null, { id: '1' }]]]);
   const back = run('Price.update', { where, data }, { id: 1, name: 'ada' }, from);
   assert.deepEqual([cellsOf(back)[0], toRows(back)], [['name', 'ada', 'literal'], [others]]);
-  assert.deepEqual(toRows(run('Price.updateMany', { data }, { count: 3 }, from))[0], ['prices', null, 3, null]);
+  assert.deepEqual(toRows(run('Price.updateMany', { data }, { count: 3 }, from))[0], ['prices', Object.keys(PRICES.prices), 3, null]);
   assert.deepEqual(toRows(run('Price.updateMany', { where, data }, { count: 0 }, from)), [['prices', ['name'], 0, { id: '1' }]]);
   assert.deepEqual(toRows(run('Price.update', { where, data }, null, { ...from, ...missing })), [['prices', ['name'], 0, { id: '1' }]]);
   assert.deepEqual(cellsOf(run('Price.create', { data: { id: 1, ...data } }, { id: 1 }, from)).at(-1), ['name', undefined, 'literal']);
@@ -494,7 +532,7 @@ test('a table that the catalog does not have yet', () => {
   assert.deepEqual(unknown('upsert', { where, update: { coins: 1 }, create: {} }, { id: 'u1' }), [[null, null, 1]]);
   assert.deepEqual(unknown('deleteMany', { where }, { count: 1 }), [[null, null, 1]]);
   assert.deepEqual(unknown('updateManyAndReturn', { data: { coins: 1 } }, [{ id: 'u1' }, { id: 'u2' }]), [[null, null, 2]]);
-  assert.deepEqual(unknown('update', { where, data: { orders: { create: { total: 5 } } } }, { id: 'u1' }), [[null, null, 1], ['orders', ORDER, 1]]);
+  assert.deepEqual(unknown('update', { where, data: { orders: { create: { total: 5 } } } }, { id: 'u1' }), [[null, null, 1], ['orders', ORDER, 1], ['orders', ['user_id'], null]]);
   const known = (operation, result, from) => objectsAreKnown(eventOf(operation, { where: { id: 1 }, data: {} }, result), models, from);
   assert.deepEqual([known('User.findFirst', { id: 'u1' }, old), known('Order.findFirst', { id: 1 }, old), known('Order.findFirst', { id: 1, user: { id: 'u1' } }, old), known('User.findFirst', nestedRows[0], catalog)], [false, true, false, true]);
   assert.equal(known('User.findFirst', { id: 'u1' }, catalogOf({ users: { id: 'text*' } })), false);

@@ -4,7 +4,7 @@ import type { Given, Named, Query, Statement, TableRef, Term, Write } from './sq
 import { heldText, isPlainCast, isRounded, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
-const MOST_ROWS = 200;
+export const MOST_ROWS = 200;
 
 export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: boolean }
 
@@ -286,10 +286,10 @@ class SqlCells {
     return [...sets, ...computedFrom(table, sets.map(({ column }) => column)).map((column) => ({ column, term: 'computed' as const }))];
   }
 
-  /** The columns a write may have changed, or would have if it had found a row. Null: not known. A trigger can change any of them, and a view has names of its own for them. */
+  /** The columns a write may have changed, or would have if it had found a row. Null: not known, or a DELETE. A trigger can change any of them, and a view has names of its own for them. */
   private columnsOf(write: Write, table: Table | null, rows: number | null = null): string[] | null {
-    if (write.verb === 'insert' && table) return table.columns.map(({ column }) => column);
-    if (table?.triggered && rows !== 0 || write.target && this.find(write.target)?.view) return null;
+    if (table && (write.verb === 'insert' || write.verb === 'update' && table.triggered && rows !== 0)) return table.columns.map(({ column }) => column);
+    if (write.target && this.find(write.target)?.view) return null;
     if (write.verb === 'update') return this.sets(write, table).map(({ column }) => column);
     return write.verb === 'insert' ? write.columns : null;
   }
