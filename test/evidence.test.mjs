@@ -183,6 +183,10 @@ test('class state and refs are read, effects are not', async () => {
   assert.deepEqual(brief((await askBoth('Wallet', ['mine']))[0]), ['u1.coins at 1: none']);
   assert.deepEqual(brief((await askBoth('Hooks', ['ref']))[0]), ['u2.coins at 1: none']);
 });
+test('a long text beside the value is not sent with it', async () => {
+  const siblings = { id: 'p1', views: 20, title: 't'.repeat(200) };
+  assert.deepEqual((await askBoth('Post', ['views', 'body'])).map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), [[{ key: 'views', siblings }], [{ key: 'body', siblings }]]);
+});
 test('only plain objects are entered and no getter runs', async () => {
   const [seen, touched] = await askBoth('Untouched', ['mine'], async (page) => [await page.evaluate(() => { window.touched.length = 0; return window.ask('mine'); }), await page.evaluate(() => window.touched)]);
   assert.deepEqual(brief(seen), ['u1.coins at 1: none']);

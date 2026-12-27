@@ -11,6 +11,7 @@ const MOST = 40;                                             // objects per text
 const CHECKS = 5_000;                                        // comparisons of rows per text
 const ANSWERS = 20;                                          // per method and path
 const LONG = 2_000;                                          // the history keeps no longer text either
+const BESIDE = 200;                                          // the same for a text beside the value: it is sent with every text on the screen
 const ITEMS = 1_000;                                         // single values in one array: a longer one is the data of a chart
 const FROM_JSON = 99;
 
@@ -387,7 +388,7 @@ function siblingsOf(held: Held): Record<string, Scalar> {
   held.siblings = {};
   for (const field of Object.keys(held.object)) {
     const single = field === 'children' ? undefined : scalar(read(held.object, field));
-    if (single !== undefined) held.siblings[field] = single;
+    if (single !== undefined && !(typeof single === 'string' && single.length > BESIDE)) held.siblings[field] = single;
   }
   return held.siblings;
 }
