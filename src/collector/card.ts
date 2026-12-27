@@ -215,9 +215,11 @@ class Mask {
       errors: ends(request.errors, ({ site, code, write }) => [site, code, write]).map((error) => ({ ...error, message: errorLine(error) })) };
   }
 
-  source(source: Source): Source {
+  source(source: Source, text: string): Source {
     if ('read' in source) return { ...source, read: this.read(source.read) };
-    return 'reads' in source ? { ...source, reads: source.reads.map((read) => this.read(read)) } : source;
+    if ('reads' in source) return { ...source, reads: source.reads.map((read) => this.read(read)) };
+    const { place, ...rest } = source;
+    return place && text !== HIDDEN ? { ...rest, place: this.read(place) } : rest;          // its key is the number on screen
   }
 
   diagnosis(diagnosis: Diagnosis, like: CellRead | null): Diagnosis {
@@ -351,14 +353,15 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
 
   // A lost write names writes that may be too old for the list.
   const lost = facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.winner, diagnosis.overwritten] : []));
-  const reads = [...store.reads([...requestIds, ...requests.map(({ id }) => id)]), ...(facts.before && !('how' in facts.before) ? [facts.before] : []), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : [])];
+  const reads = [...store.reads([...requestIds, ...requests.map(({ id }) => id)]), ...(facts.before && !('how' in facts.before) ? [facts.before] : []), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : source.place ? [source.place] : [])];
   const mask = new Mask(reads, { like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
     addresses: [withoutQuery(page), ...requests.map(({ path }) => withoutQuery(path))], labels: [label, ...requests.map((request) => request.label)], evidence: shown.evidence });
-  const card: Card = { ...facts, page: mask.address(page), label: mask.label(label), source: mask.source(source), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
+  const text = oneLine(mask.text(shown, source));
+  const card: Card = { ...facts, page: mask.address(page), label: mask.label(label), source: mask.source(source, text), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
     before: facts.before && mask.before(facts.before, like!), writes: facts.writes.map((write) => mask.write(write, like!)), later: facts.later.map((write) => mask.write(write, like!)),
     readRows: facts.readRows.map((read) => mask.read(read)), suspect: suspect && mask.tableWrite(suspect),
     diagnoses: facts.diagnoses.map((diagnosis) => mask.diagnosis(diagnosis, like)), requests: Object.fromEntries(requests.map((request) => [request.id, mask.request(request)])),
-    changedFiles, text: oneLine(mask.text(shown, source)), prompt: '' };
+    changedFiles, text, prompt: '' };
   const safe = mask.everywhere(card);
   return { ...safe, prompt: cardPrompt(safe, lang) };
 }
