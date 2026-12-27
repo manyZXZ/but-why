@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { proofOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { answerPage } from './api.js';
 import { storedText, tablesOf } from './cells.js';
@@ -112,7 +113,7 @@ export async function startCollector(): Promise<Collector> {
     if (request.headers.authorization !== `Bearer ${token}`) return void response.writeHead(401).end();
     const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), run = String(request.headers['x-but-why-run'] ?? '');
     switch (`${request.method} ${pathname}`) {
-      case 'GET /health': return void response.end();
+      case 'GET /health': return void response.end(proofOf(token));
       case 'POST /events': {
         const taken = take(request, run);
         taking.add(taken);
