@@ -179,6 +179,9 @@ test('dates become ISO text and bigints text, long texts stay out', async () => 
   const siblings = { id: '12', at: '2026-12-27T09:00:00.000Z', big: '9007199254740993', none: null, ok: true };
   assert.deepEqual([big, at, ok].map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), ['big', 'at', 'ok'].map((key) => [{ key, siblings }]));
 });
+test('an array with four billion holes does not hold up the page', { timeout: 20_000 }, async () => {
+  assert.deepEqual(brief((await askBoth('Holes', ['mine']))[0]), ['u1.coins at 1: loose', 'u2.coins at 1: loose']);
+});
 test('row hints: every key above the text from the inside out, without those that count', async () => {
   assert.deepEqual((await askBoth('Keyed', ['b']))[0].rowHints, ['b', 'outer']);
 });

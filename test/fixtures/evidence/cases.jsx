@@ -157,6 +157,10 @@ function Kinds() {
   const [row] = useState({ id: 12n, at: new Date(Date.UTC(2026, 11, 27, 9)), big: 9007199254740993n, note: 'x'.repeat(2001), bad: new Date(NaN), none: null, list: [1], ok: true });
   return <p><b data-t="big">{String(row.big)}</b><b data-t="at">{row.at.toISOString()}</b><b data-t="ok">{String(row.ok)}</b></p>;
 }
+function Holes() {
+  const [list] = useState(() => Object.assign([me], { 4_000_000_000: users[1] }));
+  return <b data-t="mine">{list[0].coins}</b>;
+}
 function Keyed() {
   const [user] = useState(me);
   return <section key="outer">{[0].map((at) => <div key={at}>{['a', 'b'].map((name) => <p key={name}><b data-t={name}>{user.coins}</b></p>)}</div>)}</section>;
@@ -194,5 +198,5 @@ function BigRows() {
 }
 
 const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
-  Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
+  Wallet, Hooks, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);
