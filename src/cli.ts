@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Lines } from './command/lines.js';
+import { runCommand } from './command/run.js';
+import { joinCollector, type Shared } from './command/shared-collector.js';
+import { UNWATCHED } from './preload/transform.js';
+import { systemTexts } from './shared/text.js';
+
+const register = fileURLToPath(new URL('./preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
+
+/** Runs the command `argv` under the tool and gives its exit code. `patience`: how long to wait before it says what it did not see. */
+export async function main(argv: string[], env: NodeJS.ProcessEnv, patience = 30_000): Promise<number> {
+  const { command: text, tool } = systemTexts(env);
+  const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
+  if (!argv[0] || argv[0].startsWith('-')) {
+    process.stderr.write(`${text.usage}\n`);
+    return 1;
+  }
+
+  const run = randomUUID();
+  const folder = realpathSync(process.cwd());
+  const lines = new Lines(text, say, patience);
+  let shared: Shared | null = null;
+  let failed = false;
+  // The app goes on without the tool, whatever happens in here.
+  const fail = (error: unknown): void => {
+    if (failed) return;
+    failed = true;
+    lines.stop();
+    say(tool.off(error instanceof Error ? error.message : String(error)));
+    shared?.leave().catch(() => {});
+  };
+
+  process.on('uncaughtException', fail);
+  try {
+    if (env.NODE_ENV === 'production') say(text.production);
+    else {
+      lines.start(packagesOf(folder), UNWATCHED);
+      shared = await joinCollector(run, (event) => lines.heard(event), fail).catch((error: unknown) => {
+        fail(error);
+        return null;
+      });
+    }
+    return await runCommand(argv, shared && !failed ? { ...env,
+      // Not --import: it sends the app's own entry file through another loader, and `ts-node` no longer starts.
+      NODE_OPTIONS: [`--require="${register}"`, env.NODE_OPTIONS].filter(Boolean).join(' '),
+      BUT_WHY_URL: shared.url, BUT_WHY_TOKEN: shared.token, BUT_WHY_FILE: shared.file,
+      BUT_WHY_ROOT: folderWith(folder, '.git') ?? folder, BUT_WHY_RUN: run } : env);
+  } catch (error) {
+    say(text.notStarted(argv[0], (error as Error).message));
+    return 127;
+  } finally {
+    lines.stop();
+    await shared?.leave().catch(() => {});
+    process.off('uncaughtException', fail);
+  }
+}
+
+/** The names of the packages that the nearest package.json asks for. */
+function packagesOf(folder: string): string[] {
+  const home = folderWith(folder, 'package.json');
+  if (!home) return [];
+  try {
+    const { dependencies, devDependencies, optionalDependencies } = JSON.parse(readFileSync(path.join(home, 'package.json'), 'utf8'));
+    return Object.keys({ ...dependencies, ...devDependencies, ...optionalDependencies });
+  } catch {
+    return [];                                               // npm says what is wrong with it
+  }
+}
+
+/** The nearest folder, from this one upwards, that holds `name`. */
+function folderWith(folder: string, name: string): string | null {
+  if (existsSync(path.join(folder, name))) return folder;
+  const above = path.dirname(folder);
+  return above === folder ? null : folderWith(above, name);
+}
+
+const [, started] = process.argv;
+if (started && existsSync(started) && realpathSync(started) === fileURLToPath(import.meta.url)) {
+  const code = await main(process.argv.slice(2), process.env);
+  process.stderr.write('', () => process.exit(code));        // nothing that is still open in here keeps the terminal waiting
+}
