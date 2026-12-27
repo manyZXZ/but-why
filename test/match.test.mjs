@@ -110,6 +110,7 @@ test('a key of two columns: both have to be there', () => {
   is('strong members.role[t1,u2]', show('admin', [object('role', { teamId: 't1', userId: 'u2', role: 'admin' })]), members);
   is('candidates members.role[t1,u1] members.role[t1,u2]', show('admin', [object('role', { teamId: 't1', role: 'admin' })]), members);
   is('missing', show('admin', [object('role', { teamId: 't2', role: 'admin' })]), members);
+  is('weak members.role[u9,t9]', show('owner'), [...row('members', { team_id: 't9', user_id: 'u9' }, { role: 'owner' }), ...row('members', { user_id: 'u9', team_id: 't9' }, { role: 'owner' })]);
 });
 
 test('the text is the id itself', () => {
@@ -201,6 +202,7 @@ test('a re-fetched value: the old read no longer explains another text; an objec
   is('weak items.price[1]', show(30), [...item(30), ...item(45, { requestId: 'again', site: { file: 'app/other.ts', line: 4 } })], { page });      // another line: the screen may be stale
   is('weak items.price[1]', show(30), [...item(30), ...item(45, { requestId: 'elsewhere' })], { page });
   is('weak items.price[1]', show(30), [...refetched, ...item(30, { requestId: 'again' })], { page });
+  is('missing', show(30), [...refetched, ...item(30, { requestId: 'elsewhere' })], { page });      // seen again, but not by this page
   is('weak items.price[2]', show(30), [...refetched, ...row('items', 2, { price: 30 }, { requestId: 'again' })], { page });
 });
 
