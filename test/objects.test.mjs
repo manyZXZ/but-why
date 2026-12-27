@@ -112,6 +112,12 @@ test('update: what the database computed, what was set, what was skipped, what d
   assert.deepEqual(update({}, { id: 'u1', coins: 5 }), []);
   assert.deepEqual(update({ id: 'u9', coins: 1 }, { coins: 1 }), [['users.u9.id', 'u9', 'literal'], ['users.u9.coin_balance', 1, 'literal']]);
 });
+test('update that adds a number or takes it away: how much', () => {
+  const added = (coins, more) => run('User.update', { where: { id: 'u1' }, data: { coins } }, { id: 'u1' }, more).writes.map((write) => write.added);
+  assert.deepEqual([{ increment: 5 }, { decrement: 30 }, { increment: '2.5' }, { multiply: 2 }, { increment: undefined }, { increment: null }, { set: 5 }, 5].map((coins) => added(coins)), [[5], [-30], [2.5], [undefined], [undefined], [undefined], [undefined], [undefined]]);
+  assert.deepEqual(added({ increment: 5 }, { catalog: triggered(catalog, 'users', 'update') }), [undefined], 'a trigger can make something else of it');
+  assert.deepEqual(run('User.upsert', { where: { id: 'u1' }, create: { id: 'u1', coins: 1 }, update: { coins: { increment: 1 } } }, { id: 'u1' }).writes.map((write) => write.added), [undefined], 'the row may be new');
+});
 test('update of a row that is found by another column', () => {
   const known = run('User.update', { where: { email: 'a@b.c' }, data: { coins: 20 } }, { id: 'u1', coins: 20 });
   assert.deepEqual(written(known), [['users.u1.coin_balance', 20, 'literal']]);

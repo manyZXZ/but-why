@@ -256,9 +256,12 @@ test('nobody saw a write before, but the old value had been read', async () => {
   assert.equal((await linesOf(again(buy(again(first(), 60, null)), 20), '20'))[1], `60, read outside a request, ${ME}`, 'a script had read another one');
   assert.equal((await linesOf(again(buy(again(first(), 60, null)), 20), '20', {}, 'tr'))[1], `60, istek dışında okundu, ${ME}`);
   assert.deepEqual((await linesOf(again(again(buy(first()), 35, 'poll'), 20), '20')).slice(0, 2), ['not seen', `35, read with GET /api/me, ${ME}`], 'somebody put 20 back, and that was not Buy');
-  const plus = (store) => store.send('plus', 'POST /api/plus').write('plus', coins, undefined, { site: 'app/api/plus/route.ts:9', how: 'computed' });
-  assert.deepEqual((await linesOf(again(buy(again(plus(first()), 60, 'poll')), 20), '20')).slice(1),
-    ['60, POST /api/plus, app/api/plus/route.ts:9', `  20  POST /api/buy   ${BUY}`, '  60  POST /api/plus  app/api/plus/route.ts:9'], 'the write before does not tell its value, but the read after it does');
+  const plus = (store, added) => store.send('plus', 'POST /api/plus').write('plus', coins, undefined, { site: 'app/api/plus/route.ts:9', how: 'computed', added });
+  assert.deepEqual((await linesOf(again(buy(again(plus(first(), 10), 60, 'poll')), 20), '20')).slice(1),
+    ['60, POST /api/plus, app/api/plus/route.ts:9', `  20  POST /api/buy   ${BUY}`, '  60  POST /api/plus  app/api/plus/route.ts:9'], 'the write before does not tell its value, but 50 and 10 is what the read after it shows');
+  assert.ok(!JSON.stringify(await cardOf(again(plus(first(), 10), 60), '60', seen(['again']))).includes('"added"'), 'the page gets the value, not the amount: that may be hidden');
+  assert.equal((await linesOf(again(buy(again(plus(first()), 60, 'poll')), 20), '20'))[1], `60, read with GET /api/me, ${ME}`, 'nobody knows how much it added');
+  assert.equal((await linesOf(again(buy(again(plus(first(), 15), 60, 'poll')), 20), '20'))[1], `60, read with GET /api/me, ${ME}`, 'it added something else');
   assert.equal((await linesOf(again(buy(story()), 20), '20'))[1], '', 'nobody had read it');
   assert.equal((await linesOf(Object.assign(again(buy(first()), 20), { forgotWrites: true }), '20'))[1], '', 'a write in between may be forgotten');
   assert.equal((await linesOf(buy(again(first(), 20)), '20', { now: '20' }))[1], `50, read with GET /api/me, ${ME}`, 'the writer came after the page');

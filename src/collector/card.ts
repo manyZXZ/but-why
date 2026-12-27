@@ -253,7 +253,7 @@ class Mask {
     return this.isHidden(read, read.value) ? { ...read, cell, value: HIDDEN, stored: HIDDEN } : { ...read, cell };
   }
 
-  write(write: CellWrite, like: CellRead): CellWrite {
+  write({ added: _, ...write }: CellWrite, like: CellRead): CellWrite {
     const cell = { ...write.cell, key: this.key(write.cell, write.cell.key, like.keyNames) };
     if (write.value === undefined || !this.isHidden(like, write.value)) return { ...write, cell };
     return { ...write, cell, value: HIDDEN, stored: write.stored === undefined ? undefined : HIDDEN };

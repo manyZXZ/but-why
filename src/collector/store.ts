@@ -198,14 +198,14 @@ export class HistoryStore implements History {
   looks(cell: Cell): Look[] {
     const place = this.rows.get(rowIdOf(cell))?.places.get(cell.column), looks: Look[] = [];
     if (place) for (const owner of [...this.readers, ...this.writers]) {
-      const since = owner.request ? timeOf(owner) : -Infinity, answers = new Map<string, number>();
+      const answers = new Map<string, number>();
       for (const kept of owner.reads) {
         const { read, tx } = kept, line = `${read.site?.file}:${read.site?.line}`;
         if (kept.place !== place || read.fromWrite) continue;
-        // A request may stay open for an hour. A line that reads the cell again asks after its last answer.
-        const from = owner.request || tx === null ? Math.max(since, read.at - SLOW, owner.request ? answers.get(line) ?? since : since) : since;
+        // A request may stay open for an hour. A line that reads the cell again asks after its last answer, but a transaction may still show what was there at its start.
+        const since = owner.request ? Math.max(timeOf(owner), tx === null ? answers.get(line) ?? -Infinity : -Infinity) : tx === null ? read.at - SLOW : -Infinity;
         answers.set(line, read.at);
-        looks.push({ read, since, from, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
+        looks.push({ read, since, from: owner.request ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
       }
     }
     return looks.sort((a, b) => a.read.at - b.read.at);

@@ -14,6 +14,8 @@ const take = (w, id, more) => w.sql(id, TAKE, 'UPDATE products SET stock = stock
 const buy = (w, id = 'buy', step = (w) => w) => step(take(w.request(id, 'POST /api/buy', { click: 'Buy now' }), id)).response(id);
 const set = (w, id, stock, more) => w.sql(id, SAVE, 'UPDATE products SET stock = $1 WHERE id = $2', [stock, 4], { rowCount: 1, ...more });
 const save = (w, id, stock) => set(w.request(id, 'PUT /api/products/4', { click: 'Save' }), id, stock).response(id);
+const CLAMP = 'lib/stock.ts:21', clamp = (w, id = 'clamp') => w.request(id, 'POST /api/take', { click: 'Take' })
+  .sql(id, CLAMP, 'UPDATE products SET stock = GREATEST(stock - $1, 0) WHERE id = $2', [1, 4], { rowCount: 1 }).response(id);
 const job = (w, id = 'job') => w.request(id, 'POST /api/jobs/refill', { page: false }).sql(id, JOB, 'UPDATE products SET stock = stock + 10 WHERE stock < $1', [50], { rowCount: 1 }).response(id);
 
 /** What the card says about the stock that this request has read, and the history in the text for the AI. `now`: as in the database, by default what the page shows. */
@@ -25,7 +27,7 @@ async function told(w, id, stock, now = stock) {
   const history = card.prompt.split('\n').filter((line) => line.startsWith('  ')).map((line) => line.trim().replace(/ {2,}/g, ' | '));
   return { written, ...(before && { before }), ...(then.length && { then }), ...(notes.length && { notes }), history };
 }
-const rows = { buy: (value) => `${value} | POST /api/buy | ${TAKE}`, save: (value) => `${value} | PUT /api/products/4 | ${SAVE}`, nobody: (value) => `${value} | ${NOBODY}`, seen: (value) => `${value} | read with GET /api/products | ${LIST}`,
+const rows = { clamp: `unknown value | POST /api/take | ${CLAMP}`, buy: (value) => `${value} | POST /api/buy | ${TAKE}`, save: (value) => `${value} | PUT /api/products/4 | ${SAVE}`, nobody: (value) => `${value} | ${NOBODY}`, seen: (value) => `${value} | read with GET /api/products | ${LIST}`,
   live: (value) => `${value} | read with GET /api/products/live | ${LIST}` };
 
 test('a purchase, the page shows what is left, then psql: the purchase did not write that, and it is named for what it left', async () => {
@@ -34,9 +36,49 @@ test('a purchase, the page shows what is left, then psql: the purchase did not w
   assert.deepEqual(await told(w, 'second', 29, 99), { written: BUY, before: `30, ${SEEN}`, notes: [UNSEEN(99)], history: [rows.buy(29), rows.seen(30)] }, 'the page that still shows 29');
 });
 
-test('nobody has looked between the purchase and psql: the purchase is the last change that is known', async () => {
-  const w = open(buy(open(shop(), 'first', 30)), 'second', 99);
-  assert.deepEqual(await told(w, 'second', 99), { written: BUY, before: `30, ${SEEN}`, history: [rows.buy(99), rows.seen(30)] });
+test('nobody has looked between the purchase and psql: 30 less 1 is not 99, so the purchase did not leave that', async () => {
+  const nothing = (value, ...history) => ({ written: 'not seen', notes: [UNSEEN(value)], history: [rows.nobody(value), ...history] });
+  assert.deepEqual(await told(open(buy(open(shop(), 'first', 30)), 'second', 99), 'second', 99), nothing(99, rows.buy('unknown value')));
+  assert.deepEqual(await told(open(buy(buy(open(shop(), 'first', 30), 'one'), 'two'), 'second', 99), 'second', 99), nothing(99, rows.buy('unknown value'), rows.buy('unknown value')), 'two purchases');
+  assert.deepEqual(await told(open(buy(save(shop(), 'one', 30)), 'second', 99), 'second', 99), nothing(99, rows.buy('unknown value'), rows.save(30)), 'the app has written the 30');
+  // Somebody set it to 80 before the purchase, or to 79 after it.
+  assert.deepEqual(await told(open(buy(open(shop(), 'first', 30)), 'second', 79), 'second', 79), nothing(79, rows.buy('unknown value')));
+});
+
+test('what a sum must have left is known without a look: so is who wrote the value after some of them', async () => {
+  const w = open(buy(buy(buy(open(shop(), 'first', 30), 'one'), 'two'), 'three'), 'last', 27);
+  assert.deepEqual(await told(w, 'last', 27), { written: BUY, before: `unknown value, ${BUY}`, history: [rows.buy(27), rows.buy('unknown value'), rows.buy('unknown value')] });
+  const many = open(Array.from({ length: 400 }).reduce((w, _, i) => buy(w, `buy${i}`), open(shop(), 'first', 1_000)), 'last', 600);
+  assert.equal((await told(many, 'last', 600)).written, BUY, 'more than anybody follows');
+  const prices = world({ items: { id: 'int4!', price: 'numeric' } }), site = 'app/api/items/route.ts:7';
+  const price = (id, value) => prices.request(id, 'GET /api/items').sql(id, site, 'SELECT id, price FROM items', [], { table: 'items', rows: [{ id: 1, price: value }] }).response(id);
+  const raise = (id, by) => prices.request(id, 'POST /api/raise', { click: 'Raise' }).sql(id, 'raise.ts:3', 'UPDATE items SET price = price + $1 WHERE id = $2', [by, 1], { rowCount: 1 }).response(id);
+  const writer = async (id, value) => (await prices.card(shownAs(value, { origin: 'state', evidence: [inReact('price', { id: 1, price: value }, { row: 'bound' })] }), [id], value)).writes[0]?.value;
+  price('first', '19.99'); raise('one', '0.01'); price('second', '20.00');
+  assert.equal(await writer('second', '20.00'), '20.00');
+  raise('two', 0.105); price('third', '20.11');
+  assert.equal(await writer('third', '20.11'), '20.11', 'rounded to what the column holds');
+});
+
+test('somebody saw another value while the write was on its way: nobody knows what it added to', async () => {
+  const PLUS = 'jobs/stock.ts:3', plus = (w, id = null) => w.sql(id, PLUS, 'UPDATE products SET stock = stock + 1 WHERE id = $1', [4], { rowCount: 1 });
+  // Somebody set it to 99, a job added 1 right after a page had seen that.
+  assert.deepEqual(await told(open(plus(open(open(save(shop(), 'one', 40), 'first', 40).wait(1_000), 'second', 99).wait(100)).wait(1_000), 'third', 100), 'third', 100),
+    { written: 'not seen', history: [rows.nobody(100), `unknown value | outside a request | ${PLUS}`, rows.save(40)] });
+  // The server hung before it could tell of its write. Another one had shown what it left.
+  const hung = open(open(shop(), 'first', 30).request('buy', 'POST /api/buy', { click: 'Buy now' }).wait(1_000), 'poll', 31).wait(1_000);
+  assert.equal((await told(open(plus(hung, 'buy').response('buy').wait(1_000), 'last', 31), 'last', 31)).written, `"Buy now", ${PLUS}`);
+  // Polls that go on seeing the same value say nothing against it.
+  const polled = open(open(shop(), 'first', 30).request('buy', 'POST /api/buy', { click: 'Buy now' }).wait(1_000), 'poll', 30).wait(1_000);
+  assert.equal((await told(open(plus(polled, 'buy').response('buy').wait(1_000), 'last', 99), 'last', 99)).written, 'not seen');
+});
+
+test('another expression, or nobody knows what was there before: the write is named, but not what it left', async () => {
+  const w = open(clamp(open(shop(), 'first', 30)), 'second', 29);
+  assert.deepEqual(await told(w, 'second', 29), { written: `"Take", ${CLAMP}`, before: `30, ${SEEN}`, history: [rows.clamp, rows.seen(30)] });
+  assert.deepEqual(await told(open(w, 'third', 99), 'third', 99), { written: 'not seen', before: `29, ${SEEN}`, notes: [UNSEEN(99)], history: [rows.nobody(99), rows.seen(29), rows.clamp] }, 'the page had read 29');
+  assert.deepEqual(await told(open(buy(shop()), 'second', 29), 'second', 29), { written: BUY, history: [rows.buy('unknown value')] }, 'the first look of all');
+  assert.deepEqual(await told(open(buy(open(buy(shop(), 'one'), 'second', 29), 'two'), 'third', 28), 'third', 28), { written: BUY, before: `29, ${SEEN}`, history: [rows.buy(28), rows.seen(29), rows.buy('unknown value')] }, 'from there on it is known');
 });
 
 test('the request of the purchase itself has read what is left, before or after its COMMIT', async () => {
@@ -135,7 +177,7 @@ test('requests that overlap: their order is only told by a value that only one o
   for (const [name, w] of [['the purchase answered last', both(saves, buys)], ['the save answered last', both(buys, saves)]]) {
     assert.deepEqual(await told(open(w, 'last', 21), 'last', 21), { written: SAVED, before: `unknown value, ${BUY}`, history: [rows.save(21), rows.buy('unknown value')] }, name);
   }
-  assert.deepEqual(await told(open(both(saves, buys), 'last', 20), 'last', 20), { written: BUY, before: `21, ${SAVED}`, history: [rows.buy(20), rows.save(21)] });
+  assert.deepEqual(await told(open(both(saves, buys), 'last', 20), 'last', 20), { written: BUY, before: `21, ${SAVED}`, history: [rows.buy('unknown value'), rows.save(21)] });
   assert.deepEqual(await told(open(both(buys, saves), 'last', 20), 'last', 20), { written: 'not seen', history: [rows.nobody(20), rows.save(21), rows.buy('unknown value')] }, 'the purchase, or somebody else');
 
   const restocks = (w) => w.sql('save', JOB, 'UPDATE products SET stock = stock + $1 WHERE id = $2', [5, 4], { rowCount: 1 });
@@ -166,10 +208,26 @@ test('one request that stays open and reads the cell again and again sees every 
   assert.deepEqual(await told(live(buy(stream()), 29, 99), 'page', 30, 99), { written: 'not seen', then: [`29, ${BUY}`], notes: [UNSEEN(99)], history: [rows.buy(29), rows.nobody(30)] }, 'the page as it was before');
 });
 
+test('a query that takes two seconds shows what was there when it began: nothing that came in between was there before', async () => {
+  const slow = (between) => look(between(open(shop(), 'first', 30).request('slow', 'GET /api/report')).wait(2_000), 'slow', 30).response('slow');
+  // Somebody had set it to 40 before.
+  const old = (between) => look(between(open(shop(), 'first', 30).request('slow', 'GET /api/report').wait(100)).wait(2_000), 'slow', 40).response('slow');
+  const from30 = { written: 'not seen', before: `30, ${SEEN}` };
+  assert.deepEqual(await told(old((w) => open(w, 'other', 28)), 'slow', 40), { ...from30, history: [rows.nobody(40), rows.seen(30)] }, 'somebody has seen another value in between');
+  const bought = await told(old((w) => open(buy(open(w, 'other', 28)), 'third', 27)), 'slow', 40);
+  assert.deepEqual([bought.written, bought.before, bought.then], ['not seen', `30, ${SEEN}`, [`27, ${BUY}`]], 'and there was a purchase');
+  for (const [name, between] of Object.entries({ 'a purchase': (w) => buy(w.wait(100)), 'a save': (w) => save(w.wait(100), 'save', 29), 'a purchase that somebody has seen': (w) => open(buy(w.wait(100)), 'other', 29) })) {
+    const { written, before, history } = await told(slow(between), 'slow', 30);
+    assert.deepEqual([written, before], ['not seen', undefined], name);
+    assert.ok(!history.slice(1).some((row) => row.startsWith('29')), name);
+  }
+});
+
 test('one request reads two values shortly after each other: something else has changed the cell', async () => {
-  const report = (second) => look(look(buy(open(shop(), 'first', 30).request('report', 'GET /api/report')).wait(1_500), 'report', 29).wait(300), 'report', 99, second).response('report');
+  const report = (second, write = buy) => look(look(write(open(shop(), 'first', 30).request('report', 'GET /api/report')).wait(1_500), 'report', 29).wait(300), 'report', 99, second).response('report');
   assert.deepEqual(await told(report(), 'report', 99), { written: 'not seen', before: `29, ${BUY}`, notes: [UNSEEN(99)], history: [rows.nobody(99), rows.buy(29)] }, 'one line, one after the other');
-  assert.deepEqual(await told(report({ line: 'app/api/report/route.ts:8' }), 'report', 99), { written: 'not seen', notes: [UNSEEN(99)], history: [rows.nobody(99), rows.buy('unknown value')] }, 'two lines, maybe at the same time');
+  assert.deepEqual(await told(report({ line: 'app/api/report/route.ts:8' }), 'report', 99), { written: 'not seen', before: `29, ${BUY}`, notes: [UNSEEN(99)], history: [rows.nobody(99), rows.buy(29)] }, 'two lines');
+  assert.deepEqual(await told(report({ line: 'app/api/report/route.ts:8' }, clamp), 'report', 99), { written: 'not seen', notes: [UNSEEN(99)], history: [rows.nobody(99), rows.clamp] }, 'two lines, maybe at the same time, and nobody knows what the write left');
   const after = open(buy(open(shop(), 'first', 30), 'one'), 'seen', 29).request('slow', 'GET /api/products').request('fast', 'GET /api/products');
   look(buy(look(after, 'slow', 29).response('slow'), 'two'), 'fast', 28).response('fast');
   assert.equal((await told(after, 'slow', 29, 28)).written, BUY, 'the second purchase came after this page, and explains the other value');
@@ -199,7 +257,7 @@ test('a read that sees a write before its answer has come', async () => {
   const early = (w) => { const during = w.request('one', 'PUT /api/products/4', { click: 'Save' }).request('early', 'GET /api/products'); return set(look(during, 'early', 21), 'one', 21).response('early').response('one'); };
   assert.deepEqual(await told(early(open(shop(), 'first', 30)), 'early', 21), { written: SAVED, before: `30, ${SEEN}`, history: [rows.save(21), rows.seen(30)] });
   assert.deepEqual(await told(early(shop()), 'early', 21), { written: 'not seen', then: [`21, ${SAVED}`], history: [rows.save(21), rows.nobody(21)] }, 'it may have stood there before');
-  assert.deepEqual(await told(early(buy(open(shop(), 'first', 22))), 'early', 21), { written: 'not seen', then: [`21, ${SAVED}`], history: [rows.save(21), rows.nobody(21), rows.buy('unknown value')] }, 'the purchase or the save');
+  assert.deepEqual(await told(early(buy(open(shop(), 'first', 22))), 'early', 21), { written: BUY, before: `22, ${SEEN}`, then: [`21, ${SAVED}`], history: [rows.save(21), rows.buy(21), rows.seen(22)] }, 'the purchase has left the same');
 });
 
 test('nobody has written it, and it is another value than before', async () => {

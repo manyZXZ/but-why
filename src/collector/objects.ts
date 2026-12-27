@@ -2,7 +2,7 @@ import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey,
 import { isNotFound } from '../shared/rules.js';
 import { computedFrom, isOtherState, isTriggered, MOST_ROWS, tablesOf } from './cells.js';
 import type { RowEvent, Table, Text } from './cells.js';
-import { heldText, isRounded, isText, storedText } from './stored.js';
+import { amountOf, heldText, isRounded, isText, storedText } from './stored.js';
 
 type Row = Record<string, unknown>;
 type Field = Models[string]['fields'][number];
@@ -124,7 +124,7 @@ class ObjectCells {
   private update(place: Place, args: Row, row: Row | null): void {
     const data = isRow(args.data) ? args.data : {}, sets = this.sets(place, data), key = this.key(place, row, args);
     if (key) {
-      for (const { field, column } of sets) this.cell(place, key, column, field, given(data, field).value, row, given(data, field).how);
+      for (const { field, column } of sets) this.cell(place, key, column, field, given(data, field).value, row, given(data, field).how, addedTo(data, field));
       this.generated(place, key, sets, row);
     } else if (sets.length) this.toTable(place, 'change', 1, this.columnsOf(place, args), args);
     this.unnamed(place, args, key, row);
@@ -299,12 +299,13 @@ class ObjectCells {
     }
   }
 
-  private cell(place: Place, key: RowKey, column: CatalogColumn, field: Field | undefined, said: Scalar | undefined, row: Row | null, how: 'literal' | 'computed'): void {
+  private cell(place: Place, key: RowKey, column: CatalogColumn, field: Field | undefined, said: Scalar | undefined, row: Row | null, how: 'literal' | 'computed', added?: number): void {
     const back = field && row?.[field.name], value = isScalar(back) ? back : said;
     const { action } = this.event, events: RowEvent[] = action === 'upsert' ? ['insert', 'update'] : action === 'create' ? ['insert'] : ['update'];
     // What a trigger made of it, only the result can tell.
     const stored = !field || value === undefined ? undefined : isScalar(back) ? this.back(back, field, column) : isTriggered(column, ...events) ? undefined : this.held(value, field, column);
-    this.changes.writes.push({ ...this.seen, cell: { ...place.table!.name, key, column: column.column }, value, stored, how, ranAt: this.event.at });
+    this.changes.writes.push({ ...this.seen, cell: { ...place.table!.name, key, column: column.column }, value, stored, how, ranAt: this.event.at,
+      ...(added !== undefined && stored === undefined && !isTriggered(column, ...events) && { added }) });
   }
 
   /** The key of a row: from the result, else from the values it was given, in `create` or in `data` of an update, else from `where`. */
@@ -462,6 +463,11 @@ function changesOf(update: Row, { names }: Place): Row | null {
 function given(data: Row, { name }: Field): { value: Scalar | undefined; how: 'literal' | 'computed' } {
   const said = data[name], value = isRow(said) && 'set' in said ? said.set : said;
   return { value: isScalar(value) ? value : undefined, how: said === undefined || isRow(said) && COMPUTES.some((one) => one in said) ? 'computed' : 'literal' };
+}
+
+function addedTo(data: Row, { name }: Field): number | undefined {
+  const said = data[name], more = isRow(said) ? amountOf(said.increment) : undefined, less = isRow(said) ? amountOf(said.decrement) : undefined;
+  return more ?? (less && -less);
 }
 
 /** What `where` wants a field to be equal to: directly, in AND, or in the object that names a key of several columns. */

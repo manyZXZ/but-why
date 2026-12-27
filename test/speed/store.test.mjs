@@ -55,9 +55,9 @@ test('a counter with 30,000 writes: a card takes less than 200 ms, for the first
   const field = (name, columnId) => ({ name, codeName: null, tableId: 20_000, columnId });
   const query = (requestId, at, text, more) => ({ t: 'sql', via: null, db: 'local', tx: null, text, params: ['p1'], requestId, site: { file: 'app/page.tsx', line: 3 }, at, fields: [], rows: [], rowCount: 1, truncated: false, error: null, ...more });
   const load = (i, at) => [{ t: 'request', id: `page${i}`, method: 'GET', path: '/', at }, query(`page${i}`, at + 5, 'select id, stock from products', { fields: [field('id', 1), field('stock', 4)], rows: [['p1', i]] }), { t: 'response', id: `page${i}`, status: 200, at: at + 6 }];
-  await store.add([catalog, ...load(0, 1)], 'run');
+  await store.add([catalog, ...load(0, 1), { t: 'request', id: 'import', method: 'POST', path: '/api/import', at: 900 }], 'run');
   for (let i = 1; i <= count; i += 500) await store.add(Array.from({ length: 500 }, (_, n) => {
-    const at = 1_000 + (i + n) * 50, one = query(null, at, 'update products set stock = stock + 1 where id = $1');
+    const at = 1_000 + (i + n) * 300, one = query('import', at, 'update products set stock = stock + 1 where id = $1');
     return (i + n) % 20 ? [one] : [one, ...load(i + n, at + 10)];
   }).flat(), 'run');
   assert.equal(store.writes({ db: 'shop:5:1', schema: 'public', table: 'products', key: { id: 'p1' }, column: 'stock' }).length, count);
