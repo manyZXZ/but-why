@@ -34,7 +34,7 @@ export function world(tables, models = {}, limits = undefined) {
   const tell = (event) => { waiting.push({ at: ++at, ...event }); return steps; };
   const arrive = async () => { const events = waiting; waiting = []; await store.add(events, 'run'); };
   const sources = (now) => ({ store, root: () => null, readNow: async () => (now === undefined ? { error: 'timeout' } : now === 'gone' ? { gone: true } : now?.error ? now : { stored: now === null ? null : String(now) }) });
-  const ask = async (name, body, now) => { await arrive(); return json(await answerPage(sources(now), name, json(body))); };
+  const ask = async (name, body, now, late) => { await arrive(); return json(await answerPage(sources(now), name, json(body), late)); };
 
   const steps = {
     store, arrive,
@@ -50,6 +50,8 @@ export function world(tables, models = {}, limits = undefined) {
     response: (id, status = 200) => tell({ t: 'response', id, status }),
     /** The request went on to a server on this machine that has no tool. `answered` false: the connection broke, and nobody knows what is behind it. */
     beyond: (id, { answered = true } = {}) => tell({ t: 'child', parent: id, id: null, ...(answered && { unwatched: true }) }),
+    /** Under load the app has dropped something that this request did. */
+    dropped: (requestId) => tell({ t: 'dropped', requestId }),
     wait: (ms) => { at += ms; return steps; },
     tx: (tx, state) => tell({ t: 'tx', tx, state, savepoint: null }),
     /** `rows`: what came back, all of it from `table`. `rowCount` null: the driver did not say it. `as`: the names in the code of columns that have another one. */
@@ -61,7 +63,8 @@ export function world(tables, models = {}, limits = undefined) {
     prisma: (requestId, place, model, action, args, result, { tx = null, error = null } = {}) =>
       tell({ t: 'objects', via: 'prisma', db: 'local', tx, model, action, args, result, truncated: false, error, requestId, ...placeOf(place) }),
 
-    card: (shown, requestIds, now, more) => ask('card', { requestIds, shown, label: null, page: '/', lang: 'en', ...more }, now),
+    /** `late`: the app has not sent everything yet when the page asks. */
+    card: (shown, requestIds, now, { late, ...more } = {}) => ask('card', { requestIds, shown, label: null, page: '/', lang: 'en', ...more }, now, late),
     xray: (items, requestIds) => ask('xray', { requestIds, items }),
     last: (requestIds, page = '/', lang = 'en') => ask('last', { requestIds, tab: 'tab', page, lang }),
     /** The likely cause and the lines it names, or "no". The card, its text for the AI and the X-ray have to agree. */

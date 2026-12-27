@@ -335,6 +335,107 @@ test('one locked read did not see the other write because it came first: the oth
   assert.equal(await left(w, 120), 'no');
 });
 
+// ---- Under load an app drops rows: where the history knows that it lacks something, it names no cause
+const GAP = { en: 'My history has gaps here, so I name no cause.', tr: 'Geçmişimde burada boşluk var, bu yüzden sebep söylemiyorum.' };
+const purse = () => world({ wallets: { id: 'int4!', coins: 'int4' } });
+const readWallet = (w, id, line, value) => w.sql(id, line, 'SELECT id, coins FROM wallets WHERE id = $1', [1], { table: 'wallets', rows: [{ id: 1, coins: value }] });
+const writeWallet = (w, id, line, value) => w.sql(id, line, 'UPDATE wallets SET coins = $1 WHERE id = $2', [value, 1], { rowCount: 1 });
+const walletText = (value, request) => shownAs(String(value), { evidence: [inAnswer(request, 'coins', { id: 1, coins: value })] });
+/** What the card, the text for the AI and the X-ray say about the coins. */
+async function verdictOn(w, value, ids, now, { reader = ids[0], ...more } = {}) {
+  const shown = walletText(value, reader), said = [];
+  for (const lang of ['en', 'tr']) {
+    const card = await w.card(shown, ids, now, { lang, ...more }), { notes, causes } = cardView(card, lang);
+    assert.equal(card.source.kind, 'strong');
+    assert.deepEqual([notes.includes(GAP[lang]), causes.length], [card.prompt.split('\n').includes(GAP[lang]), card.diagnoses.length], card.prompt);
+    said.push([...card.diagnoses.map(({ kind }) => kind), ...(notes.includes(GAP[lang]) ? ['gap'] : [])].join(' + ') || 'nothing');
+  }
+  assert.equal(said[0], said[1]);
+  return said[0];
+}
+
+test('a purchase that read the balance again right before it wrote is no lost write, also if that read was dropped', async () => {
+  // `again`: what became of the second read. `gap`: the request that dropped something.
+  const buy = ({ again = true, gap } = {}) => {
+    const w = purse().request('buy', 'POST /buy', { click: 'Buy' }).request('daily', 'POST /daily', { page: false });
+    writeWallet(readWallet(readWallet(w, 'buy', 'buy.ts:3', 100), 'daily', 'daily.ts:3', 100), 'daily', 'daily.ts:4', 200).response('daily');
+    if (again) readWallet(w, 'buy', 'buy.ts:5', 200);
+    if (gap) w.dropped(gap);
+    writeWallet(w, 'buy', 'buy.ts:6', 170).response('buy').request('me', 'GET /me');
+    return readWallet(w, 'me', 'me.ts:2', 170).response('me');
+  };
+  assert.equal(await verdictOn(buy(), 170, ['me'], 170), 'nothing', 'everything has arrived');
+  assert.equal(await verdictOn(buy({ again: false, gap: 'buy' }), 170, ['me'], 170), 'gap');
+  assert.equal(await verdictOn(buy({ again: false, gap: 'daily' }), 170, ['me'], 170), 'lost-update', 'what the other request read does not matter');
+  assert.equal(await verdictOn(buy({ again: false }), 170, ['me'], 170), 'lost-update', 'it never read the balance again');
+  assert.equal(await verdictOn(buy({ gap: 'buy' }), 170, ['me'], 170), 'nothing', 'no cause was held back');
+});
+
+test('the page has dropped what it read later: its text is not called stale, on the card and in the X-ray', async () => {
+  const page = (gap) => {
+    const w = readWallet(purse().request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one').request('buy', 'POST /buy', { click: 'Buy' });
+    writeWallet(w, 'buy', 'buy.ts:6', 70).response('buy').request('two', 'GET /other');
+    return (gap ? w.dropped('two') : w).response('two');
+  };
+  const ids = ['one', 'buy', 'two'];
+  for (const [gap, said] of [[true, 'gap'], [false, 'stale']]) {
+    assert.equal(await verdictOn(page(gap), 100, ids, 70), said);
+    assert.deepEqual(await page(gap).xray([walletText(100, 'one')], ids), [{ kind: 'strong', stale: !gap }]);
+  }
+  assert.equal(await verdictOn(page(true), 100, ['one', 'buy'], 70), 'stale', 'the request that lacks something belongs to another page');
+});
+
+test('an open stream, a slow request and a page that asks every two seconds keep their causes', async () => {
+  const open = (limits) => readWallet(world({ wallets: { id: 'int4!', coins: 'int4' }, ticks: { id: 'int4!', count: 'int4' } }, {}, limits).request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one');
+  for (const line of ['GET /events', 'POST /slow']) {
+    const w = writeWallet(open().request('open', line).request('buy', 'POST /buy', { click: 'Buy' }), 'buy', 'buy.ts:6', 70).response('buy');
+    assert.equal(await verdictOn(w, 100, ['one', 'open', 'buy'], 70), 'stale', line);
+    assert.equal(await verdictOn(w, 100, ['one', 'open', 'buy'], 70, { late: true }), 'gap', 'the app is so busy that not everything has arrived');
+    assert.equal(await verdictOn(w, 100, ['one', 'open', 'buy'], 70), 'stale', 'and now it has');
+  }
+  const w = open({ requests: 50 }), ids = ['one'];
+  for (let i = 0; i < 400; i++) {
+    ids.push(`tick ${i}`);
+    w.request(`tick ${i}`, 'GET /ticks').sql(`tick ${i}`, 'ticks.ts:3', 'SELECT id, count FROM ticks', [], { table: 'ticks', rows: [{ id: 1, count: 1_000 + i }] }).response(`tick ${i}`);
+    if (i % 20 === 0) await w.arrive();
+  }
+  writeWallet(w.request('buy', 'POST /buy', { click: 'Buy' }), 'buy', 'buy.ts:6', 70).response('buy');
+  assert.equal(await verdictOn(w, 100, [...ids, 'buy'], 70), 'stale', 'after 400 more requests');
+});
+
+test('what a page asked for before it read the value may be forgotten, or be older than the tool: the value keeps its cause', async () => {
+  const w = world({ wallets: { id: 'int4!', coins: 'int4' }, posts: { id: 'int4!', title: 'text' } }, {}, { requests: 50 }), before = [];
+  for (let i = 0; i < 120; i++) {
+    before.push(`post ${i}`);
+    w.request(`post ${i}`, `GET /posts/${i}`).sql(`post ${i}`, 'posts.ts:3', 'SELECT id, title FROM posts WHERE id = $1', [i], { table: 'posts', rows: [{ id: i, title: `Post ${i}` }] }).response(`post ${i}`);
+    if (i % 20 === 0) await w.arrive();
+  }
+  writeWallet(readWallet(w.request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one').request('buy', 'POST /buy', { click: 'Buy' }), 'buy', 'buy.ts:6', 70).response('buy');
+  assert.equal(await verdictOn(w, 100, [...before, 'one', 'buy'], 70, { reader: 'one' }), 'stale');
+  assert.equal(await verdictOn(w, 100, ['never heard of', 'one', 'buy'], 70, { reader: 'one' }), 'stale');
+  assert.equal(await verdictOn(w, 100, ['one', 'buy', 'never heard of'], 70), 'gap', 'another process has answered it');
+  assert.equal(await verdictOn(w, 100, ['one', 'buy', before[3]], 70), 'gap', 'asked for afterwards, and forgotten');
+});
+
+test('an action of which something was dropped is not called unsaved', async () => {
+  const order = (build, status = 200) => build(world({ orders: { id: 'int4!', state: 'text' }, coupons: { id: 'int4!', used: 'bool' } }).request('order', 'POST /order', { click: 'Order' })).response('order', status);
+  const none = (w, tx) => w.sql('order', 'order.ts:4', 'UPDATE coupons SET used = true WHERE id = $1', [9], { rowCount: 0, tx });
+  const saves = (w, tx) => w.sql('order', 'order.ts:3', 'UPDATE orders SET state = $1 WHERE id = $2', ['new', 1], { rowCount: 1, tx });
+  for (const [name, build, status, ending] of [
+    ['0 rows', (w) => none(w), 200, '0 rows changed'], ['rolled back', (w) => saves(w.tx('t', 'begin'), 't').tx('t', 'rollback'), 200, 'write rolled back'],
+    ['a write failed', (w) => w.sql('order', 'order.ts:5', 'UPDATE coupons SET used = $1', [null], { error: { code: '23502', message: 'null value' } }), 200, 'write failed'], ['500', (w) => w, 500, 'no write seen']]) {
+    const whole = await order(build, status).last(['order']);
+    assert.equal(whole.diagnosis?.kind, 'not-saved', name);
+    for (const lang of ['en', 'tr']) {
+      const last = await order((w) => build(w.dropped('order')), status).last(['order'], '/', lang), { notes, causes } = actionView(last, lang);
+      assert.deepEqual([last.diagnosis, causes, notes.at(-1), last.prompt.split('\n').includes(GAP[lang])], [null, [], GAP[lang], true], name);
+      if (lang === 'en') assert.ok(last.line.endsWith(`, ${status}, ${ending}`), last.line);
+    }
+  }
+  const saved = await order((w) => saves(w.dropped('order'))).last(['order']);
+  assert.deepEqual([saved.line, saved.diagnosis, actionView(saved, 'en').notes], ['"Order", POST /order, 200, 1 write seen', null, []]);
+});
+
 // ---- An app that reads a timestamp without a zone as UTC: `setTypeParser(1114, (text) => new Date(text + 'Z'))`
 
 test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has changed, and the write was seen', async () => {
@@ -366,7 +467,8 @@ const bonus = (w, column = 'coins') => w.request('bonus', 'POST /api/admin/bonus
 const buy = (w, set = 'coins - 30') => w.request('buy', 'POST /api/buy', { click: 'Buy' }).sql('buy', `${BUY}:31`, `UPDATE users SET coins = ${set} WHERE id = $1`, ['u1'], { rowCount: 1 }).response('buy');
 /** What the card and the text for the AI say about the writer of the value and about the current one. */
 async function told(w, coins, now, { ids = ['me', 'buy', 'again'], lang = 'en' } = {}) {
-  const card = await w.card(shownAs(String(coins), { origin: 'state', evidence: [inReact('coins', { id: 'u1', coins })] }), ids, now, { lang });
+  await w.arrive();
+  const card = await w.card(shownAs(String(coins), { origin: 'state', evidence: [inReact('coins', { id: 'u1', coins })] }), ids.filter((id) => w.store.request(id)), now, { lang });
   const { lines, notes } = cardView(card, lang), line = (name) => lines.find((one) => one.name === name)?.text.replace(/^(just now|\d+ .*? ago|0 s), /, '');
   if (notes.length && !card.diagnoses.length) assert.ok(card.prompt.includes(notes[0]), card.prompt);
   return { unseen: card.unseen, written: line('Written'), before: line('Before'), notes };

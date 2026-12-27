@@ -5,7 +5,7 @@ import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { cellId, diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, pageOf, type Diagnosis } from './diagnose.js';
+import { cellId, diagnoseAction, diagnoseValue, holds, isHeldBack, isLater, isSameMoment, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
@@ -18,13 +18,14 @@ export interface Card { source: Source; page: string; label: string | null; read
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
+  hasGaps: boolean;                                                                                            // a cause was left out because the history lacks something
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
-  noQuery: boolean }                                                                                           // the app has not used a database yet
+  noQuery: boolean; hasGaps: boolean }                                                                         // the app has not used a database yet; no diagnosis was made because the history lacks something
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
-export interface Question { requestIds: string[]; incomplete: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
+export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 const SHORT = 3, LONG = 8;                                   // letters of a secret: shorter ones are also ordinary numbers; no other text has longer ones by chance
@@ -409,12 +410,12 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, older, shown, label, page, lang }: Question): Promise<Card> {
+export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, late, older, shown, label, page, lang }: Question): Promise<Card> {
   const { store } = sources, isOpen = !('read' in source) && !older;
   const facts = { source, read: null as CellRead | null, readAt: [] as Site[], before: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
     truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
-    older: source.kind === 'missing' && older,
+    older: source.kind === 'missing' && older, hasGaps: false,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
     unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };
 
@@ -429,7 +430,9 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
       facts.writerSeen = isWriter(older[0], read, tableWrites);
       if (!store.forgotWrites) facts.before = valueBefore(store.readsOf(read.cell), read, facts.writerSeen ? older[0] : undefined, older[facts.writerSeen ? 1 : 0], tableWrites);
-      facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
+      const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
+      facts.diagnoses = diagnoseValue(...asked);
+      facts.hasGaps = isHeldBack(...asked);
       Object.assign(facts, explain(facts.now, read, writes[0], tableWrites, store.firstSeen(read.cell)));
     }
   } else {
@@ -466,12 +469,13 @@ export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], 
   const sent = sameClick.filter(({ method }) => !onlyReads(method)).sort((a, b) => a.at - b.at);
   const noQuery = !sources.store.queried([...requestIds, ...sameClick.map(({ id }) => id)], sources.root);
   const found = noQuery ? null : diagnoseAction(sent, later);                   // nobody saw what became of it
+  const hasGaps = !found && sent.some(mayHaveSaved);
   const shown = found?.kind === 'not-saved' ? found.request : sent.filter(({ writes }) => writes > 0).at(-1) ?? sent.at(-1);
   if (!shown) return null;
   const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: shown.tableWrites, addresses: [withoutQuery(page), withoutQuery(shown.path)], texts: [shown.label, ...shown.errors.map(typedIn)] });
   const request = mask.request(shown);
   const sites = [shown.rolledBack, ...[...shown.errors, ...shown.tableWrites, ...shown.wrote].map(({ site }) => site)];
   const changedFiles = await findChanged(sites.map((site) => ({ requestId: shown.id, site, at: shown.at })), sources);
-  const { page: address, ...action } = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles, noQuery, page: withoutQuery(page) });
+  const { page: address, ...action } = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles, noQuery, hasGaps, page: withoutQuery(page) });
   return { ...action, line: actionLine(action.request, lang, noQuery), prompt: actionPrompt(action, address, lang) };
 }

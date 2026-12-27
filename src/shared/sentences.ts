@@ -215,6 +215,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
     if (unseen && !said) notes.push(unseen);
+    if (card.hasGaps) notes.push(t.hasGaps);
   } else {
     line(t.source, sourceText(card, t));
     if (source.kind === 'computed') {
@@ -270,6 +271,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
     if (unseen && !said) lines.push(unseen);
+    if (card.hasGaps) lines.push(t.hasGaps);
   } else {
     lines.push(`${t.source}: ${sourceText(card, t)}`);
     if (source.kind === 'computed') {
@@ -290,7 +292,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
 
 // ---- The last action
 
-type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles' | 'noQuery'>;
+type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles' | 'noQuery' | 'hasGaps'>;
 
 function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): string {
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
@@ -351,6 +353,7 @@ export function actionView(action: ActionCard, lang: Lang): CardView {
   if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: error ? [error] : [] });
   else if (error) view.notes.push(error);
   if (isElsewhere(action.request)) view.notes.push(`${t.wentOn} ${t.startToo}`);
+  if (action.hasGaps) view.notes.push(t.hasGaps);
   return view;
 }
 
@@ -361,5 +364,6 @@ export function actionPrompt(action: Action, page: string, lang: Lang): string {
     diagnosis ? notSavedText(action, t) : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),
     ...wroteTexts(action, t).map((text) => `${t.wroteTo}: ${text}`),
     ...(error ? [error] : []),
+    ...(action.hasGaps ? [t.hasGaps] : []),
     diagnosis ? t.confirmCause : t.findCause].join('\n');
 }
