@@ -155,7 +155,8 @@ class SqlCells {
 
   private read(statement: Statement | null): void {
     for (const table of new Set(this.fields.map((field) => field.table))) {
-      const fields = this.fields.filter((field) => field.table === table);
+      // What a DELETE returns as `new.column` is null and no value of the row.
+      const fields = this.fields.filter((field) => field.table === table && !(statement?.verb === 'delete' && this.isOther(statement, field)));
       const keyOf = this.keyOf(table, statement);
       const source = statement?.sources.find((ref) => this.find(ref) === table);
       const fromWrite = statement !== null && isWrite(statement) || source?.written === true;

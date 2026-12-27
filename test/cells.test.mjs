@@ -519,7 +519,12 @@ test('Postgres 18: old and new, when a name stands twice or the key itself chang
   const moved = await run('UPDATE users SET id = $1 WHERE id = $2 RETURNING old.id, name', ['u9', 'u1'], { columns: 'users.id, users.name', rows: [['u1', 'Ada']] });
   assert.deepEqual(written(moved), [['users.u9.id', 'u9', 'literal']]);
   const gone = await run('DELETE FROM items WHERE name = $1 RETURNING new.id, old.id AS gone', ['Mug'], { columns: 'items.id, items.id as gone', rows: [[null, 7]] });
-  assert.deepEqual(written(gone).map(([name]) => name), ['items.7.id', 'items.7.name']);
+  assert.deepEqual([written(gone).map(([name]) => name), read(gone)], [['items.7.id', 'items.7.name'], [['items.7.id', 7]]]);
+});
+test('null in a column of JSON: SQL and JSON have one each, and the app sees no difference', async () => {
+  const from = catalogOf({ t: 'id int4*, data jsonb' });
+  assert.deepEqual(read(await run('SELECT id, data FROM t', [], { columns: 't.id, t.data', rows: [[1, null]], from })), [['t.1.id', 1]]);
+  assert.deepEqual((await run('UPDATE t SET data = $1 WHERE id = 1', [null], { count: 1, from })).writes.map(({ value, stored }) => [value, stored]), [[null, undefined]]);
 });
 
 test('isSqlWrite: also for a query that failed', async () => {

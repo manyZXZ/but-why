@@ -7,11 +7,12 @@ type Row = Record<string, unknown>;
 type Field = Models[string]['fields'][number];
 interface Column { field: Field; column: CatalogColumn }
 /** Where the rows of a model live. `complete`: the catalog has its table and every column. */
-interface Place { table: Table | null; columns: Column[]; relations: Field[]; names: Set<string>; complete: boolean }
+interface Place { model: string; table: Table | null; columns: Column[]; relations: Field[]; names: Set<string>; complete: boolean }
 
 const WRITES = /^(create|update|upsert|delete)/;
 const NO_CELLS = new Set(['aggregate', 'count', 'groupBy', 'queryRaw']);
 const COMPUTES = ['increment', 'decrement', 'multiply', 'divide', 'push'];
+const MINUTE = 60_000, DAY = 86_400_000;
 
 const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isScalar = (value: unknown): value is Scalar => value === null || ['string', 'number', 'boolean'].includes(typeof value);
@@ -114,7 +115,7 @@ class ObjectCells {
       for (const { field, column } of sets) this.cell(place, key, column, field, given(data, field).value, row, given(data, field).how);
       this.generated(place, key, sets, row);
     } else if (sets.length) this.toTable(place, 1, this.columnsOf(place, data), args);
-    this.unnamed(place, data, key);
+    this.unnamed(place, data, key, row);
     this.nested(place, data, row, false, true, key);
   }
 
@@ -129,7 +130,8 @@ class ObjectCells {
       }
       this.generated(place, key, sets, row);
     } else if (sets.length) this.toTable(place, 1, written, {});
-    const others = this.allColumns(place)?.filter((name) => !written?.includes(name)) ?? null;
+    const old = place.table?.triggered ? [] : place.columns.filter(({ field, column }) => field.type === 'DateTime' && !names(create, field.name) && this.isOld(row?.[field.name], column));
+    const others = this.allColumns(place)?.filter((name) => !written?.includes(name) && !old.some(({ column }) => column.column === name)) ?? null;
     if (others?.length !== 0) this.toTable(place, null, others, {}, key);
     for (const data of [create, update]) this.nested(place, data, null, false, false, key);
   }
@@ -153,11 +155,28 @@ class ObjectCells {
     if (sets.length) for (const column of place.table?.columns ?? []) if (column.generated) this.cell(place, key, column, fieldOf(place, column), undefined, row, 'computed');
   }
 
-  /** What an update may write without naming it: any column if the table has a trigger, else the times. One of them can be the `@updatedAt` field, which the models do not mark. */
-  private unnamed(place: Place, data: unknown, key: RowKey | null): void {
+  /** What an update may write without naming it: any column if the table has a trigger, else the times. */
+  private unnamed(place: Place, data: unknown, key: RowKey | null, row: Row | null = null): void {
     const sets = isRow(data) ? this.sets(place, data) : [];
-    const others = (place.table?.triggered ? place.table.columns : timesOf(place)).filter((column) => !column.generated && !sets.some((set) => set.column === column));
+    const others = (place.table?.triggered ? place.table.columns : this.times(place, row)).filter((column) => !column.generated && !sets.some((set) => set.column === column));
     if (sets.length && others.length) this.toTable(place, null, others.map(({ column }) => column), {}, key);
+  }
+
+  /** The times of a row that Prisma may have set by itself: one of them can be the `@updatedAt` field, which the models do not mark. */
+  private times(place: Place, row: Row | null): CatalogColumn[] {
+    return place.columns.filter(({ field, column }) => field.type === 'DateTime' && !this.isOld(row?.[field.name], column)).map(({ column }) => column);
+  }
+
+  /** Whether a time came back that is not of this moment, so Prisma has not set it in this write. */
+  private isOld(value: unknown, { type }: CatalogColumn): boolean {
+    return value === null || Math.abs(Date.parse(String(value)) - this.event.at) > (type === 'date' ? DAY : MINUTE);
+  }
+
+  /** The columns that an UPDATE of these ones may change: also the generated ones and the times. Null: not known. */
+  private changedWith(place: Place, columns: string[] | null, row: Row | null = null): string[] | null {
+    if (!columns || !place.table || place.table.triggered) return null;
+    const more = [...place.table.columns.filter((column) => column.generated), ...this.times(place, row)];
+    return [...new Set([...columns, ...more.map(({ column }) => column)])];
   }
 
   /**
@@ -168,7 +187,7 @@ class ObjectCells {
     for (const field of place.relations) {
       const operations = data[field.name];
       if (!isRow(operations)) continue;
-      const related = this.place(field.type), { create, createMany, ...others } = operations;
+      const related = this.place(field.type), { create, createMany, ...others } = operations, { here, there } = foreignKey(place, field, related);
       const many = isRow(createMany) ? createMany : {}, made = [...rowsOf(create), ...rowsOf(many.data)];
       const back = isNew && !Object.keys(others).length ? rowsOf(row?.[field.name]) : [];
       for (const one of back) this.create(related, {}, one);
@@ -178,19 +197,20 @@ class ObjectCells {
       for (const [name, value] of Object.entries(others)) {
         const rows = rowsOf(value), where = rows.length === 1 ? { where: rows[0] } : {};
         if (name === 'update' || name === 'updateMany') for (const one of rows) {
-          const changes = isRow(one.data) ? one.data : one;
-          const columns = this.columnsOf(related, changes);
-          this.toTable(related, null, columns && [...columns, ...timesOf(related).map(({ column }) => column).filter((column) => !columns.includes(column))], { where: one.where });
+          const changes = isRow(one.data) ? one.data : one, columns = this.columnsOf(related, changes);
+          if (columns?.length !== 0) this.toTable(related, null, this.changedWith(related, columns), { where: one.where });
           this.nested(related, changes, null, false, ran);
         } else if (name === 'upsert' || name === 'connectOrCreate') {
           this.toTable(related, null, this.allColumns(related), {});
           for (const one of rows) for (const inner of [one.create, one.update]) if (isRow(inner)) this.nested(related, inner, null, false, false);
         }
-        // `connect`, `disconnect` and `set` change a foreign key, and the models do not say which column that is, nor in which of the two tables.
-        else this.toTable(related, null, null, name === 'set' ? {} : where);
+        else if (name.startsWith('delete')) this.toTable(related, null, null, where);
+        // `connect`, `disconnect` and `set` only change the foreign key.
+        else if (there?.length !== 0) this.toTable(related, null, this.changedWith(related, there), name === 'set' ? {} : where);
       }
       // A list means that the key is in the other table.
-      if (!isNew && place.table && Object.entries(operations).some(([name, value]) => !/^update|Many$/.test(name) && !Array.isArray(value))) this.toTable(place, null, null, {}, key);
+      const isMoved = Object.entries(operations).some(([name, value]) => !/^update|Many$/.test(name) && !Array.isArray(value));
+      if (isMoved && !isNew && place.table && here?.length !== 0) this.toTable(place, null, this.changedWith(place, here, row), {}, key);
     }
   }
 
@@ -253,7 +273,7 @@ class ObjectCells {
 
   private text(value: Scalar, { type: kind, labels }: Field, { type }: CatalogColumn, inForm: typeof storedText): Text {
     const { timeZone } = this.catalog;
-    if (value === null) return null;
+    if (value === null) return inForm(null, type);
     if (type === 'enum') return labels?.[String(value)] ?? String(value);
     if (this.event.via === 'drizzle') return inForm(value, type, timeZone);
     // Prisma gives money without its sign and a `timetz` without its zone.
@@ -312,14 +332,27 @@ class ObjectCells {
       const column = field.kind === 'object' ? undefined : table?.columns.find((one) => one.column === field.column);
       return column ? [{ field, column }] : [];
     });
-    const place = { table, columns, relations, names: new Set(fields.map((field) => field.name)), complete: table !== null && columns.length + relations.length === fields.length };
+    const place = { model, table, columns, relations, names: new Set(fields.map((field) => field.name)), complete: table !== null && columns.length + relations.length === fields.length };
     this.places.set(model, place);
     return place;
   }
 }
 
 const fieldOf = (place: Place, column: CatalogColumn) => place.columns.find((one) => one.column === column)?.field;
-const timesOf = (place: Place) => place.columns.filter(({ field }) => field.type === 'DateTime').map(({ column }) => column);
+
+/**
+ * The columns of the two tables that can be the foreign key of a relation. The models do not say it, but its usual name does: `userId` belongs to `user`.
+ * Null: any column.
+ */
+function foreignKey(place: Place, { name, type }: Field, related: Place): { here: string[] | null; there: string[] | null } {
+  const plain = (one: string) => one.replaceAll('_', '').toLowerCase();
+  const keys = (from: Place, relation: string, to: Place) => (to.table?.key.length !== 1 ? []
+    : from.columns.filter(({ field }) => plain(field.name) === `${plain(relation)}id`).map(({ column }) => column.column));
+  const own = keys(place, name, related);
+  if (own.length) return { here: own, there: [] };
+  const back = related.relations.filter((one) => one.type === place.model && !(type === place.model && one.name === name)).map((one) => keys(related, one.name, place));
+  return back.length && back.every((one) => one.length) ? { here: [], there: back.flat() } : { here: null, there: null };
+}
 
 /** What `data` gives a field. The value is undefined if it was not kept or if it is computed. */
 function given(data: Row, { name }: Field): { value: Scalar | undefined; how: 'literal' | 'computed' } {

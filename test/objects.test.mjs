@@ -151,10 +151,10 @@ test('upsert with an empty update: perhaps nothing was written', () => {
 
 test('a nested create in an upsert: only one of the two branches ran', () => {
   const changes = run('User.upsert', { where: { id: 'u1' }, update: { name: 'Ada' }, create: { id: 'u1', name: 'Ada', orders: { create: { total: 5 } } } }, { id: 'u1', name: 'Ada' });
-  assert.deepEqual(toRows(changes).slice(-2), [['orders', ORDER, null, null], ['users', null, null, { id: 'u1' }]]);
+  assert.deepEqual(toRows(changes).at(-1), ['orders', ORDER, null, null]);
   const deeper = { where: { id: 7 }, update: {}, create: { total: 5, user: { create: { id: 'u2' } } } };
   const inside = run('User.update', { where: { id: 'u1' }, data: { orders: { upsert: [deeper] } } }, { id: 'u1' });
-  assert.deepEqual(toRows(inside).map(([table, columns]) => [table, columns]), [['orders', ORDER], ['users', USER], ['orders', null]]);
+  assert.deepEqual(toRows(inside).map(([table, columns]) => [table, columns]), [['orders', ORDER], ['users', USER], ['orders', ['user_id']]]);
 });
 test('upsert: the key in where counts only if create gives the same one', () => {
   const upsert = (where, update, create, result) => run('User.upsert', { where, update, create }, result), name = 'Ada';
@@ -213,10 +213,8 @@ test('createManyAndReturn and updateManyAndReturn: each row that came back', () 
 });
 
 test('a nested create that did not come back', () => {
-  const update = (create) => run('User.update', { where: { id: 'u1' }, data: { coins: 20, orders: { create } } }, { id: 'u1', coins: 20 });
-  assert.deepEqual([written(update([{ total: 30 }])), toRows(update([{ total: 30 }]))], [[['users.u1.coin_balance', 20, 'literal']], [['orders', ORDER, 1, null]]]);
-  // Not a list: the foreign key may be in the row around it.
-  assert.deepEqual(toRows(update({ total: 30 })), [['orders', ORDER, 1, null], ['users', null, null, { id: 'u1' }]]);
+  const changes = run('User.update', { where: { id: 'u1' }, data: { coins: 20, orders: { create: { total: 30 } } } }, { id: 'u1', coins: 20 });
+  assert.deepEqual([written(changes), toTable(changes)], [[['users.u1.coin_balance', 20, 'literal']], [['orders', ORDER, 1, false]]]);
 });
 test('a nested create below a new row: what came back is new', () => {
   const data = { id: 'u1', orders: { create: [{ total: 30 }, { total: 5 }] } };
@@ -227,29 +225,40 @@ test('a nested create below a new row: what came back is new', () => {
 });
 test('a nested create below a row that was there: what came back may be old', () => {
   const changes = run('User.update', { where: { id: 'u1' }, data: { orders: { create: { total: 30 } } }, include: { orders: true } }, { id: 'u1', orders: [{ id: 1, total: '4' }, { id: 7, total: '30' }] });
-  assert.deepEqual([changes.writes, toRows(changes)], [[], [['orders', ORDER, 1, null], ['users', null, null, { id: 'u1' }]]]);
+  assert.deepEqual([changes.writes, toTable(changes)], [[], [['orders', ORDER, 1, false]]]);
 });
 test('other nested writes: which columns, not how many rows', () => {
   const nested = (orders) => toTable(run('User.update', { where: { id: 'u1' }, data: { orders } }, { id: 'u1' })).map(([table, columns, rows]) => [table, columns, rows]);
   assert.deepEqual(nested({ update: { where: { id: 7 }, data: { total: 5 } } }), [['orders', ['total'], null]]);
   assert.deepEqual(nested({ updateMany: [{ where: {}, data: { total: 5 } }] }), [['orders', ['total'], null]]);
   assert.deepEqual(nested({ upsert: [{ where: { id: 7 }, update: {}, create: {} }] }), [['orders', ORDER, null]]);
-  assert.deepEqual(nested({ upsert: { update: {}, create: {} } }), [['orders', ORDER, null], ['users', null, null]]);
-  assert.deepEqual(nested({ connectOrCreate: { where: { id: 7 }, create: {} } }), [['orders', ORDER, null], ['users', null, null]]);
-  assert.deepEqual(nested({ delete: true }), [['orders', null, null], ['users', null, null]]);
+  assert.deepEqual(nested({ connectOrCreate: { where: { id: 7 }, create: {} } }), [['orders', ORDER, null]]);
+  assert.deepEqual(nested({ delete: { id: 7 } }), [['orders', null, null]]);
   assert.deepEqual(nested({ deleteMany: {} }), [['orders', null, null]]);
   assert.deepEqual(nested({ createMany: { data: [{ total: 1 }, { total: 2 }], skipDuplicates: true } }), [['orders', ORDER, null]]);
 });
-test('connect, disconnect and set change a foreign key: in one of the two tables, the models do not say in which', () => {
-  const nested = (orders) => toRows(run('User.update', { where: { id: 'u1' }, data: { orders } }, { id: 'u1' })), user = ['users', null, null, { id: 'u1' }];
-  assert.deepEqual(nested({ connect: { id: 7 } }), [['orders', null, null, { id: '7' }], user]);
-  assert.deepEqual(nested({ disconnect: true }), [['orders', null, null, null], user]);
-  // A list: the key is in the other table.
-  assert.deepEqual(nested({ connect: [{ id: 7 }] }), [['orders', null, null, { id: '7' }]]);
-  assert.deepEqual(nested({ disconnect: [{ id: 7 }, { id: 8 }] }), [['orders', null, null, null]]);
-  assert.deepEqual(nested({ set: [{ id: 7 }] }), [['orders', null, null, null]]);
+test('connect, disconnect and set change a foreign key', () => {
+  const nested = (operation, args, more) => toRows(run(operation, args, {}, more));
+  const ofUser = (orders, more) => nested('User.update', { where: { id: 'u1' }, data: { orders } }, more), ofOrder = (user, more) => nested('Order.update', { where: { id: 7 }, data: { user } }, more);
+  // An order has `user` and `userId`: the key is there, whichever side the write starts from.
+  const key = (row) => [['orders', ['user_id'], null, row && { id: row }]];
+  assert.deepEqual([ofUser({ connect: { id: 7 } }), ofUser({ disconnect: [{ id: 7 }, { id: 8 }] }), ofUser({ set: [{ id: 7 }] })], [key('7'), key(null), key(null)]);
+  assert.deepEqual([ofOrder({ connect: { id: 'u1' } }), ofOrder({ disconnect: true })], [key('7'), key('7')]);
+  assert.deepEqual(ofOrder({ delete: true }), [['users', null, null, null], ...key('7')]);
   const created = run('Order.create', { data: { total: 5, user: { connect: { id: 'u1' } } } }, { id: 7, userId: 'u1', total: '5' });
-  assert.deepEqual([written(created).map(([name]) => name), toRows(created)], [ORDER.map((column) => `orders.7.${column}`), [user]]);
+  assert.deepEqual([written(created).map(([name]) => name), created.tableWrites], [ORDER.map((column) => `orders.7.${column}`), []]);
+  // Under any other name it can be any column of the two tables.
+  const other = { models: { ...models, Order: { ...models.Order, fields: fieldsOf('id Int, buyer=user_id String, total Decimal, user [User]') } } }, user = ['users', null, null, { id: 'u1' }], order = ['orders', null, null, { id: '7' }];
+  assert.deepEqual([ofUser({ connect: { id: 7 } }, other), ofOrder({ connect: { id: 'u1' } }, other)], [[order, user], [user, order]]);
+  // A list: the key is not in the row around it.
+  assert.deepEqual(ofUser({ connect: [{ id: 7 }] }, other), [order]);
+  // A model that belongs to itself, and one without a key of its own for the relation.
+  const Node = { schema: null, table: 'nodes', fields: fieldsOf('id Int, parentId=parent_id Int, updatedAt=updated_at DateTime, parent [Node], children [Node], tags [Tag]') };
+  const Tag = { schema: null, table: 'tags', fields: fieldsOf('id Int, nodes [Node]') };
+  const tree = { models: { Node, Tag }, catalog: catalogOf({ nodes: { id: 'int4*', parent_id: 'int4', updated_at: 'timestamp' }, tags: { id: 'int4*' } }) };
+  const ofNode = (data) => nested('Node.update', { where: { id: 1 }, data }, tree), moved = ['parent_id', 'updated_at'];
+  assert.deepEqual([ofNode({ parent: { connect: { id: 2 } } }), ofNode({ children: { connect: [{ id: 3 }] } })], [[['nodes', moved, null, { id: '1' }]], [['nodes', moved, null, { id: '3' }]]]);
+  assert.deepEqual(ofNode({ tags: { connect: [{ id: 5 }] } }), [['tags', null, null, { id: '5' }]]);
 });
 
 test('reads without cells, raw writes, actions that are not known', () => {
@@ -277,10 +286,10 @@ test('a key of two columns, under its own name and in the result', () => {
   assert.equal(written(run('Member.create', { data: { teamId: 't1', userId: 'u1', level: 1 } }, {})).length, MEMBER.length);
 });
 test('one of the times may be an @updatedAt field, and the models do not say which: no cell is claimed', () => {
-  const back = { id: 1, body: 'x', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-27T09:00:00.000Z' }, where = { id: 1 }, times = ['read_at', 'created_at', 'updated_at'];
+  const back = { id: 1, body: 'x' }, where = { id: 1 }, times = ['read_at', 'created_at', 'updated_at'];
   const changes = run('Note.update', { where, data: { body: 'x' } }, back);
   assert.deepEqual([written(changes), toRows(changes)], [[['notes.1.body', 'x', 'literal']], [['notes', times, null, { id: '1' }]]]);
-  assert.deepEqual(toRows(run('Note.update', { where, data: { updatedAt: back.updatedAt } }, back)), [['notes', ['read_at', 'created_at'], null, { id: '1' }]]);
+  assert.deepEqual(toRows(run('Note.update', { where, data: { updatedAt: '2026-12-27T09:00:00.000Z' } }, back)), [['notes', ['read_at', 'created_at'], null, { id: '1' }]]);
   assert.deepEqual(run('Note.update', { where, data: {} }, back).tableWrites, []);
   assert.deepEqual(toRows(run('Note.updateMany', { where: { read: false }, data: { read: true } }, { count: 3 })), [['notes', ['read'], 3, null], ['notes', times, null, null]]);
   assert.deepEqual(toRows(run('Note.updateMany', { where, data: { read: true } }, { count: 1 })), [['notes', times, null, { id: '1' }]]);
@@ -289,6 +298,23 @@ test('one of the times may be an @updatedAt field, and the models do not say whi
   const User = { ...models.User, fields: [...models.User.fields, ...fieldsOf('notes [Note]')] };
   const nested = run('User.update', { where: { id: 'u1' }, data: { notes: { update: { where, data: { body: 'x' } } } } }, { id: 'u1' }, { models: { ...models, User } });
   assert.deepEqual(toRows(nested), [['notes', ['body', ...times], null, { id: '1' }]]);
+});
+test('a time that came back and is not of this moment was not set by this write', () => {
+  const at = Date.parse('2026-12-27T09:00:00.250Z'), now = { event: { at } }, where = { id: 1 }, old = '2026-12-27T08:58:00.000Z';
+  const times = (result, more = now) => run('Note.update', { where, data: { body: 'x' } }, { id: 1, ...result }, more).tableWrites.map(({ columns }) => columns);
+  assert.deepEqual(times({ readAt: null, createdAt: old, updatedAt: '2026-12-27T09:00:00.100Z' }), [['updated_at']]);
+  assert.deepEqual(times({ readAt: null, createdAt: old, updatedAt: old }), []);
+  assert.deepEqual(times({ createdAt: old }), [['read_at', 'updated_at']]);
+  assert.deepEqual(toRows(run('Note.upsert', { where, update: { body: 'x' }, create: { id: 1, body: 'x', readAt: old } }, { id: 1, readAt: old, createdAt: old, updatedAt: old }, now)), [['notes', ['id', 'read', 'read_at'], null, { id: '1' }]]);
+  // An adapter writes and reads a `timestamptz` in the clock of the session: what Prisma set comes back as it was. A `date` is as old as its day.
+  const zoned = { ...now, catalog: catalogOf({ notes: { ...TABLES.notes, read_at: 'timestamptz', updated_at: 'date' } }, { timeZone: 'Europe/Istanbul' }) };
+  assert.deepEqual(times({ readAt: '2026-12-27T09:00:00.100Z', createdAt: old, updatedAt: '2026-12-27T00:00:00.000Z' }, zoned), [['read_at', 'updated_at']]);
+  assert.deepEqual(times({ readAt: '2026-12-27T12:00:00.100Z', createdAt: old, updatedAt: '2026-12-25T00:00:00.000Z' }, zoned), []);
+});
+test('null in a column of JSON: SQL and JSON have one each, and Prisma gives both as null', () => {
+  const more = { catalog: catalogOf({ settings: { id: 'int4*', data: 'jsonb' } }), models: { Setting: { schema: null, table: 'settings', fields: fieldsOf('id Int, data Json') } } };
+  const changes = run('Setting.update', { where: { id: 1 }, data: { data: null } }, { id: 1, data: null }, more);
+  assert.deepEqual([read(changes), changes.writes.map(({ value, stored }) => [value, stored])], [[['settings.1.id', 1]], [[null, undefined]]]);
 });
 
 const PRICES = { prices: { id: 'int4*', price: 'numeric(10,2)', rate: 'numeric(2,1)', at: 'timestamp(0)', total: 'numeric(10,2)=', name: 'text' } };

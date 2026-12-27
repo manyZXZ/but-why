@@ -32,7 +32,8 @@ export function isRounded(value: Scalar, type: string): boolean {
 
 /** A value as Postgres holds it, in one form. `modifier`: of the column it is written into. Undefined: it cannot be told. Never throws. */
 export function storedText(value: Scalar, type: string, timeZone?: string | null, modifier = -1): string | null | undefined {
-  if (value === null) return null;
+  const isJson = type === 'json' || type === 'jsonb';        // the app sees the parsed value, and SQL's null looks like the one of JSON
+  if (value === null || isJson) return isJson ? undefined : null;
   const text = String(value);
   if (WHOLE.has(type)) return isWhole(text) ? decimal(text) : undefined;
   switch (type) {
@@ -45,7 +46,6 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
     case 'uuid': return uuid(text);
     case 'date': case 'timestamp': case 'timestamptz': return moment(text, type, timeZone ?? null, modifier);
     case 'time': return clockTime(text, modifier);
-    case 'json': case 'jsonb': return undefined;             // the app sees the parsed value
     default: return text;
   }
 }
