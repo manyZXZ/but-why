@@ -180,11 +180,14 @@ test('a JSON answer shows only that the page once received the value: found, but
   assert.deepEqual([picked([coins('u1'), coins('u2')])].map((source) => [say(source), source.confirmed]), [['weak users.coins[u2]', true]]);
 });
 
-test('the value on screen lives nowhere: at most weak', () => {
-  for (const evidence of [[json('coins', { id: 'u2', coins: 20 })], [coins('u2')]]) {
-    is('weak users.coins[u2]', show(20, evidence, { origin: null }), two);
-    for (const origin of ['state', 'server', undefined]) is('strong users.coins[u2]', show(20, evidence, { origin }), two);
-  }
+test('the value on screen lives nowhere: at most weak, unless a React object confirms the cell', () => {
+  const answer = json('coins', { id: 'u2', name: 'Bora', coins: 20 });
+  is('weak users.coins[u2]', show(20, [answer], { origin: null }), two);
+  for (const origin of ['state', 'server', undefined]) is('strong users.coins[u2]', show(20, [answer], { origin }), two);
+  // const user = use(load('/api/me')) with the promise kept in a module: no state holds the value, the props of <Coins user={user} /> do
+  const source = ask(show(20, [coins('u2'), answer], { origin: null }), two);
+  assert.deepEqual([say(source), source.confirmed], ['strong users.coins[u2]', true]);
+  is('weak users.coins[u2]', show(20, [coins('u2', { row: 'loose' }), answer], { origin: null }), two);
   is('candidates users.coins[u1] users.coins[u2]', show(20, [], { origin: null }), two);
   is('cache users.coins[u2]', show(20, [coins('u2')], { origin: null }), row('users', 'u2', { coins: 20 }, { requestId: 'before' }));
 });
