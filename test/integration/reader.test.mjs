@@ -76,6 +76,17 @@ for (const url of process.env.TENANTS.split(' ')) {
 }
 setInterval(() => {}, 1_000);`,
 
+  // The engine of a client has read the variable long before its first query, and the variable says something else by then.
+  later: `
+const clients = [];
+for (const url of process.env.TENANTS.split(' ')) {
+  process.env.DATABASE_URL = url;
+  clients.push(open());
+  await clients.at(-1).$connect();
+}
+for (const client of clients) await client.$transaction(async (tx) => console.log((await tx.user.findUnique({ where: { id: 'u1' } })).coins));
+setInterval(() => {}, 1_000);`,
+
   // What a development server does after every change of the module that makes the client.
   forgotten: `
 for (let i = 0; i < 5; i++) await open().user.count();
@@ -105,6 +116,38 @@ async function fullPooler(t, url) {
   return Object.assign(new URL(url), { port: String(pooler.address().port) }).href;
 }
 
+/**
+ * Prisma's service in front of a database: a client of 5 or 6 asks it over HTTP, with `queryRaw` for the tool and `findUnique` for the app here.
+ * The first question of the tool is answered late, as by a service that has to start first. `silent`: the tool gets no answer at all.
+ */
+async function startService(t, db, late) {
+  const service = { silent: false, unanswered: 0, asked: [] };
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request.setEncoding('utf8')) body += part;
+    const { batch, ...single } = JSON.parse(body), answers = [];
+    const raw = (batch ?? [single]).every(({ action }) => action === 'queryRaw');
+    if (raw && !service.asked.length) await new Promise((resolve) => { setTimeout(resolve, late); });
+    if (raw && service.silent) {
+      service.unanswered++;
+      return response.on('close', () => { service.unanswered--; });
+    }
+    for (const { query } of batch ?? [single]) {
+      if (!raw) answers.push({ data: { findUniqueUser: { coins: 50 } } });
+      else {
+        const { query: text, parameters } = query.arguments;
+        service.asked.push(text);
+        const { rows, fields } = await db.query({ text, values: JSON.parse(parameters), rowMode: 'array' });
+        answers.push({ data: { queryRaw: { columns: fields.map(({ name }) => name), types: fields.map(() => 'string'), rows } } });
+      }
+    }
+    response.setHeader('content-type', 'application/json').end(JSON.stringify(batch ? { batchResult: answers } : answers[0]));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  return Object.assign(service, { url: `http://127.0.0.1:${server.address().port}` });
+}
+
 describe('the reader', { concurrency: 3 }, () => {
   for (const version of [5, 6, 7]) describe(`with Prisma ${version}`, { concurrency: 1 }, () => {
     let folder, schema, databases = 0;
@@ -128,7 +171,7 @@ describe('the reader', { concurrency: 3 }, () => {
       await client.query(schema);
       // From another connection: inside a transaction Postgres repeats its first answer.
       const others = async (which = 'true') => (await postgres.sql(`select from pg_stat_activity where datname = $1 and pid <> $2 and ${which}`, [name, client.processID])).rows.length;
-      return { name, url, others, close: () => client.end(), sql: async (text, params) => (await client.query(text, params)).rows };
+      return { name, url, others, client, close: () => client.end(), sql: async (text, params) => (await client.query(text, params)).rows };
     }
 
     async function start(t, url, env = {}) {
@@ -141,9 +184,9 @@ describe('the reader', { concurrency: 3 }, () => {
     /** A script that runs until the test ends. */
     async function startScript(t, name, env, flags = []) {
       const collector = await startCollector(t);
-      const child = spawn('node', [...flags, `reader-${name}.mjs`], { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+      const child = spawn('node', [...flags, `reader-${name}.mjs`], { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
       const output = [];
-      child.stdout.setEncoding('utf8').on('data', (part) => output.push(part));
+      for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => output.push(part));
       t.after(() => stopTree(child));
       return { collector, output, ...asked(collector) };
     }
@@ -329,6 +372,27 @@ describe('the reader', { concurrency: 3 }, () => {
       assert.equal(asked.length, 1, asked.join('\n'));
     });
 
+    if (version !== 7) test('reads through the service of Prisma, and an unanswered question does not keep the app alive', async (t) => {
+      const { client } = await database(t);
+      const service = await startService(t, client, 2_500);
+      const { NODE_OPTIONS } = watchedEnv({}, folder);
+      const toService = 'const{fetch}=globalThis;globalThis.fetch=(url,init)=>fetch(String(url).replace(/^https:..[^/]+/,process.env.SERVICE),init)';
+      const app = await start(t, 'prisma+postgres://service.test/?api_key=key', { SERVICE: service.url, NODE_OPTIONS: `${NODE_OPTIONS} --import "data:text/javascript,${toService}"` });
+      assert.equal((await app.get('/coins')).body, '50');
+      assert.deepEqual(await app.read(), { value: '50' });
+      assert.equal(service.asked[0], 'select 1');
+      assert.doesNotMatch(app.output.join(''), /^but-why/m);
+
+      service.silent = true;
+      const { error } = await app.read();
+      assert.match(error.message, /did not answer/);
+      await until(() => !service.unanswered, 'the end of the question');
+      void app.read().catch(() => {});
+      await until(() => service.unanswered, 'the next question');
+      assert.equal((await app.get('/end')).status, 200);
+      await until(() => app.output.includes('ended\n'), 'the end of the app', 15_000);              // Node itself would wait five minutes for the answer
+    });
+
     // A Prisma 7 client is handed its address, and the pool of `pg` lets go of its connections by itself.
     if (version !== 7) test('every client is read where it was opened, whatever the variable says now', async (t) => {
       const [one, two] = [await database(t), await database(t)];
@@ -337,6 +401,34 @@ describe('the reader', { concurrency: 3 }, () => {
       await Promise.all([app.catalog(one.name), app.catalog(two.name)]);
       await until(async () => await one.others() === 1, 'the end of the reader\'s connection');          // the one that is left is the app's
       assert.deepEqual([await app.read({}, one.name), await app.read({}, two.name)], [{ value: '50' }, { value: '222' }]);
+    });
+
+    if (version !== 7) test('a client whose variable has changed since it was made is not read', async (t) => {
+      const [one, two] = [await database(t), await database(t)];
+      await two.sql(`update users set coin_balance = 222`);
+      const app = await startScript(t, 'later', { TENANTS: `${one.url} ${two.url}` });
+      assert.deepEqual(await app.read({}, two.name), { value: '222' });
+      const { nothing, changed } = systemTexts().tool;
+      await until(() => app.output.length > 2, 'the line in the terminal');
+      assert.deepEqual(app.output.toSorted(), ['222\n', '50\n', `but-why: ${nothing(changed)}\n`]);
+
+      const events = app.collector.events, catalogs = events.filter((event) => event.t === 'catalog');
+      assert.deepEqual(catalogs.map((event) => event.name), [two.name]);
+      const { db } = events.find((event) => event.t === 'models' && event.db !== catalogs[0].db);
+      const { error } = await app.collector.ask({ do: 'read', db, cell: { ...cell, db: catalogs[0].identity } });
+      assert.equal(error.message, changed);
+    });
+
+    // The constructor reads the file, so the variable may be set only after the tool has looked. This generator reads it once more, when the client is loaded.
+    if (version !== 7) test('a client that finds its address in the file `.env` is read', async (t) => {
+      const { url } = await database(t);
+      const client = path.join(folder, 'generated/prisma/index.js'), file = path.join(folder, '.env'), text = await readFile(client, 'utf8');
+      t.after(() => Promise.all([writeFile(client, text), rm(file, { force: true })]));
+      await writeFile(client, text.replace('"rootEnvPath": null', '"rootEnvPath": "../../.env"').replace(/^warnEnvConflicts(?=\()/m, 'void '));
+      await writeFile(file, `DATABASE_URL="${url}"\n`);
+      const app = await start(t);
+      assert.equal((await app.get('/coins')).body, '50');
+      assert.deepEqual(await app.read(), { value: '50' });
     });
 
     if (version !== 7) test('a client that the app forgets gives its connections back', async (t) => {
