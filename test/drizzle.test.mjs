@@ -17,7 +17,8 @@ before(async () => {
     create schema shop;
     create table shop.orders (id integer primary key, user_id text not null, total numeric(10, 2) not null, placed_at timestamp);
     create table notes (id text primary key, body text);
-    insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}', null, '1 day' from generate_series(0, 24) n;
+    insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}', null, '1 day'
+      from generate_series(0, 24) n;
     insert into shop.orders select n, 'u' || n % 25, 10.50, '2026-12-27 09:00:00' from generate_series(0, 249) n;`);
   app = await startApp([process.execPath, file], { env: { DATABASE_URL: postgres.url } });
 });
@@ -127,6 +128,12 @@ test('a second schema for the same database joins the first, and is sent once', 
   assert.deepEqual(others, []);
   const people = { schema: null, table: 'users', fields: [{ name: 'key', column: 'user_id', kind: 'scalar', type: 'text', labels: null }] };
   assert.deepEqual(second, { t: 'models', db: first.db, models: { ...first.models, people } });
+});
+
+test('a client of the app around `pg`: the query has its line and names, no objects are sent', async () => {
+  const { answer, sql: [{ site, fields }], objects } = await visit('wrapped', 'u5');
+  assert.deepEqual([answer.id, site.line, fields[0].codeName, objects], ['u5', app.lineOf('wrapped'), 'id', []]);
+  assert.equal((await visit('nobody')).objects.length, 1);   // the tool goes on
 });
 
 test('a relational query that fails: the app gets its error, no objects are sent', async () => {

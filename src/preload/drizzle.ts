@@ -11,7 +11,7 @@ interface Table { schema: string | undefined; dbName: string; columns: Record<st
   relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
 interface Client { connectionParameters: Parameters<typeof dbOf>[0] }
 interface Pool { options: object; Client: new (config: object) => Client }
-interface Session { client: Client | Pool; prepareQuery(...args: unknown[]): Prepared }
+interface Session { client: Partial<Client & Pool>; prepareQuery(...args: unknown[]): Prepared }
 interface Prepared { client: { query(...args: unknown[]): unknown }; fields?: { path: string[] }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
 interface RelationalQuery { mode: 'many' | 'first'; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
@@ -112,6 +112,7 @@ const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ?
 function sendObjects(query: RelationalQuery, rows: unknown): void {
   const { requestId, site } = callOf(query)!;
   const db = dbOfClient(query.session.client);
+  if (!db) return;
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
@@ -121,12 +122,15 @@ function sendObjects(query: RelationalQuery, rows: unknown): void {
 
 const databases = new WeakMap<object, string>();
 
-function dbOfClient(client: Client | Pool): string {
+/** Null: not of `pg`, but an object of the app that only has `query`. */
+function dbOfClient(client: Session['client']): string | null {
   const known = databases.get(client);
   if (known) return known;
+  let { connectionParameters } = client;
   // A pool only has what the app wrote, for example an address. Its kind of client reads that and does not connect;
   // `stream` is a function of the app that might.
-  const { connectionParameters } = 'connectionParameters' in client ? client : new client.Client({ ...client.options, stream: undefined });
+  if (client.Client) ({ connectionParameters } = new client.Client({ ...client.options, stream: undefined }));
+  if (!connectionParameters) return null;
   const db = dbOf(connectionParameters);
   databases.set(client, db);
   return db;
