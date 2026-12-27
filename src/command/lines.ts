@@ -3,6 +3,7 @@ import type { Watching } from './shared-collector.js';
 
 /** Libraries the tool watches: package name, shown name. */
 const LIBRARIES = [['pg', 'pg'], ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
+const PATIENCE = 30_000;                                     // ms until it says what it did not see
 
 /** Says in the terminal what is watched and what is not, every line once. */
 export class Lines {
@@ -13,13 +14,12 @@ export class Lines {
   private serverSeen = false;
   private pageSeen = false;
 
-  constructor(private readonly text: (typeof texts)['en']['command'], private readonly write: (line: string) => void,
-    private readonly patience: number) {}
+  constructor(private readonly text: (typeof texts)['en']['command'], private readonly write: (line: string) => void) {}
 
   /** `packages`: the dependencies of the project. */
   start(packages: string[], unwatched: readonly string[]): void {
     this.libraries = LIBRARIES.filter(([name]) => packages.includes(name)).map(([, shown]) => shown);
-    if (this.libraries.length) this.say(this.text.willWatch(this.libraries));
+    if (this.libraries.length) this.say(this.text.willWatch(this.libraries.join(', ')));
     for (const name of unwatched) if (packages.includes(name)) this.say(this.text.notWatched(name));
     this.later(() => {
       if (!this.serverSeen) this.say(this.text.noServer);
@@ -54,7 +54,7 @@ export class Lines {
   }
 
   private later(step: () => void): void {
-    this.timers.add(setTimeout(step, this.patience));
+    this.timers.add(setTimeout(step, PATIENCE));
   }
 
   private say(line: string): void {
