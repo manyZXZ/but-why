@@ -199,7 +199,7 @@ function record(method: string, { href, pathname }: URL, body: unknown): PageReq
   const text = typeof body === 'string' && body.length <= BODY_LENGTH ? body : crypto.randomUUID();
   asked.set(entry, `${entry.method} ${href.split('#')[0]} ${body == null ? '' : text}`);
   requests.push(entry);
-  for (const gone of requests.length > REQUESTS + 1 ? requests.splice(1, requests.length - REQUESTS - 1) : []) sizes.delete(gone);
+  for (const gone of requests.splice(1, requests.length - REQUESTS - 1)) sizes.delete(gone);
   return entry;
 }
 
@@ -230,19 +230,20 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   const decoder = new TextDecoder();
   let text = '';
   let size = 0;
-  let given = false;
-  const giveUp = (): void => {
-    given = true;
+  let stopped = false;
+  const stop = (): void => {
+    stopped = true;
     void reader.cancel().catch(() => {});                    // not awaited: it ends only when the app is done too
   };
-  const timer = setTimeout(giveUp, JSON_MS);
+  // Until then the app cannot end the answer: the server hears of it when both readers have stopped.
+  const timer = setTimeout(stop, JSON_MS);
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (given) return;
+      if (stopped) return;
       if (done) break;
       size += value.length;
-      if (size > JSON_BYTES) return giveUp();
+      if (size > JSON_BYTES) return stop();
       text += decoder.decode(value, { stream: true });
     }
   } finally {
