@@ -6,7 +6,7 @@ import { current, originOf, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { claimQueries, defaultsOfPg, txWord, type Claim } from './pg.js';
-import { CHANGED, forgetReader, prismaReached, readWithPrisma } from './reader.js';
+import { CHANGED, forgetReader, prismaReached, readWithPrisma, tryAgain } from './reader.js';
 import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './site.js';
 
 // What the tool uses of Prisma's own objects. None of it has public types; it is the same in 5, 6 and 7 where nothing is said.
@@ -129,7 +129,10 @@ function nameOf(client: Client): string | null {
 function enter(client: Client, place: Place): void {
   place.clients++;
   deserted.delete(place);
-  if (place.live) return;
+  if (place.live) {
+    if (!client._engineConfig.adapter) tryAgain(place.db);  // the engine opens a connection now. With an adapter `pg` tells it
+    return;
+  }
   place.live = true;
   send({ t: 'models', db: place.db, models: modelsOf(client, place.address) });
   readWithPrisma(place.db, client, place.address, reasonOf);

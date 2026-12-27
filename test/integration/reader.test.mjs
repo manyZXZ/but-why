@@ -225,14 +225,13 @@ describe('the reader', { concurrency: 3 }, () => {
       assert.equal((await app.get('/coins')).body, '51');
     });
 
-    // Each attempt of Prisma 5 and 6 leaves its connection open at such a pooler. Their engine does not tell when the app gets a new one.
-    test(`after five attempts without an answer there are no more${version === 7 ? ', until the app has a new connection' : ''}`, async (t) => {
+    // Each attempt of Prisma 5 and 6 leaves its connection open at such a pooler.
+    test('after five attempts without an answer there are no more, until the app has a new connection', async (t) => {
       const { NODE_OPTIONS } = watchedEnv({}, folder);
       const app = await start(t, await startPooler(t, (await database(t)).url), { NODE_OPTIONS: `${FAST_CLOCK} ${NODE_OPTIONS}` });
       await app.get('/coins');
       const waits = [10_000, 20_000, 40_000];                // the first one is 5000
       assert.deepEqual(await waitsUntil(app, 40_000), waits);
-      if (version !== 7) return;
       await app.get('/disconnect');
       await app.get('/coins');
       assert.deepEqual(await waitsUntil(app, 60_000), [...waits, ...waits, 60_000]);
