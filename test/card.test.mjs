@@ -164,6 +164,8 @@ const MAYBE = `Current value: 500. I saw a write to this table but do not know w
 const gift = (store, options) => store.send('gift', 'POST /api/gift').change('gift', 'users', 1, { site: GIFT, ...options });
 const daily = ({ value = 150, how } = {}) => story().send('daily', 'POST /api/daily').write('daily', coins, how === 'computed' ? undefined : value, { how });
 const readBy = (store, value = 500) => store.send('me', 'GET /api/me').read('me', coins, value);
+const insert = (store) => gift(store, { how: 'insert' }), remove = (store) => gift(store, { how: 'delete' });
+const before = (by) => story().send(by, 'GET /api/me').read(by, coins, 500);
 
 const unseen = [
   ['UPDATE by e-mail', readBy(gift(daily(), { columns: ['coins'] })), '500', 'maybe', MAYBE],
@@ -183,9 +185,22 @@ const unseen = [
   ['nothing was seen and nothing changed', readBy(story()), '500', 'no', null],
   ['the last write explains it', readBy(daily({ value: 500 })), '500', 'no', null],
   ['the value of the last write is not known', readBy(daily({ how: 'computed' })), '500', 'no', null],
+  ['then another row was added', readBy(insert(daily({ how: 'computed' }))), '500', 'no', null],
+  ['then other rows were deleted', readBy(remove(daily({ how: 'computed' }))), '500', 'no', null],
+  ['another row was added after the page read this one, then psql changed it', insert(readBy(story(), 50)), '500', 'yes', YES, '50'],
+  ['other rows were deleted after the page read this one, then psql changed it', remove(readBy(story(), 50)), '500', 'yes', YES, '50'],
+  ['a row was added before anybody saw this one', readBy(insert(story())), '500', 'maybe', MAYBE],
+  ['the request added a row, then it read this one', readBy(story()).change('me', 'users', 1, { site: GIFT, how: 'insert' }), '500', 'maybe', MAYBE],
+  ['a row was added, but the page knew this one before', readBy(insert(before('start'))), '500', 'no', null, '500', ['start', 'me']],
+  ['a row was added, but an earlier page knew this one before', readBy(insert(before('earlier'))), '500', 'no', null],
+  ['rows were deleted before anybody saw this one', readBy(remove(story())), '500', 'no', null],
+  ['a DELETE by e-mail, and the row is gone', remove(readBy(story())), { gone: true }, 'maybe', `This row no longer exists. I saw a write to this table but do not know which row: ${GIFT}`],
+  ['a write that may be anything, and the row is gone', gift(readBy(story())), { gone: true }, 'maybe', `This row no longer exists. I saw a write to this table but do not know which row: ${GIFT}`],
+  ['an UPDATE by e-mail, and the row is gone', gift(readBy(story()), { how: 'change', columns: ['coins'] }), { gone: true }, 'yes', 'This row no longer exists. I did not see this change.'],
+  ['another row was added, and this one is gone', insert(readBy(story())), { gone: true }, 'yes', 'This row no longer exists. I did not see this change.'],
 ];
-for (const [name, store, now, state, note, text = '500'] of unseen) test(`current value: ${name}: ${state}`, async () => {
-  const card = await cardOf(store, text, { ...MINE, now });
+for (const [name, store, now, state, note, text = '500', ids = MINE.ids] of unseen) test(`current value: ${name}: ${state}`, async () => {
+  const card = await cardOf(store, text, { ...MINE, ids, now });
   assert.equal(card.unseen, state);
   assert.equal(card.suspect !== null, state === 'maybe');
   assert.deepEqual(viewOf(card).notes, note ? [note] : []);
@@ -198,6 +213,12 @@ test('current value: the sentences in Turkish', async () => {
   assert.deepEqual(await notes(readBy(daily()), '500'), ['Şimdiki değer: 500. Bu değişikliği ben görmedim.']);
   assert.deepEqual(await notes(readBy(story()), null), ['Şimdiki değeri okuyamadım.']);
   assert.deepEqual(await notes(readBy(story()), { gone: true }), ['Bu satır artık yok. Bu değişikliği ben görmedim.']);
+});
+
+test('only a write that may have changed the value takes it from the one who wrote it', async () => {
+  const written = async (how) => lineOf(viewOf(await cardOf(readBy(gift(daily({ how: 'computed' }), { how })), '500', MINE)), 'Written');
+  assert.deepEqual([await written('insert'), await written('delete')], Array(2).fill('5 s ago, POST /api/daily'));
+  assert.deepEqual([await written('change'), await written()], Array(2).fill('not seen'));
 });
 
 test('a change that nobody saw is not blamed on the last known writer', async () => {

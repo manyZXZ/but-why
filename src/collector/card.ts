@@ -227,18 +227,21 @@ async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sour
 
 // ---- The card of a value
 
-/** Whether this write may have changed the cell, although its row or what it wrote is not known. */
-const mayChange = ({ key, columns }: TableWrite, cell: Cell): boolean => (columns === null || columns.includes(cell.column))
+/** Whether this write may have touched the cell, although its row or what it wrote is not known. */
+const mayTouch = ({ key, columns }: TableWrite, cell: Cell): boolean => (columns === null || columns.includes(cell.column))
   && (key === null || Object.entries(cell.key!).every(([column, value]) => key[column] === value));
 /** The request that read the value may have written it before: its COMMIT gives the write a later time. */
 const isBefore = ({ at, requestId }: TableWrite, read: CellRead): boolean => at < read.at || (requestId !== null && requestId === read.requestId);
 
-/** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. */
-function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[]): Pick<Card, 'unseen' | 'suspect'> {
+/** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. `first`: who saw the row first. */
+function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[], first: ReturnType<History['firstSeen']>): Pick<Card, 'unseen' | 'suspect'> {
   if (now === null || 'error' in now) return { unseen: 'no', suspect: null };
   const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read)), readLast = !last || !isLater(last, read);
   const since = readLast && !asRead ? read.at : last?.at ?? -Infinity;
-  const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayChange(write, read.cell)) ?? null;
+  // An INSERT changes no row, but it may have made this one if nobody had seen it before. A DELETE changes none either, and an UPDATE takes none away.
+  const isNew = ({ at, requestId }: TableWrite): boolean => !first || first.at >= at || (requestId !== null && requestId === first.requestId);
+  const mayExplain = (write: TableWrite): boolean => (write.how === 'insert' ? !last && asRead && isNew(write) : gone ? write.columns === null : write.how !== 'delete');
+  const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayExplain(write)) ?? null;
 
   // An atomic write explains any value, but not that it is another one than the page read after it.
   const isResult = last && (last.how === 'deleted') === gone && (gone || (last.stored === undefined ? !suspect && (asRead || !readLast) : holds(last.stored, now.stored)));
@@ -251,7 +254,7 @@ function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, t
 function isWriter(write: CellWrite | undefined, read: CellRead, tableWrites: TableWrite[]): boolean {
   if (!write || write.how === 'deleted') return false;
   if (write.stored !== undefined) return holds(write.stored, read.stored) || isSameMoment(write.stored, read);
-  return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && mayChange(other, read.cell));
+  return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && other.how !== 'insert' && other.how !== 'delete');
 }
 
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
@@ -274,12 +277,12 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
     if (read.cell.key) {
       facts.now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const writes = store.writes(read.cell);                    // only now: a write may have arrived while the database was asked
-      const older = writes.filter((write) => !isLater(write, read)), tableWrites = store.tableWrites(read.cell);
+      const older = writes.filter((write) => !isLater(write, read)), tableWrites = store.tableWrites(read.cell).filter((write) => mayTouch(write, read.cell));
       facts.writes = older.slice(0, MOST_WRITES);
       facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
       facts.writerSeen = isWriter(older[0], read, tableWrites);
       facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
-      Object.assign(facts, explain(facts.now, read, writes[0], tableWrites));
+      Object.assign(facts, explain(facts.now, read, writes[0], tableWrites, store.firstSeen(read.cell)));
     }
   } else {
     const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);
