@@ -12,7 +12,8 @@ const MOST_TEXT = 20_000;                                    // of a query. What
 const REGEX = /(?<=(?:^|[(,=:[!&|?{};\n]|\breturn)\s{0,99})\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//;
 const TOKEN = new RegExp(`//.*|/\\*[^]*?\\*/|'(?:[^'\\\\\\n]|\\\\[^])*'|"(?:[^"\\\\\\n]|\\\\[^])*"|[\`{}]|${REGEX.source}`, 'g');
 const TEMPLATE = /(?:[^`\\$]|\\[^]|\$(?!\{))*/y;
-const NAME = /(?<![\w$])(?:function\s+([\w$]+)|([\w$]+)\s*(?::[^=;(){}\n]*)?\+?=(?![=>]))/g;
+const TYPE = /(?:[^=;,(){}<>\n]|=>|<(?:[^<>]|<[^<>]*>)*>|\([^()]*\)|\{[^{}]*\})*/;
+const NAME = new RegExp(`(?<![\\w$])(?:function\\s+([\\w$]+)|([\\w$]+)\\s*(?::${TYPE.source})?\\+?=(?![=>]))`, 'g');
 
 /** Reads the code just so far that its texts, names and blocks are known. Null: too much of it. */
 export function readSource(source: string): Source | null {
@@ -74,10 +75,25 @@ function endOf(code: string, from: number): number {
     if ('([{'.includes(char)) depth++;
     else if (')]}'.includes(char) && --depth < 0) return i;
     else if (depth === 0 && (char === ';' || char === ',')) return i;
+    else if (depth === 0 && char === '<') i = endOfTypes(code, i);
     else if (depth === 0 && char === '\n' && /[\w$'")\]}]/.test(last) && /^\s*(?:[\w$@}]|$)/.test(code.slice(i, i + 200))) return i;
-    if (char.trim()) last = char;
+    if (char.trim()) last = code[i]!;
   }
   return code.length;
+}
+
+/** Where `<A, B>` ends, or the place itself when this is a comparison. */
+function endOfTypes(code: string, from: number): number {
+  let depth = 0;
+  for (let i = from; i < code.length; i++) {
+    const char = code[i]!;
+    if (depth === 1 && char === '(' && /[\w$]/.test(code[i - 1]!)) return from; // a call, which no type has
+    if ('<([{'.includes(char)) depth++;
+    else if (')]}'.includes(char) || (char === '>' && code[i - 1] !== '=')) {
+      if (--depth === 0) return char === '>' && !/^\s*[\w$]/.test(code.slice(i + 1, i + 200)) ? i : from;
+    } else if (depth === 1 && ';+*/%!'.includes(char)) return from;
+  }
+  return from;
 }
 
 /** Where the function around this place starts, or null. One that is handed to a call belongs to the function around it: `ids.map((id) => { ... })`. */
@@ -88,14 +104,34 @@ export function functionAround({ code, blocks }: Source, at: number): number | n
   return around.find((from, i) => around[i + 1] === undefined || !isHandedOn(from, around[i + 1]!)) ?? null;
 }
 
+/**
+ * Which part of the function around this place it belongs to, as a number. Mostly that is its statement: V8 names the call in there first, and the
+ * `await` later. A promise that is kept can be awaited in any other statement, so all those that keep or await one are the whole function.
+ */
+export function unitAround(source: Source, at: number, top: number): number {
+  const { code, blocks } = source;
+  let from = Math.max(top, ...blocks.filter((block) => block.from < at && at < block.to && !isObject(code, block.from)).map((block) => block.from + 1));
+  let to = endOf(code, from);
+  // A place from an old source map can lie behind the end.
+  for (; to < code.length && (to < at || code[to] === ','); to = endOf(code, to + 1)) if (code[to] !== ',') from = to + 1;
+  const isAwaited = /\b(?:await|return)\b/.test(code.slice(from, at + 'await'.length)) && !KEPT.test(code.slice(from, to));
+  return isAwaited ? from : functionAround(source, at) ?? -1;
+}
+
+const KEPT = /\b(?:await|return)\s+(?:Promise\s*\.|[\w$.]+\s*(?:[;,)\]}]|$))/;
+const isObject = (code: string, from: number): boolean => /(?:[(,:=[?&|]|\breturn)\s*$/.test(code.slice(Math.max(0, from - 100), from));
+
 /** Whether the block that opens here is a function, and not one of `if`, a class or an object. */
 function isBody(code: string, from: number): boolean {
-  const before = code.slice(Math.max(0, from - 1_000), from);
+  let before = code.slice(Math.max(0, from - 1_000), from);
   if (/=>\s*$/.test(before)) return true;
-  let at = before.search(/\)(?:\s*:[^(){};=]*)?\s*$/), depth = 0;
-  if (at < 0) return false;
-  do depth += before[at] === ')' ? 1 : before[at] === '(' ? -1 : 0; while (depth > 0 && --at >= 0);
-  return at > 0 && !/\b(?:if|for|await|while|switch|catch|with)\s*$/.test(before.slice(0, at));
+  // Everything in brackets becomes one sign: "#" for what can be the parameters, "0" for a part of a type.
+  before = before.replaceAll('=>', '  ').replaceAll('#', ' ');
+  for (let longer = ''; longer !== before;) {
+    longer = before;
+    before = before.replace(/([(<{[])[^(){}<>[\]]*[)>}\]]/g, (_, open: string) => (open === '(' ? '#' : '0'));
+  }
+  return /(?<!\b(?:if|for|await|while|switch|catch|with)\s*)#(?:\s*:\s*[\w$'"|&][\w$'"|&.?:#\s]*)?\s*$/.test(before);
 }
 
 /** The texts that a call is made of, each in its parts. `own`: in the call itself. `named`: in the constants and functions around it that it names. */
@@ -108,7 +144,8 @@ export function textsAt({ code, literals, blocks, names }: Source, call: number)
   for (const from of ranges) {
     const to = endOf(code, from);
     for (const literal of literals) if (literal.at >= from && literal.at < to && !own.has(literal)) (from === call ? own : named).add(literal);
-    for (const [name] of code.slice(from, to).matchAll(/(?<![\w$])[a-z_$][\w$]*/gi)) {
+    // `texts[key]`: whoever chose the key chose the text.
+    for (const [name] of code.slice(from, to).matchAll(/(?<![\w$])[a-z_$][\w$]*(?![\w$]|\s*\[)/gi)) {
       if (seen.has(name) || seen.size === MOST_NAMES) continue;
       seen.add(name);
       ranges.push(...(names.get(name) ?? []).filter(isVisible));

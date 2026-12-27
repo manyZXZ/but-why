@@ -367,3 +367,72 @@ test('at most 8 candidates', () => {
   assert.equal(ask(show(1), many).reads.length, 8);
   assert.equal(ask(show(1), many.map((r) => ({ ...r, requestId: 'before' }))).reads.length, 8);
 });
+
+test('an `id` with the name of the column says which field it is only beside `value` or a prop with that name', () => {
+  const user = coins('u1', { distance: 2, passed: true }), props = (key, fields) => object(key, { id: 'coins', ...fields }, { asProp: true, itemKey: null });
+  const me = [json('coins', { id: 'u1', coins: 20 }), coins('u1', { distance: 3 })];
+  is('strong users.coins[u1]', show(20, [props('value', { value: 20 }), user, ...me]), u1);                                    // <Input id="coins" value={user.coins} />
+  is('strong users.coins[u1]', show(20, [props('coins', { coins: 20 }), user, ...me]), u1);
+  is('weak users.coins[u1]', show(20, [props('amount', { amount: 20 }), ...me]), u1);                                          // <Reward id="coins" amount={20} />
+  is('weak users.coins[u1]', show(20, [props('price', { price: 20 }), ...me]), u1);
+});
+
+test('two answers have the number and the page keeps only the number: both cells, or weak if the other one is a count', () => {
+  const page = ['bag', 'wallet'], lamp = row('products', 9, { id: 9, price: 777 }, { requestId: 'bag' }), wallet = row('players', 2, { coins: 777 }, { requestId: 'wallet' });
+  const price = json('price', { id: 9, price: 777 }, { requestId: 'bag' }), balance = json('coins', { coins: 777 }, { requestId: 'wallet' });
+  is('candidates products.price[9] players.coins[2]', show(777, [price, balance]), [...lamp, ...wallet], { page });
+  is('candidates products.price[9] players.coins[2]', show(777, [price, json('balance', { balance: 777 }, { requestId: 'wallet' })]), [...lamp, ...wallet], { page });
+  is('strong products.price[9]', show(777, [price]), [...lamp, ...wallet], { page });
+  is('strong products.price[9]', show(777, [object('price', { id: 9, price: 777 }), price, balance]), [...lamp, ...wallet], { page });
+  const player = row('players', 777, { id: 777 }, { requestId: 'wallet' });
+  is('weak products.price[9]', show(777, [price, json('total', { total: 777 }, { requestId: 'wallet' })]), [...lamp, ...player], { page });
+  is('strong products.price[9]', show(777, [price, json('playerId', { playerId: 777, name: 'Ali' }, { requestId: 'wallet' })]), [...lamp, ...player], { page });   // nothing shows an id without naming it
+});
+
+// A board with ids from 1: task 1 has two comments, and task 2, user 2 and position 2 are there as well.
+const tasks = [[1, 3, 3, 0], [2, 1, 5, 1], [4, 2, 8, 2]].flatMap(([id, assigneeId, points, position]) => row('tasks', id, { id, assigneeId, points, position }));
+const board = [...tasks, ...[1, 2, 3].flatMap((id) => row('users', id, { id, name: `User ${id}` }))];
+const task = (key, id, fields, more) => object(key, { id, title: `Task ${id}`, ...fields }, more);
+const looseIds = [task('id', 2, {}, { row: 'loose' }), task('assigneeId', 4, { assigneeId: 2 }, { row: 'loose' }), json('id', { id: 2, title: 'Task 2' }, { row: 'loose' })];
+
+test('a number that the object has under the name of no column was computed: it is not the id with the same number', () => {
+  const count = [object('comments', { comments: 2 }), json('comments', { comments: 2 }, { row: 'loose' })];                    // task._count.comments
+  is('computed page comments', show(2, [...count, ...looseIds], { rowHints: ['1'] }), board);
+  is('computed page comments', show(2, [...count, ...looseIds], { rowHints: ['2'] }), board);
+  is('computed page comments', show(0, [object('comments', { comments: 0 }), task('position', 1, { position: 0 }), json('comments', { comments: 0 })]), board);
+  is('computed page total', show(8, [object('total', { total: 8 }), json('total', { total: 8 }), json('points', { id: 4, points: 8 }, { row: 'loose' })]), board);
+  is('missing', show(2, [object('open', { status: 'TODO', open: 2 }), ...looseIds.slice(0, 2)]), board);                       // the page counted it
+});
+
+test('a key, a foreign key or a position is offered only if an object around the text names it', () => {
+  is('computed page id', show(2, looseIds), board);                                                                            // tasks.length
+  is('missing', show(2), board);
+  is('candidates tasks.points[1]', show(3, [task('points', 1, { points: 3 }, { row: 'loose' }), object('id', { id: 3, name: 'User 3' }, { row: 'loose' })]), board);   // and what is left is no claim
+  is('candidates coupons.uses_left[9]', show(2, [...looseIds, json('uses_left', { id: 9, uses_left: 2 }, { row: 'loose' })]), [...board, ...row('coupons', 9, { uses_left: 2 })]);
+  is('strong tasks.id[4]', show(4, [task('id', 4)]), board);
+  is('strong tasks.assigneeId[2]', show(1, [task('assigneeId', 2, { assigneeId: 1 })]), board);
+  is('strong tasks.position[4]', show(2, [task('position', 4, { position: 2 })]), board);
+  is('candidates tasks.position[4]', show(2, [task('position', 4, { position: 2 }), ...looseIds]), board);
+  is('weak tasks.id[4]', show(4, [task('id', 4, {}, { row: 'bound' }), object('total', { total: 4 })], { rowHints: ['4'] }), board);   // "#4" in row 4 of 4
+  const orders = [...row('orders', 7, { id: 7 }), ...row('orders', 'A-7', { id: 'A-7' })];
+  is('missing', show(7, [], { origin: 'server' }), orders);
+  is('weak orders.id[A-7]', show('A-7', [], { origin: 'server' }), orders);                                                    // no count looks like this
+});
+
+test('a field with another name than its column is not a count if the object is that row, or if it is a text', () => {
+  is('weak users.coins[u1]', show(20, [object('balance', { id: 'u1', balance: 20 })]), u1);
+  is('weak users.name[u1]', show('Ali', [object('author', { author: 'Ali' })]), u1);
+  is('computed page balance', show(20, [object('balance', { balance: 20 }), json('balance', { balance: 20 })]), u1);
+  is('weak users.coins[u1]', show(20, [object('value', { value: 20 }, { asProp: true })]), u1);                                // <Stat value={me.coins} />
+  is('weak users.coins[u1]', show(20, [object('balance', { balance: 20 }), coins('u1', { distance: 2 })]), u1);
+});
+
+test('the id of a cart line is not the id of its product, even after a query that called that one id', () => {
+  const line = { id: 2, quantity: 2, product_id: 5, name: 'Dice', price: 1250 };
+  const cart = [...row('cart_items', 2, { id: 2, quantity: 2 }), ...row('products', 5, { product_id: 5, name: 'Dice', price: 1250 }, { keyNames: { id: 'product_id' } })];
+  const other = [...row('products', 2, { product_id: 2, name: 'Dice', price: 1250 }, { keyNames: { id: 'product_id' } }), ...row('products', 2, { id: 2, name: 'Dice', price: 1250 }, { requestId: 'buy' })];
+  is('strong cart_items.quantity[2]', show(2, [object('quantity', line, { row: 'bound' })], { rowHints: ['2'] }), cart);
+  is('strong cart_items.quantity[2]', show(2, [object('quantity', { ...line, product_id: 2 }, { row: 'bound' })], { rowHints: ['2'] }), [...cart.slice(0, 2), ...other], { page: ['page', 'buy'] });
+  const both = [object('id', line, { row: 'bound' }), object('quantity', line, { row: 'bound' }), object('quantity', { ...line, id: 3 }, { row: 'loose' })];
+  is('candidates cart_items.id[2] cart_items.quantity[2]', show(2, both, { rowHints: ['2'] }), [...cart, ...row('cart_items', 3, { id: 3, quantity: 2 })]);
+});

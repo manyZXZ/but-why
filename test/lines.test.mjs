@@ -142,6 +142,12 @@ test('a line that sends several tables itself keeps its queries: they all come t
   assert.deepEqual([await linesOf(w, 'a'), await linesOf(w, 'b')], [[LOOP, LOOP, LOOP], [LOOP, LOOP, LOOP]]);
 });
 
+test('a line that sends several tables, for somebody who does not wait: what V8 cannot tell the caller of proves nothing', async () => {
+  const LOOP = 'lib/clean.ts:7', w = orders().request('a', 'GET /a');
+  w.sql('a', [LOOP, 'app/a.ts:3@a'], 'delete from orders').sql('a', [LOOP], 'delete from users').sql('a', [LOOP], 'delete from carts');
+  assert.deepEqual(await linesOf(w, 'a'), [LOOP, LOOP, LOOP]);
+});
+
 test('a helper on a helper, and one that only one function has used yet', async () => {
   const ONE = 'lib/one.ts:4', w = orders().request('a', 'GET /a').request('b', 'GET /b');
   w.sql('a', [HELPER, ONE, 'app/a.ts:3@a'], READ).sql('a', [HELPER, ONE, 'app/a.ts:4@a'], WRITE);

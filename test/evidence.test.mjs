@@ -10,7 +10,7 @@ import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.m
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
 const collector = bundle([], { globalName: 'collector',
-  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
+  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js"; export { piecesOf } from "./pick.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
@@ -42,8 +42,8 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     const request = route.request(), { pathname, search } = new URL(request.url());
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
-    const { id, json, slow } = answer(`${pathname}${search}`, request.postDataJSON());
-    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...(slow && { 'x-slow': 'yes' }) } });
+    const { id, json, slow, late } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...((slow || late) && { 'x-slow': slow ? 'dropped' : 'gone' }) } });
   });
   await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
   if (!answer) await page.setContent(html);
@@ -54,9 +54,10 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     window.fetch = async (...args) => {
       const answer = await fetch(...args);
       if (!answer.headers.has('x-slow')) return answer;
-      const body = new Uint8Array(await answer.arrayBuffer());
+      const body = new Uint8Array(await answer.arrayBuffer()), { pathname } = new URL(answer.url), { requests } = window.__BUT_WHY_PAGE__;
+      const isOver = () => (answer.headers.get('x-slow') === 'gone' ? requests.every(({ path }) => path !== pathname) : requests.some(collector.isDropped));
       return new Response(new ReadableStream({ async pull(control) {
-        while (!window.__BUT_WHY_PAGE__.requests.some(collector.isDropped)) await new Promise(requestAnimationFrame);
+        while (!isOver()) await new Promise(requestAnimationFrame);
         control.enqueue(body);
         control.close();
       } }), answer);
@@ -332,6 +333,7 @@ for (const [what, json, evidence, cut, kind] of [
     await page.close();
   }
 });
+const PINGS = [Array(300).fill('/api/ping?user=0')], small = (user, sent) => ({ json: user ? { coins: sent === 1 ? 500 : 600 } : { ok: true } });
 const HUGE = { coins: 500, log: 'x'.repeat(2_000_000) }, POLLS = Array(11).fill('/api/log?part=2');
 const withLogs = (user, sent) => ({ json: user === 2 ? { log: HUGE.log.slice(100_000) } : { coins: sent === 1 ? 500 : 600 } });
 /** User 1 has 500 coins and product 9 costs 500. The page keeps only the numbers, and the answer about the product was read. `newer`: what the page asks for before that. */
@@ -344,19 +346,25 @@ for (const [what, addresses, balance, cut, kind, newer = []] of [
   ['too big, but from a server without the tool', [['/api/balance?user=1']], () => ({ id: null, json: HUGE }), false, 'strong'],
   ['let go for 20 MB of newer ones', [['/api/balance?user=1']], withLogs, true, 'weak', POLLS],
   ['let go for 20 MB of newer ones, but asked for again', [['/api/balance?user=1']], withLogs, false, 'strong', [...POLLS, '/api/balance?user=1']],
+  ['older than 300 others', [['/api/balance?user=1']], small, true, 'weak', PINGS],
+  ['older than 300 others, but asked for again', [['/api/balance?user=1']], small, false, 'strong', [...PINGS, '/api/balance?user=1']],
+  ['older than 300 others, but from a server without the tool', [['/api/balance?user=1']], (user, sent) => ({ ...small(user, sent), ...(user && { id: null }) }), false, 'strong', PINGS],
+  ['older than 300 others that came in before it', [['/api/balance?user=1']], (user, sent) => ({ ...small(user, sent), late: user === 1 }), true, 'weak', PINGS],
 ]) test(`answers: the one with the shown value is not there, ${what}: ${kind}`, async () => {
   let sent = 0;
   const bag = { id: 9, price: 500, coins: 3 }, key = { id: '9' };
   const { ids, store } = await historyOf({ reads: Object.entries(bag).map(([column, value]) => ({ requestId: 'GET /api/bag', table: 'products', key, column, value })), data: {} });
-  const page = await open('19', 'cases', 'AskedTwice', { data: addresses, texts: addresses.map((_, i) => `ask ${i}`),
+  const isLate = what.endsWith('came in before it');
+  const page = await open('19', 'cases', 'AskedTwice', { data: addresses, texts: isLate ? [] : addresses.map((_, i) => `ask ${i}`),
     answer: (address) => (address === '/api/bag' ? { id: 'GET /api/bag', json: bag } : { id: `GET ${address}`, ...balance(Number(address.split('=')[1]), ++sent) }) });
   try {
-    // One after the other, so that their age is certain. The tool gives each a second to come in, here a minute: the machine may be busy.
+    // One after the other, so that their age is certain; those in a list at once. The tool gives each a second to come in, here a minute: the machine may be busy.
     await page.evaluate(async (all) => {
       const { setTimeout } = window;
       window.setTimeout = (step, ms) => setTimeout(step, ms * 60);
-      for (const address of all) await (await fetch(address)).text();
+      for (const group of all) await Promise.all([group].flat().map(async (address) => (await fetch(address)).text()));
     }, [...newer, '/api/bag']);
+    if (isLate) await page.waitForFunction(() => window.textIn('ask 0')?.data === '500');
     await page.waitForFunction(() => window.__BUT_WHY_PAGE__.requests.at(-1).json);
     const shown = await page.evaluate(() => window.ask('ask 0')), { fed, older } = store.find(shown.text, LOCALES, ids);
     assert.deepEqual([shown.text, shown.evidence.map(({ requestId, key: field }) => `${requestId} ${field}`), shown.cut], ['500', ['GET /api/bag price'], cut]);
@@ -387,10 +395,12 @@ test('answers: of the same question and of the same record only the newest', asy
   assert.deepEqual([whole.of, whole.cut], [['react', whole.all.at(-1)], false]);
 });
 // ---- A number of the page's own beside a record that has the same one
-for (const [name, text, kind] of [
-  ['InState', '2', 'weak'], ['InStore', '2', 'weak'], ['InContext', '2', 'weak'], ['HandedOn', '2', 'weak'], ['AsChild', '2', 'weak'], ['InAtom', '2', 'weak'], ['InLaterAtom', '2', 'weak'], ['InNewAtom', '2', 'weak'],
+for (const [name, text, kind, rival] of [
+  // Two things in the cart are not product 2: only its id has the number, and nothing on the page shows that id.
+  ['InState', '2', 'computed', true], ['InStore', '2', 'computed', true], ['InContext', '2', 'computed', true], ['HandedOn', '2', 'computed', false], ['AsChild', '2', 'computed', true],
+  ['InAtom', '2', 'computed', true], ['InLaterAtom', '2', 'computed', true], ['InNewAtom', '2', 'computed', false],
   // Nothing tells a number that the page copied from the answer from one of its own. It costs only the numbers from 0 to 9.
-  ['InStock', '3', 'weak'], ['Stock', '3', 'weak'], ['Price', '30', 'strong'],
+  ['InStock', '3', 'weak', true], ['Stock', '3', 'weak', true], ['Price', '30', 'strong', false],
 ]) test(`a lone number: ${name}, ${kind} on product 2`, async () => {
   const product = { id: 2, name: 'Lamp', price: 30, stock: 3 }, key = { id: '2' };
   const { ids, store } = await historyOf({ reads: Object.entries(product).map(([column, value]) => ({ requestId: 'GET /api/product', table: 'products', key, column, value })), data: { '/api/product': product } });
@@ -398,7 +408,7 @@ for (const [name, text, kind] of [
     const page = await open(version, 'counts', name, { data: { '/api/product': product }, texts: ['count'] });
     try {
       const shown = await page.evaluate(() => window.ask('count')), { fed, older } = store.find(shown.text, LOCALES, ids);
-      assert.deepEqual([shown.text, findSource(shown, fed, older, ids, store).kind], [text, kind], `React ${version}`);
+      assert.deepEqual([shown.text, shown.rival, findSource(shown, fed, older, ids, store).kind], [text, rival, kind], `React ${version}`);
       assert.deepEqual(page.errors, []);
     } finally {
       await page.close();
@@ -422,13 +432,13 @@ async function onUser(shown) {
 for (const [asked, pages] of Object.entries({ 'Small pack': [
   ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['KitFragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
   ['Grouped', 'starter', 'weak'], ['InBoxes', 'small', 'weak'], ['NewKeys', 'small', 'weak'], ['TwoKits', 'small', 'weak'], ['Numbers', '2', 'weak'], ['KitNumbers', '2', 'weak'],
-  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
+  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['FragmentInBox', 'small', 'weak'], ['FragmentInKit', 'small', 'weak'], ['FragmentWaiting', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
   ['Items', 'small', 'weak'], ['ItemNumbers', '4', 'weak'], ['Names', 'small', 'weak'],
   ['Places', null, 'strong'], ['ItemPlaces', null, 'strong'], ['Unnamed', null, 'strong'],
 ], stat: [
   // The right cell, but a key like this could be the name of a thing just as well.
   ['Panel', 'wallet', 'weak'], ['Beside', 'wallet', 'weak'], ['Panels', 'wallet', 'weak'],
-  ['Alone', null, 'strong'], ['Transition', null, 'strong'], ['Question', null, 'strong'], ['Cells', null, 'strong'], ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'],
+  ['Alone', null, 'strong'], ['KeyOfKit', null, 'strong'], ['Transition', null, 'strong'], ['Question', null, 'strong'], ['Cells', null, 'strong'], ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'],
   ['Lines', null, 'strong'], ['NewPlaces', null, 'strong'], ['BoxTransition', null, 'strong'], ['Record', undefined, 'strong'],
 ] })) for (const [name, itemKey, kind] of pages) test(`itemKey: ${name}, ${kind} on the coins of the user`, async () => {
   await Promise.all(Object.keys(REACTS).map(async (version) => {
@@ -590,6 +600,31 @@ test('origin: props the whole app was rendered with came from the server, those 
   assert.equal((await askBoth('Route', ['handed']))[0].origin, null);
 });
 
+test('piecesOf: a number is never cut, and what stands beside it as a sign is not in it', async () => {
+  const texts = [
+    // text, languages, what a click can mean: the whole text first
+    ['57.3K followers', ['en'], '57.3K followers', '57.3K'], ['4.9K', ['en'], '4.9K'], ['$1.2M raised', ['en'], '$1.2M raised', '$1.2M'], ['Up to 1.2M $.', ['en'], 'Up to 1.2M $.', '1.2M $'], ['1.5K–2K a day', ['en'], '1.5K–2K a day', '1.5K', '2K'], ['3 billion views', ['en'], '3 billion views', '3 billion'], ['We have 57.3K.', ['en'], 'We have 57.3K.', '57.3K'],
+    ['57,3 B takipçi', ['tr'], '57,3 B takipçi', '57,3 B'], ["1,2 Mn'den fazla", ['tr'], "1,2 Mn'den fazla", '1,2 Mn'], ['3 Mr', ['tr'], '3 Mr'], ['3 Mart', ['tr'], '3 Mart'], ['3B', ['en', 'tr'], '3B'], ['1,2 Mio. € Umsatz', ['de'], '1,2 Mio. € Umsatz', '1,2 Mio. €'],
+    ['300 B of 5 m', ['en'], '300 B of 5 m', '300', '5'], ['57.3m long', ['en'], '57.3m long'], ['20 TL kaldı', ['tr'], '20 TL kaldı', '20'], ['5m ago', ['en'], '5m ago'], ['2.5x', ['en'], '2.5x'],
+    ['/5', ['en'], '5'], [' /280 ', ['en'], '280'], ['#1042', ['en'], '1042'], ['♡ 57', ['en'], '57'], ['×2', ['en'], '2'], ['4/5', ['en'], '4/5', '4', '5'], ['$20', ['en'], '$20'], ['50 %', ['en'], '50 %'],
+    ['(5.00)', ['en'], '(5.00)'], ['− 5', ['en'], '− 5'], ['-5', ['en'], '-5'], ['Coins: 20', ['en'], 'Coins: 20', '20'],
+  ];
+  const page = await open('19', 'cases', 'OwnBalance');
+  try {
+    const found = await page.evaluate((all) => all.map(([text, locales]) => {
+      const pieces = collector.piecesOf(document.createTextNode(text), locales);
+      return [text, locales, ...pieces.map((piece) => (piece.node.data.slice(piece.start, piece.end) === piece.text ? piece.text : 'not at its place'))];
+    }), texts);
+    assert.deepEqual(found, texts);
+  } finally {
+    await page.close();
+  }
+});
+test('labelFor: another row of the list has no name for this one', async () => {
+  const names = ['Painting', 'Inventory', 'Holiday', 'Rain', 'Snow', 'Frost', 'Storm', 'Level', 'Coins', 'Wins', 'Losses', 'Ada 1', 'Bo 1'];
+  const labels = await askBoth('Unlabelled', names, (page) => page.evaluate((all) => all.map((name) => collector.labelFor(window.textIn(name))), names));
+  assert.deepEqual(labels, ['Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Level', 'Coins', 'Wins', 'Losses', 'Ada', 'Bo']);
+});
 test('labelFor: what a person would call the value', async () => {
   const long = 'The number of coins that this player has collected so far';
   const pages = [
@@ -604,6 +639,7 @@ test('labelFor: what a person would call the value', async () => {
     ['<div><h3>Coins</h3><div><p><b data-t="x">20</b></p></div></div>', 'Coins'], ['<li><b>Ada</b> <i>7</i> <b data-t="x">20</b></li>', 'Ada'], [`<p>${long} <b data-t="x">20</b></p>`, long.slice(0, 40)],
     // The value stands over its label. The text before it belongs to the card before it.
     ['<div><div><b>7</b><i>Level</i></div><div><b data-t="x">20</b><i>Coins</i></div></div>', null], ['<b data-t="x">20</b>', null], ['<p>7 <b data-t="x">20</b></p>', null],
+    ['<h3>Closed</h3><ul><li>Painting</li><li data-t="x">Inventory</li></ul>', 'Closed'], ['<ul><li>Painting</li><li data-t="x">Inventory</li><li>Holiday</li></ul>', null], ['<table><tr><td>Ada</td></tr><tr><td data-t="x">20</td></tr></table>', null],
   ];
   const page = await open('19', 'cases', 'OwnBalance');
   try {
@@ -657,6 +693,35 @@ function verdict(source, truth) {
   const right = 'read' in source ? nameOf(source.read.cell) === truth : source.kind === truth;
   return source.kind === 'strong' || source.kind === 'weak' ? `${right ? 'right' : 'wrong'} ${source.kind}` : right ? 'right' : 'no claim';
 }
+
+test('a shortened number is the cell that is written so, and strong only if an object of the page has the full value', async () => {
+  const posts = [{ id: 'p1', title: 'One', views: 4853, likes: 57 }, { id: 'p2', title: 'Two', views: 57_312, likes: 4 }, { id: 'p3', title: 'Three', views: 912_000, likes: 58 }];
+  const reads = posts.flatMap((post) => { const key = { id: post.id }; return Object.entries(post).map(([column, value]) => ({ requestId: 'GET /api/posts', table: 'posts', key, column, value })); });
+  const { ids, store } = await historyOf({ reads, data: { '/api/posts': posts } });
+  const requests = [{ id: 'GET /api/posts', method: 'GET', path: '/api/posts', status: 200, clickId: null, label: null, json: posts }];
+  const verdict = (shown, locales = LOCALES) => {
+    const { fed, older } = store.find(shown.text, locales, ids), source = findSource({ ...shown, locales }, fed, older, ids, store);
+    return [source.kind, ...('read' in source ? [nameOf(source.read.cell)] : [])].join(' ');
+  };
+  const [one, two, turkish, written, total] = await askBoth('Shortened', [['p1', '4.9K', requests], ['p2', '57.3K', requests], ['turkish', null, requests], ['written', '57.3K', requests], ['total', '57', requests]],
+    (page) => page.evaluate((all) => all.map(([name, part, list]) => {
+      const node = window.textIn(name), locales = name === 'turkish' ? ['tr'] : ['en-US'], text = part ?? node.data;
+      return { text, ...collector.evidenceFor(node, text, locales, list) };
+    }), [['p1', '4.9K', requests], ['p2', '57.3K', requests], ['turkish', null, requests], ['written', '57.3K', requests], ['total', '57', requests]]), posts);
+  assert.deepEqual([one, two].map((shown) => verdict(shown)), ['strong posts.views[p1]', 'strong posts.views[p2]']);
+  assert.deepEqual([one.evidence[0].key, one.evidence[0].row, two.evidence[0].siblings.id], ['views', 'bound', 'p2']);
+  assert.equal(verdict(turkish, ['tr']), 'weak posts.views[p2]');
+  assert.deepEqual([written.literal, verdict(written)], [true, 'weak posts.views[p2]']);
+  assert.deepEqual([total.literal, verdict(total)], [true, 'weak posts.likes[p1]'], 'the 57 in "3/57" stands in the code');
+});
+test('a shortened number of which the page only has the number: weak, whatever an answer says', async () => {
+  const post = { id: 'p2', title: 'Two', views: 57_312 }, key = { id: 'p2' }, [lone] = await askBoth('LoneNumber', ['lone'], undefined, { '/api/post': post });
+  const { ids, store } = await historyOf({ reads: Object.entries(post).map(([column, value]) => ({ requestId: 'GET /api/post', table: 'posts', key, column, value })), data: { '/api/post': post } });
+  const { fed, older } = store.find('57.3K', LOCALES, ids), { kind, read } = findSource(lone, fed, older, ids, store);
+  assert.deepEqual([lone.text, lone.origin, lone.evidence.map(({ from }) => from), kind, read.cell.column], ['57.3K', 'state', ['json'], 'weak', 'views']);
+  const exact = findSource({ ...lone, text: '57312' }, ...Object.values(store.find('57312', LOCALES, ids)), ids, store);
+  assert.equal(exact.kind, 'strong', 'the full number is no guess');
+});
 
 /** What becomes of every text on these pages. */
 async function verdictsOf(version, pages) {

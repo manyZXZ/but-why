@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { Place, Site } from '../shared/protocol.js';
-import { authorOf, functionAround, readSource, textsAt, type Source, type Texts } from './author.js';
+import { authorOf, readSource, textsAt, unitAround, type Source, type Texts } from './author.js';
 import { receiveTexts } from './loader.js';
 import { transformSource } from './transform.js';
 
@@ -188,7 +188,7 @@ function sourcesOf(own: Kept): Map<string | null, string | null> {
 }
 
 /**
- * Names a call by the statement around it that stands at the left edge, the function in there, and its place. After an edit, another call can
+ * Names a call by the code around it that stands at the left edge, the function or statement in there, and its place. After an edit, another call can
  * stand in the line where this one was, and this one in another line.
  */
 function spotOf({ line, column, source, own }: Mapped): Spot {
@@ -203,8 +203,8 @@ function spotOf({ line, column, source, own }: Mapped): Spot {
   while (from > 0 && !isStart(lines[from])) from--;
   while (to < lines.length && !isStart(lines[to])) to++;
   // Without the source, the text that runs stands for all of it.
-  const statement = text ? hash('sha256', lines.slice(from, to).join('\n').trimEnd()) : own.hash, inside = code ? functionAround(code, at) ?? -1 : -1;
-  const spot = { block: `${statement.slice(0, 8)}:${Math.max(inside - offsetOf(from), -1)}`, spot: `${line - from}:${column}`,
+  const around = text ? hash('sha256', lines.slice(from, to).join('\n').trimEnd()) : own.hash, top = offsetOf(from);
+  const spot = { block: `${around.slice(0, 8)}:${Math.max((code ? unitAround(code, at, top) : -1) - top, -1)}`, spot: `${line - from}:${column}`,
     texts: code ? textsAt(code, at) : { own: [], named: [] } };
   own.spots.set(id, spot);
   return spot;
