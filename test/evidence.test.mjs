@@ -195,6 +195,16 @@ test('a long text beside the value is not sent with it', async () => {
   const siblings = { id: 'p1', views: 20, title: 't'.repeat(200) };
   assert.deepEqual((await askBoth('Post', ['views', 'body'])).map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), [[{ key: 'views', siblings }], [{ key: 'body', siblings }]]);
 });
+test('a window of another origin lets nobody look into it: all around it is read', async () => {
+  for (const version of Object.keys(REACTS)) {
+    const page = await open(version, 'cases', 'Popup', { texts: ['mine'], answer: () => assert.fail('no request') });
+    try {
+      assert.deepEqual([brief(await page.evaluate(() => window.ask('mine'))), page.errors], [['u1.coins at 1: none', 'u1.coins at 2: none'], []], `React ${version}`);
+    } finally {
+      await page.close();
+    }
+  }
+});
 test('only plain objects are entered and no getter runs', async () => {
   const [seen, touched] = await askBoth('Untouched', ['mine'], async (page) => [await page.evaluate(() => { window.touched.length = 0; return window.ask('mine'); }), await page.evaluate(() => window.touched)]);
   assert.deepEqual(brief(seen), ['u1.coins at 1: none']);

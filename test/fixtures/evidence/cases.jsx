@@ -169,6 +169,14 @@ function Post() {
   const [post] = useState({ id: 'p1', views: 20, title: 't'.repeat(200), body: 'b'.repeat(201) });
   return <article><h1>{post.title}</h1><p data-t="body">{post.body}</p><b data-t="views">{post.views}</b></article>;
 }
+/** The frame of a payment page: it is of another origin, so every look into its window throws. */
+const Signed = ({ opened, session }) => <b data-t="mine">{opened && session.user.coins}</b>;
+function Popup() {
+  const [opened, setOpened] = useState(null), [session, setSession] = useState(null), last = useRef(null);
+  const loaded = ({ target: { contentWindow } }) => { setOpened(last.current = contentWindow); setSession({ opened: contentWindow, user: me }); };
+  return <div><iframe src="http://pay.localhost/" onLoad={loaded} />{session && <Signed opened={opened} session={session} />}</div>;
+}
+
 // What must not be touched: Next.js reports every look into `params`, a getter may do anything.
 window.touched = [];
 const touchy = (what, target = Promise.resolve({ id: 'u2', coins: 20 })) => new Proxy(target, {
@@ -297,6 +305,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { AskedTwice, Memo, MemoRows, Post, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

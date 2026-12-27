@@ -62,13 +62,20 @@ const plainName = (field: string): string => field.replaceAll('_', '').toLowerCa
 function isPlain(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
-  return (prototype === Object.prototype || prototype === Array.prototype || prototype === null) && !Object.hasOwn(value, '$$typeof');
+  if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) return false;
+  try {
+    return !Object.hasOwn(value, '$$typeof');
+  } catch {
+    return false;                                            // a window of another origin
+  }
 }
 
 /** Reads one field, but never runs a getter: React warns when `key` is read from props. */
 function read(object: object, field: string): unknown {
   return Object.getOwnPropertyDescriptor(object, field)?.value;
 }
+
+const isEffect = (state: unknown): boolean => isPlain(state) && typeof read(state, 'create') === 'function';
 
 function scalar(value: unknown): Scalar | undefined {
   if (typeof value === 'string') return value.length > LONG ? undefined : value;
@@ -235,7 +242,7 @@ class Search {
     else for (let hook = maker.memoizedState; hook && typeof hook === 'object' && 'memoizedState' in hook; hook = hook.next) {
       // `queue`: a state, a reducer or a store outside of React; refs and memos have none. A memo is kept in a pair with what it depends on.
       const { memoizedState: state, queue } = hook, isMemo = !queue && Array.isArray(state) && state.length === 2 && (state[1] === null || Array.isArray(state[1]));
-      if (!state?.create) add(isMemo ? state[0] : state, queue ? kept : null);
+      if (!isEffect(state)) add(isMemo ? state[0] : state, queue ? kept : null);
     }
     for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue, kept);
     return holding;
