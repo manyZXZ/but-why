@@ -44,6 +44,7 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
+  | { t: 'gone'; db: string }                                // a name of Prisma, so of one process: nobody can be asked under it before its next catalog
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
 
 /** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. */

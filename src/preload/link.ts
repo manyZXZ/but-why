@@ -42,6 +42,7 @@ let delivery: Promise<void> | undefined;                     // one request at a
 let lost = false;                                            // the last `POST /events` reached no collector
 let wake = (): void => {};
 const lasting = new Map<string, AppEvent>();                 // what a new collector needs before anything else
+const gone = new Set<string>();                              // databases that are forgotten once the collector has heard it
 let greeted = '';                                            // the token of the collector that has it
 let replaced = '';                                           // the token of one whose port another program has now
 let doubts = 0;
@@ -51,6 +52,7 @@ export function send(event: AppEvent): void {
   if (!target || !isOn()) return;
   const key = lastingKey(event);
   if (key) lasting.set(key, event);
+  if (key && 'db' in event) gone.delete(event.db);           // it is back
   waiting.push(event);
   if (lost) forgetOldest();
   deliver();
@@ -58,6 +60,16 @@ export function send(event: AppEvent): void {
 
 function lastingKey(event: AppEvent): string | null {
   return event.t === 'catalog' || event.t === 'models' ? `${event.t} ${event.db}` : event.t === 'watching' ? `watching ${event.name}` : null;
+}
+
+/** This process cannot be asked about a database any more. Until the collector has heard everything about it, a new one would need its catalog too. */
+export function forget(db: string): void {
+  if (!target || !isOn()) return;
+  gone.add(db);
+  send({ t: 'gone', db });
+  waiting.push(() => {
+    if (gone.delete(db)) for (const kind of ['models', 'catalog']) lasting.delete(`${kind} ${db}`);
+  });
 }
 
 function forgetOldest(): void {
@@ -76,7 +88,7 @@ function deliver(): void {
           waiting = [...sent.items, ...waiting];
           forgetOldest();
         }
-        if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
+        if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || (item.t === 'gone' ? gone.has(item.db) : !lastingKey(item)))];
         sent = { no: ++count, token, items: waiting.splice(0, BATCH) };
       }
       const { no, items } = sent, events = items.filter((item) => typeof item !== 'function');

@@ -14,7 +14,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** Runs code with `send` and `listen`. `tell` hands a word to the code, which gets it from `await word()`. */
 function run(t, { url, token }, code, env = {}) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { send, listen, beforeEnd, delivered } = await import('./dist/preload/link.js');
+    const { send, listen, beforeEnd, delivered, forget } = await import('./dist/preload/link.js');
     const word = () => new Promise((resolve) => { process.once('message', resolve); });
     const say = (text) => process.stdout.write(text + '\\n');
     const event = (n) => ({ t: 'text', n });
@@ -93,6 +93,33 @@ test('a new collector first gets what it needs, then what was missed', async (t)
   app.tell('end');
   assert.deepEqual(await app.ended, { status: 0, out: 'sent\n', err: '' });
   assert.deepEqual(second.events.map((event) => event.n ?? event.name ?? event.t), ['pg', 'new', 'models', 'b', 1, 2, 3]);
+});
+
+test('a database that is forgotten: the collector hears it after everything else, and a new one does not get what it does not need', async (t) => {
+  const file = await collectorFile(t);
+  const first = await startCollector(t);
+  const app = run(t, first, `
+    for (const db of ['a', 'b', 'c']) { send({ t: 'models', db }); send(catalog(db)); }
+    send(event(0)); await delivered(); forget('a'); forget('b'); send(catalog('b', 'b again'));
+    await word(); send(event(1)); forget('c'); forget('b'); send(catalog('b', 'b once more')); say('sent');
+    await word(); send(event(2)); await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await until(() => first.events.length === 10, 'the first events');
+  assert.deepEqual(first.events.slice(6).map((event) => event.n ?? `${event.t} ${event.db}`), [0, 'gone a', 'gone b', 'catalog b']);
+  await first.stop();
+  app.tell('go on');
+  await app.says('sent');
+  const second = await startCollector(t), third = await startCollector(t);
+  await file.name(second);
+  await until(() => second.events.some((event) => event.t === 'gone'), 'the last word about c');
+  // An event of c was on its way when c was forgotten, so its catalog has to come too.
+  assert.deepEqual(second.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 'models c', 'catalog c', 1, 'gone c']);
+  await second.stop();
+  await file.name(third);
+  app.tell('go on');
+  await until(() => third.events.length, 'what the third one needs');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+  assert.deepEqual(third.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 2]);
 });
 
 test('without a collector the newest 5,000 events wait for one', async (t) => {
