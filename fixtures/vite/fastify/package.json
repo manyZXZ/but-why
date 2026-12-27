@@ -1,0 +1,1 @@
+{ "name": "coin-shop-api", "private": true, "type": "module", "scripts": { "dev": "tsx watch app.ts" } }
