@@ -19,13 +19,13 @@ export const inReact = (key, siblings, more) => ({ from: 'react', requestId: nul
 
 /**
  * The real history and the real answers to the page. Only what the app and the page report is written by hand, every event a millisecond after the one before.
- * `tables`: `{ users: { id: 'text!', coins: 'int4' } }`, with `!` at the primary key. `models`: `{ User: ['users', { id: 'String', coins: 'Int' }] }`.
+ * `tables`: `{ users: { id: 'text!', coins: 'int4' } }`, with `!` at the primary key. Null: the app uses no database that the tool can see. `models`: `{ User: ['users', { id: 'String', coins: 'Int' }] }`.
  * `limits`: how much the history keeps.
  */
 export function world(tables, models = {}, limits = undefined) {
-  const store = new HistoryStore(limits), names = Object.keys(tables);
+  const store = new HistoryStore(limits), names = Object.keys(tables ?? {});
   const tableId = (table) => 20_000 + names.indexOf(table), columnId = (table, column) => Object.keys(tables[table]).indexOf(column) + 1;
-  let at = 1_000, clicks = 0, waiting = [
+  let at = 1_000, clicks = 0, waiting = tables === null ? [] : [
     { t: 'catalog', db: 'local', identity: 'app:1', name: 'app', searchPath: ['public'], timeZone: null, columns: names.flatMap((table) => Object.entries(tables[table]).map(([column, type]) =>
       ({ tableId: tableId(table), schema: 'public', table, columnId: columnId(table, column), column, type: type.replace('!', ''), primaryKey: type.endsWith('!') }))) },
     { t: 'models', db: 'local', models: Object.fromEntries(Object.entries(models).map(([model, [table, fields]]) =>
@@ -48,6 +48,8 @@ export function world(tables, models = {}, limits = undefined) {
       return steps;
     },
     response: (id, status = 200) => tell({ t: 'response', id, status }),
+    /** The request went on to a server on this machine that has no tool. `answered` false: the connection broke, and nobody knows what is behind it. */
+    beyond: (id, { answered = true } = {}) => tell({ t: 'child', parent: id, id: null, ...(answered && { unwatched: true }) }),
     wait: (ms) => { at += ms; return steps; },
     tx: (tx, state) => tell({ t: 'tx', tx, state, savepoint: null }),
     /** `rows`: what came back, all of it from `table`. `as`: the names in the code of columns that have another one. */

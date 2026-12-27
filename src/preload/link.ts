@@ -6,12 +6,12 @@ import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
 import { readOwnFile } from '../shared/own-file.js';
 import { askForProof } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
-import { isOn, quietly } from './guard.js';
+import { isOn, quietly, whenOff } from './guard.js';
+import { Queue, type Item } from './queue.js';
 
 export interface Target { url: string; token: string }
-type Item = AppEvent | (() => void);                         // a function is called once everything before it has arrived
 /** What goes out in one request. Without an answer the collector may have it all the same: it goes again as it was, under its number. */
-interface Batch { no: number; token: string; items: Item[] }
+interface Batch { no: number; token: string; items: Item[]; body: Buffer | null }
 /** What this process can tell about its databases. */
 export interface Answers {
   knows(db: string): boolean;
@@ -19,27 +19,27 @@ export interface Answers {
   catalog(db: string): Promise<void>;                                    // sends the `catalog` event again
 }
 
-const KEPT = 5_000;                                          // events that wait while no collector answers
-const BATCH = 500;
 const PAUSE = 500;                                           // ms between two looks for a collector
+const GONE = 10_000;                                         // ms without a collector, until nothing is kept for one
 const FAREWELL = 500;                                        // ms a process that ends may stay for the last events
+const LAST = 2 ** 17;                                        // bytes: more than that must not wait then, or the writes behind the last reads come too late
 const HASTE = 500;                                           // ms a question of the page may wait for the events before it
 const DOUBTS = 3;                                            // answers in a row that only a web server gave, until its port counts as taken
 
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
-const patient = new http.Agent();                            // for the request that stays open. Not Node's own: the app may have put a proxy there
 const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
 
 /** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
 export const outside = AsyncLocalStorage.snapshot();
 
 let target = targetOf({ url: BUT_WHY_URL, token: BUT_WHY_TOKEN });
-let waiting: Item[] = [];
+const waiting = new Queue();
 let sent: Batch | null = null;                               // not answered yet
 let count = 0;                                               // the batches of this process
 let delivery: Promise<void> | undefined;                     // one request at a time, so that a commit never overtakes its write
 let lost = false;                                            // the last `POST /events` reached no collector
+let lostAt = 0;
 let wake = (): void => {};
 const lasting = new Map<string, AppEvent>();                 // what a new collector needs before anything else
 let greeted = '';                                            // the token of the collector that has it
@@ -51,8 +51,7 @@ export function send(event: AppEvent): void {
   if (!target || !isOn()) return;
   const key = lastingKey(event);
   if (key) lasting.set(key, event);
-  waiting.push(event);
-  if (lost) forgetOldest();
+  waiting.push(event, key !== null);
   deliver();
 }
 
@@ -60,9 +59,11 @@ function lastingKey(event: AppEvent): string | null {
   return event.t === 'catalog' || event.t === 'models' ? `${event.t} ${event.db}` : event.t === 'watching' ? `watching ${event.name}` : null;
 }
 
-function forgetOldest(): void {
-  if (waiting.length > KEPT) waiting.splice(0, waiting.length - KEPT);
-}
+whenOff(() => {
+  waiting.clear();
+  lasting.clear();
+  sent = null;
+});
 
 function deliver(): void {
   watchEnd();
@@ -72,22 +73,24 @@ function deliver(): void {
     while (target && isOn() && (sent || waiting.length || (lasting.size && greeted !== target.token))) {
       const to = target, { token } = to;
       if (sent?.token !== token) {
-        if (sent) {                                          // for a collector that is gone. The new one knows no numbers
-          waiting = [...sent.items, ...waiting];
-          forgetOldest();
-        }
-        if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
-        sent = { no: ++count, token, items: waiting.splice(0, BATCH) };
+        if (sent) waiting.putBack(sent.items);               // for a collector that is gone. The new one knows no numbers
+        if (greeted !== token) waiting.greet(lasting.values());
+        sent = { no: ++count, token, ...waiting.take() };
       }
-      const { no, items } = sent, events = items.filter((item) => typeof item !== 'function');
-      if (!events.length || await eventLine.post(to, '/events', events, no)) {
-        if (events.length) [greeted, lost] = [token, false];
+      const { no, items, body } = sent;
+      if (!body || await eventLine.post(to, '/events', body, no)) {
+        if (body) [greeted, lost] = [token, false];
         sent = null;
         for (const item of items) if (typeof item === 'function') item();
         continue;
       }
+      if (!lost) lostAt = Date.now();
       lost = true;
-      forgetOldest();
+      if (Date.now() - lostAt > GONE) {
+        waiting.putBack(items);
+        waiting.clear();
+        sent = null;
+      }
       if (leaving) break;
       await new Promise<void>((resolve) => { wake = resolve; setTimeout(resolve, PAUSE).unref(); });
       findCollector();
@@ -96,16 +99,16 @@ function deliver(): void {
   }));
 }
 
-/** Resolves once everything that was sent so far has arrived. At once when no collector can be reached, and never later than `HASTE`. */
-export async function delivered(): Promise<void> {
-  if (!delivery || lost) return;
-  await new Promise<void>((resolve) => {
-    waiting.push(resolve);
-    setTimeout(resolve, HASTE).unref();
+/** Whether everything that was sent so far has arrived. Waits for it, but not without a collector, and never longer than `HASTE`. */
+export async function delivered(): Promise<boolean> {
+  if (!delivery || lost) return !lost;
+  return new Promise<boolean>((resolve) => {
+    waiting.push(() => resolve(true));
+    setTimeout(() => resolve(false), HASTE).unref();
   });
 }
 
-const headersOf = ({ token }: Target, text: string, batch = 0): Record<string, string | number> =>
+const headersOf = ({ token }: Target, text: string | Buffer, batch = 0): Record<string, string | number> =>
   ({ ...headers, 'x-but-why-batch': batch, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
 
 /**
@@ -120,7 +123,7 @@ function judge({ token }: Target, { statusCode }: IncomingMessage): void {
 class Line {
   proven: Socket | undefined;
   private token = '';                                        // of the collector that has proven itself on it
-  private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
+  readonly agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });             // not Node's own: the app may have put a proxy there
 
   /** As long as this connection is open, nobody else can have the collector's port. */
   isOpen({ token }: Target): boolean {
@@ -129,7 +132,7 @@ class Line {
 
   /** False: no collector took it. Any answer of the collector counts, the same batch would only fail again. */
   async post(to: Target, path: string, body: unknown, batch?: number): Promise<boolean> {
-    const text = JSON.stringify(body);
+    const text = Buffer.isBuffer(body) ? body : JSON.stringify(body);
     // The collector may have closed a kept connection a moment ago. Then a new one tells whether it is still there.
     return (this.isOpen(to) && await this.call(to, path, text, batch)) || (await this.prove(to) && this.call(to, path, text, batch));
   }
@@ -139,7 +142,7 @@ class Line {
     return to.token !== replaced && this.call(to, '/health');
   }
 
-  private call(to: Target, path: string, text?: string, batch?: number): Promise<boolean> {
+  private call(to: Target, path: string, text?: string | Buffer, batch?: number): Promise<boolean> {
     const proof = askForProof(to.token);
     const options = text === undefined ? { headers: proof.headers } : { method: 'POST', headers: { ...headersOf(to, text, batch), ...proof.headers } };
     return new Promise((resolve) => {
@@ -164,19 +167,41 @@ class Line {
 
 const eventLine = new Line(), answerLine = new Line();       // an answer does not wait for the events
 
-/** Whether the collector itself has this address. It proves that once, and again when the connection on which it did has ended. */
-export async function isCollector(to: Target): Promise<boolean> {
-  return eventLine.isOpen(to) || eventLine.prove(to);
+/**
+ * What the collector answers, asked over a new connection on which it has just proven itself. An older one may look open although the collector is
+ * gone and another program has its port: this process was too busy to notice. Null: it is not there. Rejects when it goes before it answers.
+ */
+export async function askCollector(to: Target, path: string, options: http.RequestOptions, body?: Buffer): Promise<IncomingMessage | null> {
+  const line = new Line();
+  if (!await line.prove(to)) return null;
+  const proof = askForProof(to.token), all = { ...options.headers, ...proof.headers, authorization: `Bearer ${to.token}` };
+  return new Promise((resolve, reject) => {
+    const call = request(to.url + path, { ...options, headers: all, agent: line.agent }, (answer) => {
+      const isIt = proof.isIn(answer);
+      if (!isIt) answer.destroy();
+      resolve(isIt ? answer : null);
+    });
+    call.on('error', reject).on('close', () => line.agent.destroy()).on('socket', (socket) => {
+      socket.unref();
+      if (socket !== line.proven) call.destroy();            // before anything is written
+    });
+    call.end(body);
+  });
 }
 
 /** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
 function lastWords(): void {
-  const events = waiting.filter((item) => typeof item !== 'function');
-  if (!events.length || !target || !eventLine.isOpen(target)) return;
-  const text = JSON.stringify(events);
-  const head = Object.entries(headersOf(target, text, ++count)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
-  // The same connection, so nothing overtakes the last request.
-  eventLine.proven!.write(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n${text}`);
+  if (!target || !eventLine.isOpen(target)) return;
+  waiting.dropReads(LAST);
+  const parts: Buffer[] = [];
+  while (waiting.length) {
+    const { body } = waiting.take();
+    if (!body) break;
+    const head = Object.entries(headersOf(target, body, ++count)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+    parts.push(Buffer.from(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n`), body);
+  }
+  // In one go, a second write would wait for this process. The same connection, so nothing overtakes the last request.
+  if (parts.length) eventLine.proven!.write(Buffer.concat(parts));
 }
 
 /** Only an address on this computer: what the app reads from its database never leaves it. */
@@ -225,22 +250,18 @@ export function listen(answers: Answers): void {
 }
 
 /** One long answer with a command per line. Resolves when it ends. */
-function commands(to: Target, take: (command: Command) => Promise<void>): Promise<void> {
-  const proof = askForProof(to.token);
-  return new Promise((resolve) => {
-    const call = request(`${to.url}/commands`, { agent: patient, headers: { ...headers, ...proof.headers, authorization: `Bearer ${to.token}` } }, (response) => {
-      if (proof.isIn(response)) deliver();                   // a new collector knows nothing of this process yet
-      else response.destroy();
-      let rest = '';
-      response.setEncoding('utf8').on('data', (part: string) => {
-        const lines = (rest + part).split('\n');
-        rest = lines.pop()!;
-        for (const line of lines) if (line.trim()) quietly(() => take(JSON.parse(line)));
-        if (!isOn()) call.destroy();
-      }).on('error', () => {}).on('close', resolve);
-    });
-    call.on('error', () => resolve()).on('socket', (socket) => socket.unref());
-    call.end();
+async function commands(to: Target, take: (command: Command) => Promise<void>): Promise<void> {
+  const answer = await askCollector(to, '/commands', { headers }).catch(() => null);
+  if (!answer) return;
+  deliver();                                                 // a new collector knows nothing of this process yet
+  let rest = '';
+  await new Promise<void>((resolve) => {
+    answer.setEncoding('utf8').on('data', (part: string) => {
+      const lines = (rest + part).split('\n');
+      rest = lines.pop()!;
+      for (const line of lines) if (line.trim()) quietly(() => take(JSON.parse(line)));
+      if (!isOn()) answer.destroy();
+    }).on('error', () => {}).on('close', resolve);
   });
 }
 
@@ -289,6 +310,7 @@ function stay(): boolean {
   if (gaveUp || !(delivery || unfinished.size)) return false;
   leaving = true;
   const limit = setTimeout(() => { gaveUp = true; }, FAREWELL);
+  waiting.dropReads(LAST);
   wake();
   outside(async () => {
     await Promise.allSettled(unfinished);

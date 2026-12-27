@@ -14,7 +14,7 @@ export interface CellRead extends Seen { cell: Cell;
   no?: number }                                              // sequence number in the history; the page picks a candidate by it
 export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
-export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known
+export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known, for columns also that the row may be gone
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
   key: RowKey | null;                                        // the primary key when WHERE gives exactly that
   how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away; change: anything else, or not known
@@ -42,8 +42,9 @@ export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'driz
 export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
   | { t: 'response'; id: string; status: number; at: number }
-  | { t: 'child'; parent: string; id: string | null; at: number }                  // parent led to another watched request; null: no answer came from the local server
+  | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
+  | { t: 'dropped'; requestId: string | null }                                     // more waited than an app keeps: something that this request read did not come; null: a write did not
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }

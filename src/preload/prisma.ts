@@ -6,7 +6,7 @@ import { current, originOf, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { claimQueries, txWord, type Claim } from './pg.js';
-import { readWithPrisma } from './reader.js';
+import { prismaReached, readWithPrisma } from './reader.js';
 import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './site.js';
 
 // What the tool uses of Prisma's own objects. None of it has public types; it is the same in 5, 6 and 7 where nothing is said.
@@ -76,10 +76,11 @@ export function watchPrisma(client: object, params: object): Promise<unknown> | 
 function callOf(client: Client, params: object): Call | undefined {
   if (seen.has(params) || current().owner === 'tool') return undefined;
   seen.add(params);
-  if (!nameOf(client._originalClient)) return undefined;
+  const db = nameOf(client._originalClient);
+  if (!db) return undefined;
   const { requestId, frames } = born ?? { requestId: null, frames: framesOf() };
   // A query that was created outside a request belongs to the request that awaits it.
-  return { requestId: current().requestId ?? requestId, site: siteFromFrames(frames, projectRoot, true) };
+  return { requestId: current().requestId ?? requestId, site: siteFromFrames(frames, projectRoot, true), db };
 }
 
 // ---- Clients
@@ -292,6 +293,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     // In 5 and 6 all parts of a batch are given the error of one of them.
     const at = error?.batchRequestIdx;
     const own = failed && (transaction?.kind !== 'batch' || at === undefined || at === transaction.index);
+    if (!failed && !isEmpty(outcome.result)) prismaReached(db);
     if (raw) waiting.delete(raw);
     else {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
@@ -314,6 +316,9 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     }
   };
 }
+
+/** Prisma gives these also without asking the database, for `take: 0` or `createMany` of nothing. */
+const isEmpty = (result: unknown): boolean => !result || (Array.isArray(result) ? !result.length : (result as { count?: unknown }).count === 0);
 
 /** `order.findUnique(...).user()` returns a user: the model of the rows, and what was asked of it. */
 function rowsOf(models: DataModel['models'], { model = '', args, dataPath = [] }: Operation): { model: string | null; args: unknown } {

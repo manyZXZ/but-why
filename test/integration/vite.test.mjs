@@ -125,12 +125,13 @@ async function ask(page, coins) {
 async function buy(shop, page) {
   await balance(page, '50').waitFor();
   await page.getByRole('button', { name: 'Buy' }).click();
-  const line = await shop.line('WRITE:buy');
+  const line = await shop.line('WRITE:buy'), read = await shop.line('READ:me');
   assert.deepEqual(await ask(page, '20'), {
-    lines: { Source: 'users table, id = u1, coins column (strong match)', Read: 'GET /api/me', Written: `"Buy", ${line}` },
+    lines: { Source: 'users table, id = u1, coins column (strong match)', Read: `GET /api/me, ${read}`, Written: `"Buy", ${line}` },
     more: [],
     prompt: `Value on screen: 20 (page /, next to "Coins")
 Source: users.coins, id = u1 (strong match)
+Read: GET /api/me, ${read}
 History, newest first:
   20  POST /api/buy  ${line}
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`,
@@ -144,13 +145,14 @@ async function saveAndReward(shop, page, server, bought) {
   await writeFile(file, `// Saved again.\n${await readFile(file, 'utf8')}`);
   await server.says('API is ready', 2);
   await page.getByRole('button', { name: 'Daily reward' }).click();
-  const line = await shop.line('WRITE:daily');
+  const line = await shop.line('WRITE:daily'), read = await shop.line('READ:me');
   assert.deepEqual(await ask(page, '120'), {
-    lines: { Source: 'users table, id = u1, coins column (strong match)', Read: 'GET /api/me', Written: `"Daily reward", ${line}`,
+    lines: { Source: 'users table, id = u1, coins column (strong match)', Read: `GET /api/me, ${read}`, Written: `"Daily reward", ${line}`,
       Before: `20, "Buy", ${bought} (the file has changed since then)` },
     more: [],
     prompt: `Value on screen: 120 (page /, next to "Coins")
 Source: users.coins, id = u1 (strong match)
+Read: GET /api/me, ${read}
 History, newest first:
   120  POST /api/daily  ${line}
   20   POST /api/buy    ${bought} (the file has changed since then)

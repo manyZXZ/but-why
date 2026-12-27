@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -166,6 +167,64 @@ test('a phone in the same network gets the page as it is, and nothing of the too
   }
 });
 
+// What a browser sends for a page at a name that it does not trust: it leaves out `Sec-Fetch-Dest`.
+const OPENED = { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+/** An app with a terminal of its own. `visit` opens a page there, `lines` waits for so many lines and returns all. */
+async function startShop(t, language = 'en_US.UTF-8') {
+  const phones = await freePort(), shop = await startApp(command, { env: { ...recorder.env, PHONE_PORT: String(phones), LC_ALL: language } });
+  t.after(() => shop.stop());
+  const { port } = new URL(shop.url), all = () => shop.output.join('').split('\n').filter(Boolean);
+  return { port, phones, visit: (path, headers, options) => send(`http://127.0.0.1:${options?.to ?? port}${path}`, { headers: { ...OPENED, ...headers }, ...options }),
+    lines: async (count) => { await until(() => all().length >= count, `${count} lines`); return all(); } };
+}
+
+test('a page that is not opened at localhost: the terminal says once for each name what to do, and nothing about other requests', async (t) => {
+  const { port, phones, visit, lines } = await startShop(t);
+  const name = { Host: 'myshop.test:3000' };
+  // Not a page that somebody has opened, or one that the tool would not enter at localhost either.
+  for (const headers of [{ accept: '*/*' }, { 'sec-fetch-dest': 'iframe' }]) await visit('/one-end', { ...name, ...headers });
+  for (const path of ['/json', '/attachment', '/policy?is=img-src&status=404', '/policy?is=img-src&status=302']) await visit(path, name);
+  await visit('/one-end', name, { method: 'HEAD' });
+  await visit('/one-end', { ...name, Origin: 'https://evil.example' }, { method: 'POST', content: 'a=1' });
+  await visit('/one-end', { Host: `localhost:${port}` });     // an old browser, at the right place
+
+  const compressed = await visit('/gzip', { ...name, 'accept-encoding': 'gzip' });
+  assert.equal(gunzipSync(compressed.body).toString(), `<!doctype html><html lang="en"><head>${body}`);
+  await visit('/one-end', name);
+  assert.equal((await visit('/etag', { Host: 'kept.test', 'if-none-match': '"v1"' })).status, 304);
+  await visit('/one-end', { ...PAGE, Host: `localhost:${port}`, 'X-Forwarded-Host': 'shop.ngrok-free.app', 'X-Forwarded-For': '203.0.113.7' });
+  // From another address: a phone, and an app in a container, whose port has another number outside.
+  await visit('/one-end', { Host: '192.168.1.10:8080' }, { to: phones });
+  for (const _ of range(2)) await visit('/one-end', { ...PAGE, Host: 'localhost:8080' }, { to: phones });
+  assert.deepEqual(await lines(5), [
+    `but-why: cannot work on myshop.test:3000, open the page at localhost:${port}`,
+    `but-why: cannot work on kept.test, open the page at localhost:${port}`,
+    `but-why: cannot work on shop.ngrok-free.app, open the page at localhost:${port}`,
+    'but-why: cannot work on 192.168.1.10:8080, open the page at localhost:8080',
+    'but-why: cannot work on localhost:8080, the requests reach your app from another address. If it runs in a container, start it outside of one',
+  ]);
+});
+
+test('the same in Turkish', async (t) => {
+  const { port, phones, visit, lines } = await startShop(t, 'tr_TR.UTF-8');
+  await visit('/one-end', { Host: 'myshop.test:3000' });
+  await visit('/one-end', { ...PAGE, Host: 'localhost:3000' }, { to: phones });
+  assert.deepEqual(await lines(2), [
+    `but-why: myshop.test:3000 adresinde çalışamaz, sayfayı localhost:${port} adresinde aç`,
+    'but-why: localhost:3000 adresinde çalışamaz, istekler uygulamana başka bir adresten geliyor. Uygulama bir container içindeyse onu dışarıda başlat',
+  ]);
+});
+
+test('a name that a visitor sends gets into the terminal only if it is one, not in full length, and not without end', async (t) => {
+  const { port, visit, lines } = await startShop(t);
+  for (const Host of ['shop\x9b31m.test', 'shop test', '<b>shop</b>', 'şop.test', `${'a'.repeat(5_000)}.myshop.test:3000`, ...range(20).map((n) => `shop-${n}.test`)]) {
+    await visit('/one-end', { Host: Buffer.from(Host).toString('latin1') });
+  }
+  await visit('/one-end', { ...PAGE, Host: `localhost:${port}`, 'X-Forwarded-Host': 'shop\x9b31m.test' });
+  const at = `open the page at localhost:${port}`;
+  assert.deepEqual(await lines(5), [`but-why: cannot work on …${'a'.repeat(43)}.myshop.test:3000, ${at}`, ...range(4).map((n) => `but-why: cannot work on shop-${n}.test, ${at}`)]);
+});
+
 test('another website reaches neither the script in the page nor the tool', async () => {
   const { port, host } = new URL(app.url);
   const calls = recorder.calls.length;
@@ -255,7 +314,7 @@ test('an answer over HTTP/2: the child has its id, and the tool stays on', async
   assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), ['inner-1']);
 });
 
-test('a server behind the app that dies before it answers, or runs without the tool: the child is null', async () => {
+test('a server behind the app that dies before it answers, or runs without the tool: the child is null, and of the second one it says so', async () => {
   const dies = http.createServer((request) => { request.resume().on('end', () => request.socket.destroy()); }).listen(0);
   await new Promise((resolve) => dies.once('listening', resolve));
   try {
@@ -263,7 +322,8 @@ test('a server behind the app that dies before it answers, or runs without the t
       for (const way of ['proxy', 'fetch']) {
         const answer = await send(`${app.url}/${way}?to=${encodeURIComponent(inner)}`, { method: 'POST', content: '{}' });
         await allEvents();
-        assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), [null], `${way} ${inner}`);
+        const [child, ...more] = events('child').filter(({ parent }) => parent === id(answer));
+        assert.deepEqual([child.id, child.unwatched, more], [null, inner.startsWith(plain.url) ? true : undefined, []], `${way} ${inner}`);
       }
     }
   } finally {
@@ -332,7 +392,6 @@ test('relay: another program has the port of the collector. It gets neither the 
   t.after(() => lonely.stop());
   const ask = async () => JSON.parse((await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{"tab":"t1"}' })).body);
   for (const _ of range(3)) assert.deepEqual(await ask(), { line: 'first' });
-  assert.equal(first.looks, 1);
 
   first.strange = true;                                      // an answer that is not from the collector does not reach the page
   const nobody = { error: `Error: connect ECONNREFUSED ${new URL(first.env.BUT_WHY_URL).host}`, why: 'gone' };
@@ -341,11 +400,59 @@ test('relay: another program has the port of the collector. It gets neither the 
   assert.deepEqual(await ask(), nobody);
   const { asked } = await startStranger(t, { port: new URL(first.env.BUT_WHY_URL).port });
   assert.deepEqual(await Promise.all([ask(), ask()]), [nobody, nobody]);
-  assert.deepEqual(asked, ['GET /health x-but-why-question']);
+  const { length } = asked;
+  assert.deepEqual([await ask(), [...new Set(asked)]], [nobody, ['GET /health x-but-why-question']]);
+  assert.ok(length <= 2 && asked.length === length, 'one that is known to be there is not asked again');
 
   await writeFile(file, JSON.stringify({ url: next.env.BUT_WHY_URL, token: next.env.BUT_WHY_TOKEN }));
   assert.deepEqual([await ask(), await ask()], [{ line: 'next' }, { line: 'next' }]);
-  assert.deepEqual([asked.length, next.looks, lonely.output], [1, 1, []]);
+  assert.deepEqual([asked.length, lonely.output], [length, []]);
+});
+
+test('relay: the page asks while the app is busy, then the collector goes and another program gets its port: it hears nothing', async (t) => {
+  const first = await startRecorder(), folder = await mkdtemp(path.join(tmpdir(), 'but-why-busy-'));
+  t.after(() => Promise.all([first.stop(), rm(folder, { recursive: true, force: true, maxRetries: 10 })]));
+  const busy = await startApp(command, { env: first.env }), page = new http.Agent({ keepAlive: true, maxSockets: 1 });          // a browser keeps its connection
+  t.after(() => { page.destroy(); return busy.stop(); });
+  const ask = (heard) => new Promise((resolve, reject) => {
+    http.request(`${busy.url}/__but-why/api/card`, { method: 'POST', agent: page }, async (answer) => resolve(JSON.parse(Buffer.concat(await answer.toArray()))))
+      .on('finish', heard).on('error', reject).end('{"text":"20"}');
+  });
+  assert.deepEqual(await ask(() => {}), {});
+  const { headers } = await send(`${busy.url}/busy?${new URLSearchParams({ in: folder })}`);
+  await until(() => first.events.some((event) => event.t === 'response' && event.id === headers['x-but-why-request']), 'its last event');
+  await writeFile(path.join(folder, 'begin'), '');
+  await until(() => existsSync(path.join(folder, 'begun')), 'the work');
+
+  let answer;
+  await new Promise((sent) => { answer = ask(sent); });
+  await first.stop();
+  const { asked } = await startStranger(t, { port: new URL(first.env.BUT_WHY_URL).port });
+  await writeFile(path.join(folder, 'end'), '');
+  assert.match((await answer).error, /ECONNREFUSED/);
+  await send(`${busy.url}/json`);                             // what comes after it
+  assert.deepEqual([...new Set(asked)], ['GET /health x-but-why-question']);
+  assert.deepEqual(busy.output, []);
+});
+
+test('relay: what the app has sent before has not arrived after half a second: the question goes on, and says so', async () => {
+  const isLate = async () => {
+    await send(`${app.url}/__but-why/api/card`, { method: 'POST', content: '{}' });
+    return recorder.calls.at(-1).late === true;
+  };
+  await allEvents();
+  assert.equal(await isLate(), false);
+  let release;
+  recorder.hold = () => new Promise((resolve) => { release = resolve; });
+  try {
+    await send(`${app.url}/json`);
+    assert.equal(await isLate(), true);
+  } finally {
+    recorder.hold = () => {};
+    release?.();
+  }
+  await allEvents();
+  assert.equal(await isLate(), false);
 });
 
 test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {

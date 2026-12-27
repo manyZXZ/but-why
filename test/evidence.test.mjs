@@ -10,7 +10,7 @@ import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.m
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
 const collector = bundle([], { globalName: 'collector',
-  stdin: { contents: 'export * from "./evidence.js"; export { startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
+  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
@@ -31,7 +31,7 @@ function fixture(file, version) {
 
 /**
  * Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change.
- * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them.
+ * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them. `slow`: the answer ends once the tool has given it up.
  */
 async function open(version, file, name, { data = {}, texts = [], tab, answer } = {}) {
   const page = tab ?? await browser.newPage();
@@ -42,14 +42,27 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     const request = route.request(), { pathname, search } = new URL(request.url());
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
-    const { id, json } = answer(`${pathname}${search}`, request.postDataJSON());
-    return route.fulfill({ json, headers: { 'x-but-why-request': id } });
+    const { id, json, slow } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...(slow && { 'x-slow': 'yes' }) } });
   });
   await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
   if (!answer) await page.setContent(html);
   await page.evaluate(([answers, wanted]) => { window.data = answers; window.page = wanted; }, [data, name]);
   await page.addScriptTag({ content: await collector });
-  if (answer) await page.evaluate(() => { collector.startNet(null); });
+  if (answer) await page.evaluate(() => {
+    const { fetch } = window;
+    window.fetch = async (...args) => {
+      const answer = await fetch(...args);
+      if (!answer.headers.has('x-slow')) return answer;
+      const body = new Uint8Array(await answer.arrayBuffer());
+      return new Response(new ReadableStream({ async pull(control) {
+        while (!window.__BUT_WHY_PAGE__.requests.some(collector.isDropped)) await new Promise(requestAnimationFrame);
+        control.enqueue(body);
+        control.close();
+      } }), answer);
+    };
+    collector.startNet(null);
+  });
   await page.addScriptTag({ content: await fixture(file, version) });
   await page.evaluate(() => {
     /** What the page script asks about in this element: its first text that says something. */
@@ -59,6 +72,9 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
       while (node && !/[\p{L}\p{N}]/u.test(node.data)) node = walker.nextNode();
       return node;
     };
+    window.fiberOf = (element) => element[Object.keys(element).find((name) => name.startsWith('__reactFiber$'))];
+    /** Writes down who made this, as React does it for what a server component returned. */
+    window.own = (fiber, owner) => { for (const copy of [fiber, fiber.alternate]) if (copy) copy._debugOwner = owner; };
     window.ask = (name, part, requests = window.__BUT_WHY_PAGE__?.requests ?? window.requests) => {
       const node = window.textIn(name), text = part ?? node.data;
       return { text, locales: ['en-US'], ...collector.evidenceFor(node, text, ['en-US'], requests) };
@@ -113,6 +129,16 @@ test('a row that got only the number: what it knows from its context is passed',
 test('the number as a child is handed on like a prop', async () => {
   const [badge] = await askBoth('AsChild', ['badge']);
   assert.deepEqual(brief(badge), ['u1.coins at 1: passed none']);
+});
+test('a column called `children` is one like any other, but what React shows in a component or an element is no field', async () => {
+  const rooms = [{ id: 'r1', guest: 'Ada', children: 3 }, { id: 'r2', guest: 'Bo', children: 20 }, { id: 'r3', guest: 'Cem', children: 'none' }], key = { id: 'r2' };
+  const requests = [{ id: 'GET /api/rooms', method: 'GET', path: '/api/rooms', status: 200, clickId: null, label: null, json: rooms }];
+  const [two, three, own, element, mixed] = await askBoth('Rooms', [['r2', '20', requests], ['r3', 'none', requests], ['own', '7', requests], ['element', '8', requests], ['mixed', '9', requests]], undefined, rooms);
+  const said = ({ evidence }) => evidence.map((one) => [one.from, one.key, one.siblings, one.row]), record = (room) => ['react', 'json'].map((from) => [from, 'children', room, 'bound']);
+  assert.deepEqual([two, three, own, element, mixed].map(said), [record(rooms[1]), record(rooms[2]), [['react', 'level', { level: 7 }, 'none']], [], []]);
+  const { ids, store } = await historyOf({ reads: Object.entries(rooms[1]).map(([column, value]) => ({ requestId: 'GET /api/rooms', table: 'bookings', key, column, value })), data: { '/api/rooms': rooms } });
+  const { fed, older } = store.find('20', LOCALES, ids), { kind, read } = findSource(two, fed, older, ids, store);
+  assert.deepEqual([kind, read.cell.table, read.cell.column, read.cell.key], ['strong', 'bookings', 'children', key]);
 });
 test('props with the id of an order and the coins of its user: asProp', async () => {
   const [card] = await askBoth('Orders', ['u1']);
@@ -306,6 +332,30 @@ for (const [what, json, evidence, cut, kind] of [
     await page.close();
   }
 });
+const HUGE = { coins: 500, log: 'x'.repeat(2_000_000) };
+/** User 1 has 500 coins and product 9 costs 500. The page keeps only the numbers, and the answer about the product was read. */
+for (const [what, addresses, balance, cut, kind] of [
+  ['one of 22 big ones to another address', OWN, (user) => ({ json: { coins: user === 1 ? 500 : 600, log: LOG } }), true, 'weak'],
+  ['too big', [['/api/balance?user=1']], () => ({ json: HUGE }), true, 'weak'],
+  ['too big, with XMLHttpRequest', [['/api/balance?user=1', { xhr: true }]], () => ({ json: HUGE }), true, 'weak'],
+  ['too slow', [['/api/balance?user=1']], () => ({ json: { coins: 500 }, slow: true }), true, 'weak'],
+  ['too big, but a newer one to the same question was read', [['/api/balance?user=1'], ['/api/balance?user=1']], (user, sent) => ({ json: sent === 1 ? HUGE : { coins: 600 } }), false, 'strong'],
+  ['too big, but from a server without the tool', [['/api/balance?user=1']], () => ({ id: null, json: HUGE }), false, 'strong'],
+]) test(`answers: the one with the shown value was not read, ${what}: ${kind}`, async () => {
+  let sent = 0;
+  const bag = { id: 9, price: 500, coins: 3 }, key = { id: '9' }, last = `ask ${addresses.length}`;
+  const { ids, store } = await historyOf({ reads: Object.entries(bag).map(([column, value]) => ({ requestId: 'GET /api/bag', table: 'products', key, column, value })), data: {} });
+  const page = await open('19', 'cases', 'AskedTwice', { data: [...addresses, ['/api/bag']], texts: ['ask 0', last],
+    answer: (address) => (address === '/api/bag' ? { id: 'GET /api/bag', json: bag } : { id: `GET ${address}`, ...balance(Number(address.split('=')[1]), ++sent) }) });
+  try {
+    const shown = await page.evaluate(() => window.ask('ask 0')), { fed, older } = store.find(shown.text, LOCALES, ids);
+    assert.deepEqual([shown.text, shown.evidence.map(({ requestId, key: field }) => `${requestId} ${field}`), shown.cut], ['500', ['GET /api/bag price'], cut]);
+    assert.equal(findSource(shown, fed, older, ids, store).kind, kind);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
 test('answers: of the same question and of the same record only the newest', async () => {
   let sent = 0;
   const evidenceOf = async (data, more = {}, name = 'AskedTwice') => {
@@ -352,21 +402,32 @@ test('a revoked proxy in a state, a ref, a memo, a context, an object or a list 
   assert.deepEqual(brief((await askBoth('Revoked', ['coins'], undefined, {}, 'counts'))[0]), ['u1.coins at 1: none']);
 });
 // ---- The key that tells a component from its neighbours
-for (const [name, itemKey, kind] of [
-  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
+const USER = { id: 'u1', name: 'Ada', coins: 20 };
+/** What the collector says about a text on a page that got the user from the database. */
+async function onUser(shown) {
+  const key = { id: 'u1' }, { ids, store } = await historyOf({ reads: Object.entries(USER).map(([column, value]) => ({ requestId: 'GET /api/me', table: 'users', key, column, value })), data: { '/api/me': USER } });
+  const { fed, older } = store.find(shown.text, LOCALES, ids), { kind, read } = findSource(shown, fed, older, ids, store);
+  return [kind, read.cell.table, read.cell.column, read.cell.key.id].join(' ');
+}
+for (const [asked, pages] of Object.entries({ 'Small pack': [
+  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['KitFragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
   ['Grouped', 'starter', 'weak'], ['InBoxes', 'small', 'weak'], ['NewKeys', 'small', 'weak'], ['TwoKits', 'small', 'weak'], ['Numbers', '2', 'weak'], ['KitNumbers', '2', 'weak'],
-  ['Alone', null, 'strong'], ['Places', null, 'strong'], ['Unnamed', null, 'strong'], ['Transition', null, 'strong'], ['Panel', null, 'strong'], ['Beside', null, 'strong'], ['Panels', null, 'strong'], ['Cells', null, 'strong'],
-  ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'], ['Lines', null, 'strong'], ['NewPlaces', null, 'strong'], ['BoxTransition', null, 'strong'], ['Record', undefined, 'strong'],
-]) test(`itemKey: ${name}, ${kind} on the coins of the user`, async () => {
-  const me = { id: 'u1', name: 'Ada', coins: 20 }, key = { id: 'u1' }, asked = kind === 'weak' || /^(?:Places|Unnamed)$/.test(name) ? 'Small pack' : 'stat';
-  const { ids, store } = await historyOf({ reads: Object.entries(me).map(([column, value]) => ({ requestId: 'GET /api/me', table: 'users', key, column, value })), data: { '/api/me': me } });
+  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
+  ['Items', 'small', 'weak'], ['ItemNumbers', '4', 'weak'], ['Names', 'small', 'weak'],
+  ['Places', null, 'strong'], ['ItemPlaces', null, 'strong'], ['Unnamed', null, 'strong'],
+], stat: [
+  // The right cell, but a key like this could be the name of a thing just as well.
+  ['Panel', 'wallet', 'weak'], ['Beside', 'wallet', 'weak'], ['Panels', 'wallet', 'weak'],
+  ['Alone', null, 'strong'], ['Transition', null, 'strong'], ['Question', null, 'strong'], ['Cells', null, 'strong'], ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'],
+  ['Lines', null, 'strong'], ['NewPlaces', null, 'strong'], ['BoxTransition', null, 'strong'], ['Record', undefined, 'strong'],
+] })) for (const [name, itemKey, kind] of pages) test(`itemKey: ${name}, ${kind} on the coins of the user`, async () => {
   await Promise.all(Object.keys(REACTS).map(async (version) => {
-    const page = await open(version, 'items', name, { data: { '/api/me': me }, texts: [asked] });
+    const page = await open(version, 'items', name, { data: { '/api/me': USER }, texts: [asked] });
     try {
-      const shown = await page.evaluate((text) => window.ask(text), asked), { fed, older } = store.find(shown.text, LOCALES, ids);
+      const shown = await page.evaluate((text) => window.ask(text), asked);
       assert.deepEqual([shown.text, shown.evidence.find(({ asProp }) => asProp)?.itemKey], ['20', itemKey], `React ${version}`);
       assert.ok(shown.evidence.every((one) => one.asProp || one.itemKey === null), 'null for everything else');
-      assert.equal(findSource(shown, fed, older, ids, store).kind, kind, `React ${version}`);
+      assert.equal(await onUser(shown), `${kind} users coins u1`, `React ${version}`);
       assert.deepEqual(page.errors, []);
     } finally {
       await page.close();
@@ -376,18 +437,32 @@ for (const [name, itemKey, kind] of [
 test('itemKey of a component that ran on the server: its own key unless that is a number, else one that its owner wrote around it', async () => {
   const keys = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
     const element = document.querySelector('[data-t="u2"]'), item = element.closest('li'), list = { name: 'List', env: 'Server', key: null, owner: null, props: {} };
-    const own = (node, owner) => {
-      const fiber = node[Object.keys(node).find((name) => name.startsWith('__reactFiber$'))];
-      for (const copy of [fiber, fiber.alternate]) if (copy) copy._debugOwner = owner;
-    };
     return [['small', null], ['.$small', null], ['1', null], [null, null], [null, list], ['1', list], ['.0', list]].map(([key, around]) => {
-      own(element, { name: 'Price', env: 'Server', key, owner: list, props: { amount: 20 } });
-      own(item, around);
+      own(fiberOf(element), { name: 'Price', env: 'Server', key, owner: list, props: { amount: 20 } });
+      own(fiberOf(item), around);
       collector.beginSearch();
       return window.ask('u2').evidence.find(({ asProp }) => asProp).itemKey;
     });
   }));
   assert.deepEqual(keys, ['small', 'small', null, null, 'u2', 'u2', 'u2']);
+});
+for (const [what, keys, itemKey, kind, around] of [
+  ['ids', [2, 4, 9], '9', 'weak'], ['ids, in the cells of a kit', [2, 4, 9], '9', 'weak', { inCells: true }],
+  ['places', [0, 1, 2], null, 'strong'], ['places from 1', [1, 2, 3], null, 'strong'], ['places, in the cells of a kit', [0, 1, 2], null, 'strong', { inCells: true }],
+  // The keys of what is around the whole page are not about one figure on it.
+  ['places, the page in the tabs of its layout', [0, 1, 2], null, 'strong', { inTabs: true }],
+]) test(`itemKey of a component that ran on the server, numbers as keys: ${what}, ${kind}`, async () => {
+  const [shown] = await askBoth('Served', ['stat'], (page) => page.evaluate(([key, me]) => {
+    const page = { name: 'Page', env: 'Server', key: null, owner: null, props: { me } }, stat = { name: 'Stat', env: 'Server', key, owner: page, props: { value: 20 } };
+    const text = document.querySelector('[data-t="stat"]');
+    let kit = fiberOf(text.closest('p'));
+    own(fiberOf(text), stat);
+    own(kit, stat);
+    while (typeof kit.type !== 'function') kit = kit.return;
+    own(kit, page);
+    return [window.ask('stat')];
+  }, [String(keys[2]), USER]), { keys, ...around }, 'items');
+  assert.deepEqual([shown.evidence.find(({ asProp }) => asProp).itemKey, await onUser(shown)], [itemKey, `${kind} users coins u1`]);
 });
 // ---- What the page holds by now in place of the shown value
 const order = (id, status) => ({ id, status, customer: { 12: 'Ali', 13: 'Bora', 14: 'Can' }[id] }), PAIR = [order(12, 'pending'), order(13, 'shipped')];
@@ -485,15 +560,14 @@ test('origin: a state, also further up, of a class, a store outside of React, a 
 });
 test('origin: a server component made the text, or the props of the last component that holds the value', async () => {
   const [before, handed, made, state] = await askBoth('FromServer', ['handed'], (page) => page.evaluate(() => {
-    const element = document.querySelector('[data-t="handed"]'), fiber = element[Object.keys(element).find((name) => name.startsWith('__reactFiber$'))];
+    const element = document.querySelector('[data-t="handed"]'), fiber = fiberOf(element);
     const server = { name: 'Page', env: 'Server', owner: null, props: {} }, ask = () => { collector.beginSearch(); return window.ask('handed').origin; };
-    const by = (one, owner) => { for (const copy of [one, one.alternate]) if (copy) copy._debugOwner = owner; };
     const answers = [ask()], component = fiber._debugOwner;
-    by(component, server);
+    own(component, server);
     answers.push(ask());
-    by(fiber, server);
+    own(fiber, server);
     answers.push(ask());
-    by(fiber, component);
+    own(fiber, component);
     component.dependencies = { firstContext: { memoizedValue: { coins: 20 }, next: null } };
     if (component.alternate) component.alternate.dependencies = component.dependencies;
     answers.push(ask());
