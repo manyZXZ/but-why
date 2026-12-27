@@ -228,7 +228,7 @@ export function askedOf(request: PageRequest): string {
 
 const dropped = new WeakSet<PageRequest>();
 
-/** Whether the answer was too big or too slow to be read: any value of the page can be from there. */
+/** Whether the answer was too big or too slow to be read, or let go for newer ones: any value of the page can be from there. */
 export function isDropped(request: PageRequest): boolean {
   return dropped.has(request);
 }
@@ -259,6 +259,7 @@ function keepJson(entry: PageRequest, json: unknown, size: number): void {
   for (const [oldest, one] of sizes) {
     if (all <= ALL_JSON_BYTES) break;
     oldest.json = null;
+    dropped.add(oldest);
     sizes.delete(oldest);
     all -= one;
   }

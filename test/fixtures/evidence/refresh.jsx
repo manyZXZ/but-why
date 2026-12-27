@@ -1,9 +1,11 @@
 // A click has changed a row, and an old value is still on the page: on purpose, or because somebody forgot to refresh it.
 // What is right for each page stands in test/refresh.test.mjs.
-import React, { createContext, memo, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
 import { show } from './page.jsx';
 
 const call = async (address, body) => (await fetch(address, body && { method: 'PUT', body: JSON.stringify(body) })).json();
+const drop = (address) => fetch(address, { method: 'DELETE' });
 const ship = (id) => call(`/api/orders/${id}`, { status: 'shipped' });
 const money = (amount) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
 const dayOf = (text) => new Date(`${text}T12:00:00`).toLocaleDateString('en-US', { dateStyle: 'medium' });
@@ -28,9 +30,9 @@ function Undo() {
 }
 
 /** The price that the server gave is crossed out beside the new one. */
-function Sale({ product }) {
+function Sale({ product, to = 15 }) {
   const [price, setPrice] = useState(product.price);
-  const cut = async () => setPrice((await call(`/api/products/${product.id}`, { price: 15 })).price);
+  const cut = async () => setPrice((await call(`/api/products/${product.id}`, { price: to })).price);
   return <main><h1>{product.name}</h1><p>{price < product.price && <s data-t="was">{money(product.price)}</s>} <strong data-t="now">{money(price)}</strong></p>
     <button data-t="act" onClick={cut}>Start the sale</button></main>;
 }
@@ -107,10 +109,10 @@ function Moved({ booking }) {
 }
 
 /** The new average is rounded on the screen. */
-function Average({ review }) {
+function Average({ review, to = 4.3333 }) {
   const [now, setNow] = useState(review);
   return <main><p>Rating: {now.rating.toFixed(1)}</p>{now.rating !== review.rating && <small>was <i data-t="was">{review.rating}</i></small>}
-    <button data-t="act" onClick={async () => setNow(await call(`/api/reviews/${now.id}`, { rating: 4.3333 }))}>Vote</button></main>;
+    <button data-t="act" onClick={async () => setNow(await call(`/api/reviews/${now.id}`, { rating: to }))}>Vote</button></main>;
 }
 
 /** Nothing can stand in the place of a note that is gone. */
@@ -132,7 +134,111 @@ function Steps({ order }) {
   return <main><p>Now: {now.status}</p><ol><li data-t="step">pending</li><li>shipped</li><li>delivered</li></ol><button data-t="act" onClick={async () => setNow(await ship(12))}>Next</button></main>;
 }
 
+/** So many per customer, whatever is in stock. */
+function Limit({ product, limit }) {
+  const [stock, setStock] = useState(product.stock);
+  return <main><h1>{product.name}</h1><p>{stock} in stock</p><p>At most <b data-t="limit">{limit}</b> per customer</p>
+    <button data-t="act" onClick={async () => setStock((await call(`/api/products/${product.id}`, { stock: stock - 1 })).stock)}>Buy one</button></main>;
+}
+
+/** What was paid is remembered, and the cart is empty now. A page says that in words. */
+function Paid({ cart }) {
+  const [mine, setMine] = useState(cart), [paid, setPaid] = useState(null);
+  const pay = async () => {
+    const { total } = mine;
+    setMine(await call(`/api/carts/${mine.id}`, { total: 0 }));
+    setPaid(total);
+  };
+  return paid === null ? <main>Total <b>{money(mine.total)}</b> <button data-t="act" onClick={pay}>Pay</button></main> : <main><p>You paid <b data-t="paid">{money(paid)}</b>.</p><p>Your cart is empty.</p></main>;
+}
+/** The same with a message of its own, and the cart is loaded by the page. */
+const Thanks = ({ amount }) => <main><p>You paid <b data-t="paid">{money(amount)}</b>.</p><p>Your cart is empty.</p></main>;
+function PaidLater() {
+  const [cart, setCart] = useLoaded('/api/carts/3'), [paid, setPaid] = useState(null);
+  const pay = async () => {
+    const { total } = cart;
+    setCart(await call('/api/carts/3', { total: 0 }));
+    setPaid(total);
+  };
+  return cart && (paid === null ? <main>Total <b>{money(cart.total)}</b> <button data-t="act" onClick={pay}>Pay</button></main> : <Thanks amount={paid} />);
+}
+
+/** All that was left is bought at once. */
+function SoldOut({ product }) {
+  const [stock, setStock] = useState(product.stock), [bought, setBought] = useState(0);
+  const buy = async () => {
+    setStock((await call(`/api/products/${product.id}`, { stock: 0 })).stock);
+    setBought(stock);
+  };
+  return <main><h1>{product.name}</h1>{bought ? <p>You bought <b data-t="bought">{bought}</b>. Sold out!</p> : <p>{stock} in stock</p>}<button data-t="act" onClick={buy}>Buy all</button></main>;
+}
+
+/** The heading names the room that is looked at. Its last booking has moved to another one. */
+function Room() {
+  const [room] = useState(12), [bookings, setBookings] = useLoaded(`/api/bookings?room=${room}`);
+  const move = async ({ id }) => {
+    await call(`/api/bookings/${id}`, { room: 14 });
+    setBookings((all) => all.filter((booking) => booking.id !== id));
+  };
+  return bookings && <main><h1>Room <span data-t="room">{room}</span></h1>{bookings.length ? <ul>{bookings.map((booking) => <li key={booking.id}>{booking.day} <button data-t="act" onClick={() => move(booking)}>Move to 14</button></li>)}</ul> : <p>Nobody is here</p>}</main>;
+}
+
+/** The message names what is gone, to offer the way back. */
+const Gone = ({ item }) => <p role="status">Deleted <b data-t="gone">{item.name}</b>. <button>Undo</button></p>;
+const Items = ({ items, onDelete }) => <ul>{items.map((item) => <li key={item.id}>{item.name} <button data-t={item.id === 1 ? 'act' : undefined} onClick={() => onDelete(item)}>Delete</button></li>)}</ul>;
+function Deleted() {
+  const [items, setItems] = useLoaded('/api/items'), [gone, setGone] = useState(null);
+  const remove = async (item) => {
+    await drop(`/api/items/${item.id}`);
+    setItems((all) => all.filter(({ id }) => id !== item.id));
+    setGone(item);
+  };
+  return items && <main><Items items={items} onDelete={remove} />{gone && <Gone item={gone} />}</main>;
+}
+/** The same where the server makes the list again after the click, as with `revalidatePath`. */
+function DeletedBelow({ items, refresh }) {
+  const [gone, setGone] = useState(null);
+  const remove = async (item) => {
+    await drop(`/api/items/${item.id}`);
+    setGone(item);
+    refresh(items.filter(({ id }) => id !== item.id));
+  };
+  return <main><Items items={items} onDelete={remove} />{gone && <Gone item={gone} />}</main>;
+}
+/** The page of one order stays open, and says that the order is gone. */
+function DeletedOrder({ order }) {
+  const [isGone, setIsGone] = useState(false);
+  const remove = async () => {
+    await drop(`/api/orders/${order.id}`);
+    setIsGone(true);
+  };
+  return isGone ? <main><p>The order of <b data-t="gone">{order.customer}</b> is deleted.</p><a href="#orders">Back to all orders</a></main> : <main><h1>{order.customer}</h1><button data-t="act" onClick={remove}>Delete</button></main>;
+}
+
 // ---- Stale: the old value should be gone.
+
+/** The list still has the row. What is marked in it is a list too. */
+function Listed() {
+  const [items] = useLoaded('/api/items'), [marked] = useState([]);
+  return items && <main><p>{marked.length} marked</p><ul>{items.map((item) => <ItemRow key={item.id} item={item} />)}</ul></main>;
+}
+const Delete = ({ id }) => <button data-t={id === 1 ? 'act' : undefined} onClick={() => drop(`/api/items/${id}`)}>Delete</button>;
+const ItemRow = ({ item }) => <li><span data-t={`item-${item.id}`}>{item.name}</span> <Delete id={item.id} /></li>;
+const Name = ({ text }) => <b data-t={text === 'Old mug' ? 'item-1' : undefined}>{text}</b>;
+/** Elements as a server component makes them: their owner is no component of the page, and nobody there knows what it had read. */
+const SERVER = { name: 'ItemsPage', env: 'Server', key: null, owner: null, props: {} };
+function fromServer(node) {
+  if (Array.isArray(node)) return node.map(fromServer);
+  if (!isValidElement(node)) return node;
+  return Object.create(Object.getPrototypeOf(node), { ...Object.getOwnPropertyDescriptors(node), _owner: { value: SERVER, enumerable: true },
+    props: { value: { ...node.props, children: fromServer(node.props.children) }, enumerable: true } });
+}
+
+/** The new price is typed. Without its decimals it would be the old one. */
+function Price({ product }) {
+  const [typed, setTyped] = useState('');
+  return <main><h1>{product.name}</h1><p>Price: <b data-t="price">{money(product.price)}</b></p><input data-t="type" value={typed} onChange={(event) => setTyped(event.target.value)} /><button data-t="act" onClick={() => call(`/api/products/${product.id}`, { price: Number(typed) })}>Save</button></main>;
+}
 
 /** A row is only drawn again if its id changes. */
 const MemoRow = memo(function MemoRow({ order }) {
@@ -224,6 +330,13 @@ function Count({ product }) {
   return <main><h1>{product.name}</h1><p>In stock: <b data-t="stock">{product.stock}</b></p><input data-t="type" value={typed} onChange={(event) => setTyped(event.target.value)} /><button data-t="act" onClick={() => call(`/api/products/${product.id}`, { stock: Number(typed) })}>Save</button></main>;
 }
 
-const { account, booking, order, orders, product, review } = window.data;
-show({ Undo, Sale: <Sale product={product} />, Stars: <Stars review={review} />, Queue, Routed, Aside, Changed, UndoRows: <UndoRows orders={orders} />, Details: <Details orders={orders} />, Moved: <Moved booking={booking} />, Average: <Average review={review} />, Cleared, Plans: <Plans account={account} />,
+const { account, booking, cart, items, order, orders, plenty, product, review } = window.data;
+if (window.page === 'DeletedBelow') {
+  const root = createRoot(document.getElementById('root')), draw = (now) => root.render(<DeletedBelow items={now} refresh={draw} />);
+  draw(items);
+} else show({ SaleNine: <Sale product={product} to={9} />, Rated: <Average review={review} to={4.25} />, Limit: <Limit product={plenty} limit={10} />, Paid: <Paid cart={cart} />, PaidLater, SoldOut: <SoldOut product={plenty} />, Room, Deleted, DeletedOrder: <DeletedOrder order={order} />,
+  Listed, ServerRows: fromServer(<ul>{items.map((item) => <ItemRow key={item.id} item={item} />)}</ul>),
+  ServerList: fromServer(<ul>{items.map((item) => <li key={item.id}><span data-t={`item-${item.id}`}>{item.name}</span> <Delete id={item.id} /></li>)}</ul>),
+  ServerNames: fromServer(<ul>{items.map((item) => <li key={`item-${item.id}`}><Name text={item.name} /> <Delete id={item.id} /></li>)}</ul>), Price: <Price product={product} />,
+  Undo, Sale: <Sale product={product} />, Stars: <Stars review={review} />, Queue, Routed, Aside, Changed, UndoRows: <UndoRows orders={orders} />, Details: <Details orders={orders} />, Moved: <Moved booking={booking} />, Average: <Average review={review} />, Cleared, Plans: <Plans account={account} />,
   Steps: <Steps order={order} />, Memoized, Beside, Message: <Message order={order} />, Edited, EditedList: <EditedList orders={orders} />, Draft: <Draft order={order} />, Copied, Forgotten, Elsewhere, Stock: <Stock product={product} />, Count: <Count product={product} /> });

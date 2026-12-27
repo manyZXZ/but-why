@@ -267,12 +267,13 @@ function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEven
   const inOrder = Array.isArray(rows[0]);
   // A row that is an object has lost all but the last of the columns with one name.
   const last = new Map(all.map(({ name }, i) => [name, i]));
-  const columns = all.map((field, i) => ({ ...field, name: field.name, i })).filter(({ name, i }) => inOrder || last.get(name) === i);
+  const columns = all.map((field, i) => ({ ...field, name: field.name, i, utc: readsUtc(field.dataTypeID, result?._parsers?.[i]) }))
+    .filter(({ name, i }) => inOrder || last.get(name) === i);
   const codeNames = names?.length === all.length ? names : [];
   return {
     fields: columns.map(({ name, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? null, tableId: tableID, columnId: columnID })),
-    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ name, i, dataTypeID }) =>
-      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID, readsUtc(dataTypeID, result?._parsers?.[i])))),
+    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ name, i, dataTypeID, utc }) =>
+      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID, utc))),
     truncated: rows.length > MAX_ROWS,
   };
 }
@@ -376,14 +377,24 @@ function stored(value: unknown, type = 0, utc = false): Stored {
   return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
 }
 
-/** A date as `pg` sends it to Postgres: in local time, or in UTC for an app that has set `parseInputDatesAsUTC`. */
+const two = (number: number): string => (number < 10 ? `0${number}` : `${number}`);
+const zones = new Map<number, string>();                     // by the offset in minutes
+
+function zoneOf(offset: number): string {
+  let zone = zones.get(offset);
+  if (zone === undefined) {
+    const minutes = Math.trunc(Math.abs(offset));
+    zones.set(offset, zone = `${offset < 0 ? '-' : '+'}${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`);
+  }
+  return zone;
+}
+
+/** A date as `pg` sends it to Postgres: in local time, or in UTC for an app that has set `parseInputDatesAsUTC`. A list may hold hundreds, and the app waits. */
 function dateText(date: Date, utc: boolean): string {
-  const get = (unit: 'FullYear' | 'Month' | 'Date' | 'Hours' | 'Minutes' | 'Seconds' | 'Milliseconds'): number =>
-    (utc ? date[`getUTC${unit}` as const]() : date[`get${unit}` as const]());
-  const pad = (number: number, length = 2): string => String(Math.abs(Math.trunc(number))).padStart(length, '0');
-  const year = get('FullYear');
-  const offset = utc ? 0 : -date.getTimezoneOffset();
-  return `${pad(year < 1 ? year - 1 : year, 4)}-${pad(get('Month') + 1)}-${pad(get('Date'))}`
-    + `T${pad(get('Hours'))}:${pad(get('Minutes'))}:${pad(get('Seconds'))}.${pad(get('Milliseconds'), 3)}`
-    + `${offset < 0 ? '-' : '+'}${pad(offset / 60)}:${pad(offset % 60)}${year < 1 ? ' BC' : ''}`;
+  const year = utc ? date.getUTCFullYear() : date.getFullYear();
+  const [month, day, hours, minutes, seconds, offset] = utc
+    ? [date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), 0] as const
+    : [date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), -date.getTimezoneOffset()] as const;
+  return `${String(year < 1 ? 1 - year : year).padStart(4, '0')}-${two(month + 1)}-${two(day)}T${two(hours)}:${two(minutes)}:${two(seconds)}`
+    + `.${String(date.getUTCMilliseconds()).padStart(3, '0')}${zoneOf(offset)}${year < 1 ? ' BC' : ''}`;
 }

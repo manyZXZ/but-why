@@ -9,6 +9,11 @@ const NO_TEXT = 'select, textarea, script, style, noscript, template, but-why';
 const CHECKS = 10_000;                                       // comparisons with a date per press of Alt
 
 const digitsOf = (text: string): string => text.replace(/\D/g, '').replace(/^0+|0+$/g, '');
+const lengthOf = (number: string): number => number.match(/\p{Nd}/gu)?.length ?? 0;
+/** The number with fewer decimals, as a page may show it: 4.25 as 4 or 4.3. */
+const rounded = (number: string): string[] => Array.from({ length: number.split('.')[1]?.length ?? 0 }, (_, decimals) => Number(number).toFixed(decimals));
+/** The number in `− 2 +`: it is only chosen. */
+const isBetweenButtons = ({ previousElementSibling: before, nextElementSibling: after }: Element): boolean => !!before?.matches('button') && !!after?.matches('button');
 const isLetter = (character: string | undefined): boolean => character !== undefined && /[\p{L}\p{N}_]/u.test(character);
 
 /** Whether these words stand in the text, and not inside of longer ones: "ship" is not in "shipped". */
@@ -40,7 +45,7 @@ export class Written {
   constructor(private readonly locales: string[]) {}
 
   /**
-   * Whether the page shows this value somewhere. A choice does not count, and neither does what is typed or selected.
+   * Whether the page shows this value somewhere, or nobody can tell. A choice does not count, and neither does what is typed or selected.
    * `row`: the elements in a list that are about the record with this value. The other rows of that list are about something else.
    */
   shows(value: Scalar, row: Element[]): boolean {
@@ -57,7 +62,7 @@ export class Written {
     return rows === null || row.some((element) => rows.has(element));
   }
 
-  /** Null: an empty value cannot be seen, a long fraction gets rounded, and there may be too many dates to compare. */
+  /** Null: an empty value cannot be seen, a long fraction gets rounded, for 0 a page may have words like "Sold out!", and there may be too many dates to compare. */
   private find(value: Scalar): Element[] | null {
     const text = String(value ?? ''), isNumber = /^-?\d+(?:\.\d+)?$/.test(text), isDate = /^\d{4}-\d\d-\d\d/.test(text);
     if (!text || (isNumber && /\.\d{3}/.test(text))) return null;
@@ -65,7 +70,16 @@ export class Written {
     const pieces = isNumber || isDate ? this.pieces(isDate ? null : digitsOf(text)) : [];
     if (isDate && (this.left -= pieces.length) < 0) return null;
     const nodes = isNumber || isDate ? pieces.filter((piece) => sameValue(piece.text, value, this.locales)).map(({ node }) => node) : this.texts.filter(({ data }) => hasWords(data, text));
-    return nodes.map((node) => node.parentElement!).filter((element) => !element.closest(`${CHOICE}, ${NO_TEXT}`));
+    // "$20.00" has all its decimals: it is no 19.99.
+    if (isNumber) for (const number of rounded(text)) {
+      nodes.push(...this.pieces(digitsOf(number)).filter((piece) => lengthOf(piece.text) === lengthOf(number) && sameValue(piece.text, number, this.locales)).map(({ node }) => node));
+    }
+    if (isNumber && !nodes.length && Number(text) === 0 && !this.isTyped(value)) return null;
+    return nodes.map((node) => node.parentElement!).filter((element) => !element.closest(`${CHOICE}, ${NO_TEXT}`) && !isBetweenButtons(element));
+  }
+
+  private isTyped(value: Scalar): boolean {
+    return Array.from(document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')).some((field) => sameValue(field.value, value, this.locales));
   }
 
   private collect(): Text[] {
