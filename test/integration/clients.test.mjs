@@ -204,17 +204,21 @@ describe('many clients', { concurrency: 3 }, () => {
     });
 
     test('databases that let the tool in and never answer: another one is explained when they had their time, and they are too when they answer again', async (t) => {
-      const { gate, coins } = await start(t, (gate) => [0, 1, 2, 3].map((n) => urlOf(n, gate.url)).concat(urlOf(4)));
+      const other = await startGate(t, postgres.url);
+      const { gate, coins, call } = await start(t, (gate) => [0, 1, 2, 3].map((n) => urlOf(n, gate.url)).concat(urlOf(4, other.url)));
       const tenant = async (to) => (await coins(`tenant${to}`, { to })).cell.db.split(':')[0];
+      const use = (to) => call('coins', { client: `tenant${to}`, to });
+      let before;
+      other.came = () => { before ??= gate.ours; };
       gate.mute = true;
-      const asked = [tenant(0), tenant(1)];
+      for (const to of [0, 1]) await use(to);
       await until(() => gate.ours === 2, 'both connections for catalogs');
-      const begin = performance.now(), healthy = tenant(4);
-      asked.push(tenant(2), tenant(3));
-      assert.equal(await healthy, 'tenant4');
-      assert.ok(performance.now() - begin < 8_000, `${performance.now() - begin} ms`);
+      // A database asks for its turn when the app has an answer from it. Asked at the same moment, any of the three can be the first.
+      for (const to of [4, 2, 3]) await use(to);
+      assert.equal(await tenant(4), 'tenant4');
+      assert.ok(before <= 3, `${before - 2} of those that asked later had their turn before`);                      // one of them gets the other place at the same moment
       gate.mute = false;
-      assert.deepEqual(await Promise.all(asked), range(4).map((n) => `tenant${n}`));
+      assert.deepEqual(await Promise.all(range(4).map(tenant)), range(4).map((n) => `tenant${n}`));
     });
 
     for (const way of version === 7 ? ['settings', 'variables'] : ['variable']) {
