@@ -1,6 +1,6 @@
 # But Why: tasarım belgesi
 
-27 Aralık 2026. İkinci hâlini (Prisma eklendi) kullanıcı onayladı; yapıma başlamadan önceki denetimde ölçülenler sonda, "Ön denetimde değişenler" altında. "But Why" çalışma adı; `but-why` npm'de boş.
+27 Aralık 2026. İkinci hâlini (Prisma eklendi) kullanıcı onayladı; sonradan değişen cümleler sonda, "Ön denetimde değişenler" ve "Yapım sırasında değişenler" altında. "But Why" çalışma adı; `but-why` npm'de boş.
 
 ## Ne yapıyoruz, neden
 
@@ -51,7 +51,7 @@ Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.
 
 | Sonuç | Şartı |
 |---|---|
-| **Güçlü eşleşme** | Değer, sütunun adı (ya da koddaki karşılığı, `created_at` için `createdAt` gibi) ve satırın kimliği ekrana aynı JSON nesnesinde ya da aynı React verisinde gelmiş. Aynı değerli hücreleri satırın kimliği ayırır. |
+| **Güçlü eşleşme** | Değer, sütunun adı (ya da koddaki karşılığı, `created_at` için `createdAt` gibi) ve satırın kimliği ekrana aynı JSON nesnesinde ya da aynı React verisinde gelmiş. Aynı değerli hücreleri satırın kimliği ayırır. Metne daha yakın bir React verisi aynı değeri başka bir adla ya da başka bir satır için taşıyorsa güçlü denmez. |
 | **Zayıf eşleşme** | Değer tek bir hücreyle aynı, öbür izler yok. Sunucuda çizilen sayfalarda sık olur. |
 | **Önbellekten** | Sayfanın istekleri bu hücreyi okumamış, ama aynı oturumda daha eski bir istek aynı değeri okumuş. Zayıf eşleşme sayılır, "önbellekten gelmiş olabilir" yazılır. |
 | **Adaylar** | Birden çok hücre uyuyor, ayıracak iz yok. Araç liste gösterir. Kullanıcı birini seçerse zayıf eşleşme sayılır. |
@@ -67,8 +67,8 @@ Satırın kimliği sorgunun sonucunda ya da koşulunda olur (SQL'de `WHERE id = 
 | Teşhis | Nerede | Ne zaman söylenir |
 |---|---|---|
 | **Kayıt olmadı** | Son işlemde | Son tıklama ya da form gönderimi GET dışı bir istek başlattı ve araç bu istekte onaylanmış bir yazma görmedi. Üstelik istek hata döndü, bir yazma hata verdi (istek 200 dönse de; "zaten var" hatası hariç) ya da bir yazma sorgusu 0 satır değiştirdi (Prisma'nın "kayıt bulunamadı" hatası `P2025` de böyle sayılır). 0 satırın olağan olduğu yazmalar sayılmaz: "varsa dokunma" eklemesi, satırın kimliğini vermeyen silme ("okunanları sil"), zaten silinmiş satırı silme, zaten istenen durumda olanı güncelleme. Veritabanı sorguyu reddettiyse hata metni ve kod satırı da yazılır. |
-| **Ekran eski** | Değer kartında | Değer okunduktan sonra aynı hücre değişti, ekranda hâlâ eskisi duruyor. Sayfayı açan isteğin kendi yaptığı değişiklik (sayaç artırma gibi) sayılmaz. |
-| **Kayıp yazma** | Değer kartında | Hücreyi son yazan istek onu önce okumuştu. Arada başka bir istek farklı bir değer yazdı. Son yazma, `coins = coins - 30` ya da Prisma'daki `decrement: 30` gibi bir işlem değil, hazır bir değerdi. Son yazanın okuduğu ve yazdığı değer sayıysa ya da okuduğunu aynen geri yazdıysa söylenir. |
+| **Ekran eski** | Değer kartında | Değer okunduktan sonra aynı hücre değişti, ekranda hâlâ eskisi duruyor. Metin koda yazılıysa ya da hesapla çıkıyorsa, eski bir cevapta aynı değerin geçmiş olması yetmez. Sayfa sonradan yeni değeri okuduysa söylenmez. Değeri okuyan isteğin kendi değişikliği ve sayfanın tıklama olmadan gönderdiği isteklerin değişikliği (ziyaret sayacı gibi) sayılmaz. |
+| **Kayıp yazma** | Değer kartında | Hücreyi son yazan istek onu önce okumuştu. Arada başka bir istek farklı bir değer yazdı. Son yazma, `coins = coins - 30` ya da Prisma'daki `decrement: 30` gibi bir işlem değil, hazır bir değerdi. Son yazanın okuduğu ve yazdığı değer sayıysa ya da okuduğunu aynen geri yazdıysa söylenir. Son yazan, araya giren değeri yazmadan önce görmüşse söylenmez. |
 
 "Kayıt olmadı" yalnız aracın gördüğünü söyler: "istek 500 döndü, yazma görmedim". Öbür ikisi eşleşmeye dayandığı için hep "olası sebep" diye yazılır ve yanında eşleşmenin gücü görünür. Adaylar, Hesaplanmış ve Bulunamadı sonuçlarında teşhis verilmez. Hiçbir teşhis tutmazsa araç sebep söylemez, yalnız geçmişi gösterir.
 
@@ -84,12 +84,12 @@ Tıklama ile istek arasındaki bağ zamana dayanır. İstek, tıklamadan sonraki
 
 ## Uyulacak kurallar
 
-- **Uygulama bozulmaz.** Uygulamanın aldığı sonuç, hata ve işlem (transaction) davranışı araçsız haliyle aynı kalır. Araç bunu sağlayamadığı sorguda araya girmez, "yazma gördüm, hangi tablo satırı olduğunu bilmiyorum" der. Kendi sorguları ayrı bağlantıda çalışır ve yalnız okur. Araç hata verirse kendini kapatır, uygulama çalışır.
-- **Tahmin kesin diye sunulmaz.** Onaylanmamış ya da geri alınmış işlemlerin yazmaları sayılmaz. Kart açılınca hücrenin güncel değeri okunur; son bilinen yazmaya uymuyorsa araç "bu değişikliği ben görmedim" der, okuyamazsa bunu yazar. Araç açılmadan önceki yazmalar için de "görmedim" der.
+- **Uygulama bozulmaz.** Uygulamanın aldığı sonuç, hata ve işlem (transaction) davranışı araçsız haliyle aynı kalır. Tek fark, aracın sardığı bir geri çağırmada oluşan hatanın yığınında aracın da birkaç satırının görünmesidir; uygulamanın kendi satırları ve sırası değişmez. Araç bunu sağlayamadığı sorguda araya girmez, "yazma gördüm, hangi tablo satırı olduğunu bilmiyorum" der. Kendi sorguları ayrı bağlantıda çalışır ve yalnız okur. Araç hata verirse kendini kapatır, uygulama çalışır.
+- **Tahmin kesin diye sunulmaz.** Onaylanmamış ya da geri alınmış işlemlerin yazmaları sayılmaz. Kart açılınca hücrenin güncel değeri okunur; son bilinen yazmaya uymuyorsa araç "bu değişikliği ben görmedim" der, okuyamazsa bunu yazar. O sırada tabloya satırı bilinmeyen bir yazma geldiyse onu "olabilir" diye gösterir. Araç açılmadan önceki yazmalar için de "görmedim" der.
 - **Göremediğini söyler.** Araç başlarken hangi veritabanı kütüphanelerini izlediğini terminale yazar. Projede izleyemediği bir kütüphane ya da kurulum varsa onu da yazar; kullanıcı boşuna tıklamaz.
 - **Kod satırı ve istek çağrı anında yakalanır.** İkisi de sorgu veritabanına giderken değil, kodda çağrıldığı anda alınır. Sonradan bakınca kod satırı kaybolabiliyor, istekler karışabiliyor. Prisma aynı anda gelen benzer okumaları tek sorguda birleştirir; her çağrı yine kendi isteğine ve kendi kod satırına yazılır. Ayrılamayan okuma teşhiste kullanılmaz.
 - **Veri bilgisayardan çıkmaz.** Geçmiş yalnız bellektedir, araç kapanınca silinir, üst sınırı dolunca en eskisi düşer. Karta ve geçmişe yalnız bu bilgisayardan erişilir.
-- **Kopyalanan metin dardır.** İçinde tıklanan değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri olur. Başka tablo satırları da gerekiyorsa (hesaplanmış değer, adaylar) onların yalnız sayı, tarih ve doğru/yanlış değerleri girer, metinleri girmez. Adı parola, anahtar ya da token olan sütunlar her zaman maskelenir.
+- **Kopyalanan metin dardır.** İçinde tıklanan değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri olur. Başka tablo satırları da gerekiyorsa (hesaplanmış değer, adaylar) onların yalnız sayı, tarih ve doğru/yanlış değerleri girer, metinleri girmez; kimlikleri de yalnız kısa bir tam sayı, UUID ya da üretilmiş bir kimlikse girer. Adı parola, anahtar ya da token olan sütunlar her zaman maskelenir. Ayarları ad ve değer olarak tutan tablolarda ad bir sırra benziyorsa değer de maskelenir.
 - **Yalnız geliştirme.** `NODE_ENV` production ise izleme kapalıdır; sonradan production olursa o anda kapanır. Araç bir uyarı yazar, komut olduğu gibi çalışır.
 
 ## Yaklaşımlar
@@ -118,13 +118,13 @@ Doğrulandı:
 - Prisma'nın sorgu fonksiyonu 5.22, 6.19 ve 7.10'un yayımlanan paketlerinde duruyor. Kodda çağrıldığı yeri Prisma kendi hata mesajları için zaten çağrı anında tutuyor.
 - Çağrı anında yakalama iki küçük taklit denemede doğru sonuç verdi (Node 26). Sonradan bakınca birinde kod satırı kayboldu, öbüründe üç isteğin okuması da ilk isteğe yazıldı. Gerçek Drizzle ve Prisma ile denenmedi.
 
-Henüz bilinmiyor:
-- Next.js `drizzle-orm`'u kendi paketinin içine alıyor. Prisma'nın eski üreticisi (`prisma-client-js`) istemciyi proje klasörüne ürettiyse çalışma dosyaları da oraya kopyalanıyor ve aynı şey oluyor. Prisma 7'nin yeni üreticisinde bu sorun yok. Araç, ayar dosyasına dokunmadan ikisini de görebilmeli.
-- Yazılan tablo satırı, uygulamanın sonucunu değiştirmeden her zaman öğrenilebilecek mi? Toplu yazmalarda (`updateMany` gibi) zor.
-- Prisma 5 ve 6 projelerinde `pg` kurulu olmayabilir. Kart açılınca güncel değer oralarda nereden okunacak?
-- Sunucuda çizilen sayfalarda eşleştirme ne kadar isabetli olacak?
+Yapmadan önce bilinmeyenler ve bulunan cevaplar:
+- **Next.js'in içine aldığı kütüphaneler.** Drizzle ve proje klasörüne üretilen Prisma 6 istemcisi, dosyaları yüklenirken görülüyor. Hiçbir ayar dosyasına dokunulmadı.
+- **Yazılan satır.** SQL'de koşuldan ya da `returning` sonucundan, Prisma'da sonuçtan ya da koşuldan öğreniliyor. İkisi de satırı vermiyorsa (`updateMany` gibi) araç yalnız tabloyu ve satır sayısını biliyor.
+- **Prisma 5 ve 6'da güncel değer.** `pg` gerekmiyor; araç, uygulamanın istemcisiyle aynı sınıftan kendine ikinci bir istemci açıyor ve yalnız okuyor.
+- **Sunucuda çizilen sayfalar.** Eşleşme çoğu kez zayıf çıkıyor ama doğru hücreyi buluyor.
 
-**İlk iş:** Next.js ve Postgres'li küçük bir örnekte, biri tarayıcıdan veri çeken, biri sunucuda çizilen iki sayfada, tıklanan değerden onu yazan kod satırına ulaşmak. Örnek üç kez kurulur: Drizzle, Prisma 7 ve istemcisi eski üreticiyle proje klasörüne üretilmiş Prisma 6. Node 22, 24 ve 26'da denenir. Drizzle ya da Prisma 7'de olmazsa devam edilmez, seçeneklerle kullanıcıya dönülür. Yalnız sonuncusunda olmazsa o kurulum kapsamdan çıkar; araç ve README bunu açıkça yazar.
+**İlk iş:** Next.js ve Postgres'li küçük bir örnekte, biri tarayıcıdan veri çeken, biri sunucuda çizilen iki sayfada, tıklanan değerden onu yazan kod satırına ulaşmak. Örnek üç kez kurulur: Drizzle, Prisma 7 ve istemcisi eski üreticiyle proje klasörüne üretilmiş Prisma 6. Node 22, 24 ve 26'da denenir. Drizzle ya da Prisma 7'de olmazsa devam edilmez, seçeneklerle kullanıcıya dönülür. Yalnız sonuncusunda olmazsa o kurulum kapsamdan çıkar; araç ve README bunu açıkça yazar. **Sonuç:** üçünde de oldu, Node 22.15.0, 22.24.0, 24.24.0 ve 26.15.1 ile (`docs/gate.md`).
 
 ## Başarı ölçüsü
 
@@ -160,6 +160,19 @@ Kod yazılmadan önce plan gerçek Next.js, Vite, Prisma 5, 6 ve 7, Drizzle, Pos
 - **Kopyalanan metindeki sebep cümlesi.** "150'yi", "/api/daily'nin" gibi ekler değere göre değişir ve çoğunda yanlış çıkar. Yeni cümlede ek gerekmiyor.
 - **Kayıt olmadı, istek 200 dönse de söylenebilir.** AI'ın yazdığı kod veritabanı hatasını çoğu kez yakalayıp ekrana mesaj basıyor; ilk hâliyle araç bu hatayı kaçırırdı.
 - **Ekran eski ve Kayıp yazma daraldı.** İlk hâlleri sağlam sayfalarda da teşhis veriyordu: çift tıklanan kaydet düğmesi, sayfayı açan isteğin artırdığı ziyaret sayacı. Bedeli: metin tutan bir sütunda kaybolan değişiklik, satır bütünüyle geri yazılmadıysa söylenmez.
-- **Güçlü eşleşme de yanılabilir, ölçüldü.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların hepsinde koda yazılmış bir sabit ya da hesapla çıkan bir sayı, bir kayıttaki değerle aynıydı; bu, sayfadan anlaşılamıyor. 18 sayfadaki hedef (sıfır yanlış güçlü eşleşme) değişmedi.
+- **Güçlü eşleşme de yanılabilir, ölçüldü.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 141'i doğru, 7'si yanlış. Yanlışların hepsinde koda yazılmış bir sabit ya da hesapla çıkan bir sayı, bir kayıttaki değerle aynı; bu, sayfadan anlaşılamıyor. 18 sayfadaki hedef (sıfır yanlış güçlü eşleşme) değişmedi.
 - **Araçsız çalışan ikinci sunucu.** Sayfanın isteği, araçsız açılmış başka bir yerel sunucuya geçiyorsa "Kayıt olmadı" denmez; oradaki yazmayı araç göremez.
 - **Kapsam dışına iki şey yazıldı:** Vite'ın HTTPS sunucusu ve form alanlarındaki değerler. Araç ikisini de görünce söyler.
+
+## Yapım sırasında değişenler
+
+Her parçayı yazan ajandan başka bir ajan inceledi ve bulduğunu gerçek Postgres'te ya da tarayıcıda gösterdi. Aşağıdaki kurallar bu yüzden değişti; hepsi yanlış bir şey söylemektense susmayı seçiyor.
+
+- **Güçlü eşleşme.** Bir paketin fiyatı 20, oyuncunun parası da 20 ise paketin fiyatı oyuncunun parası sanılabiliyordu. Artık metne en yakın veri de hücreyi doğrulamalı. Bedeli: zor metinlerde 2 doğru güçlü eşleşme zayıfa düştü.
+- **Ekran eski.** Koda yazılmış "pending" gibi bir metin, eski bir cevapta aynı değer geçti diye eski sayılabiliyordu. Sayfanın arkada artırdığı sayaçlar da öyle. Bedeli: tıklamadan çok sonra başlayan bir kaydetme isteğinin eskittiği değer söylenmez.
+- **Tek haneli sayılar.** Sayfadaki veri hücreyi doğrulamıyorsa 7 gibi bir sayı için sebep söylenmez; 1, 2, 3 çoğu sayfada adet ya da sayfa numarasıdır. Geçmiş ve güncel değer yine görünür. Bedeli: 12 hatadan biri (sunucuda çizilen sayfada eskiyen bir 7) sebepsiz kalıyor.
+- **Kayıp yazma.** Son yazan araya giren değeri zaten görmüşse söylenmez.
+- **"Olabilir" diyen satır.** Satırı ya da sütunu kesin bilinmeyen yazmalar artık kesin yazan gibi gösterilmiyor. Prisma'nın kendiliğinden güncellediği tarih sütunları (`@updatedAt`) da buraya girer, çünkü çalışma anında hangi sütun olduğu anlaşılmıyor.
+- **Şema değiştiren bağlantılar.** Uygulama bağlantıda `set search_path` çalıştırdıysa, şemasız yazılmış tablo adı hangi tabloyu gösterdiği bilinmeden kullanılmaz.
+- **Bir istekte oluşturulup sonra zamanlayıcıyla çalışan Drizzle sorgusu.** İsteğin cevabı gittiyse sorgu artık o isteğe yazılmaz.
+- **Çalışırken değişen dosya.** Eski kodu çalıştırmaya devam eden bir işlem için yeni dosyadan yanlış satır gösterilmez, satır boş kalır.
