@@ -98,13 +98,14 @@ describe('the reader', { concurrency: 4 }, () => {
         label text generated always as (b || ' ' || (price * b)) stored, one int generated always as (1) stored, primary key (a, b));
       create view shop.dear as select price from shop.items; create materialized view shop.cheap as select price from shop.items;
       create function same() returns trigger language plpgsql as $$ begin return new; end $$;
+      create trigger t instead of update on shop.dear for each row execute function same();
       create trigger t before update on shop.items for each row execute function same();
       create table quiet (id text primary key references users); create trigger t1 after insert on quiet for each row execute function same();
       create trigger t2 before insert on quiet for each statement execute function same();
       create trigger t3 before insert on quiet for each row execute function same(); alter table quiet disable trigger t3;
       create table kept (id int); create trigger t before delete on kept for each row execute function same();
       create table days (day int) partition by range (day); create table day1 partition of days for values from (1) to (2); create table day2 partition of days for values from (2) to (3);
-      create trigger t before insert on day2 for each row execute function same()`);
+      create trigger t1 before update on days for each row execute function same(); create trigger t2 before insert on day2 for each row execute function same()`);
     const app = await start(t, `${db.url}?options=-c%20search_path%3Dshop%2Cpublic`);
     await app.get('/coins');
     const { columns, ...catalog } = await app.catalog();
@@ -116,11 +117,12 @@ describe('the reader', { concurrency: 4 }, () => {
     assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true, -1], ['a', 'uuid', true, -1], ['kind', 'enum', false, -1], ['price', 'numeric', false, cents],
       ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, ['b']], ['label', 'text', false, -1, ['b', 'price']], ['one', 'int4', false, -1, []]]
         .map(([column, type, primaryKey, modifier, generated = null], i) =>
-      ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey, modifier, generated, view: false, triggered: true })));
+      ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey, modifier, generated, view: false, triggered: 16 })));
     const tables = new Map(columns.map(({ schema, table, view, triggered }) => [`${schema}.${table}`, { view, triggered }]));
-    const [view, triggered] = [{ view: true, triggered: false }, { view: false, triggered: true }], plain = { view: false, triggered: false };
-    assert.deepEqual(Object.fromEntries(tables), { 'public.users': plain, 'public.quiet': plain, 'public.kept': triggered, 'public.days': triggered, 'public.day1': plain, 'public.day2': triggered,
-      'shop.items': triggered, 'shop.dear': view, 'shop.cheap': view });
+    // 4 is insert, 8 delete, 16 update.
+    const view = { view: true, triggered: 0 }, table = (triggered) => ({ view: false, triggered });
+    assert.deepEqual(Object.fromEntries(tables), { 'public.users': table(0), 'public.quiet': table(0), 'public.kept': table(8), 'public.days': table(20), 'public.day1': table(16),
+      'public.day2': table(20), 'shop.items': table(16), 'shop.dear': view, 'shop.cheap': view });
 
     await db.sql('alter table users add column nick text');
     assert.deepEqual(await app.collector.ask({ do: 'catalog', db: catalog.db }), { done: true });
