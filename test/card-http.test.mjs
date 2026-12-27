@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import * as server from '../dist/collector/server.js';
+import { startCollector } from '../dist/collector/server.js';
 import { shownAs } from './support/history.mjs';
-
-const skip = !server.startCollector && 'this build has no collector yet';
 
 const COLUMNS = { users: { id: 'text', email: 'text', coins: 'int4', level: 'int4', api_token: 'text' }, items: { id: 'int4', name: 'text', price: 'numeric' } };
 const tableId = (table) => 20_000 + Object.keys(COLUMNS).indexOf(table);
@@ -29,7 +27,7 @@ const inAnswer = (requestId, key, siblings) => ({ from: 'json', requestId, key, 
 
 /** A real collector, an app that reports to it and answers its questions, and a page. `held`: what the app finds in the database. */
 async function start(t, held) {
-  const collector = await server.startCollector(), stop = new AbortController();
+  const collector = await startCollector(), stop = new AbortController();
   let answering;
   t.after(async () => {
     stop.abort();
@@ -72,7 +70,7 @@ const buyAndDaily = () => [...me('me', 50), request('buy', 'POST /api/buy'), req
   sql('buy', 'app/api/buy/route.ts:31', SET, [20, 'u1']), response('buy'), ...me('again', 20)];
 const PAGE = ['me', 'buy', 'daily', 'again'];
 
-test('two buttons at once: the card, the text for the AI and the last action', { skip }, async (t) => {
+test('two buttons at once: the card, the text for the AI and the last action', async (t) => {
   const { report, ask, card } = await start(t, { now: { value: '20' } });
   await report(...buyAndDaily());
   assert.equal(await ask('page', [click('buy', 'c1', 'Buy'), click('daily', 'c2', 'Daily reward')]), null);
@@ -97,7 +95,7 @@ Task: First confirm this cause in the code, then fix it. Do not touch unrelated 
   assert.equal((await ask('last', { tab: 'tab', page: '/profile', lang: 'en' })).line, '"Daily reward", POST /api/daily, 200, 1 write seen');
 });
 
-test('the other request committed after the read: still a lost write', { skip }, async (t) => {
+test('the other request committed after the read: still a lost write', async (t) => {
   const { report, card } = await start(t, { now: { value: '20' } });
   const tx = (state) => ({ t: 'tx', tx: 'tx1', state, savepoint: null, at: ++clock });
   await report(request('daily', 'POST /api/daily'), sql('daily', 'app/api/daily/route.ts:18', SET, [150, 'u1'], { tx: 'tx1' }),
@@ -107,7 +105,7 @@ test('the other request committed after the read: still a lost write', { skip },
   assert.deepEqual([answered.read, answered.diagnoses.map(({ kind }) => kind)], [null, ['lost-update']]);
 });
 
-test('the same with the other write rolled back: nothing to say', { skip }, async (t) => {
+test('the same with the other write rolled back: nothing to say', async (t) => {
   const { report, card } = await start(t, { now: { value: '20' } });
   const [daily, buy] = ['daily', 'buy'];
   await report(request(daily, 'POST /api/daily'), request(buy, 'POST /api/buy'), select(buy, 'app/api/buy/route.ts:24', 'users', { coins: 50 }, 'id = $1', ['u1']),
@@ -117,7 +115,7 @@ test('the same with the other write rolled back: nothing to say', { skip }, asyn
   assert.deepEqual([diagnoses, writes.length], [[], 1]);
 });
 
-test('the current value: a write by e-mail, one that nobody saw, a row that is gone', { skip }, async (t) => {
+test('the current value: a write by e-mail, one that nobody saw, a row that is gone', async (t) => {
   const held = { now: { value: '500' } }, { report, card } = await start(t, held);
   await report(...me('me', 50), request('gift', 'POST /api/gift'), sql('gift', 'app/api/gift/route.ts:12', 'UPDATE users SET coins = $1 WHERE email = $2', [500, 'a@example.com']), ...me('again', 500));
   const look = () => card('500', ['me', 'again'], coinsOf('again'));
@@ -131,7 +129,7 @@ test('the current value: a write by e-mail, one that nobody saw, a row that is g
   assert.ok((await lines()).includes('I could not read the current value.'));
 });
 
-test('the current value: updateMany of Prisma', { skip }, async (t) => {
+test('the current value: updateMany of Prisma', async (t) => {
   const { report, card } = await start(t, { now: { value: '500' } });
   const many = (id, data) => [request(id, `POST /api/${id}`), { t: 'objects', via: 'prisma', db: 'local', tx: null, model: 'User', action: 'updateMany', args: { where: { level: 1 }, data },
     result: { count: 3 }, truncated: false, error: null, requestId: id, site: siteOf(`app/api/${id}/route.ts:5`), at: ++clock }];
@@ -141,7 +139,7 @@ test('the current value: updateMany of Prisma', { skip }, async (t) => {
   assert.ok(prompt.includes('\nCurrent value: 500. I saw a write to this table but do not know which row: app/api/bonus/route.ts:5\n'));
 });
 
-test('a deleted item that the list still shows', { skip }, async (t) => {
+test('a deleted item that the list still shows', async (t) => {
   const { report, ask, card } = await start(t, { now: { gone: true } });
   await report(request('list', 'GET /items'), select('list', 'app/items/page.tsx:9', 'items', { id: 1, name: 'Old mug', price: '12.50' }), response('list'),
     request('remove', 'DELETE /api/items/1'), sql('remove', 'app/api/items/[id]/route.ts:8', 'DELETE FROM items WHERE id = $1', ['1']), response('remove'));
@@ -152,7 +150,7 @@ test('a deleted item that the list still shows', { skip }, async (t) => {
     [{ kind: 'weak', stale: true }, { kind: 'missing', stale: false }, { kind: 'weak', stale: true }]);
 });
 
-test('a total that SQL computed: its request and its line', { skip }, async (t) => {
+test('a total that SQL computed: its request and its line', async (t) => {
   const { report, card } = await start(t, { now: { value: null } });
   await report(request('sum', 'GET /api/total'), sql('sum', 'app/api/total/route.ts:9', 'SELECT sum(coins) AS total FROM users', [], { fields: [{ name: 'total', codeName: null, tableId: 0, columnId: 0 }], rows: [['412']] }), response('sum'));
   const { source, prompt } = await card('412', ['sum'], [inAnswer('sum', 'total', {})]);
@@ -160,7 +158,7 @@ test('a total that SQL computed: its request and its line', { skip }, async (t) 
   assert.match(prompt, /^Request: GET \/api\/total, app\/api\/total\/route\.ts:9$/m);
 });
 
-test('a request that saved nothing, and the requests of Next.js itself', { skip }, async (t) => {
+test('a request that saved nothing, and the requests of Next.js itself', async (t) => {
   const { report, ask } = await start(t, { now: { value: null } });
   const message = 'null value in column "name" of relation "items" violates not-null constraint';
   await report(request('save', 'POST /api/items'), sql('save', 'app/api/items/route.ts:14', 'INSERT INTO items (name) VALUES ($1)', [null], { rowCount: null, error: { code: '23502', message } }), response('save', 500),
@@ -177,7 +175,7 @@ Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.`)
   assert.equal((await ask('last', { tab: 'tab', page: '/items', lang: 'en' })).diagnosis, null, 'the second try saved it');
 });
 
-test('a secret never reaches the page', { skip }, async (t) => {
+test('a secret never reaches the page', async (t) => {
   const { report, card } = await start(t, { now: { value: 'sk-live-00000000' } });
   await report(request('me', 'GET /api/me'), select('me', 'app/api/me/route.ts:6', 'users', { id: 'u1', api_token: 'sk-live-4f9a8b7c' }), response('me'));
   const shown = await card('sk-live-4f9a8b7c', ['me'], [inAnswer('me', 'api_token', { id: 'u1' })]);
@@ -185,7 +183,7 @@ test('a secret never reaches the page', { skip }, async (t) => {
   assert.doesNotMatch(JSON.stringify(shown), /sk-live/);
 });
 
-test('an error in a question comes back as an error, not as a broken answer', { skip }, async (t) => {
+test('an error in a question comes back as an error, not as a broken answer', async (t) => {
   const { ask } = await start(t, { now: { value: null } });
   assert.equal(typeof (await ask('nothing', {})).error, 'string');
 });

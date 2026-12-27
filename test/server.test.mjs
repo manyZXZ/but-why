@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -37,7 +38,7 @@ async function connect(t, collector, answer, run = 'run-1') {
       rest = lines.pop();
       for (const { id, ...command } of lines.map((line) => JSON.parse(line))) {
         asked.push(command);
-        const reply = answer(command);
+        const reply = await answer(command);
         if (reply) await collector.call('/answers', { body: { id, ...reply } });
       }
     }
@@ -184,11 +185,53 @@ test('what is watched: what came before, then what comes, each once', async (t) 
   await reading;
 });
 
-test('an error in an answer to the page is an answer', async (t) => {
+test('an error in an answer to the page is an answer, and nothing to say is an empty one', async (t) => {
   const collector = await start(t);
-  const response = await collector.call('/api/nothing', { body: {} });
-  const { error, ...rest } = await response.json();
-  assert.deepEqual([response.status, typeof error, rest], [200, 'string', {}]);
+  for (const response of [await collector.call('/api/nothing', { body: {} }), await fetch(`${collector.url}/api/last`, { method: 'POST', body: '[{', headers: { authorization: `Bearer ${collector.token}` } })]) {
+    const { error, ...rest } = await response.json();
+    assert.deepEqual([response.status, typeof error, rest], [200, 'string', {}]);
+  }
+  const nothing = await collector.call('/api/page', { body: [] });
+  assert.deepEqual([nothing.status, await nothing.text()], [200, '']);
+});
+
+const bought = [{ t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }, { t: 'response', id: 'r1', status: 200, at: 2 },
+  { t: 'initiator', tab: 'tab', requestId: 'r1', clickId: 'c1', label: 'Buy' }];
+const lastLine = async (collector) => (await (await collector.call('/api/last', { body: { tab: 'tab', page: '/', lang: 'en' } })).json())?.line;
+
+test('the page asks while earlier events are still on their way: the answer knows them', async (t) => {
+  const collector = await start(t);
+  const body = JSON.stringify([catalog, ...bought, write(20)]);
+  const events = http.request(`${collector.url}/events`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}`, 'x-but-why-run': 'run-1' } });
+  const taken = new Promise((resolve, reject) => { events.on('response', (response) => resolve(response.resume().statusCode)).on('error', reject); });
+  await new Promise((resolve) => { events.write(body.slice(0, 50), resolve); });
+  await collector.call('/health');                           // by now the server has the first half
+  const line = lastLine(collector);
+  await collector.call('/health');                           // and the question
+  events.end(body.slice(50));
+  assert.match(await line, /^"Buy", POST \/buy, 200, 1 write seen$/);
+  assert.equal(await taken, 200);
+});
+
+test('an app that stands at a breakpoint while it sends does not hold up the page', async (t) => {
+  const collector = await start(t);
+  await collector.call('/events', { body: [catalog, ...bought, write(20)] });
+  const events = http.request(`${collector.url}/events`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}` } }).on('error', () => {});
+  t.after(() => events.destroy());
+  await new Promise((resolve) => { events.write('[', resolve); });
+  await collector.call('/health');
+  assert.match(await lastLine(collector), /1 write seen$/);
+});
+
+test('the page asks while a query waits for a newer catalog: the answer knows the query', async (t) => {
+  const collector = await start(t);
+  await collector.call('/events', { body: [catalog, ...bought] });
+  await connect(t, collector, async () => {
+    await collector.call('/events', { body: [{ ...catalog, columns: [...catalog.columns, column('level', 'int4', 4)] }] });
+    return { done: true };
+  });
+  await collector.call('/events', { body: [{ ...write(5), text: 'update users set level = $1 where id = $2' }] });
+  assert.match(await lastLine(collector), /1 write seen$/);
 });
 
 test('the process restarts: old writes stay, the new process answers readNow', async (t) => {
