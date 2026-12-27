@@ -19,7 +19,7 @@ const client = (version) => (version === 7
   ? `import { PrismaPg } from '@prisma/adapter-pg'; import { PrismaClient } from './generated/prisma/index.js';
     const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 }) });`
   : `import { PrismaClient } from './generated/prisma/index.js';
-    const prisma = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL + '?connection_limit=1' } } });`);
+    const prisma = new PrismaClient();`);
 
 const app = `
 import http from 'node:http';
@@ -62,7 +62,7 @@ describe('the reader', { concurrency: 3 }, () => {
     const name = `reader${version}`;
     await postgres.sql(`create database ${name}`);
     await postgres.sql(`alter database ${name} set timezone = 'Europe/Istanbul'`);
-    const url = Object.assign(new URL(postgres.url), { pathname: name }).href;
+    const url = Object.assign(new URL(postgres.url), { pathname: name, search: version === 7 ? '' : '?connection_limit=1' }).href;
     const db = new pg.Client(url);
     await db.connect();
     cleanUp.push(() => db.end());

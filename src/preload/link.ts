@@ -107,7 +107,8 @@ function lastWords(): void {
   if (!events.length || !target || !line?.writable) return;
   const text = JSON.stringify(events);
   const head = Object.entries(headersOf(text)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
-  line.write(`POST /events HTTP/1.1\r\nhost: 127.0.0.1\r\n${head}\r\n${text}`);       // the same connection, so nothing overtakes the last request
+  // The same connection, so nothing overtakes the last request.
+  line.write(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n${text}`);
 }
 
 /** Only an address on this computer: what the app reads from its database never leaves it. */
