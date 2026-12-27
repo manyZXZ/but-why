@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Site } from '../shared/protocol.js';
-import { framesOf, projectRoot, siteFromFrames } from './site.js';
+import { framesOf, projectRoot, siteFromFrames, type Frame } from './site.js';
 
 export interface Call { requestId: string | null; site: Site | null; names?: (string | null)[] }   // names: what Drizzle calls the columns of the result
 export type Owner = 'drizzle' | 'prisma' | 'tool' | null;
@@ -22,13 +22,24 @@ export function runInRequest<T>(requestId: string, fn: () => T): T {
 }
 
 /** The request and the line of code that are running now. */
-export function takeCall(): Call {
-  return { requestId: current().requestId, site: siteFromFrames(framesOf(), projectRoot) };
+export function takeCall(frames: Frame[] = framesOf()): Call {
+  return { requestId: current().requestId, site: siteFromFrames(frames, projectRoot) };
 }
 
 /** Runs `fn` for this call, and in its request. */
 export function runWithCall<T>(call: Call, owner: Owner, fn: () => T): T {
   return storage.run({ requestId: call.requestId, call, owner }, fn);
+}
+
+/**
+ * `fn`, to be called later as if it were called now. Only the tool's own context is put back, unlike with
+ * `AsyncResource.bind`: an app that loses its context in a callback of `pg` must see that with the tool too.
+ */
+export function bindContext<A extends unknown[], R>(fn: (this: unknown, ...args: A) => R): (this: unknown, ...args: A) => R {
+  const context = current();
+  return function (...args) {
+    return storage.run(context, () => fn.apply(this, args));
+  };
 }
 
 export function current(): Context {
