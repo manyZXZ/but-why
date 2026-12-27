@@ -624,6 +624,65 @@ test('a secret as the label of the value', async () => {
   }
 });
 
+test('two keys that begin alike: the label shows nothing of either', async () => {
+  const keys = [LIVE, 'sk-live-0a1b2c3d4e5f', 'sk-live-0a1b2c3d4e5f-old'], rows = keys.map((key, i) => ({ id: i + 1, key, uses: 20 + i }));
+  const w = world({ api_keys: { id: 'int4!', key: 'text', uses: 'int4' } }).request('list', 'GET /api/keys').sql('list', 'app/api/keys/route.ts:5', 'SELECT id, key, uses FROM api_keys', [], { table: 'api_keys', rows }).response('list');
+  for (const [label, safe] of [...keys.map((key) => [key, '•••']), [`${keys[1]} or ${keys[0]}`.slice(0, 40), '••• or •••'], ['sk-live keys', 'sk-live keys']]) {
+    const card = await w.card(shownAs('20', { evidence: [inAnswer('list', 'uses', rows[0], { row: 'bound' })] }), ['list'], 20, { label });
+    assert.deepEqual([card.source.kind, card.label], ['strong', safe], label);
+  }
+});
+
+test('a secret beside the value that the database never gave: the code has opened it, or it comes from another service', async () => {
+  const list = () => world({ api_keys: { id: 'int4!', key: 'text', uses: 'int4' } }).request('list', 'GET /api/keys');
+  const closed = list().sql('list', 'app/api/keys/route.ts:5', 'SELECT id, key, uses FROM api_keys', [], { table: 'api_keys', rows: [{ id: 1, key: 'v1.aesgcm.9f8e7d6c5b4a', uses: 20 }] }).response('list'), elsewhere = list().response('list');
+  for (const [name, secret] of [['key', LIVE], ['apiKey', 'K7P2QX'], ['secret', 'quiet-river-lamp'], ['accessToken', 'abcdefghijklmnop'], ['key', LONG]]) {
+    for (const [w, kind] of [[closed, 'strong'], [elsewhere, 'missing']]) for (const [label, safe] of [[secret.slice(0, 40), '•••'], ['Requests today', 'Requests today']]) {
+      const card = await w.card(shownAs('20', { evidence: [inReact('uses', { id: 1, [name]: secret, uses: 20 })] }), ['list'], 20, { label, page: '/keys' });
+      assert.deepEqual([card.source.kind, card.label], [kind, safe], `${name}: ${secret}`);
+      hides(card, secret);
+    }
+  }
+  // The name of a setting stands in a column called `key` too, and so does what a query has read as an ordinary name.
+  const setting = await elsewhere.card(shownAs('20', { evidence: [inReact('value', { key: 'siteName', value: 20 })] }), ['list'], 20, { label: 'siteName' });
+  assert.equal(setting.label, 'siteName');
+  const feature = world({ features: { key: 'text!', uses: 'int4' } }).request('list', 'GET /api/features').sql('list', 'app/api/features/route.ts:4', 'SELECT key, uses FROM features', [], { table: 'features', rows: [{ key: 'checkout', uses: 20 }] }).response('list');
+  assert.equal((await feature.card(shownAs('20', { evidence: [inAnswer('list', 'uses', { key: 'checkout', uses: 20 })] }), ['list'], 20, { label: 'checkout' })).label, 'checkout');
+});
+
+test('what looks like a key is hidden in a label, wherever it comes from', async () => {
+  const open = () => world({ orders: { id: 'text!', number: 'text', total: 'int4' } }).request('list', 'GET /api/orders');
+  const label = async (w, text) => (await w.card(shownAs('20'), ['list'], 20, { label: text })).label;
+  for (const [text, safe = text] of [[LIVE, '•••'], ['Key sk_test_abcdefgh', 'Key •••'], ['Key: sk-1234567890ab (new)', 'Key: ••• (new)'], ['ghp_abcdefghijklmnop', '•••'], ['whsec_abcdefghijkl', '•••'],
+    ['Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOi', 'Bearer •••'], [`Session ${TOKEN}`, 'Session •••'], ['id=a8f3k2m9x7q1z5b4 of Ali', '••• of Ali'],
+    ['sk-learn course'], ['Task-1234567890'], ['Order 2026-12-27'], ['iPhone 15 Pro Max 256GB'], ['SKU AB12CD34'], ['Room 12B'], ['checkout-button']]) assert.equal(await label(open().response('list'), text), safe, text);
+
+  // The number of an order looks like a token, but a query has read it as an ordinary text. The page may have cut it.
+  const number = 'ORD-2026-A7F3-9B21', id = '3f2b8c1e-7d4a-4c1b-9e2f-1a2b3c4d5e6f', cut = `Invoice for ${id}`.slice(0, 40);
+  for (const text of [`Order ${number}`, cut]) {
+    const read = open().sql('list', 'app/api/orders/route.ts:4', 'SELECT id, number, total FROM orders', [], { table: 'orders', rows: [{ id, number, total: 20 }] }).response('list');
+    assert.deepEqual([await label(read, text), await label(open().response('list'), text)], [text, text.replace(/\S+$/, '•••')], text);
+  }
+
+  for (const lang of ['en', 'tr']) {
+    const last = await users().request('open', 'GET /api/me').sql('open', 'app/api/me/route.ts:4', 'SELECT id FROM users', [], { table: 'users', rows: [{ id: 'u1' }] }).response('open')
+      .request('copy', 'POST /api/copy', { click: `Copy ${LIVE}` }).response('copy').last(['open', 'copy'], '/', lang);
+    assert.ok(last.line.startsWith('"Copy •••", POST /api/copy, 200'), last.line);
+    hides(last, LIVE);
+  }
+});
+
+test('a value that is written like a key is hidden, whatever its column is called, and also where the database never gave it', async () => {
+  const w = world({ integrations: { id: 'int4!', provider: 'text', setup: 'text' } }).request('list', 'GET /api/integrations')
+    .sql('list', 'app/api/integrations/route.ts:4', 'SELECT id, provider, setup FROM integrations', [], { table: 'integrations', rows: [{ id: 1, provider: 'stripe', setup: 'sk_live_51Hq8ZbXyz' }] }).response('list');
+  const read = await w.card(shownAs('sk_live_51Hq8ZbXyz', { evidence: [inAnswer('list', 'setup', { id: 1, provider: 'stripe', setup: 'sk_live_51Hq8ZbXyz' })] }), ['list'], 'sk_live_51Hq8ZbXyz');
+  assert.deepEqual([read.source.kind, read.text, read.now], ['strong', '•••', { stored: '•••' }]);
+  hides(read, 'sk_live_51Hq8ZbXyz');
+  const created = await w.card(shownAs(LIVE), ['list'], undefined, { page: `/keys/${LIVE}` });
+  assert.deepEqual([created.source.kind, created.text, created.page], ['missing', '•••', '/keys/•••']);
+  hides(created, LIVE);
+});
+
 const INVITE = 'app/api/invites/[token]/route.ts';
 /** `columns`: what the SELECT asks for. */
 const invites = (token, columns = ['id', 'email', 'token', 'used'], part = token) => {
@@ -786,7 +845,7 @@ test('everything else in a column called key is hidden', async () => {
 
 test('a plain word in a column called key is hidden too if the table is one of keys, invites or sessions', async () => {
   const tables = ['api_keys', 'license_keys', 'licenses', 'Licence', 'invites', 'team_invites', 'TeamInvite', 'invitations', 'coupons', 'voucher_codes', 'credentials', 'userSessions', 'tokens',
-    'app_secrets', 'webhooks', 'davetler', 'LİSANSLAR', 'kupon'];
+    'app_secrets', 'webhooks', 'davetler', 'LİSANSLAR', 'kupon', 'share_links', 'sharedFiles', 'gift_cards', 'meetings', 'join_requests', 'rooms'];
   // With a value beside it the table looks like one of settings: a coupon and what it is worth.
   for (const table of tables) for (const columns of [{ id: 'int4!', key: 'text', uses: 'int4' }, { key: 'text!', value: 'int4' }]) for (const key of ['checkout', 'quiet-river-lamp', 'quietRiverLamp']) {
     const row = 'uses' in columns ? { id: 1, key, uses: 40 } : { key, value: 40 }, [number] = Object.keys(row).slice(-1), w = checkout(table, columns, [row]), name = `${table}(${Object.keys(columns)}): ${key}`;
@@ -830,12 +889,12 @@ test('a file and its line are never hidden, although a password is called like t
 });
 
 test('a row whose key columns are called file and line is no place in the code: a secret in it is hidden', async () => {
-  const w = world({ logs: { file: 'text!', line: 'int4!', api_token: 'text', hits: 'int4' } }), rows = [{ file: `${LIVE}.log`, line: 31, api_token: LIVE, hits: 20 }];
+  const w = world({ logs: { file: 'text!', line: 'int4!', api_token: 'text', hits: 'int4' } }), secret = 'quiet-river-lamp', rows = [{ file: `${secret}.log`, line: 31, api_token: secret, hits: 20 }];
   w.request('open', 'GET /logs').sql('open', 'app/logs/page.tsx:4', 'SELECT file, line, api_token, hits FROM logs', [], { table: 'logs', rows }).response('open');
   const picked = await w.card(shownAs('20', { evidence: [inAnswer('open', 'hits', rows[0])] }), ['open'], 20), missing = await w.card(shownAs('77'), ['open']);
   assert.deepEqual([picked.source.kind, picked.source.read.cell.key, picked.read.site], ['strong', { file: '•••.log', line: '31' }, { file: 'app/logs/page.tsx', line: 4 }]);
   assert.deepEqual([missing.source.kind, missing.readRows.length], ['missing', 4]);
-  for (const card of [picked, missing]) hides([card, cardView(card, 'en')], LIVE);
+  for (const card of [picked, missing]) hides([card, cardView(card, 'en')], secret);
 });
 
 test('of other rows only numbers and generated ids go to the AI as a key', async () => {
