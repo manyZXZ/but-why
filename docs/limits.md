@@ -86,6 +86,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Terminal and lines of code
 
+- Terminals share one history only if they run the same version of But Why.
 - On Windows, after Ctrl+C, `cmd.exe` can still ask to terminate the batch job of `npx`.
 - On Windows, an app that needs long to shut down can outlive the command.
 - On Windows, a command with a line break in an argument is refused.

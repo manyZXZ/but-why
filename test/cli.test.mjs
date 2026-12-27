@@ -21,6 +21,8 @@ const windows = process.platform === 'win32';
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const cli = path.join(dist, 'cli.js');
 const pgModule = import.meta.resolve('pg');
+const manifestIn = (folder) => JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8'));
+const repo = path.join(dist, '..'), manifest = manifestIn(repo);
 
 /** Runs inside the command: the tool's timers of 30 and of 4 seconds wait until the test says that the time has passed. */
 const HOLD = `const held = [], real = setTimeout;
@@ -68,13 +70,13 @@ async function project(t, files = {}, name = 'app') {
     };
     return terminal;
   };
-  const entry = path.join(temp, `but-why-${os.userInfo().username}.json`);
+  const entryOf = (version) => path.join(temp, `but-why-${os.userInfo().username}-${version}.json`);
   return {
-    folder, temp, entry,
-    /** What the shared file says. Null while no command has written it. */
-    collector() {
+    folder, temp, entry: entryOf(manifest.version),
+    /** What the file says that the commands of this version share. Null while none of them has written it. */
+    collector(version = manifest.version) {
       try {
-        return JSON.parse(readFileSync(entry, 'utf8'));
+        return JSON.parse(readFileSync(entryOf(version), 'utf8'));
       } catch {
         return null;
       }
@@ -88,6 +90,16 @@ import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(
     },
     type: (line) => follow(startInTerminal(line, { cwd: folder, env: environment({}) })),
   };
+}
+
+/** The tool with all it needs in the node_modules of this folder, as npm puts it there. Gives the file of its command. */
+async function install(folder, version = manifest.version) {
+  const home = path.join(folder, 'node_modules/but-why');
+  await cp(dist, path.join(home, 'dist'), { recursive: true });
+  writeFileSync(path.join(home, 'package.json'), JSON.stringify({ ...manifest, version }));
+  const needed = ({ dependencies = {} }) => Object.keys(dependencies).flatMap((name) => [name, ...needed(manifestIn(path.join(repo, 'node_modules', name)))]);
+  for (const name of needed(manifest)) await cp(path.join(repo, 'node_modules', name), path.join(folder, 'node_modules', name), { recursive: true });
+  return path.join(home, 'dist/cli.js');
 }
 
 /** What only the collector with this token can answer to the question that comes with a request. */
@@ -380,6 +392,27 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.equal(existsSync(app.entry), false);
   });
 
+  test('two versions of the tool at the same time: one collector for the commands of each, and none disturbs the other', async (t) => {
+    const app = await project(t, { 'until.cjs': "console.log('collector ' + process.env.BUT_WHY_URL); setInterval(() => { if (require('fs').existsSync('stop')) process.exit(); }, 20);" });
+    const other = '99.0.0', command = await install(app.folder, other);
+    const urlsOf = (terminals) => Promise.all(terminals.map((terminal) => terminal.said('collector')));
+    const first = [app.run(['node', 'until.cjs']), app.run(stay, { command })], urls = await urlsOf(first);
+    assert.notEqual(urls[0], urls[1]);
+    const second = [app.run(stay), app.run(stay, { command })];
+    assert.deepEqual(await urlsOf(second), urls);
+    const [mine, theirs] = [app.collector(), app.collector(other)];
+    assert.deepEqual([mine, theirs].map(({ url, pid }) => [url, pid]), urls.map((url, at) => [url, first[at].child.pid]));
+
+    writeFileSync(path.join(app.folder, 'stop'), '');        // the first command ends by itself
+    await first[0].ended;
+    const next = await until(() => app.collector()?.pid === second[0].child.pid && app.collector(), 'a new collector of this version');
+    assert.deepEqual(app.collector(other), theirs);
+    await stopTree(first[1].child);                          // and one of the other version is stopped
+    await until(() => app.collector(other)?.pid === second[1].child.pid, 'a new collector of the other version');
+    assert.deepEqual(app.collector(), next);
+    assert.equal((await fetch(`${next.url}/health`, { headers: { 'x-but-why-question': 'who?' } })).headers.get('x-but-why-proof'), proofOf(next.token, 'who?'));
+  });
+
   const wait = ['node', '-e', 'setInterval(() => {}, 1000)'];
 
   test('says what is watched and what is not, every line once, in the language of the terminal', async (t) => {
@@ -469,9 +502,9 @@ setInterval(() => {}, 1000);` };
 
   test('the tool cannot start: one line, and the command runs as without it', async (t) => {
     const app = await project(t);
-    await cp(dist, path.join(app.temp, 'dist'), { recursive: true, filter: (file) => path.basename(file) !== 'collector' });
-    writeFileSync(path.join(app.temp, 'package.json'), '{ "type": "module" }');
-    const terminal = app.run(['node', '-e', 'console.log("options " + JSON.stringify(process.env.NODE_OPTIONS)); process.exit(3)'], { command: path.join(app.temp, 'dist/cli.js') });
+    const command = await install(app.folder);
+    await rm(path.join(path.dirname(command), 'collector'), { recursive: true });
+    const terminal = app.run(['node', '-e', 'console.log("options " + JSON.stringify(process.env.NODE_OPTIONS)); process.exit(3)'], { command });
     assert.equal(await terminal.ended, 3);
     assert.equal(await terminal.said('options'), '""');
     assert.equal(terminal.lines().length, 1);
@@ -607,11 +640,9 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
   test('a folder with a space and Turkish letters, the tool in its node_modules: right line, right arguments', async (t) => {
     const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs' } } }, 'Çağrı My App');
     writeFileSync(path.join(app.folder, 'server.mjs'), `console.log('args ' + JSON.stringify(process.argv.slice(2)));\n${api()}`);
-    const home = path.join(app.folder, 'node_modules/but-why');
-    await cp(dist, path.join(home, 'dist'), { recursive: true });
-    writeFileSync(path.join(home, 'package.json'), '{ "type": "module" }');
+    const command = await install(app.folder);
     const { events } = await otherTerminal(t, app);
-    const terminal = app.run(['npm', 'run', 'dev', '--', 'two words', 'say "hi"'], { command: path.join(home, 'dist/cli.js') });
+    const terminal = app.run(['npm', 'run', 'dev', '--', 'two words', 'say "hi"'], { command });
     assert.deepEqual(JSON.parse(await terminal.said('args')), ['two words', 'say "hi"']);
     assert.equal((await get(await terminal.said('listening'), '/api/me')).status, 200);
     const sql = await until(() => events.find((event) => event.t === 'sql' && event.text.startsWith('SELECT id')), 'the query');
