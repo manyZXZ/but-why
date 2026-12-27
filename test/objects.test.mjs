@@ -147,6 +147,11 @@ test('upsert with an empty update: perhaps nothing was written', () => {
   assert.deepEqual([changes.writes, toTable(changes)], [[], [['users', USER, null, true]]]);
 });
 
+test('a nested create in an upsert: only one of the two branches ran', () => {
+  const changes = run('User.upsert', { where: { id: 'u1' }, update: { name: 'Ada' }, create: { id: 'u1', name: 'Ada', orders: { create: { total: 5 } } } }, { id: 'u1', name: 'Ada' });
+  assert.deepEqual(toTable(changes).at(-1), ['orders', ORDER, null, true]);
+});
+
 for (const [operation, args, count, expected] of [
   ['User.createMany', { data: [{ id: 'u1' }] }, 3, ['users', USER, 3, false]], ['User.createMany', { data: [] }, 0, ['users', USER, 0, false]],
   ['User.createMany', { data: [{ id: 'u1' }], skipDuplicates: true }, 0, ['users', USER, 0, true]],
@@ -255,6 +260,8 @@ test('the stored form: numbers, texts and moments as Postgres holds them', () =>
   assert.equal(update({ createdAt: '2026-12-27T12:00:00+03:00' }), '2026-12-27 09:00:00.000');
   assert.equal(update({ createdAt: 'soon' }), undefined);
   assert.equal(run('Order.update', { where: { id: 1 }, data: { total: '9.90' } }, {}).writes[0].stored, '9.9');
+  assert.equal(run('Order.update', { where: { id: 1 }, data: { total: 59.970000000000006 } }, {}).writes[0].stored, undefined);
+  assert.equal(run('Order.update', { where: { id: 1 }, data: { total: 59.970000000000006 } }, { id: 1, total: '59.97' }).writes[0].stored, '59.97');
 });
 test('Prisma through an adapter: rows, data and keys are read in the time zone of the session', () => {
   const zone = catalogOf({ ...TABLES, notes: { id: 'timestamptz*', read_at: 'timestamptz' } }, { timeZone: 'Europe/Istanbul' });
@@ -288,6 +295,10 @@ test('a table that the catalog does not have yet', () => {
   const known = (operation, result, from) => objectsAreKnown(eventOf(operation, { where: { id: 1 }, data: {} }, result), models, from);
   assert.deepEqual([known('User.findFirst', { id: 'u1' }, old), known('Order.findFirst', { id: 1 }, old), known('Order.findFirst', { id: 1, user: { id: 'u1' } }, old), known('User.findFirst', nestedRows[0], catalog)], [false, true, false, true]);
   assert.equal(known('User.findFirst', { id: 'u1' }, catalogOf({ users: { id: 'text*' } })), false);
+});
+test('a column named like a property that every object has', () => {
+  const Team = { schema: null, table: 'teams', fields: fieldsOf('id Int, constructor String, name String') }, more = { catalog: catalogOf({ teams: { id: 'int4*', constructor: 'text', name: 'text' } }), models: { Team } };
+  assert.deepEqual(written(run('Team.update', { where: { id: 1 }, data: { name: 'x' } }, { id: 1, name: 'x' }, more)), [['teams.1.name', 'x', 'literal']]);
 });
 test('isObjectWrite', () => {
   for (const action of ['create', 'createManyAndReturn', 'update', 'upsert', 'deleteMany', 'executeRaw']) assert.equal(isObjectWrite({ action }), true, action);

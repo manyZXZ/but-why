@@ -389,6 +389,8 @@ test('what Postgres rewrites in its own way: the value is kept, the stored form 
   assert.deepEqual(await stored('price = NULL'), [[null, null]]);
   assert.deepEqual(await stored('made = $1::timestamptz, day = $1::timestamptz', '2026-12-27T22:30:00Z'), [['2026-12-27T22:30:00Z', undefined], ['2026-12-27T22:30:00Z', undefined]]);
   assert.deepEqual(await stored('sum = $1::numeric(10,1)', '12.55'), [['12.55', undefined]]);
+  assert.deepEqual(await stored('sum = $1', 59.970000000000006), [[59.970000000000006, undefined]]);
+  assert.deepEqual(await stored('sum = $1', '12.500'), [['12.500', '12.5']]);
   assert.deepEqual(await stored('made = $1::timestamp, sum = $2::int', '2026-12-27T22:30', 5), [['2026-12-27T22:30', '2026-12-27 22:30:00.000'], [5, '5']]);
   const back = await run('SELECT price, at FROM t WHERE id = 1', [], { columns: 't.price, t.at', rows: [['$12.50', '09:05:00']], from });
   assert.deepEqual(back.reads.map((one) => one.stored), ['$12.50', '09:05:00']);
