@@ -1,18 +1,18 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import type { Models, Stored } from '../shared/protocol.js';
-import { current, runWithCall, takeCall, tick, type Call } from './context.js';
+import { current, isOpen, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
-import { dbOf } from './pg.js';
+import { dbOf, dbOfPool } from './pg.js';
 
 // What this file reads from Drizzle's objects. Drizzle's own types leave most of it out.
 interface Column { name: string; enum?: unknown; getSQLType(): string }
 interface Table { schema: string | undefined; dbName: string; columns: Record<string, Column>;
   relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
-interface Client { connectionParameters: Parameters<typeof dbOf>[0] }
-interface Pool { options: object; Client: new (config: object) => Client }
-interface Session { client: Partial<Client & Pool>; prepareQuery(...args: unknown[]): Prepared }
-interface Prepared { client: { query(...args: unknown[]): unknown }; fields?: { path: string[] }[]; customResultMapper?: Mapper }
+type Send = (...args: unknown[]) => unknown;
+type Client = Send | { query: Send; connectionParameters?: Parameters<typeof dbOf>[0] };          // a function: for `pg-proxy`
+interface Session { client: Client; prepareQuery(...args: unknown[]): Prepared }
+interface Prepared { client: Client; fields?: { path: string[] }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
 interface RelationalQuery { mode: 'many' | 'first'; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
   tableConfig: { tsName: string }; dialect: { casing?: { getColumnCasing(column: Column): string } }; session: Session }
@@ -51,16 +51,30 @@ export function born(query: object): undefined {
   });
 }
 
-/** A Drizzle query runs. Undefined: Drizzle goes on by itself, `watchPrepared` sees the query further in. */
-export function run<T>(query: object, execute: () => T): T {
-  const { session } = query as { session?: Session };
-  return quietly(() => session && watchSession(session)) ? undefined as T : runAs(query, execute);
+const ROOM = 4;                                              // the frames that come between Drizzle's `then` and `execute`
+
+/** A Drizzle query runs. Undefined: Drizzle runs it by itself, and `watchPrepared` sees it further in. */
+export function run<T>(query: object, execute: () => T): T | undefined {
+  if (kindOf(query) !== 'PgRaw') return undefined;
+  // Nothing leads from raw SQL to its session, so it runs in here. An error keeps ten frames, and the app's own line can be the tenth.
+  const { stackTraceLimit } = Error;
+  if (stackTraceLimit > 0) Error.stackTraceLimit = stackTraceLimit + ROOM;
+  try {
+    return runAs(query, execute);
+  } finally {
+    if (Error.stackTraceLimit === stackTraceLimit + ROOM) Error.stackTraceLimit = stackTraceLimit;
+  }
 }
 
-/** The line is where the query was created, the request is the one that runs it: a query at module level serves many. */
+/**
+ * The line is where the query was created. The request is the one that runs it: a query at module level serves many.
+ * A job outside of any request may run it for the one that created it, but only while that one still waits.
+ */
 function callOf(query: object): Call | undefined {
   const call = calls.get(query);
-  return call && { ...call, requestId: current().requestId ?? call.requestId };
+  if (!call) return undefined;
+  const { requestId } = call;
+  return { ...call, requestId: current().requestId ?? (requestId && isOpen(requestId) ? requestId : null) };
 }
 
 function runAs<T>(query: object, fn: () => T): T {
@@ -68,11 +82,10 @@ function runAs<T>(query: object, fn: () => T): T {
   return call ? runWithCall(call, 'drizzle', fn) : fn();
 }
 
-/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. False: a session of another driver. */
-function watchSession(session: Session): boolean {
-  if (kindOf(session) !== 'NodePgSession') return false;
+/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. */
+function watchSession(session: Session): void {
   const prototype = Object.getPrototypeOf(session) as Session;
-  if (watched.has(prototype)) return true;
+  if (watched.has(prototype) || !/^(?:NodePg|PgRemote)Session$/.test(kindOf(session))) return;
   watched.add(prototype);
   const { prepareQuery } = prototype;
   prototype.prepareQuery = function (this: Session, ...args) {
@@ -85,14 +98,14 @@ function watchSession(session: Session): boolean {
     });
     return prepared;
   };
-  return true;
 }
 
 function watchPrepared(query: object, prepared: Prepared): void {
   const call = calls.get(query);
   if (!call) return;
   const { client, fields, customResultMapper: mapper } = prepared;
-  prepared.client = { query: (...args) => runAs(query, () => client.query(...args)) };
+  prepared.client = typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
+    : { query: (...args) => runAs(query, () => client.query(...args)) };
   if (fields) call.names = fields.map(({ path }) => path.at(-1)!);
   if (!mapper) return;
   const relational = query as RelationalQuery;
@@ -111,29 +124,14 @@ const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ?
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
 function sendObjects(query: RelationalQuery, rows: unknown): void {
   const { requestId, site } = callOf(query)!;
-  const db = dbOfClient(query.session.client);
-  if (!db) return;
+  const { client } = query.session;
+  const db = 'connectionParameters' in client ? dbOf(client.connectionParameters!) : dbOfPool(client);
+  if (!db) return;                                           // not of `pg`, but an object of the app that only has `query`
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
   send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: query.mode === 'first' ? 'findFirst' : 'findMany', args: {}, result,
     truncated: kept.truncated, error: null, requestId, site, at: tick() });
-}
-
-const databases = new WeakMap<object, string>();
-
-/** Null: not of `pg`, but an object of the app that only has `query`. */
-function dbOfClient(client: Session['client']): string | null {
-  const known = databases.get(client);
-  if (known) return known;
-  let { connectionParameters } = client;
-  // A pool only has what the app wrote, for example an address. Its kind of client reads that and does not connect;
-  // `stream` is a function of the app that might.
-  if (client.Client) ({ connectionParameters } = new client.Client({ ...client.options, stream: undefined }));
-  if (!connectionParameters) return null;
-  const db = dbOf(connectionParameters);
-  databases.set(client, db);
-  return db;
 }
 
 // Per database what was sent last, and which schemas it holds just as they are.
