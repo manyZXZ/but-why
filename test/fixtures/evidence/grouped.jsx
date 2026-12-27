@@ -67,6 +67,20 @@ function OnlyNumbers() {
   const players = useList('/api/ranking');
   return <ol>{players.map((player, i) => <li key={i + 1}><b data-t={player.id}>{player.coins}</b></li>)}</ol>;
 }
+/** One more row in the same list, with a word as its key: that says nothing about the numbers. */
+function WithTotal() {
+  const players = useList('/api/ranking');
+  return <ol>{[...players.map((player, i) => <li key={i + 1}><b data-t={player.id}>{player.coins}</b></li>), <li key="total">{players.length} players</li>]}</ol>;
+}
+function WithHead() {
+  const players = useList('/api/ranking');
+  return <ol>{[<li key="head">Players</li>, ...players.map((player, i) => <li key={i}><b data-t={player.id}>{player.coins}</b></li>)]}</ol>;
+}
+/** The teams are 1 and 2 and stand in this order, so their keys may only count. A member carries the number of its team, and its own place says nothing about that. */
+function Teams() {
+  const members = useList('/api/members'), teams = [...new Set(members.map(({ teamId }) => teamId))];
+  return <div>{teams.map((team) => <section key={team}><h3>Team {team}</h3>{members.filter(({ teamId }) => teamId === team).map((member, i) => <p key={i}>{member.name} <b data-t={member.id}>{member.coins}</b></p>)}</section>)}</div>;
+}
 function RankedHere() {
   const players = useList('/api/players');
   return <ol>{[...players].sort((a, b) => b.coins - a.coins).map((player, i) => <li key={i + 1}><i>{i + 1}</i> {player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ol>;
@@ -77,6 +91,11 @@ function Window() {
   return <div>{players.slice(2).map((player, i) => <p key={i + 2}>{player.name} <b data-t={player.id}>{player.coins}</b></p>)}</div>;
 }
 // The same rows, but these keys are their ids.
+/** Dev is player 2 and the fourth child of the page. */
+function Profile() {
+  const player = useList('/api/players').find(({ id }) => id === 2);
+  return player ? <main><h1>Player</h1><p>Since 2026</p><hr /><section key={player.id}><b data-t={player.id}>{player.coins}</b></section></main> : null;
+}
 function ById() {
   const players = useList('/api/players');
   return <ul>{players.map((player) => <li key={player.id}>{player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ul>;
@@ -86,4 +105,4 @@ function ByIdSorted() {
   return <ul>{[...players].sort((a, b) => a.name.localeCompare(b.name)).map((player) => <li key={player.id}>{player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ul>;
 }
 
-show({ RankedByServer, OnlyNumbers, RankedHere, Window, ById, ByIdSorted, OrderGroups, OrderLines, LoadedLines, Posts, Comments, CommentTree });
+show({ RankedByServer, OnlyNumbers, WithTotal, WithHead, Teams, RankedHere, Window, Profile, ById, ByIdSorted, OrderGroups, OrderLines, LoadedLines, Posts, Comments, CommentTree });

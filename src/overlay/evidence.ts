@@ -38,6 +38,7 @@ interface Walk { start: object; places: Map<Scalar, Place[]>; children: Set<Scal
   items: Set<Scalar>;                                        // single values that stand in arrays
   rows: Map<string, Held[]>;                                 // the objects in arrays, by the values of their `ids`
   lacking: Map<string, Held[]>;                              // those of them without a certain field
+  fields: Map<string, Map<object, Set<string>>>;             // by a text, then by the array: the fields of its objects that hold this text
   lengths: Set<string>; cut: boolean; found: Map<string, Found> }
 /** The places of one value in a walk, sorted once for all texts: a column of zeros has as many as the table has rows. */
 interface Found { direct: Place[]; inRows: Place[];          // direct: reached without an array
@@ -48,7 +49,7 @@ interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single val
 /** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
 interface Holding extends Part { props: Part; kept: Part }   // kept: in a state or a context
 interface Answer { requestId: string; walks: Walk[] }
-/** A React key above a text. `place`: it may only be the number of this place in the list. Then it stands for a row only if that row is at the same place. */
+/** A React key above a text. `place`: it may only be the number of this place in the list. Then it stands for nothing but the row with this id at the same place. */
 interface Key { id: string; place: number | null; element: Element | null }   // element: what it is the key of, as far as it is around the text
 /** What one component or one answer has to say about a text. */
 interface Group { from: Evidence['from']; requestId: string | null; distance: number; walks: Walk[]; found: Found[];
@@ -57,6 +58,7 @@ interface Group { from: Evidence['from']; requestId: string | null; distance: nu
 const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
 const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
 const plainName = (field: string): string => field.replaceAll('_', '').toLowerCase();
+const isNumber = (key: string | null): key is string => key !== null && String(Number(key)) === key;
 
 /** Only these are entered: touching the `params` of a Next.js page writes errors to the app's console. */
 function isPlain(value: unknown): value is Record<string, unknown> {
@@ -131,15 +133,16 @@ class Search {
     return fiber.return && this.current(fiber.return);
   }
 
-  /** What the keys in a list count from, if all they do is count the places. Null: at least one does not, so they are ids. */
+  /**
+   * What the keys in a list count from, if they may only count its places. Null: they are ids.
+   * A row for the total with a word as its key says nothing about the others, and one number alone does not count from below 0.
+   */
   private countsFrom(list: Fiber | null): number | null {
-    let from = this.counting.get(list);
-    if (from !== undefined) return from;
-    from = null;
-    for (let at = list?.child ?? null; at; at = at.sibling) if (at.key !== null && at.key !== String(at.index + (from ??= Number(at.key) - at.index))) {
-      from = null;
-      break;
-    }
+    const known = this.counting.get(list);
+    if (known !== undefined) return known;
+    const steps: number[] = [];
+    for (let at = list?.child ?? null; at; at = at.sibling) if (isNumber(at.key)) steps.push(Number(at.key) - at.index);
+    const [first = null] = steps, from = first !== null && steps.every((step) => step === first) && (first >= 0 || steps.length > 1) ? first : null;
     this.counting.set(list, from);
     return from;
   }
@@ -151,10 +154,26 @@ class Search {
     for (let at = fiber; at; at = this.parent(at)) {
       if (at.tag === ELEMENT) element = at.stateNode as unknown as Element;
       if (at.key === null) continue;
-      const from = this.countsFrom(this.parent(at));
-      if (from !== 0) keys.push({ id: at.key, place: from === 1 ? at.index : null, element });
+      const from = isNumber(at.key) ? this.countsFrom(this.parent(at)) : null;
+      if (from === null || from > 0) keys.push({ id: at.key, place: from === 1 ? at.index : null, element });
     }
     return keys;
+  }
+
+  /** The fields that hold this text in the objects of a list. Worked out once: a word like "active" stands in every row. */
+  private fieldsWith(text: string, list: object, walk: Walk): string[] {
+    let lists = walk.fields.get(text);
+    if (!lists) {
+      walk.fields.set(text, lists = new Map());
+      for (const { held, key } of walk.places.get(text) ?? []) {
+        const row = held.path.at(-1);
+        if (row?.object !== held.object) continue;
+        const fields = lists.get(row.list);
+        if (fields) fields.add(key);
+        else lists.set(row.list, new Set([key]));
+      }
+    }
+    return Array.from(lists.get(list) ?? []);
   }
 
   /**
@@ -173,10 +192,7 @@ class Search {
       const own = read(row.object, field);
       return typeof own === 'string' && !all.includes(own);
     };
-    return Array.from(names).some((name) => walks.some(({ places }) => places.get(name)?.some(({ held, key }) => {
-      const other = held.path.at(-1);
-      return other?.object === held.object && other.list === row.list && isMissing(key);
-    })));
+    return Array.from(names).some((name) => walks.some((walk) => this.fieldsWith(name, row.list, walk).some(isMissing)));
   }
 
   /** The component that made the text, then the one that made that component, and so on. */
@@ -309,7 +325,7 @@ class Search {
   private walk(start: object, depth: number): Walk[] {
     const known = this.walks[depth] ??= new Map<object, Walk[]>(), ready = known.get(start);
     if (ready) return ready;
-    const walk: Walk = { start, places: new Map(), children: new Set(), items: new Set(), rows: new Map(), lacking: new Map(), lengths: new Set(), cut: false, found: new Map() };
+    const walk: Walk = { start, places: new Map(), children: new Set(), items: new Set(), rows: new Map(), lacking: new Map(), fields: new Map(), lengths: new Set(), cut: false, found: new Map() };
     const walks = [walk], isProps = depth === 0;
     // Twice at most: a row often gets its own object and the whole list, and both say something about it.
     const seen = { direct: new Set<object>(), inRows: new Set<object>() };
@@ -378,7 +394,7 @@ function tied(path: Step[], keys: Key[], anywhere = false): number[] | null {
   const used: number[] = [];
   let at = 0;
   for (let i = path.length - 1; i >= 0; i--) {
-    const { ids, index } = path[i]!, fits = ({ id, place }: Key): boolean => ids.includes(id) && (anywhere || place === null || place === index);
+    const { ids, own, index } = path[i]!, fits = ({ id, place }: Key): boolean => ids.includes(id) && (anywhere || place === null || (place === index && own.includes(id)));
     while (at < keys.length && !fits(keys[at]!)) at++;
     if (at === keys.length) return null;
     used.push(at++);
