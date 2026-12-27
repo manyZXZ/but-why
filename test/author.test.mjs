@@ -89,6 +89,7 @@ const no = {
   'a helper that adds what to do with a double': ["const save = (text) => pool.§query(text + ' on conflict (id) do update set at = now()');", 'insert into players values ($1) on conflict (id) do update set at = now()'],
   'a helper that sets something first': ["const run = (text) => pool.§query('set local role app; ' + text);", 'set local role app; select id from players'],
   'the text stands after the comma of a comparison': ["const f = (text) => [pool.§query(text) < 1, run('" + BY_ID + "') > (2)];", BY_ID],
+  'the text stands between two comparisons': ["f(§size(text) < most, '" + BY_ID + "', a > b);", BY_ID],
   'the constant comes from another file': ["import { TEXT } from './texts';\n§run(TEXT);", BY_ID],
   'a helper that gets the name of the text': ["const Q = { rich: 'select id from players' };\nconst run = (key) => pool.§query(Q[key]);", 'select id from players'],
   'a query without a table': ["§run('select 1')", 'select 1'],
