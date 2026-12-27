@@ -8,8 +8,9 @@ npx but-why npm run dev
 
 Koduna da ayarlarına da dokunmazsın.
 
-<!-- TODO(round 2): assets/xray.png, Alt basılıyken sayfa -->
-<!-- TODO(round 2): assets/card.png, aynı değerin kartı -->
+![Sayfada Coins 20 yazıyor. Yanındaki But Why kartı yazanı "Buy", app/api/buy/route.ts:17 olarak, ondan önceki değeri 150 olarak, olası sebebi kayıp yazma olarak gösteriyor.](assets/card.tr.png)
+
+Oyuncunun 50 coini vardı. 30'luk bir alışveriş yaparken günlük ödül 100 ekledi, yani 120 kalmalıydı. Ekranda 20 yazıyor. Kart, bunu yazan satırı ve olası sebebi gösteriyor.
 
 [English](../README.md)
 
@@ -23,12 +24,25 @@ But Why bunları çalışan uygulamandan öğrenir ve kanıtı sana metin olarak
 
 1. Her zamanki komutunun başına `npx but-why` ekle. Ön yüzle sunucu ayrı terminallerde çalışıyorsa ikisine de ekle, tek bir geçmişte birleşirler.
 2. Uygulamayı tarayıcıda aç, **Alt** tuşunu basılı tut. Kaynağı bilinen değerlerin altı çizilir. Ekranda eskimiş kalan değer sarı yanar. Köşede son işlemin nasıl bittiği yazar.
+
+   ![Alt basılıyken aynı sayfa: adın ve coin sayısının altı çizili, köşede son işlem.](assets/xray.tr.png)
+
 3. Bir değere **Alt+tıkla**. Kartta kaynağı, ne zaman okunduğu, hangi satırın yazdığı ve önceki hâli durur.
 4. **AI için kopyala** düğmesine bas, metni Claude Code'a, Cursor'a ya da kullandığın başka bir asistana yapıştır. Kart, metni önce olduğu gibi gösterir.
 
 Alt'a iki kez basarsan mod kilitlenir, Esc kapatır. Görmeyi beklediğin şey ekranda hiç yoksa köşedeki son işleme tıkla.
 
-<!-- TODO(round 2): örnek uygulamadan alınmış gerçek bir kopyalanan metin -->
+Resimdeki karttan kopyalanan metin:
+
+```text
+Ekrandaki değer: 20 (sayfa /client, "Coins" yazısının yanında)
+Kaynak: users.coins, id = u1 (güçlü eşleşme)
+Geçmiş, yeniden eskiye:
+  20   POST /api/buy    app/api/buy/route.ts:17   (50 okumuştu: route.ts:10)
+  150  POST /api/daily  app/api/daily/route.ts:9
+Olası sebep: kayıp yazma. /api/daily 150 yazdı, /api/buy bunu görmeden üstüne yazdı.
+Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.
+```
 
 Kart tarayıcının, terminal de kabuğunun dilinde konuşur. İkisinde de Türkçe ve İngilizce var.
 
@@ -62,8 +76,6 @@ Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin günc
 
 ## Neyle çalışır
 
-<!-- TODO(round 2): tabloyu son test koşularıyla karşılaştır -->
-
 | | |
 |---|---|
 | Node | 22.15 ve sonrası |
@@ -71,23 +83,38 @@ Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin günc
 | Kütüphaneler | `pg`, Drizzle, Prisma 5, 6 ve 7 (Prisma 7'de `@prisma/adapter-pg` ile) |
 | Web | Turbopack ile Next.js 16, ya da Express, Fastify veya Hono ile birlikte Vite |
 | React | 18 ve 19 |
-| İşletim sistemi | Windows'ta denendi. macOS ve Linux'ta henüz denenmedi. |
+| İşletim sistemi | Windows 11'de denendi. macOS ve Linux'ta henüz denenmedi. |
 
-<!-- TODO(round 2): ölçülen sayılar: komuttan ilk karta süre, paket boyutu, bulunan yerleştirilmiş hatalar, teşhis alan sağlam sayfalar ve hangi sürümlerde -->
+## Neler denendi, neler ölçüldü
 
-## Neyi göremez
+Hepsi Windows 11'de, Ryzen 7 9700X işlemcili bir bilgisayarda.
 
-- **Başka veritabanları.** MongoDB, Redis, MySQL ve SQLite izlenmez. `postgres`, Neon, libSQL ve Supabase istemcileri de öyle. Projende bunlardan birini görürse terminale yazar.
-- **Tarayıcıdan doğrudan Supabase.** Araç yalnız Node sunucunu görür.
-- **Node olmayan sunucular**, Next.js'in edge ortamı ve canlı ortam.
-- **`next dev --webpack`** denenmedi.
-- **HTTPS açık Vite sunucusu** izlenmez.
-- **Form alanları.** Kutudaki değer henüz kaydedilmemiş olabilir, kart da oraya bakmadığını söyler.
-- **Prisma 5 ve 6'da ham SQL** (`$queryRaw`): hangi tablo olduğu bilinemez. İsteği ve kod satırını görürsün.
-- **Araç açılmadan önceki** ya da uygulamanın dışından gelen yazmalar. Kart bu değişikliği görmediğini söyler.
-- **Kimliği sorguda geçmeyen satırlar.** Birincil anahtar ne sonuçta ne koşulda varsa yalnız tablo ve sütunu görürsün, geçmiş ve teşhis çıkmaz.
+- **Next.js 16.5.3.** Ekrandaki değerden onu okuyan ve yazan kod satırlarına Drizzle 0.45.4, Prisma 7.10.1 ve Prisma 6.19.3 ile ulaşıldı. Node 22.15.0, 22.24.0, 24.24.0 ve 26.15.1 ile denendi. Ayrıntılar [gate.md](gate.md) dosyasında.
+- **Vite 8.4.6.** Kart ve kopyalanan metin Express, Fastify ve Hono ile kontrol edildi.
+- **Prisma 5.22.0** tek başına denendi, Next.js içinde denenmedi.
+- **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta iki ölçümde 5,5 ve 5,8 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
+- **Paket.** Sıkıştırılmış hâli 360 KB.
+- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların hepsi kayıttaki bir değere denk gelen bir sabit ya da hesapla çıkan bir sayıydı.
+- **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 225 ms, Node 22.15.0'da 341 ms daha uzun sürdü.
 
-<!-- TODO(round 2): son testlerde düşen bir kurulum varsa buraya -->
+<!-- TODO(scenarios): bulunan yerleştirilmiş hatalar (12'de x) ve teşhis alan sağlam sayfalar (6'da y), kütüphaneler ve sürümlerle -->
+
+## Bilinen sınırlar
+
+macOS ve Linux'ta henüz denenmedi.
+
+- Form alanlarına bakılmaz. Kutudaki değer henüz kaydedilmemiş olabilir.
+- Toplam gibi hesaplanan bir değerin arkasında hücre yoktur, bu yüzden geçmişi ve teşhisi çıkmaz.
+- Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır. Aynı değerler varsa listeden seçmen gerekebilir.
+- Satırın birincil anahtarı ne sorgunun sonucunda ne koşulunda varsa yalnız tablo ve sütunu görürsün.
+- Araç açılmadan önceki ya da uygulamanın dışından gelen yazmalar geçmişte yoktur.
+- Sunucu yeniden başlayınca, yeni süreç bir sorgu çalıştırana kadar kart güncel değeri okuyamaz.
+- Yalnız Postgres izlenir. MongoDB, Redis, MySQL, SQLite ve tarayıcıdan doğrudan Supabase izlenmez.
+- Prisma 5 ve 6'da ham SQL'in (`$queryRaw`) hangi tabloya gittiği bilinmez. İsteği ve kod satırını görürsün.
+- Uzun bir listenin yalnız ilk 200 satırına bakılır, kart da bunu yazar.
+- Artı eksi düğmelerine art arda hızlı basmak kayıp yazma olarak görünebilir.
+- iframe içindeki ve uygulamanın kendi shadow DOM'undaki metinler bulunmaz.
+- Edge ortamı, `next dev --webpack`, HTTPS'li Vite sunucusu ve Node dışı sunucular ya desteklenmiyor ya da denenmedi.
 
 ## Gizlilik
 

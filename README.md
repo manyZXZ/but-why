@@ -8,8 +8,9 @@ npx but-why npm run dev
 
 Your code and your configuration stay as they are.
 
-<!-- TODO(round 2): docs/assets/xray.png, the page with Alt held -->
-<!-- TODO(round 2): docs/assets/card.png, the card of the same value -->
+![A shop page shows Coins 20. The But Why card beside it says: written by "Buy" at app/api/buy/route.ts:17, 150 before that, likely cause lost write.](docs/assets/card.png)
+
+The player had 50 coins, bought for 30 while the daily reward added 100, and should have 120. The screen says 20. The card names the line that wrote it and the likely cause.
 
 [Türkçe](docs/README.tr.md)
 
@@ -23,12 +24,25 @@ But Why finds that out from your running app and gives you the evidence as text.
 
 1. Put `npx but-why` in front of your usual command. If your front end and your server run in two terminals, do it in both. They share one history.
 2. Open the app in your browser and hold **Alt**. Values with a known source get a line under them. A value that is out of date on the screen lights up yellow. The corner shows how the last action ended.
+
+   ![The same page with Alt held: lines under the name and the coins, and the last action in the corner.](docs/assets/xray.png)
+
 3. **Alt+click** a value. The card shows the source, when it was read, which line wrote it and what it was before.
 4. Press **Copy for AI** and paste the text into Claude Code, Cursor or any other assistant. The card shows you the text first, as it is.
 
 Press Alt twice to lock the mode, and Esc to close. If the thing you miss is not on the screen at all, click the last action in the corner.
 
-<!-- TODO(round 2): a real copied text, taken from the example app -->
+This is the text copied from the card in the picture:
+
+```text
+Value on screen: 20 (page /client, next to "Coins")
+Source: users.coins, id = u1 (strong match)
+History, newest first:
+  20   POST /api/buy    app/api/buy/route.ts:17   (had read 50: route.ts:10)
+  150  POST /api/daily  app/api/daily/route.ts:9
+Likely cause: lost write. /api/buy overwrote the 150 written by /api/daily without seeing it.
+Task: First confirm this cause in the code, then fix it. Do not touch unrelated code.
+```
 
 The card follows the language of your browser and the terminal follows the language of your shell. Both speak English and Turkish.
 
@@ -62,8 +76,6 @@ The tool does not change your SQL and does not call your queries a second time. 
 
 ## What it works with
 
-<!-- TODO(round 2): check this table against the final test runs -->
-
 | | |
 |---|---|
 | Node | 22.15 or later |
@@ -71,23 +83,38 @@ The tool does not change your SQL and does not call your queries a second time. 
 | Libraries | `pg`, Drizzle, Prisma 5, 6 and 7 (Prisma 7 with `@prisma/adapter-pg`) |
 | Web | Next.js 16 with Turbopack, or Vite with Express, Fastify or Hono |
 | React | 18 and 19 |
-| Systems | Tried on Windows. macOS and Linux have not been tried yet. |
+| Systems | Tried on Windows 11. macOS and Linux have not been tried yet. |
 
-<!-- TODO(round 2): measured numbers: time from the command to the first card, package size, planted bugs found, healthy pages with a diagnosis, and on which versions -->
+## What was tested and measured
 
-## What it cannot see
+All of it on Windows 11, on a Ryzen 7 9700X.
 
-- **Other databases.** MongoDB, Redis, MySQL and SQLite are not watched. Neither are the `postgres`, Neon, libSQL and Supabase clients. The terminal says so when it finds one in your project.
-- **Supabase called from the browser.** The tool sees your Node server only.
-- **Servers that are not Node**, the Edge runtime of Next.js, and production.
-- **`next dev --webpack`** has not been tried.
-- **Vite with HTTPS.** That server is not watched.
-- **Form fields.** A value in an input may not be saved yet, so the card says it does not look there.
-- **Raw SQL in Prisma 5 and 6** (`$queryRaw`): the table is unknown. You see the request and the line of code.
-- **Writes from before the tool started**, or from outside your app. The card says it did not see the change.
-- **Rows without an id in the query.** If the primary key is in neither the result nor the condition, you get the table and column, without history or diagnosis.
+- **Next.js 16.5.3.** A value on the screen was followed to the line that read it and the line that wrote it, with Drizzle 0.45.4, Prisma 7.10.1 and Prisma 6.19.3, on Node 22.15.0, 22.24.0, 24.24.0 and 26.15.1. Details in [docs/gate.md](docs/gate.md).
+- **Vite 8.4.6.** Card and copied text were checked with Express, Fastify and Hono.
+- **Prisma 5.22.0** was tested on its own, not inside Next.js.
+- **First card.** 5.5 and 5.8 seconds in two runs from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
+- **Package.** 360 KB packed.
+- **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Every wrong one was a constant or a computed number that equals a stored value.
+- **Cost.** 1,000 `pg` queries took 225 ms longer on Node 26.15.1 and 341 ms longer on Node 22.15.0.
 
-<!-- TODO(round 2): a setup that fails the final tests goes here -->
+<!-- TODO(scenarios): planted bugs found (x of 12) and healthy pages with a diagnosis (y of 6), with the libraries and versions -->
+
+## Known limits
+
+macOS and Linux have not been tried yet.
+
+- Form fields are not looked at. The value in an input may not be saved yet.
+- A computed value, such as a total, has no cell behind it, so it gets no history and no diagnosis.
+- On server rendered pages the match is often weak, and equal values can give a list to pick from.
+- If a row's primary key is in neither the query result nor its condition, you get the table and column only.
+- Writes from before the tool started, or from outside your app, are not in the history.
+- After a server restart, the card cannot read the current value until the new process has run a query.
+- Only Postgres is watched. MongoDB, Redis, MySQL, SQLite and Supabase from the browser are not.
+- Raw SQL in Prisma 5 and 6 (`$queryRaw`) has no known table. You see the request and the line.
+- Of a long list, only the first 200 rows are looked at. The card says so.
+- Fast repeated clicks on a plus and minus control can be reported as a lost write.
+- Text inside iframes and inside your app's own shadow DOM is not found.
+- The Edge runtime, `next dev --webpack`, Vite with HTTPS and servers that are not Node are not supported or not tested.
 
 ## Privacy
 
