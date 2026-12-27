@@ -326,7 +326,8 @@ for (const version of [18, 19]) for (const [name, open_, attributes] of [['div',
 
 test('Alt and a click before the page has a body: the lines come once the page is there', async (t) => {
   const { page, lines, box, said, arrive } = await open(t, shop, { head: '<script src="/slow.js"></script>', late: { '/slow.js': '' } });
-  await page.waitForFunction(() => document.scripts.length);
+  // The tool runs once the parser is at the script after it. Until there is a body the browser draws no frames to poll by.
+  await page.waitForFunction(() => document.querySelector('script[src="/slow.js"]'), null, { polling: 20 });
   assert.equal(await page.evaluate(() => document.body), null);
   await page.keyboard.down('Alt');
   await page.mouse.click(40, 20);
