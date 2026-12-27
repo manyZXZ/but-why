@@ -137,6 +137,15 @@ describe('the reader', { concurrency: 4 }, () => {
     }
   });
 
+  test('says nothing about a database that is gone', async (t) => {
+    const collector = await startCollector(t);
+    const { stderr } = await promisify(execFile)('node', ['--input-type=module', '-e', `
+      import pg from 'pg'; import { readWithPg } from './dist/preload/reader.js';
+      readWithPg('gone', new pg.Client(process.env.DATABASE_URL)); setTimeout(() => {}, 1_000);`],
+    { env: { ...process.env, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, DATABASE_URL: Object.assign(new URL(postgres.url), { pathname: 'dropped' }).href } });
+    assert.equal(stderr, '');
+  });
+
   test('has no reader when the app reaches its database through a connector', async (t) => {
     const { hostname, port } = new URL(postgres.url);
     const instance = net.createServer((socket) => {

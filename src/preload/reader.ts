@@ -59,8 +59,9 @@ function introduce(db: string, wait = 5_000): void {
   if (!isOn()) return;
   const first = refreshCatalog(db);
   beforeEnd(first);
-  first.catch((error: Error) => {
-    if (wait === 5_000) sayNoReader(error.message);
+  first.catch(({ message, code }: Error & { code?: string }) => {
+    // Silent about a database that is not there: the app has dropped it by now, or finds that out itself.
+    if (wait === 5_000 && code !== '3D000' && code !== 'P1003') sayNoReader(message);
     setTimeout(() => introduce(db, Math.min(wait * 2, 60_000)), wait).unref();
   });
 }
@@ -236,7 +237,7 @@ export function askPg(app: object): Ask {
   });
 }
 
-interface PrismaError extends Error { meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
+interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | ((options: object) => Socket) }; options?: { schema?: string } }
 interface PrismaClient {
   _originalClient: PrismaClient;
@@ -256,7 +257,7 @@ function askPrisma(app: object, reasonOf: (error: Error) => string): Ask {
   const explain = (error: PrismaError): never => {
     const cause = error.meta?.driverAdapterError?.cause;
     const reason = reasonOf(error).replace(/^Raw query failed\. Code: `N\/A`\. Message: `(.*)`$/, '$1');                          // 7, without an answer of Postgres
-    throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reason), { code: cause?.originalCode ?? error.meta?.code });
+    throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reason), { code: cause?.originalCode ?? error.meta?.code ?? error.errorCode });
   };
   return overOneLine(() => {
     const { client, connect, cut } = twin();
