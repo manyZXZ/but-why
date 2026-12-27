@@ -128,6 +128,33 @@ test('two requests write a cell at the same moment: the first read after them te
   assert.deepEqual(await after(one, { ...two, requestId: 'one' }, read(20, 150)), ['40', '20'], 'one request knows its own order');
 });
 
+test('two requests write a cell at the same moment: a read that may have seen something else does not decide which write was the last, the next one does', async () => {
+  const one = write(20, { requestId: 'one', at: 100 }), two = write(40, { requestId: 'two', at: 112 }), began = request('page', { at: 60 });
+  const read = (coins, at, more) => select([{ id: 'u1', coins }], { requestId: 'page', at, ...more });
+  const third = { requestId: 'three', at: 201, tx: 'tx3' }, own = { ...read(20, 201, third), text: 'update users set coins = 20 where id = $1 returning id, coins', params: ['u1'] };
+  const after = async (...events) => {
+    store = new HistoryStore();
+    for (const event of [catalogOf(), request('three', { method: 'POST', at: 200 }), ...events]) await store.add([event], 'run1');
+    return stored();
+  };
+  const later = [request('later', { at: 500 }), read(20, 501, { requestId: 'later' })];
+  for (const [what, ...events] of [
+    ['a slow query that began before both', began, one, two, read(20, 360)],
+    ['what an UPDATE gave back that did not stay', one, two, own, tx('rollback', 203, { tx: 'tx3' })],
+    ['what a transaction read of its own write that did not stay', one, two, { ...write(20), ...third }, read(20, 202, third), tx('rollback', 203, { tx: 'tx3' })],
+    ['a transaction that keeps seeing what was there at its start', one, two, read(20, 250, { tx: 'tx4' })],
+  ]) {
+    assert.deepEqual(await after(...events), ['40', '20'], what);
+    assert.deepEqual(await after(...events, ...later), ['20', '40'], `${what}, then a page that shows 20`);
+  }
+  assert.deepEqual((await after(one, two, { ...own, tx: null })).slice(1), ['40', '20'], 'what an UPDATE gave back, and it stayed');
+  // It is decided once. What such a read tells in between does not open the question again.
+  const decided = [one, two, request('page', { at: 150 }), read(20, 152)];
+  assert.deepEqual(await after(...decided, read(20, 260, { tx: 'tx4' }), request('later', { at: 500 }), read(40, 501, { requestId: 'later' })), ['20', '40'], 'somebody else set it back later');
+  // The read that decides came first, the writes are reported late.
+  assert.deepEqual(await after(two, request('page', { at: 150 }), read(20, 152), read(20, 260, { tx: 'tx4' }), one), ['20', '40']);
+});
+
 test('a query that arrives before its catalog is processed when the catalog comes', async () => {
   store = new HistoryStore();
   await store.add([request('r1'), select([{ id: 'u1', coins: 20 }]), write(30, { tx: 'tx1', at: 3 }), tx('commit', 4)], 'run1');
