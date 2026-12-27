@@ -20,7 +20,7 @@ export interface Collector { url: string; token: string; store: HistoryStore; re
 const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
 const ARRIVAL = 2_000;                                       // ms for events that are on their way
 
-/** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it, and without the token it neither takes nor tells anything. */
+/** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token it tells who it is, and nothing else. */
 export async function startCollector(): Promise<Collector> {
   const store = new HistoryStore();
   const token = randomBytes(32).toString('hex');

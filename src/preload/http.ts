@@ -299,7 +299,8 @@ export function relay(request: IncomingMessage, response: ServerResponse): void 
       // With status 200, as every error the collector tells: the browser writes any other into the app's console.
       response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
     };
-    const nobody = new Error(`connect ECONNREFUSED ${target.url.slice('http://'.length)}`);
+    // What the page hears of a dead collector, also when another program has its port.
+    const nobody = `Error: connect ECONNREFUSED ${target.url.slice('http://'.length)}`;
     if (!await isCollector(target)) return failed(nobody);
     const proof = askForProof(target.token);
     const question = ask(`${target.url}/${pathOf(request).slice(OWN.length)}`, {
