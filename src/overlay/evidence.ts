@@ -66,6 +66,8 @@ const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
 const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
 const plainName = (field: string): string => field.replaceAll('_', '').toLowerCase();
 const isNumber = (key: string | null): boolean => key !== null && String(Number(key)) === key;
+/** "/shop" or "q=shoe&page=2", but not "gid://shop/Pack/1" or the end of a text in base64. */
+const isAddress = (key: string): boolean => /^(?:[/?]|https?:)|=[^=]/.test(key);
 /** What React.Children makes of keys: ".$small" was "small", ".1:0" had none, and in "0/.$small" a kit gave its copy a key too. */
 const RENAMED = /^(?:(?:[^/]|\/\/)*\/)?\.(?:[\da-z]+:)*(?:[\da-z]+|\$([^]*))$/;
 /** The key as the app wrote it, also after several kits. */
@@ -205,18 +207,31 @@ class Search {
     return box;
   }
 
+  /** Whether a kit inside of what the owner wrote took this key from its props, as in `<Tabs items={[{ key: pack.id, children: <Price /> }]} />`. One like "cell-0" it made up. */
+  private isFromKit(item: Fiber, owner: Maker): boolean {
+    const kit = item._debugOwner, key = writtenKey(item.key);
+    if (!kit || key === null) return false;
+    const values = isNumber(key) ? [key, Number(key)] : [key], { walks } = this.holding(kit.tag === undefined ? kit : this.current(kit) ?? kit).props;
+    if (!values.some((value) => walks.some(({ places, items }) => places.has(value) || items.has(value)))) return false;
+    let around = this.parent(item);
+    while (around && !isSame(around._debugOwner, owner)) around = this.parent(around);
+    return around !== null;
+  }
+
   /** See `Evidence.itemKey`. `fiber`: a text in this component. */
   itemKey(maker: Maker, fiber: Fiber | null): string | null {
     const known = this.itemKeys.get(maker);
     if (known !== undefined) return known;
     const isServer = maker.tag === undefined, owner = isServer ? maker.owner : maker._debugOwner, own = isServer ? writtenKey(maker.key ?? null) : null;
-    let found = isNumber(own) ? null : own;                  // nobody knows any more where a server component stood among the others
+    let found = isNumber(own) ? null : own, itself = isServer ? null : maker;
+    // A number may be a place. What a server component returned has its key, and there its neighbours are to be seen.
+    if (isNumber(own)) for (let at = fiber; owner && at && !isSame(at, owner) && !isSame(at._debugOwner, owner); at = this.parent(at)) if (writtenKey(at.key) === own) itself = at;
     for (let at = isServer ? fiber : maker; owner && at && found === null && !isSame(at, owner); at = this.parent(at)) {
-      const key = isSame(at._debugOwner, owner) ? writtenKey(at.key) : null;
+      const key = at === itself || isSame(at._debugOwner, owner) || this.isFromKit(at, owner) ? writtenKey(at.key) : null;
       if (key === null) continue;
       const box = this.boxOf(at, owner), parent = this.parent(box), { size, counted } = this.listIn(parent), props = parent?.memoizedProps, children = Array.isArray(props) ? props : props?.children;
-      // a key on one element alone only starts an animation or a form anew; React freezes the children that stand side by side in the JSX
-      const isItem = at === maker || size > 1 || (size === 1 && box === at && Array.isArray(children) && !Object.isFrozen(children));
+      // An address on one element alone only starts a page transition or a question anew. React freezes the children that stand side by side in the JSX, a list of one it does not.
+      const isItem = at === itself || size > 1 || !isAddress(key) || (size === 1 && box === at && Array.isArray(children) && !Object.isFrozen(children));
       const isPlace = isNumber(key) && (writtenKey(box.key) === key ? counted : [0, 1].includes(Number(key) - box.index));
       if (isItem && !isPlace) found = key;
     }
