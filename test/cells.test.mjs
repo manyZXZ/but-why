@@ -611,6 +611,12 @@ test('the whole object, saved by another column than its key: no other row is in
   const any = [[], [['change', null, 1, null]]], byMail = `${add} (email) DO UPDATE SET id = excluded.id`, stamped = (event) => ({ from: triggered(catalog, 'users', event) });
   for (const [sql, more] of [[`${add} (email) DO UPDATE SET id = 'u8'`], [`${add} (id) DO UPDATE SET id = 'u8'`], [`${add} (email) DO UPDATE SET id = lower(excluded.id)`],
     [user, stamped('update')], [byMail, stamped('update')], [byMail, stamped('insert')]]) assert.deepEqual(await change(sql, by, { count: 1, ...more }), any, sql);
+  // A trigger before the INSERT can give a new row any key, also a number.
+  for (const set of ['id = excluded.id', 'id = $1', 'id = COALESCE(excluded.id, items.id), name = excluded.name']) {
+    const own = { count: 1, from: triggered(catalog, 'items', 'insert') }, back = { ...own, columns: 'items.id', rows: [[1007]] };
+    assert.deepEqual(await change(`${upsert} ${set}`, params, own), any, set);
+    assert.deepEqual([...new Set((await change(`${upsert} ${set} RETURNING id`, params, back))[0].map(([key]) => key))], ['1007'], set);
+  }
   // To citext the row that was met has the same key in other letters. If SET writes it, these are its letters.
   const mails = catalogOf({ mails: 'mail citext*, n int4' }), mail = 'INSERT INTO mails VALUES ($1, 5) ON CONFLICT (mail) DO UPDATE SET mail = excluded.mail, n = 5';
   assert.deepEqual(await change(mail, ['Ada@x.y'], { count: 1, from: mails }), [[['Ada@x.y', 'mail', 'Ada@x.y'], ['Ada@x.y', 'n', '5']], [gone]]);

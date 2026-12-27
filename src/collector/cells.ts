@@ -396,7 +396,8 @@ class SqlCells {
       const term = this.eitherWay(write, table, column, inserted, index);
       if (isPrimaryKey(write.conflict, table) && column.type !== 'citext') return this.held(term === 'kept' ? inserted : term, column);
       // After a conflict on something else the row in the table may have another key than the one in VALUES, or the same one in other letters. Only SET can make it that one.
-      return term === 'kept' || isTriggered(table, 'update') && isText(column.type) ? undefined : this.held(term, column);
+      // A trigger before the INSERT can give the new row, and so `excluded`, any other key, also a number.
+      return term === 'kept' || isTriggered(table, 'insert') || isTriggered(table, 'update') && isText(column.type) ? undefined : this.held(term, column);
     }
     const set = write && this.sets(write, table).find((one) => one.column === column.column);
     if (!write || !set || this.isAsked(write, table, column, set.term)) return this.equal(statement, table, column);
