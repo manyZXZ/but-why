@@ -69,14 +69,14 @@ test('the page has loaded the filtered list again without the order: the word "p
   const LIST = 'app/api/orders/route.ts:5', stale = `stale: ${ORDERS}:14`, param = inReact('status', { status: 'pending' });
   const load = (w, id, rows, { path = '/api/orders', line = LIST } = {}) => w.request(id, `GET ${path}`).sql(id, line, 'SELECT id, status, customer FROM orders WHERE status = $1', ['pending'], { table: 'orders', rows }).response(id);
   const ship = (w) => w.request('ship', 'PUT /api/orders/12', { click: 'Ship' }).sql('ship', `${ORDERS}:14`, 'UPDATE orders SET status = $1 WHERE id = $2', ['shipped', 12], { rowCount: 1 }).response('ship');
-  const said = (w, evidence) => w.cause('pending', ['open', 'ship', 'again'], 'shipped', { origin: 'state', evidence });
+  const said = (w, evidence, ids = ['open', 'ship', 'again']) => w.cause('pending', ids, 'shipped', { origin: 'state', evidence });
   const reloaded = (more) => load(ship(load(orders(), 'open', [order('pending')])), 'again', [], more);
   assert.equal(await said(reloaded(), []), 'no', 'a state of its own');
   assert.equal(await said(reloaded(), [param]), 'no', 'a parameter of the address');
   assert.equal(await said(reloaded(), [inReact('status', order('pending'))]), stale, 'a panel beside the list still has the order');
   assert.equal(await said(reloaded({ path: '/api/stats' }), []), stale, 'another address');
   assert.equal(await said(reloaded({ line: 'app/api/orders/route.ts:30' }), []), stale, 'another query');
-  assert.equal(await said(ship(load(orders(), 'open', [order('pending')])), []), stale, 'nobody loaded it again');
+  assert.equal(await said(ship(load(orders(), 'open', [order('pending')])), [], ['open', 'ship']), stale, 'nobody loaded it again');
 });
 
 test('the server has made the filtered list again without the order: the word "pending" above the list is not stale', async () => {
@@ -332,6 +332,11 @@ test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has chan
   assert.deepEqual(await say(open(meeting()), ['open'], '2026-12-27 09:30:00.000'), ['yes', false, 1], 'half an hour later is a change');
   const again = move(open(meeting()), '2026-12-27T09:00:00.000Z');
   assert.equal(await again.cause(shown.text, ['open', 'move'], '2026-12-27 09:00:00.000', shown), 'no', 'the same moment was written again');
+
+  // Another part of the app leaves the clock as it is.
+  const listed = (at) => meeting().request('list', 'GET /api/meetings').sql('list', 'lib/meetings.ts:7', 'SELECT id, starts_at FROM meetings', [], { table: 'meetings', rows: [{ id: 1, starts_at: at }] }).response('list');
+  const before = async (at) => (await open(listed(at)).card(shown, ['list', 'open'], '2026-12-27 09:00:00.000')).before?.stored ?? null;
+  assert.deepEqual([await before('2026-12-27T09:00:00.000+03:00'), await before('2026-12-26T09:00:00.000+03:00')], [null, '2026-12-26 09:00:00.000'], 'the same moment, and the day before');
 });
 
 // ---- Who changed it, if the history does not say: a write whose row is not known may have
@@ -354,7 +359,7 @@ const UNKNOWN_ROW = `Current value: 500. I saw a write to this table but do not 
 test('a write that surely went to another row is no suspect', async () => {
   for (const [name, write] of [['upsert', signIn], ['UPDATE inside of WITH', gift]]) {
     const other = wallet(write(wallet(players(), 'me', 50), 'u2'), 'again', 500);
-    assert.deepEqual(await told(other, 500, 500), { unseen: 'no', written: 'not seen', before: undefined, notes: [] }, `${name}: changed in Prisma Studio`);
+    assert.deepEqual(await told(other, 500, 500), { unseen: 'no', written: 'not seen', before: '50, read with GET /api/me, app/api/me/route.ts:6', notes: [] }, `${name}: changed in Prisma Studio`);
     const after = write(wallet(buy(players(), '50'), 'again', 50), 'u2');
     assert.deepEqual(await told(after, 50, 500), { unseen: 'yes', written: `"Buy", ${BUY}:31`, before: undefined, notes: ['Current value: 500. I did not see this change.'] }, name);
   }
@@ -383,9 +388,14 @@ test('an atomic write, then an UPDATE for a whole level: Buy may not be the one 
   const unsure = { unseen: 'maybe', written: 'not seen', before: `unknown value, "Buy", ${BUY}:31`, notes: [UNKNOWN_ROW] };
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, 500), unsure);
   assert.deepEqual(await told(after(bonus(buy(start(), '70'))), 500, 500), { ...unsure, before: `70, "Buy", ${BUY}:31` }, 'for comparison: a plain number');
-  const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: undefined, notes: [] };
+  const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: '100, read with GET /api/me, app/api/me/route.ts:6', notes: [] };
   assert.deepEqual(await told(after(bonus(buy(start()), 'level'), 70), 70, 70), sure, 'another column');
-  assert.deepEqual(await told(after(buy(bonus(start())), 470), 470, 470), sure, 'Buy came after it');
+  assert.deepEqual(await told(after(buy(bonus(start())), 470), 470, 470), { ...sure, before: undefined }, 'Buy came after it, and nobody knows what it found');
+  assert.deepEqual(await told(after(buy(wallet(bonus(players()), 'me', 100)), 70), 70, 70), sure, 'the level came first, and the page read what it left');
+  assert.deepEqual(await told(after(bonus(start())), 500, 500), { ...sure, unseen: 'maybe', written: 'not seen', notes: [UNKNOWN_ROW] }, 'only the level came in between, and it may be what changed the value');
+  for (const text of ["INSERT INTO users (name) VALUES ('Bora')", 'DELETE FROM users WHERE level < 0']) {
+    assert.deepEqual(await told(after(buy(start().request('other', 'POST /api/other').sql('other', BONUS, text, [], { rowCount: 1 }).response('other')), 70), 70, 70), sure, text);
+  }
   assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 70), sure, 'the page had read it before, and it is still the same');
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, undefined), { ...unsure, unseen: 'no', notes: ['I could not read the current value.'] }, 'the database gives no answer');
   assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 500), { ...sure, unseen: 'maybe', notes: [UNKNOWN_ROW] }, 'changed after the page read it');
@@ -969,6 +979,16 @@ test('the last action after an import that failed is small, and names the same l
   assert.deepEqual(await said((w, sku, i) => (i === 500 ? none : ignored)(w, sku)), [`Not saved: the write at ${SYNC} changed 0 rows.`], 'the others may change nothing');
   assert.deepEqual(await said((w, sku, i) => (i === 500 ? failed(w, '23514', 'stock_qty_check') : notFound(w, sku)), 500),
     ['Not saved: the request returned 500, I saw no write.', `Database error: No record was found for an update. (${SYNC})`], 'the others only found no row');
+});
+
+test('of other rows no long number goes to the AI, whatever its column is called: it may be a phone, a card or an account', async () => {
+  const said = async (value, type = 'text') => {
+    const w = world({ people: { id: 'int4!', note: type, points: 'int4' } }).request('list', 'GET /api/people')
+      .sql('list', 'app/api/people/route.ts:5', 'SELECT id, note, points FROM people', [], { table: 'people', rows: [{ id: 1, note: value, points: 3 }] }).response('list');
+    return Promise.all(['en', 'tr'].map(async (lang) => /note = (.*?), points/.exec((await w.card(shownAs('25', { evidence: [inAnswer('list', 'total', { total: 25 })] }), ['list'], undefined, { lang })).prompt)[1]));
+  };
+  for (const value of ['5321234567', '05321234567', '-1234567890', '4242424242424242', '0123']) assert.deepEqual(await said(value), ['…', '…'], value);
+  for (const value of ['123456789', '-20', '12.50', '0', '2026-12-27']) assert.deepEqual(await said(value), [value, value], value);
 });
 
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows

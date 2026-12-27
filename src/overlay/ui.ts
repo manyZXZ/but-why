@@ -1,5 +1,6 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Source } from '../collector/match.js';
+import { onlyReads } from '../shared/rules.js';
 import { actionView, cardView, openLine, type CardView } from '../shared/sentences.js';
 import { texts, type Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
@@ -247,7 +248,7 @@ export function startUi(): void {
 
   /** The newest click led to a request that has no answer, or none yet. The collector cannot connect the two. */
   function unanswered(): PageRequest | null {
-    const sent = window.__BUT_WHY_PAGE__.requests.filter(({ clickId, method }) => clickId !== null && !/^(GET|HEAD|OPTIONS)$/.test(method));
+    const sent = window.__BUT_WHY_PAGE__.requests.filter(({ clickId, method }) => clickId !== null && !onlyReads(method));
     const newest = sent.filter(({ clickId }) => clickId === sent.at(-1)!.clickId);
     if (newest.some(({ status }) => status !== null)) return null;
     return newest.find(({ running }) => running) ?? newest[0] ?? null;

@@ -10,13 +10,13 @@ import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { askCollector, currentCollector, delivered, nextCollector, send, type Target } from './link.js';
-import { mayAsk, mayRun } from '../shared/policy.js';
+import { hostAt, MARK } from '../shared/page.js';
+import { mayAsk, nonceFor } from '../shared/policy.js';
 import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
 const ID = 'x-but-why-request';
-const MARK = 'x-but-why';                                    // on the tool's own answers: by the time a page asks, the app may run without it
 const EXPOSE = 'access-control-expose-headers';
 const OWN = '/__but-why/';
 const SCRIPT = new URL('../overlay.js', import.meta.url);
@@ -37,7 +37,7 @@ export function watchHttp(): void {
     const emit = prototype.emit as Emit;
     prototype.emit = function (this: http.Server, event: string | symbol, ...args: unknown[]): boolean {
       const [request, response] = args as [IncomingMessage, ServerResponse];
-      if (event === 'listening') quietly(() => announce('http', true));
+      if (event === 'listening') quietly(() => announce('http'));
       // An app may hand a request on from one server object to another.
       if (event !== 'request' || !isOn() || watched.has(request)) return emit.call(this, event, ...args);
       const id = randomUUID();
@@ -56,8 +56,11 @@ export function watchHttp(): void {
 
 const announced = new Set<string>();
 
-/** Tells the command that this process has opened a server. `known` false: one that is not watched. */
-function announce(name: 'http' | 'http2', known: boolean): void {
+/**
+ * Tells the command, once: this process has opened a server ('http2': one that is not watched), has served a page with the tool's script
+ * ('other page': one without it), was asked for data by a page that another server has brought ('call').
+ */
+function announce(name: 'http' | 'http2' | 'page' | 'other page' | 'call', known = true): void {
   if (announced.has(name)) return;
   announced.add(name);
   send({ t: 'watching', name, known });
@@ -77,7 +80,19 @@ const pathOf = (request: IncomingMessage): string => (request.url ?? '/').split(
 
 /** Whether a page of another website or of another server sent this request. */
 function isForeign({ headers: { host = '', origin } }: IncomingMessage): boolean {
-  return origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host.toLowerCase());
+  if (origin === undefined) return false;
+  if (!URL.canParse(origin)) return true;
+  const page = new URL(origin);
+  return page.host !== hostAt(page.protocol, host.toLowerCase());
+}
+
+/** Whether a browser opens a page with this request. */
+function opensPage({ method, headers: { accept = '', 'sec-fetch-dest': target, 'sec-fetch-mode': mode } }: IncomingMessage): boolean {
+  // At a name that is neither HTTPS nor localhost the browser does not say what it wants the answer for. Of a page load that the app's
+  // service worker hands on it says `empty`, but also of a file that it saves: that one does not ask for HTML. A frame navigates as well.
+  // It gets no script: in a sandboxed one that would write an error into the app's console.
+  const isUnsaid = target === undefined || (target === 'empty' && mode === 'navigate');
+  return method !== 'HEAD' && (target === 'document' || (isUnsaid && accept.includes('text/html')));
 }
 
 /**
@@ -100,7 +115,8 @@ function isLocal(request: IncomingMessage): boolean {
 }
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
-  send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick() });
+  const isAsset = !/^(?:document|empty)$/.test(request.headers['sec-fetch-dest'] ?? 'empty');
+  send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick(), ...(isAsset && { asset: true }) });
   openRequest(id);
   const { socket } = request;
   const open = waiting.get(socket) ?? new Set<string>();
@@ -118,17 +134,18 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   // Under `Referrer-Policy: no-referrer` the server's own forms send `Origin: null`, as those of another website do.
   const ownForm = request.headers.origin === 'null' && request.headers['sec-fetch-site'] === 'same-origin';
   const foreign = !ownForm && isForeign(request);
-  const { accept = '', 'sec-fetch-dest': target } = request.headers;
-  // At a name that is neither HTTPS nor localhost a browser does not say what it wants the answer for.
-  const opened = request.method !== 'HEAD' && !foreign && (target === undefined ? accept.includes('text/html') : target === 'document');
-  const local = opened && isLocal(request), page = local && target !== undefined;
+  if (isOfOtherPage(request)) announce('call');
+  const opened = !foreign && opensPage(request);
+  const local = opened && isLocal(request), page = local && 'sec-fetch-dest' in request.headers;
   if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
-  const atHead = page ? scriptFor(id, request, response) : opened && !local ? lineFor(request, response) : null;
+  const atHead: ((status: number) => boolean | void) | null = page ? scriptFor(id, request, response) : opened && !local ? lineFor(request, response) : null;
   onHead(response, (status) => {
     // Always the own id, also over one that a proxy has copied from the server behind it.
     response.setHeader(ID, id);
     if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
-    atHead?.(status);
+    const hasScript = atHead?.(status) === true && status < 300;
+    // An answer that leads on to another is no page yet.
+    if (opened && (status === 304 || ((status < 300 || status >= 400) && isHtml(response)))) announce(hasScript ? 'page' : 'other page', hasScript);
   });
 }
 
@@ -141,6 +158,13 @@ function keepRequest(id: string, part: EventEmitter): void {
   part.emit = function (this: EventEmitter, ...args: unknown[]): boolean {
     return runInRequest(id, () => Reflect.apply(emit, this, args) as boolean);
   } as typeof emit;
+}
+
+/** Whether a page asks for data that came from another server: its address has another port. Vite hands on what the browser says about it. */
+function isOfOtherPage({ headers, socket }: IncomingMessage): boolean {
+  const page = URL.parse(headers.referer ?? '');
+  return page !== null && headers['sec-fetch-mode'] === 'cors' && headers['sec-fetch-dest'] === 'empty'
+    && Number(page.port || (page.protocol === 'https:' ? 443 : 80)) !== socket.localPort;
 }
 
 /** The app never sees these headers. A page that the browser has kept would come back as "not modified", without the script. */
@@ -188,8 +212,8 @@ function validPairs(status: unknown, message: unknown, headers: unknown): [name:
   }
 }
 
-/** Puts the page's script into the answer, if it turns out to be a page. What it returns runs when the head is written. */
-function scriptFor(id: string, request: IncomingMessage, response: ServerResponse): (status: number) => void {
+/** Puts the page's script into the answer, if it turns out to be a page. What it returns runs when the head is written, and says whether the script goes in. */
+function scriptFor(id: string, request: IncomingMessage, response: ServerResponse): (status: number) => boolean {
   const { write, end } = response;
   let tag = '';
   let held: Buffer | null = null;                            // the start of the page, until it is clear where the script goes. Null: nothing to add (any more)
@@ -230,18 +254,21 @@ function scriptFor(id: string, request: IncomingMessage, response: ServerRespons
 
   return (status) => {
     held = null;
-    if (begun || !isPage(response)) return;
+    if (begun || !isPage(response)) return false;
     const policy = String(response.getHeader('content-security-policy') ?? '');
-    const host = request.headers.host!.toLowerCase(), origin = `${'encrypted' in request.socket ? 'https' : 'http'}://${host}`;
-    if (!mayRun(policy, origin) || !mayAsk(policy, origin)) {
+    // A server in front of the app may speak HTTPS with the browser. What it says counts for reading the policy, and for nothing else.
+    const outside = /^\s*(https?)\s*(?:,|$)/i.exec(String(request.headers['x-forwarded-proto']))?.[1]!.toLowerCase();
+    const host = request.headers.host!.toLowerCase(), origin = `${outside ?? ('encrypted' in request.socket ? 'https' : 'http')}://${host}`;
+    const nonce = nonceFor(policy, origin);
+    if (nonce === null || !mayAsk(policy, origin)) {
       if (status < 400) sayStopped(pathOf(request));         // nobody looks for the tool on an error page
-      return;
+      return false;
     }
     held = Buffer.alloc(0);
-    const nonce = (/script-src(?:-elem)?\s[^;]*?'nonce-([\w+/=-]+)'/i.exec(policy) ?? /'nonce-([\w+/=-]+)'/i.exec(policy))?.[1];
-    tag = `<script src="${OWN}overlay.js" data-request="${id}" data-host="${host}"${nonce ? ` nonce="${nonce}"` : ''}></script>`;
+    tag = `<script src="${OWN}overlay.js" data-request="${id}" data-host="${host}"${nonce && ` nonce="${nonce}"`}></script>`;
     for (const name of ['content-length', 'etag', 'last-modified']) response.removeHeader(name);
     response.setHeader('cache-control', 'no-store');
+    return true;
   };
 }
 
@@ -301,13 +328,12 @@ function placeIn(start: string, complete: boolean): number | null {
 /** Answers what the page asks the tool. Always true: the app never hears of it. */
 function answerOwn(request: IncomingMessage, response: ServerResponse): true {
   const path = pathOf(request);
-  response.setHeader(MARK, '1');
-  if (!isLocal(request) || isForeign(request)) response.writeHead(403).end();
+  if (!isLocal(request) || isForeign(request)) response.writeHead(403).end(MARK);
   else if (path === `${OWN}overlay.js`) {
     const script = readFileSync(SCRIPT);
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(script);
   } else if (request.method === 'POST' && /^\/__but-why\/api\/[\w-]+$/.test(path)) relay(request, response);
-  else response.writeHead(404).end();
+  else response.writeHead(404).end(MARK);
   return true;
 }
 
@@ -328,14 +354,14 @@ export function relay(request: IncomingMessage, response: ServerResponse): void 
     }
     if (response.destroyed) return;
     if (answer) {
-      response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
+      response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type'])).write(MARK);
       pipeline(answer, response, () => {});
       return;
     }
     const next = first ? await nextCollector(target) : null;
     if (next) return put(next, true, false);                 // it has heard nothing of what came before
     // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-    response.writeHead(200, head()).end(JSON.stringify({ error: String(error), why: 'gone' }));
+    response.writeHead(200, head()).end(MARK + JSON.stringify({ error: String(error), why: 'gone' }));
   };
   request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(async () => {
     const all = await delivered();                           // the page asks about an answer it has just got: what led to it comes first

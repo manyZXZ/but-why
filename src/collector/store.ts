@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import { onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { Lines } from './lines.js';
@@ -22,10 +23,12 @@ export interface History {
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
+  readsOf(cell: Cell): CellRead[];                           // by all requests
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
+  heardOf(id: string): boolean | null;                       // whether this request ever came here. Null: too many were forgotten to tell
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
@@ -69,6 +72,7 @@ class Owner {
   request: { method: string; path: string; at: number } | null = null;            // null: only others have named it so far
   status: number | null = null;
   click: { tab: string; clickId: string | null; label: string | null } | null = null;
+  asset = false;                                             // no page knows its id
   parent: Owner | null = null;
   readonly children: Owner[] = [];
   readonly reads = new Set<KeptRead>();                      // the oldest first
@@ -88,6 +92,9 @@ class Owner {
 
   constructor(readonly id: string | null, public run: string) {}
 }
+
+/** What is left of a request that was forgotten. `site`: the line of its last query, which may still change in place. */
+interface Gone { address: string; site: Site | null | undefined; hadRead: boolean }
 
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
@@ -112,7 +119,8 @@ export class HistoryStore implements History {
   private readonly requests = new Map<string, Owner>();
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
-  private readonly gone = new Map<string, string>();         // the forgotten ones that had read something, with their kind: a page may still show it
+  private readonly gone = new Map<string, Gone>();           // the forgotten ones that a page may still name
+  private isUnsure = false;                                  // there were too many of those
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
   private readonly writers = new Set<Owner>();
@@ -178,6 +186,11 @@ export class HistoryStore implements History {
       [...places.values()].flatMap(({ column, last }) => last ? [...column.names].map((name) => [name, last.value]) : [])) }));
   }
 
+  readsOf(cell: Cell): CellRead[] {
+    const place = this.rows.get(rowIdOf(cell))?.places.get(cell.column);
+    return [...this.readers, ...this.writers].flatMap(({ reads }) => [...reads].filter((kept) => kept.place === place).map(({ read }) => read));
+  }
+
   writes(cell: Cell): CellWrite[] {
     return [...this.rows.get(rowIdOf(cell))?.places.get(cell.column)?.writes ?? []].reverse();
   }
@@ -211,10 +224,14 @@ export class HistoryStore implements History {
   forgot(requestIds: string[]): boolean {
     const last = new Map<string, string>();
     for (const id of requestIds) {
-      const owner = this.requests.get(id), kind = owner ? kindOf(owner) : this.gone.get(id);
-      if (kind !== undefined) last.set(kind, id);
+      const one = this.requests.get(id) ?? this.gone.get(id);
+      if (one) last.set(kindOf(one), id);
     }
-    return [...last.values()].some((id) => this.gone.has(id));
+    return [...last.values()].some((id) => this.gone.get(id)?.hadRead);
+  }
+
+  heardOf(id: string): boolean | null {
+    return this.gone.has(id) || !!this.requests.get(id)?.request || (this.isUnsure ? null : false);
   }
 
   outermost(id: string): string {
@@ -229,7 +246,7 @@ export class HistoryStore implements History {
 
   action(tab: string): RequestInfo[] {
     const sent = inOrder([...this.requests.values()].flatMap(({ id, request, click }) => request && click?.tab === tab ? [{ ...request, id: id!, clickId: click.clickId }] : []));
-    const changing = sent.filter(({ method }) => !/^(get|head|options)$/i.test(method));
+    const changing = sent.filter(({ method }) => !onlyReads(method));
     const last = changing.filter(({ clickId }) => clickId !== null).at(-1) ?? changing.at(-1);
     return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
   }
@@ -285,8 +302,9 @@ export class HistoryStore implements History {
     this.changed();
     switch (event.t) {
       case 'request': {
-        const { id, method, path, at } = event;
-        this.ownerOf(id, run).request = { method, path, at };
+        const { id, method, path, at, asset = false } = event, owner = this.ownerOf(id, run);
+        owner.request = { method, path, at };
+        owner.asset = asset;
         return;
       }
       case 'response':
@@ -645,17 +663,17 @@ export class HistoryStore implements History {
       this.missIn([...this.withChildren(old.map(({ id }) => id!))].filter(({ reads }) => reads.size));
       for (const owner of old) this.forgetRequest(owner);
     }
-    const ids = this.gone.size > requests * MOST_GONE ? [...this.gone] : [];
-    for (const [id] of [...new Set([...repeated(ids, ([, kind]) => kind), ...ids])].slice(0, ids.length - Math.floor(requests * MOST_GONE * 0.9))) this.gone.delete(id);
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
+    const most = requests * MOST_GONE, ids = this.gone.size > most ? [...this.gone] : [];
+    if (ids.length) this.isUnsure = true;
+    for (const [id] of [...new Set([...repeated(ids, ([, one]) => kindOf(one)), ...ids])].slice(0, ids.length - Math.floor(most * 0.9))) this.gone.delete(id);
   }
 
   private forgetRequest(owner: Owner): void {
     this.changed();
-    if (hasRead(owner)) {
-      if (owner.parent) owner.parent.incomplete = true;
-      else this.gone.set(owner.id!, kindOf(owner));
-    }
+    const hadRead = hasRead(owner);
+    if (!owner.asset && (owner.request || hadRead)) this.gone.set(owner.id!, { address: addressOf(owner), site: owner.queries.at(-1)?.site, hadRead });
+    if (hadRead && owner.parent) owner.parent.incomplete = true;
     this.requests.delete(owner.id!);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
     this.forgetReads([...owner.reads]);
@@ -768,7 +786,7 @@ const timeOf = ({ request }: Owner): number => request?.at ?? 0;
 const addressOf = ({ id, run, click, request, parent }: Owner): string =>
   JSON.stringify([run, click?.tab, request ? [request.method, request.path] : id, parent && addressOf(parent)]);
 /** Requests to one address that end with the same query. With GraphQL everything has one address. */
-const kindOf = (owner: Owner): string => addressOf(owner) + JSON.stringify(owner.queries.at(-1)?.site);
+const kindOf = (one: Owner | Gone): string => ('address' in one ? one.address + JSON.stringify(one.site) : addressOf(one) + JSON.stringify(one.queries.at(-1)?.site));
 /** Whether it, or a request it led to, asked a database for something. */
 const hasRead = ({ queries, incomplete, children }: Owner): boolean => queries.length > 0 || incomplete || children.some(hasRead);
 /** By time. The writes of one transaction got their time together, at its end. */

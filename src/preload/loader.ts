@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { patchSource, unwatched } from './transform.js';
 
-/** `libraries` are those the tool can now watch in this file, `unwatched` is one that it cannot. Never both. */
+/** `libraries` are those the tool can now watch in this file, and what Drizzle runs on. `unwatched` is one that it cannot. Never both. */
 export interface Loaded { file: string; patched: boolean; libraries: string[]; unwatched: string | null }
 
 export interface LoaderHooks {
@@ -132,7 +132,7 @@ export const rewriter = (hooks: LoaderHooks): Rewrite => (file, source) => {
   const { text, libraries } = patchSource(file, source);
   if (!/[\\/]node_modules[\\/]/.test(file)) hooks.source(file, source, text);
   const name = unwatched(file, source);
-  if (text !== source || name) hooks.loaded({ file, patched: text !== source, libraries, unwatched: name });
+  if (text !== source || name || libraries.length) hooks.loaded({ file, patched: text !== source, libraries, unwatched: name });
   return text;
 };
 

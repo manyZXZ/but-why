@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { MARK } from '../../dist/shared/page.js';
 
 const shop = `<!doctype html><html lang="en"><head><title>Shop</title></head><body>
 <p>Coins: <b id="coins">20</b></p>
@@ -22,7 +23,7 @@ let unchanged = 0;
 
 const html = (response, text, headers = {}) => response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(text), ...headers }).end(text);
 const json = (response, value, type = 'application/json') => response.writeHead(200, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' }).end(typeof value === 'string' ? value : JSON.stringify(value));
-const own = (response, value) => json(response.setHeader('X-But-Why', '1'), value);
+const own = (response, value) => json(response, MARK + JSON.stringify(value));
 const every = (response, ms, step) => {
   const timer = setInterval(step, ms);
   response.on('close', () => { clearInterval(timer); closed += 1; });
@@ -46,6 +47,11 @@ const routes = {
   },
   '/react': (request, response) => html(response, hydrated('')),
   '/react-with-a-tag': (request, response) => html(response, hydrated('<script data-x="1"></script>')),
+  // A service worker that hands every page load on.
+  '/worker.js': (request, response) => response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(`
+    addEventListener('install', () => skipWaiting());
+    addEventListener('activate', (event) => event.waitUntil(clients.claim()));
+    addEventListener('fetch', (event) => { if (event.request.mode === 'navigate') event.respondWith(fetch(event.request)); });`),
   '/own': (request, response) => html(response, '<!doctype html><html><head><script src="/net.js" data-request="page-1"></script></head><body><button id="save">Save</button></body></html>'),
   '/api/me': (request, response) => json(response, { id: 'u1', coins: 20 }),
   '/api/problem': (request, response) => json(response, { title: 'No' }, 'application/problem+json; charset=utf-8'),
@@ -66,7 +72,7 @@ const routes = {
   // Both sides of the tool for the page `/own`, where it does not run.
   '/__but-why/api/page': (request, response) => { setTimeout(() => { messages += 1; own(response, {}); }, 200); },
   '/__but-why/api/messages': (request, response) => own(response, { messages }),
-  '/__but-why/api/no-json': (request, response) => own(response, ''),
+  '/__but-why/api/no-json': (request, response) => json(response, MARK),
   '/api/with-id': (request, response) => { response.setHeader('X-But-Why-Request', 'request-1'); json(response, {}); },
 };
 

@@ -1,6 +1,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { answerPage } from '../dist/collector/api.js';
+import { pageOf } from '../dist/collector/diagnose.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { cardPrompt, cardView } from '../dist/shared/sentences.js';
 
@@ -489,6 +490,31 @@ test('a request was forgotten after it had read something: the history says so, 
   assert.equal(store.forgot(['page', 'again']), true);
 });
 
+test('whether a request ever came here: the forgotten ones too, until there were too many of them', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  await store.add([click('named'), request('page'), response('page'), request('outer', { path: '/server' }), ...load('inner', '/api/me', 3), { t: 'child', parent: 'outer', id: 'inner', at: 3 }], 'run1');
+  const heard = () => ['never', 'named', 'page', 'outer', 'inner'].map((id) => store.heardOf(id));
+  assert.deepEqual(heard(), [false, false, true, true, true]);
+  const files = (from, count, more) => Array.from({ length: count }, (_, i) => [{ ...request(`file${from + i}`, { path: `/${from + i}` }), ...more }, response(`file${from + i}`)]).flat();
+  await store.add([...files(0, 1_000, { asset: true }), ...others(10, 40)], 'run1');           // no page knows the id of an asset
+  assert.deepEqual([['page', 'outer', 'inner'].map((id) => store.request(id)), heard()], [[undefined, undefined, undefined], [false, false, true, true, true]]);
+  await store.add(files(1_000, 600), 'run1');
+  assert.deepEqual([store.heardOf('never'), store.heardOf('file1290')], [null, true], 'nobody can tell any more');
+  assert.equal(pageOf(store, ['never']).older, false);
+  assert.equal(pageOf(store, ['never']).incomplete, true);
+});
+
+test('one function sends every query, and that shows only after the first request was forgotten: the same request again still replaces it', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  const asks = (id, path, table, line) => [request(id, { path }), { ...select([{ id: 'u1', coins: 20 }], { table, requestId: id }),
+    stack: [{ file: 'lib/db.ts', line: 3, spot: 'query' }, { file: `app${path}/route.ts`, line, spot: path }] }, response(id)];
+  await store.add([catalogOf(), ...asks('page', '/api/me', 'users', 5), ...others(0, 40)], 'run1');
+  assert.deepEqual([store.request('page'), store.forgot(['page'])], [undefined, true]);
+  await store.add([...asks('orders', '/api/orders', 'orders', 7), ...asks('again', '/api/me', 'users', 5)], 'run1');
+  assert.deepEqual(store.request('again').queries, [{ file: 'app/api/me/route.ts', line: 5 }]);
+  assert.equal(store.forgot(['page', 'again']), false);
+});
+
 test('a request that led to a forgotten one says that something is missing', async () => {
   store = new HistoryStore({ requests: 20, cells: 100_000 });
   const inner = (i) => [...load(`inner${i}`, '/api/me', 2 + i), { t: 'child', parent: 'outer', id: `inner${i}`, at: 2 + i }];
@@ -521,6 +547,29 @@ const written = [catalogOf(), write(716, { requestId: null, at: 1, line: 7 }), s
 const dashboard = (id, at) => load(id, '/dashboard', at, [{ id: 'u1', coins: 716 }]);
 const orders = (id, at) => load(id, '/api/orders', at, Array.from({ length: 20 }, (_, n) => ({ id: `o${n}`, coins: 700 + n, name: `n${n}` })), { table: 'orders' });
 const saves = (requestId, at) => write(at, { id: 'visit', requestId, at });
+
+test('the tool was started after the page was opened: the card says so, and does not take a later answer for its source', async () => {
+  const shown = { text: '716', locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, origin: null };
+  const ask = async (requestIds, lang = 'en', late = false) => {
+    const card = await answerPage({ store, readNow: async () => ({ stored: '716' }), root: () => null }, 'card', { requestIds, shown, label: 'Coins', page: '/dashboard', lang }, late);
+    return [...cardView(card, lang).lines.map(({ text }) => text), ...cardView(card, lang).notes, ...cardPrompt(card, lang).split('\n').filter((line) => /But Why|everything/.test(line))];
+  };
+  const reload = 'But Why was started after this page was opened. Reload the page.', reloadTr = 'But Why bu sayfa açıldıktan sonra başladı. Sayfayı yenile.';
+  assert.deepEqual(await ask(['page', 'list']), [reload, `Source: ${reload}`]);
+  assert.deepEqual(await ask(['page', 'list'], 'tr'), [reloadTr, `Kaynak: ${reloadTr}`]);
+  await store.add([...written, ...orders('later', 20)], 'run1');
+  assert.deepEqual(await ask(['page', 'list', 'later']), [reload, `Source: ${reload}`]);
+  assert.deepEqual(await about716(['later']), ['weak', [99], []], 'a page that was opened later');
+  const lacking = ['I did not find this value in what the page read.', 'I do not have everything the page read.', 'I do not have everything the page read.'];
+  assert.deepEqual(await ask(['page', 'later'], 'en', true), lacking, 'its request may still be on the way');
+  assert.deepEqual(await ask(['later', 'elsewhere']), lacking, 'the page asked a server that reports to another collector');
+
+  // Vite sends hundreds of files after its page, which asks the database for nothing.
+  await store.add([request('vite'), response('vite'), ...Array.from({ length: 400 }, (_, i) => [{ ...request(`file${i}`), asset: true }, response(`file${i}`)]).flat()], 'run1');
+  assert.equal(store.request('vite'), undefined);
+  assert.deepEqual(await ask(['vite']), ['I did not find this value in what the page read.']);
+  assert.deepEqual(await about716(['vite', 'later']), ['weak', [99], []]);
+});
 
 test('every request saves something, and two tabs ask for a list again and again: what the page read first stays', async () => {
   store = new HistoryStore({ requests: 60, cells: 100_000 });

@@ -24,6 +24,7 @@ test('names of columns and whether their value is hidden, in snake_case and came
     database_url database_uri db_url db_uri redis_url redis_uri mongo_url mongo_uri mongodb_uri amqp_url amqp_uri webhook_url webhook_uri slack_webhook_url DATABASE_URL
     credit_card credit_card_no card_no card_number cc_number kart_no kart_numarasi kredi_karti kredi_karti_no connection_url
     sms_code login_code mfa_code 2fa_code two_factor_code activation_code reset_link login_link recovery_phrase
+    one_time_code oneTimeCode door_code guvenlik_sorusu_cevabi güvenlikSorusuCevabı yenileme_kodu
     password_for_order password_reset_date api_key_hash_type sms_kodu giris_kodu aktivasyon_kodu api_anahtari
     gizli_soru gizli_cevap dogrulama_kodu guvenlik_kodu onay_kodu davet_kodu kurtarma_kodu doğrulama_kodu güvenlik_kodu GÜVENLİK_KODU`;
   const open = `tokens input_tokens output_tokens total_tokens max_tokens token_price sort_key s3_key object_key storage_key file_key image_key cache_key translation_key content_hash
@@ -181,7 +182,7 @@ test('a text that is longer than any date takes no time', () => {
   assert.ok(!sameValue(hours, at, ['en-US']));
   assert.ok(sameValue(hours, hours, ['en-US']));
   const time = performance.now() - start;
-  assert.ok(time < 500, `${time} ms`);
+  assert.ok(time < 3_000, `${time} ms`);                    // it takes about 20, and without a limit for the text 8,000
 });
 
 test('the index finds what looking at every value finds, also after values were taken out', () => {

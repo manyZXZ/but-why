@@ -1,8 +1,9 @@
 import type { AppEvent, Scalar } from '../shared/protocol.js';
+import { onlyReads } from '../shared/rules.js';
 import type { Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
 import { actionCardFor, cardFor, type Card, type Sources } from './card.js';
-import { cellId, diagnoseValue, onlyReads, pageOf, type Page } from './diagnose.js';
+import { cellId, diagnoseValue, pageOf, type Page } from './diagnose.js';
 import { findSource, type Source } from './match.js';
 import type { History, RequestInfo } from './store.js';
 
@@ -86,7 +87,7 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
   return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
-    { requestIds: page.requestIds, incomplete: page.incomplete, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
+    { requestIds: page.requestIds, incomplete: page.incomplete, older: page.older, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
 function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string, lang: Lang): ReturnType<typeof actionCardFor> {
