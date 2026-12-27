@@ -175,6 +175,24 @@ Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.`)
   assert.equal((await ask('last', { tab: 'tab', page: '/items', lang: 'en' })).diagnosis, null, 'the second try saved it');
 });
 
+test('the page says where the value on screen lives', async (t) => {
+  const { report, ask } = await start(t, { now: { value: '20' } });
+  // The shop sells a small pack for 50. The user had 50 coins and bought something else; the answer of the POST went into the state.
+  await report(...me('me', 50), request('buy', 'POST /api/buy'), sql('buy', 'app/api/buy/route.ts:31', SET, [20, 'u1']), response('buy'));
+  await ask('page', [click('buy', 'c1', 'Buy')]);
+  const requestIds = ['me', 'buy'], evidence = [inAnswer('me', 'coins', { id: 'u1', coins: 50 })];
+  const say = async (origin) => {
+    const shown = { text: '50', locales: ['en-US'], evidence, rowHints: ['small'], rival: false, literal: false, cut: false, origin };
+    const [mark] = await ask('xray', { requestIds, items: [shown] }), { source, diagnoses } = await ask('card', { requestIds, shown, label: 'Small pack', page: '/shop', lang: 'en' });
+    assert.deepEqual(mark, { kind: source.kind, stale: diagnoses.length > 0 }, 'the X-ray says the same');
+    return `${source.kind}${mark.stale ? ', stale' : ''}`;
+  };
+  assert.equal(await say(null), 'weak', 'a fixed price');
+  assert.equal(await say('state'), 'strong, stale');
+  assert.equal(await say('server'), 'strong, stale');
+  for (const unknown of [undefined, 'elsewhere', 0, { from: 'state' }]) assert.equal(await say(unknown), 'strong, stale', `${JSON.stringify(unknown)} says nothing`);
+});
+
 test('a secret never reaches the page', async (t) => {
   const { report, card } = await start(t, { now: { value: 'sk-live-00000000' } });
   await report(request('me', 'GET /api/me'), select('me', 'app/api/me/route.ts:6', 'users', { id: 'u1', api_token: 'sk-live-4f9a8b7c' }), response('me'));

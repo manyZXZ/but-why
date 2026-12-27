@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -40,6 +41,21 @@ async function collectorFile(t) {
   return { file, name: ({ url, token }) => writeFile(file, JSON.stringify({ url, token, pid: process.pid })) };
 }
 
+/** Another program on this port. It has an answer for everything, even one that looks like a command. */
+async function startStranger(t, port = 0) {
+  const asked = [];
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
+      asked.push([request.method, request.url, body, Object.keys(request.headers).filter((name) => name.startsWith('x-')).length]);
+      response.end(`${JSON.stringify({ id: '1', do: 'read', db: 'a', cell: { column: 'coins' } })}\n`);
+    });
+  }).listen(port, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
+  return { asked, url: `http://127.0.0.1:${server.address().port}` };
+}
+
 const numbers = (events) => events.filter((event) => event.t === 'text').map((event) => event.n);
 const upTo = (n, from = 0) => Array.from({ length: n - from }, (_, i) => from + i);
 const nowhere = async () => ({ url: `http://127.0.0.1:${await freePort()}`, token: 'none' });
@@ -56,6 +72,24 @@ test('events arrive in order, one request at a time, and say where they come fro
   assert.equal(collector.headers['x-but-why-run'], 'run-1');
   assert.equal(decodeURIComponent(collector.headers['x-but-why-root']), 'C:/işler/shop app');
   assert.match(collector.headers['x-but-why-process'], /^[0-9a-f-]{36}$/);
+});
+
+test('a batch without an answer goes again as it was, under its number: the collector may have it already', async (t) => {
+  // The second batch goes over a kept connection, so it is tried again at once, and then once more after a pause.
+  const collector = await startCollector(t, { silent: [2, 3] });
+  const app = run(t, collector, `send(event(0)); await word(); send(event(1)); await word(); send(event(2)); say('sent'); await word(); process.disconnect();`);
+  await until(() => collector.batches.length === 1, 'the first batch');
+  app.tell('go on');
+  await until(() => collector.batches.length === 3, 'the second batch, twice');
+  app.tell('go on');
+  await app.says('sent');
+  await until(() => numbers(collector.events).includes(2), 'the last batch');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+  assert.deepEqual(collector.batches.map(numbers), [[0], [1], [1], [1], [2]]);
+  const [first, second, , , last] = collector.numbers.map(Number);
+  assert.deepEqual(collector.numbers.map(Number), [first, second, second, second, last]);
+  assert.ok(first < second && second < last, collector.numbers.join());
 });
 
 test('a new collector first gets what it needs, then what was missed', async (t) => {
@@ -182,6 +216,58 @@ test('without a collector a script ends within a second and prints nothing', asy
     send(event(1)); const end = performance.now(); process.disconnect();`).ended;
   assert.deepEqual([status, err], [0, '']);
   assert.ok(Number(out) < 1_000, out);
+});
+
+test('another program gets the port of a collector that is gone: the app tells it nothing, and a new collector gets everything', async (t) => {
+  const [first, second, file] = [await startCollector(t), await startCollector(t), await collectorFile(t)];
+  const app = run(t, first, `${listening} let looks = 0; process.getuid = () => { if (++looks === 6) say('looked 6 times'); };
+    send(catalog('a')); send(event(0)); await word(); send(event(1)); await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await until(() => first.streams.length && numbers(first.events).length, 'the first events');
+  await first.stop();
+  const { asked } = await startStranger(t, new URL(first.url).port);
+  await writeFile(file.file, '{}');                          // no address yet. Every look at the file asks for the user
+  app.tell('go on');
+  await app.says('looked 6 times');
+  assert.ok(asked.length >= 1 && asked.length <= 2, `asked ${asked.length} times`);         // for the events and for the commands
+  assert.deepEqual(asked.filter((one) => one.join() !== 'GET,/health,,0'), []);
+  await file.name(second);
+  await until(() => numbers(second.events).length, 'the event');
+  assert.deepEqual([second.events[0], numbers(second.events)], [{ t: 'catalog', db: 'a', name: 'a' }, [1]]);
+  assert.deepEqual(await second.ask({ do: 'read', db: 'a', cell: { column: 'coins' } }), { value: '50' });
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+});
+
+test('an app that its watcher starts again, long after the collector: who has its port now gets nothing', async (t) => {
+  const { url, asked } = await startStranger(t);
+  const app = run(t, { url, token: 'old' }, `${listening} send(event(1)); await word(); send(event(2)); process.disconnect();`);
+  await until(() => asked.length, 'a look at who is there');
+  app.tell('go on');
+  assert.deepEqual(await app.ended, { status: 0, out: '', err: '' });
+  assert.ok(asked.length >= 1 && asked.length <= 2, `asked ${asked.length} times`);
+  assert.deepEqual(asked.filter((one) => one.join() !== 'GET,/health,,0'), []);
+});
+
+test('an address file that belongs to another user is not read: it would lead every event to them', async (t) => {
+  const { isForeign } = await import('../dist/shared/own-file.js');
+  const cases = [[1001, 1000, true], [0, 1000, true], [1000, 0, true], [1000, 1000, false], [0, 0, false], [0, undefined, false]];       // the last one is Windows
+  for (const [uid, user, foreign] of cases) assert.equal(isForeign({ uid }, user), foreign, `a file of ${uid}, read by ${user}`);
+
+  const file = await collectorFile(t), theirs = await startCollector(t);
+  await file.name(theirs);
+  const app = run(t, await nowhere(), `
+    const { statSync } = await import('node:fs');
+    let looks = 0, user = 4711;
+    process.getuid = () => { if (++looks === 2) say('looked twice'); return user; };
+    send(event(1));
+    await word(); user = statSync(process.env.BUT_WHY_FILE).uid;
+    await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await app.says('looked twice');
+  assert.deepEqual(theirs.events, []);
+  app.tell('it is mine');
+  await until(() => numbers(theirs.events).length, 'the event');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
 });
 
 test('nothing goes to another address than 127.0.0.1', async (t) => {

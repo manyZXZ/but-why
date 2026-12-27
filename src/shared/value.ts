@@ -14,19 +14,30 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
    * component made the text or handed the value over, the whole app was rendered with it (`getServerSideProps`), or the page has no React.
    * Null: nowhere, the text is written in the code or was worked out.
    */
-  origin: 'state' | 'server' | null }
+  origin: 'state' | 'server' | null;
+  /**
+   * What the page holds by now in place of the shown value: the lone values in the states of the component that got the evidence as props, and for
+   * every object of the evidence that has an id, the same field of the same record in a state around the text. Only values that differ from the shown one.
+   */
+  held?: Scalar[] }
 
-const SECRET = /password|passwd|pwd|passphrase|parola|sifre|secret|apikey|credential/;
-const SECRET_PART = /^(?:keys?|hash|salt|otp|pin|cvv|anahtar|(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth).*keys?)$/;
-const COUNTED = /^(?:count|used|usage|limit|max|total|left|balance)$/;
+// A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
+const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation)_key|(?:content|file|commit)_hash|pin_count|anahtar_kelime)$/;
+// Anywhere in the name without its separators, which may be in the wrong place: APIkey, siFRE.
+const SECRET = /password|passwd|pwd|passphrase|passcode|pincode|parola|sifre|secret(?!ary)|apikey|credential/;
+const SECRET_WORDS = new RegExp([
+  /(?:^|_)(?:pass|pw|pin|cv[cv]2?|t?otp|jwt|cookies?|sid|session_?id|connection_?string|dsn|iban|card_?number|hash|salt|keys?|anahtar)(?:_|$)/,
+  /(?:^|_)(?:recovery|backup|verification|reset|o?auth|security)_?codes?(?:_|$)/,
+  /(?:^|_)(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth)[^_]*keys?(?:_|$)/,
+  // Tokens in the plural are something to count, unless one of these words comes before them. So is token_count.
+  /(?:(?:access|refresh|session|auth|api|device|push|reset)_?tokens|token(?!s(?:_|$)))(?!_?(?:count|used|usage|limit|max|total|left|balance|price)(?:_|$))/,
+].map(({ source }) => source).join('|'));
 
 /** Whether this column holds something that must not be shown. */
 export function isSecret(column: string): boolean {
-  const parts = column.replace(/[şŞ]/g, 's').replace(/[ıİ]/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
-    .toLowerCase().split(/[^\p{L}\p{N}]+/u);
-  const name = parts.join('');
-  if (SECRET.test(name) || parts.some((part) => SECRET_PART.test(part))) return true;
-  return name.includes('token') && !parts.some((part) => COUNTED.test(part));      // token_count is a number to show
+  const name = column.replace(/[şŞ]/g, 's').replace(/[ıİ]/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_');
+  return !HARMLESS.test(name) && (SECRET.test(name.replaceAll('_', '')) || SECRET_WORDS.test(name));
 }
 
 /** What a text on screen can mean. */
@@ -79,10 +90,11 @@ function numbersIn(shown: string): Pick<Reading, 'numbers' | 'beside'> {
   return { numbers: found, beside: digits.length < 3 ? letters(before + after) : '' };
 }
 
+const LONGEST = 200;                                         // the longest day with its time has 135 characters, in 250 languages
 const dayName = (text: string): string => text.replace(/[,،、]$/, '').replace(/(?<!\d)0+(?=\d)/g, '');
 
 function daysIn(shown: string): Reading['days'] {
-  if (!/\p{Nd}/u.test(shown)) return [];
+  if (shown.length > LONGEST || !/\p{Nd}/u.test(shown)) return [];
   const text = latin(shown);
   const found: Reading['days'] = [{ name: dayName(text), time: null }];
   for (const match of text.matchAll(TIME)) {

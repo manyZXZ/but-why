@@ -83,11 +83,14 @@ test('it says which libraries it cannot watch, and that stays the last word', as
     'node_modules/mysql2/package.json': '{ "version": "3.0.0" }',
     'node_modules/mysql2/index.js': "require('./more.js');",
     'node_modules/mysql2/more.js': '',
+    // `pg.native`: the file in `pg` is also there for an app that only looks whether this package is installed.
+    'node_modules/pg/lib/native/index.js': "require('pg-native');",
+    'node_modules/pg-native/index.js': '',
     'node_modules/drizzle-orm/package.json': '{ "version": "9.8.7" }',
     'node_modules/drizzle-orm/good.js': 'exports.A = class { [Symbol.toStringTag] = "QueryPromise"; };',
     'node_modules/drizzle-orm/query-promise.js': '// a version that looks different',
     'node_modules/drizzle-orm/later.js': 'exports.B = class { [Symbol.toStringTag] = "QueryPromise"; };',
-    'app.cjs': "for (const name of ['mysql2', 'drizzle-orm/good.js', 'drizzle-orm/query-promise.js', 'drizzle-orm/later.js']) require(name); console.log('[]');",
+    'app.cjs': "for (const name of ['mysql2', 'pg/lib/native', 'drizzle-orm/good.js', 'drizzle-orm/query-promise.js', 'drizzle-orm/later.js']) require(name); console.log('[]');",
   };
   for (const [name, text] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(folder, name)), { recursive: true });
@@ -95,5 +98,5 @@ test('it says which libraries it cannot watch, and that stays the last word', as
   }
   const events = [];
   await runScript(path.join(folder, 'app.cjs'), { watch: true, events });
-  assert.deepEqual(events.filter(isWatching).map(({ name, known }) => [name, known]), [['mysql2', false], ['Drizzle 9.8.7', true], ['Drizzle', false]]);
+  assert.deepEqual(events.filter(isWatching).map(({ name, known }) => [name, known]), [['mysql2', false], ['pg-native', false], ['Drizzle 9.8.7', true], ['Drizzle', false]]);
 });

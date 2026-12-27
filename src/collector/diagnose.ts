@@ -1,15 +1,41 @@
-import type { CellRead, CellWrite, Scalar } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Scalar } from '../shared/protocol.js';
 import { sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
-import type { Now, RequestInfo } from './store.js';
+import type { History, Now, RequestInfo } from './store.js';
 
 export type Diagnosis =
   | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' }
   | { kind: 'stale'; now: Now | null; writer: CellWrite | null }
   | { kind: 'lost-update'; winner: CellWrite; readBefore: CellRead; overwritten: CellWrite };
-export interface ValueCase { shown: Shown; source: Source; read: CellRead; writes: CellWrite[];      // writes: the confirmed writes of the cell, newest first
-  writerReads: CellRead[]; pageReads: CellRead[]; now: Now | null; request(id: string): RequestInfo | undefined;   // writerReads: of this cell, by the request that wrote last; pageReads: by the page's requests
-  pageRequests: RequestInfo[] }
+
+/** The page that asks. */
+export interface Page { store: History; requestIds: string[]; requests: RequestInfo[];
+  readsOf(cell: Cell): CellRead[];                           // by the requests of this page
+  asksFor(requestId: string): boolean }                      // whether this page sent a request to the same address as that one, or as the one that led to it
+
+export const cellId = ({ db, schema, table, key, column }: Cell): string => JSON.stringify([db, schema, table, key && Object.entries(key).sort(), column]);
+
+function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
+  const byCell = new Map<string, CellRead[]>();
+  for (const read of reads) {
+    const id = cellId(read.cell), same = byCell.get(id);
+    if (same) same.push(read);
+    else byCell.set(id, [read]);
+  }
+  return (cell) => byCell.get(cellId(cell)) ?? [];
+}
+
+export function pageOf(store: History, requestIds: string[]): Page {
+  const addressOf = ({ method, path }: RequestInfo): string => `${method} ${path}`;
+  const requests = requestIds.flatMap((id) => store.request(id) ?? []), addresses = new Set(requests.map(addressOf));
+  let readsOf: Page['readsOf'] | undefined;
+  return { store, requestIds, requests,
+    readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
+    asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
+      const request = store.request(id);
+      return request !== undefined && addresses.has(addressOf(request));
+    }) };
+}
 
 /** A request with one of these methods never counts as the one that should have saved something. */
 export const onlyReads = (method: string): boolean => /^(GET|HEAD|OPTIONS)$/i.test(method);
@@ -36,6 +62,8 @@ export function diagnoseAction(sameClick: RequestInfo[], later: RequestInfo[]): 
   return null;
 }
 
+type Found = Extract<Source, { read: CellRead }>;
+
 const isNumber = (value: Scalar): boolean => typeof value === 'number' || (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value));
 
 /** Whether the database holds what was written. A column with two decimals keeps 26.991 as 26.99. */
@@ -45,52 +73,92 @@ export function holds(written: string | null | undefined, stored: string | null)
   return (written.split('.')[1] ?? '').length > 2 && Math.abs(Number(written) - Number(stored)) < 0.005 + 1e-9;
 }
 
+/** Whether both are the same moment, although the clocks differ: an app may take a date without a zone for UTC, Postgres and `pg` do not. */
+export function isSameMoment(stored: string | null | undefined, { value }: CellRead): boolean {
+  if (typeof stored !== 'string' || typeof value !== 'string' || !/^\d{4}-.*T.*[+-]\d\d:\d\d$/.test(value)) return false;
+  const moment = new Date(value);
+  return !Number.isNaN(moment.getTime()) && [stored, `${stored} 00:00:00.000`].includes(moment.toISOString().replace('T', ' ').slice(0, -1));
+}
+
 /** Whether this write came after the read. A request sees its own write before the COMMIT that gives the write its time. */
 export function isLater(write: CellWrite, read: CellRead): boolean {
   return write.at > read.at && !(write.requestId !== null && write.requestId === read.requestId && write.ranAt <= read.at);
 }
 
-function staleScreen({ shown, source, read, writes, pageReads, pageRequests, now, request }: ValueCase): Diagnosis | null {
-  const reader = request(read.requestId!);
-  if (writes[0]?.requestId === read.requestId && reader?.method === 'GET') return null;
+/** The screen shows a value that the cell no longer holds. */
+function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
+  const { store } = page, { read } = source;
+  const isShown = (stored: string | null): boolean => stored === read.stored || sameValue(shown.text, stored, shown.locales);
+  const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !(holds(stored, read.stored) || isSameMoment(stored, read));
+  // What a page does by itself is no surprise to it: the request that read the value changes it too, or an effect counts the visit.
+  const quiet = new Set([store.outermost(read.requestId!), ...page.requests.filter(({ clickId }) => clickId === null).map(({ id }) => id)]);
+  const isOwn = ({ requestId }: CellWrite): boolean => requestId !== null && quiet.has(store.outermost(requestId));
 
-  const last = writes[0] && isLater(writes[0], read) ? writes[0] : null;
-  const onScreen = (stored: string | null): boolean => stored === read.stored || sameValue(shown.text, stored, shown.locales);
+  const newest = writes[0], writer = writes.find((write) => isLater(write, read) && changes(write) && !isOwn(write)) ?? null;
   if (now === null || 'error' in now) {
-    if (!last || last.requestId === null) return null;
-    if (last.how !== 'deleted' && (last.stored === undefined || holds(last.stored, read.stored) || onScreen(last.stored))) return null;
-  } else if (!('gone' in now) && onScreen(now.stored)) return null;
-
-  if (!('confirmed' in source) || !source.confirmed) {
-    const digits = shown.text.match(/\p{Nd}/gu)?.length;
-    if (shown.literal || /^(true|false)$/i.test(shown.text.trim()) || (digits === 1 && isNumber(read.value))) return null;
-    if (pageReads.some((other) => other.at > read.at && other.stored !== read.stored && other.requestId !== null && request(other.requestId)?.method === 'GET')) return null;
-    if (source.kind === 'cache' && !pageRequests.some(({ method, path }) => method === reader?.method && path === reader.path)) return null;
+    if (!newest || !writer || (newest.how !== 'deleted' && (newest.stored === undefined || !changes(newest) || isShown(newest.stored)))) return null;
+  } else {
+    if ('stored' in now && isShown(now.stored)) return null;
+    if (!writer && newest && isOwn(newest) && ('gone' in now ? newest.how === 'deleted'
+      : newest.how !== 'deleted' && isLater(newest, read) && (newest.stored === undefined || holds(newest.stored, now.stored)))) return null;
   }
-  const changedIt = last && last.requestId !== null && (last.how === 'deleted' || !holds(last.stored, read.stored));
-  return { kind: 'stale', now, writer: changedIt ? last : null };
+
+  if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
+    const digits = shown.text.match(/\p{Nd}/gu)?.length;
+    if (shown.origin === null || shown.literal || /^(true|false)$/i.test(shown.text.trim()) || (digits === 1 && isNumber(read.value))) return null;
+    const askedBy = (id: string): RequestInfo | undefined => store.request(store.outermost(id)), reader = askedBy(read.requestId!);
+    // A server action answers with the page itself. It reads the value again for that, what its own write gave back does not count.
+    const cameAgain = page.readsOf(read.cell).some(({ at, stored, requestId, fromWrite }) => {
+      const by = at > read.at && stored !== read.stored && requestId !== null ? askedBy(requestId) : undefined;
+      return by !== undefined && (by.method === 'GET' || (shown.origin === 'server' && !fromWrite && by.path === reader?.path));
+    });
+    if (cameAgain || (source.kind === 'cache' && !page.asksFor(read.requestId!))) return null;
+  }
+  return { kind: 'stale', now, writer };
 }
 
-function lostUpdate({ read, writes, writerReads }: ValueCase): Diagnosis | null {
-  const winner = writes[0];
+const newestOf = (reads: CellRead[]): CellRead | undefined => reads.reduce<CellRead | undefined>((newest, read) => (newest && newest.at >= read.at ? newest : read), undefined);
+
+/** What the cell held before this moment, as far as anybody saw it. Undefined: nobody did, or the last write left a value that is not known. `writes`: newest first. */
+function heldBefore(moment: number, writes: CellWrite[], reads: CellRead[]): string | null | undefined {
+  const write = writes.find(({ at }) => at < moment), read = newestOf(reads.filter(({ at }) => at < moment));
+  return write && (!read || write.at > read.at) ? write.stored : read?.stored;
+}
+
+const LATE = 100;                                            // ms by which a busy process may record its own result too late
+
+/** The newest write is built on a value that another request had changed in the meantime. */
+function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis | null {
+  const { store } = page, winner = writes[0];
   if (!winner || winner.how !== 'literal' || winner.requestId === null || winner.value === undefined || !holds(winner.stored, read.stored)) return null;
+  const place = writes.findIndex(({ requestId }) => requestId !== winner.requestId), overwritten = writes[place], own = writes.slice(1, place);
+  if (!overwritten || overwritten.requestId === null || holds(overwritten.stored, read.stored)) return null;
+  if (own.some(({ how }) => how === 'computed')) return null;                        // built on the other value by the database itself
 
-  let readBefore: CellRead | null = null;
-  for (const own of writerReads) {
-    if (own.fromWrite || own.requestId === null || own.at >= winner.ranAt) continue;
-    if (!readBefore || own.at > readBefore.at) readBefore = own;
+  // What the winner's request got to know about the cell. A value that it chose itself tells it nothing.
+  const readsOf = (id: string): CellRead[] => readsByCell(store.reads([id]))(read.cell);
+  const chosen = new Set(writes.filter(({ requestId, how }) => requestId === winner.requestId && how === 'literal').map(({ ranAt }) => ranAt));
+  const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
+  const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
+  if (!readBefore || known.some(({ at, stored }) => at >= overwritten.at || holds(overwritten.stored, stored))) return null;
+
+  if (overwritten.stored === undefined) {
+    if (overwritten.how !== 'computed') return null;
+    // Close to each other their order says little: a locked read waits for the other COMMIT, but its answer may be recorded first. The value tells whether it saw the other write.
+    const others = known.filter(({ stored }) => stored !== readBefore.stored);
+    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter(({ requestId }) => requestId !== winner.requestId), ...others, ...readsOf(overwritten.requestId)]);
+    if (overwritten.ranAt < readBefore.at + LATE && (before === undefined ? overwritten.ranAt <= readBefore.at : before !== readBefore.stored)) return null;
   }
-  const overwritten = writes.find(({ requestId }) => requestId !== winner.requestId);
-  if (!readBefore || !overwritten || overwritten.requestId === null || overwritten.at <= readBefore.at) return null;
-  if (overwritten.stored === undefined ? overwritten.how !== 'computed'
-    : holds(overwritten.stored, readBefore.stored) || holds(overwritten.stored, read.stored)) return null;
-
   const wroteItBack = holds(winner.stored, readBefore.stored);
   return wroteItBack || (isNumber(winner.value) && isNumber(readBefore.value)) ? { kind: 'lost-update', winner, readBefore, overwritten } : null;
 }
 
-/** What went wrong with the value on screen, as far as the history shows it. Empty: nothing that was seen explains it. */
-export function diagnoseValue(c: ValueCase): Diagnosis[] {
-  if (!('read' in c.source) || c.read.cell.key === null || c.read.requestId === null) return [];
-  return [staleScreen(c), lostUpdate(c)].filter((diagnosis) => diagnosis !== null);
+/**
+ * What went wrong with the value on screen, as far as the history shows it. Empty: nothing that was seen explains it.
+ * The card and the X-ray both ask here. `now` null: the database was not asked.
+ */
+export function diagnoseValue(page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] {
+  if (!('read' in source) || source.read.cell.key === null || source.read.requestId === null) return [];
+  const writes = page.store.writes(source.read.cell);
+  return [staleScreen(page, shown, source, writes, now), lostUpdate(page, source, writes)].filter((diagnosis) => diagnosis !== null);
 }

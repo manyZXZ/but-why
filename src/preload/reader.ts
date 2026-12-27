@@ -16,6 +16,7 @@ const IDLE = 5_000;
 const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
+// `attgenerated` is read by its name, because Postgres 11 does not have it. The bits of `tgtype`: 1 for each row, 2 before, 4 insert, 16 update.
 const CATALOG = `select json_build_object(
   'identity', current_database() || ':' || (select oid from pg_database where datname = current_database())
     || ':' || extract(epoch from pg_postmaster_start_time())::numeric,
@@ -24,7 +25,10 @@ const CATALOG = `select json_build_object(
   'timeZone', current_setting('TimeZone'),
   'columns', (select coalesce(json_agg(json_build_array(c.oid::int8, n.nspname, c.relname, a.attnum, a.attname,
       case coalesce(b.typtype, t.typtype) when 'e' then 'enum' else coalesce(b.typname, t.typname) end,
-      case when k.oid is not null then format_type(a.atttypid, a.atttypmod) end) order by c.oid, a.attnum), '[]')
+      case when k.oid is not null then format_type(a.atttypid, a.atttypmod) end,
+      case t.typtype when 'd' then t.typtypmod else a.atttypmod end, coalesce(to_jsonb(a) ->> 'attgenerated', '') <> '', c.relkind in ('v', 'm'),
+      c.relhastriggers and exists (select from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal and g.tgenabled in ('O', 'A')
+        and g.tgtype & 3 = 3 and g.tgtype & 20 <> 0)) order by c.oid, a.attnum), '[]')
     from pg_class c
     join pg_namespace n on n.oid = c.relnamespace
     join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
@@ -33,7 +37,8 @@ const CATALOG = `select json_build_object(
     left join pg_constraint k on k.conrelid = c.oid and k.contype = 'p' and a.attnum = any (k.conkey)
     where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema')
 )::text`;
-type CatalogRow = [tableId: number, schema: string, table: string, columnId: number, column: string, type: string, keyType: string | null];
+type CatalogRow = [tableId: number, schema: string, table: string, columnId: number, column: string, type: string, keyType: string | null,
+  modifier: number, generated: boolean, view: boolean, triggered: boolean];
 
 /**
  * Tells the tool how to ask this database on a connection of its own. The first time it also sends the catalog.
@@ -72,8 +77,8 @@ export async function refreshCatalog(db: string): Promise<void> {
   reader.keyTypes = new Map(columns.flatMap(([, schema, table, , column, , keyType]) =>
     keyType === null ? [] : [[JSON.stringify([schema, table, column]), keyType] as const]));
   send({ t: 'catalog', db, identity, name, searchPath, timeZone: reader.shifted ? timeZone : null,
-    columns: columns.map(([tableId, schema, table, columnId, column, type, keyType]) =>
-      ({ tableId, schema, table, columnId, column, type, primaryKey: keyType !== null })) });
+    columns: columns.map(([tableId, schema, table, columnId, column, type, keyType, modifier, generated, view, triggered]) =>
+      ({ tableId, schema, table, columnId, column, type, primaryKey: keyType !== null, modifier, generated, view, triggered })) });
 }
 
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;

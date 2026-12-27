@@ -1,13 +1,17 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import http from 'node:http';
+import http, { type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
+import { readOwnFile } from '../shared/own-file.js';
+import { proofOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { isOn, quietly } from './guard.js';
 
 interface Target { url: string; token: string }
+type Item = AppEvent | (() => void);                         // a function is called once everything before it has arrived
+/** What goes out in one request. Without an answer the collector may have it all the same: it goes again as it was, under its number. */
+interface Batch { no: number; token: string; items: Item[] }
 /** What this process can tell about its databases. */
 export interface Answers {
   knows(db: string): boolean;
@@ -23,21 +27,22 @@ const HASTE = 500;                                           // ms a question of
 
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
-const agent = new http.Agent({ keepAlive: true, timeout: 10_000 });      // not Node's own: the app may have put a proxy there
-const patient = new http.Agent();                            // for the request that stays open
+const patient = new http.Agent();                            // for the request that stays open. Not Node's own: the app may have put a proxy there
 const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
 
 /** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
 export const outside = AsyncLocalStorage.snapshot();
 
 let target = targetOf({ url: BUT_WHY_URL, token: BUT_WHY_TOKEN });
-let waiting: (AppEvent | (() => void))[] = [];               // a function is called once everything before it has arrived
+let waiting: Item[] = [];
+let sent: Batch | null = null;                               // not answered yet
+let count = 0;                                               // the batches of this process
 let delivery: Promise<void> | undefined;                     // one request at a time, so that a commit never overtakes its write
-let line: Socket | undefined;                                // the connection of the last `POST /events`
-let lost = false;                                            // that request reached no collector
+let lost = false;                                            // the last `POST /events` reached no collector
 let wake = (): void => {};
 const lasting = new Map<string, AppEvent>();                 // what a new collector needs before anything else
 let greeted = '';                                            // the token of the collector that has it
+let replaced = '';                                           // the token of one whose port another program has now
 
 /** Sends an event to the collector. A collector that cannot be reached is not an error. */
 export function send(event: AppEvent): void {
@@ -62,18 +67,24 @@ function deliver(): void {
   delivery ??= outside(() => quietly(async () => {
     // What happens in one moment goes together. Not unref'ed: such an immediate may wait for the app's next I/O.
     await new Promise<void>((resolve) => { setImmediate(resolve); });
-    while (target && isOn() && (waiting.length || (lasting.size && greeted !== target.token))) {
-      const { token } = target;
-      if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
-      const part = waiting.splice(0, BATCH);
-      const events = part.filter((item) => typeof item !== 'function');
-      if (!events.length || await post('/events', events)) {
+    while (target && isOn() && (sent || waiting.length || (lasting.size && greeted !== target.token))) {
+      const to = target, { token } = to;
+      if (sent?.token !== token) {
+        if (sent) {                                          // for a collector that is gone. The new one knows no numbers
+          waiting = [...sent.items, ...waiting];
+          forgetOldest();
+        }
+        if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
+        sent = { no: ++count, token, items: waiting.splice(0, BATCH) };
+      }
+      const { no, items } = sent, events = items.filter((item) => typeof item !== 'function');
+      if (!events.length || await eventLine.post(to, '/events', events, no)) {
         if (events.length) [greeted, lost] = [token, false];
-        for (const item of part) if (typeof item === 'function') item();
+        sent = null;
+        for (const item of items) if (typeof item === 'function') item();
         continue;
       }
-      waiting = [...part, ...waiting];
-      [greeted, lost] = ['', true];
+      lost = true;
       forgetOldest();
       if (leaving) break;
       await new Promise<void>((resolve) => { wake = resolve; setTimeout(resolve, PAUSE).unref(); });
@@ -92,31 +103,59 @@ export async function delivered(): Promise<void> {
   });
 }
 
-const headersOf = (text: string): Record<string, string | number> =>
-  ({ ...headers, authorization: `Bearer ${target!.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
+const headersOf = ({ token }: Target, text: string, batch = 0): Record<string, string | number> =>
+  ({ ...headers, 'x-but-why-batch': batch, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
 
-/** False: no collector took it. Any answer but 401 counts, the same batch would only fail again. */
-function post(path: string, body: unknown): Promise<boolean> {
-  const text = JSON.stringify(body);
-  return new Promise((resolve) => {
-    const call = request(`${target!.url}${path}`, { method: 'POST', agent, headers: headersOf(text) }, (response) => {
-      response.on('error', () => {}).on('close', () => resolve(response.statusCode !== 401)).resume();
-    });
-    // The collector may have closed a kept connection a moment ago. Then the next one tells whether it is still there.
-    call.on('error', () => resolve(call.reusedSocket ? post(path, body) : false)).on('timeout', () => call.destroy()).on('socket', (socket) => {
-      socket.unref();
-      if (path === '/events') line = socket;
-    });
-    call.end(text);
-  });
+/** Whether the collector itself answers. Who else has its port is not asked again. */
+function isFrom({ token }: Target, response: IncomingMessage): boolean {
+  if (response.headers['x-but-why-proof'] === proofOf(token)) return true;
+  replaced = token;
+  response.destroy();
+  return false;
 }
+
+/** A kept connection. Nothing of the app goes out on it before the collector has proven that it is there: another program may have its port. */
+class Line {
+  proven: Socket | undefined;
+  private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
+
+  /** False: no collector took it. Any answer of the collector counts, the same batch would only fail again. */
+  async post(to: Target, path: string, body: unknown, batch?: number): Promise<boolean> {
+    const text = JSON.stringify(body);
+    // The collector may have closed a kept connection a moment ago. Then a new one tells whether it is still there.
+    return (this.proven?.writable && await this.call(to, path, text, batch)) || (await this.prove(to) && this.call(to, path, text, batch));
+  }
+
+  async prove(to: Target): Promise<boolean> {
+    return to.token !== replaced && this.call(to, '/health');
+  }
+
+  private call(to: Target, path: string, text?: string, batch?: number): Promise<boolean> {
+    const options = text === undefined ? { headers: { authorization: `Bearer ${to.token}` } } : { method: 'POST', headers: headersOf(to, text, batch) };
+    return new Promise((resolve) => {
+      const call = request(to.url + path, { ...options, agent: this.agent }, (response) => {
+        const isIt = isFrom(to, response);
+        if (isIt) this.proven = response.socket;
+        response.on('error', () => {}).on('close', () => resolve(isIt)).resume();
+      });
+      call.on('error', () => resolve(false)).on('timeout', () => call.destroy()).on('socket', (socket) => {
+        socket.unref();
+        if (text !== undefined && socket !== this.proven) call.destroy();         // before anything is written
+      });
+      call.end(text);
+    });
+  }
+}
+
+const eventLine = new Line(), answerLine = new Line();       // an answer does not wait for the events
 
 /** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
 function lastWords(): void {
   const events = waiting.filter((item) => typeof item !== 'function');
+  const line = eventLine.proven;
   if (!events.length || !target || !line?.writable) return;
   const text = JSON.stringify(events);
-  const head = Object.entries(headersOf(text)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+  const head = Object.entries(headersOf(target, text, ++count)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
   // The same connection, so nothing overtakes the last request.
   line.write(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n${text}`);
 }
@@ -131,9 +170,9 @@ function targetOf({ url, token }: { url?: unknown; token?: unknown }): Target | 
 function findCollector(): void {
   if (!file) return;
   try {
-    target = targetOf(JSON.parse(readFileSync(file, 'utf8'))) ?? target;
+    target = targetOf(JSON.parse(readOwnFile(file))) ?? target;
   } catch {
-    // not there or half written: the next look comes soon
+    // not there, half written or of another user: the next look comes soon
   }
 }
 
@@ -158,7 +197,8 @@ export function listen(answers: Answers): void {
   listening = true;
   outside(() => quietly(async () => {
     while (isOn()) {
-      await commands((command) => obey(command, answers));
+      const to = target!;
+      if (await answerLine.prove(to)) await commands(to, (command) => obey(to, command, answers));
       await new Promise<void>((resolve) => { setTimeout(resolve, PAUSE).unref(); });
       findCollector();
     }
@@ -166,11 +206,10 @@ export function listen(answers: Answers): void {
 }
 
 /** One long answer with a command per line. Resolves when it ends. */
-function commands(take: (command: Command) => Promise<void>): Promise<void> {
-  const { url, token } = target!;
+function commands(to: Target, take: (command: Command) => Promise<void>): Promise<void> {
   return new Promise((resolve) => {
-    const call = request(`${url}/commands`, { agent: patient, headers: { ...headers, authorization: `Bearer ${token}` } }, (response) => {
-      if (response.statusCode === 200) deliver();            // a new collector knows nothing of this process yet
+    const call = request(`${to.url}/commands`, { agent: patient, headers: { ...headers, authorization: `Bearer ${to.token}` } }, (response) => {
+      if (isFrom(to, response)) deliver();                   // a new collector knows nothing of this process yet
       let rest = '';
       response.setEncoding('utf8').on('data', (part: string) => {
         const lines = (rest + part).split('\n');
@@ -184,7 +223,7 @@ function commands(take: (command: Command) => Promise<void>): Promise<void> {
   });
 }
 
-async function obey(command: Command, answers: Answers): Promise<void> {
+async function obey(to: Target, command: Command, answers: Answers): Promise<void> {
   const { id, db } = command;
   if (!answers.knows(db)) return;                            // another process does
   const ask = async (): Promise<Omit<Answer, 'id'>> => {
@@ -196,7 +235,7 @@ async function obey(command: Command, answers: Answers): Promise<void> {
     await new Promise<void>((resolve) => { waiting.push(resolve); deliver(); });
     return { done: true };
   };
-  await post('/answers', { id, ...await ask().catch((error: Error & { code?: unknown }) =>
+  await answerLine.post(to, '/answers', { id, ...await ask().catch((error: Error & { code?: unknown }) =>
     ({ error: { code: typeof error.code === 'string' ? error.code : null, message: error.message } })) });
 }
 

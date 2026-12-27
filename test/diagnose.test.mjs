@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { storedText } from '../dist/collector/cells.js';
-import { diagnoseAction, diagnoseValue } from '../dist/collector/diagnose.js';
+import { storedText } from '../dist/collector/stored.js';
+import { diagnoseAction, diagnoseValue, pageOf } from '../dist/collector/diagnose.js';
 import { cellOf, shownAs, story } from './support/history.mjs';
 
 const coins = cellOf('users', { id: 'u1' }, 'coins');
@@ -61,12 +61,9 @@ for (const [name, run, expected] of actions) test(`last action: ${name}: ${expec
 const nowOf = (now) => (now === null ? null : now === 'gone' ? { gone: true } : now === 'unreadable' ? { error: 'timeout' } : { stored: now });
 
 /** The diagnoses for the value that `by` read last. */
-function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, literal = false }) {
-  const ofCell = (reads) => reads.filter((read) => read.cell === cell);
-  const read = ofCell(store.reads([by])).at(-1), writes = store.writes(cell);
-  return diagnoseValue({ shown: shownAs(text ?? String(read.value), { literal }), source: { kind, read, confirmed }, read, writes,
-    writerReads: writes[0]?.requestId ? ofCell(store.reads([writes[0].requestId])) : [], pageReads: ofCell(store.reads(page)),
-    pageRequests: store.requests(...page), now: nowOf(now), request: store.request });
+function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, literal = false, origin }) {
+  const read = store.reads([by]).filter((one) => one.cell === cell).at(-1);
+  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { literal, origin }), { kind, read, confirmed }, nowOf(now));
 }
 const kinds = (diagnoses) => diagnoses.map(({ kind }) => kind).join(' + ') || 'none';
 
@@ -81,7 +78,7 @@ const screens = [
   ['every request touches last_seen after reading it', () => page(coins, '2026-12-27T09:00:00.000Z').write('open', coins, '2026-12-27T09:00:05.000Z'),
     { by: 'open', text: 'Dec 27, 2026, 9:00', now: '2026-12-27T09:00:05.000Z' }, 'none'],
   ['a PUT answers with the row it read before its update', () => page(price, 30).send('put', 'PUT /api/items/1', { click: 'c1' }).read('put', price, 30).write('put', price, 35),
-    { by: 'put', cell: price, page: ['open', 'put'], now: '35' }, 'stale'],
+    { by: 'put', cell: price, page: ['open', 'put'], now: '35' }, 'none'],
   ['the row was deleted, the list still shows it', () => page(itemName, 'Old mug').send('remove', 'DELETE /api/items/1').write('remove', itemName, undefined, { how: 'deleted' }),
     { by: 'open', cell: itemName, now: 'gone' }, 'stale'],
   ['another tab bought something', () => page(coins, 50).send('there', 'POST /api/buy', { tab: 'other' }).write('there', coins, 20), { by: 'open', now: '20' }, 'stale'],
@@ -95,6 +92,9 @@ const screens = [
     { by: 'open', cell: price, page: ['open', 'save'], kind: 'weak', now: '45' }, 'stale'],
   ['weak, a single digit', () => later(page(price, 5), price, 7), { by: 'open', cell: price, text: '$5', kind: 'weak', now: '7' }, 'none'],
   ['weak, a single digit inside a text', () => later(page(itemName, 'Room 5'), itemName, 'Room 7'), { by: 'open', cell: itemName, kind: 'weak', now: 'Room 7' }, 'stale'],
+  ['the text is written in the code, or was worked out', () => later(page(price, 30), price, 45), { by: 'open', cell: price, kind: 'weak', origin: null, now: '45' }, 'none'],
+  ['made by the server, a single digit', () => later(page(price, 7), price, 8), { by: 'open', cell: price, kind: 'weak', origin: 'server', now: '8' }, 'none'],
+  ['made by the server, two digits', () => later(page(price, 17), price, 18), { by: 'open', cell: price, kind: 'weak', origin: 'server', now: '18' }, 'stale'],
   ['weak, true', () => later(page(price, true), price, false), { by: 'open', cell: price, kind: 'weak', now: 'false' }, 'none'],
   ['weak, a number written in the code', () => later(page(price, 45), price, 48), { by: 'open', cell: price, kind: 'weak', literal: true, now: '48' }, 'none'],
   ['strong, a single digit', () => later(page(price, 5), price, 7), { by: 'open', cell: price, now: '7' }, 'stale'],
@@ -244,10 +244,7 @@ test('a cell whose row is not known: none', () => {
 
 test('candidates, computed, missing and a read without a request: none', () => {
   const store = race(daily(150)), read = store.reads(['again'])[0];
-  const common = { shown: shownAs('20'), read, writes: store.writes(coins), writerReads: store.reads(['buy']), pageReads: [read], pageRequests: store.requests('again'), now: { stored: '999' }, request: store.request };
-  for (const source of [{ kind: 'candidates', reads: [read] }, { kind: 'computed', requestId: 'again', key: 'coins' }, { kind: 'missing' }]) {
-    assert.deepEqual(diagnoseValue({ ...common, source }), [], source.kind);
-  }
-  const unknown = { ...read, requestId: null };
-  assert.deepEqual(diagnoseValue({ ...common, read: unknown, source: { kind: 'strong', read: unknown, confirmed: true } }), []);
+  const about = (source) => diagnoseValue(pageOf(store, ['again']), shownAs('20'), source, { stored: '999' });
+  for (const source of [{ kind: 'candidates', reads: [read] }, { kind: 'computed', requestId: 'again', key: 'coins' }, { kind: 'missing' }]) assert.deepEqual(about(source), [], source.kind);
+  assert.deepEqual(about({ kind: 'strong', read: { ...read, requestId: null }, confirmed: true }), []);
 });

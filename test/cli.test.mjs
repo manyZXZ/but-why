@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
 import http from 'node:http';
@@ -9,6 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { commandLine } from '../dist/command/run.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
@@ -68,7 +69,14 @@ async function project(t, files = {}, name = 'app') {
   const entry = path.join(temp, `but-why-${os.userInfo().username}.json`);
   return {
     folder, temp, entry,
-    collector: () => JSON.parse(readFileSync(entry, 'utf8')),
+    /** What the shared file says. Null while no command has written it. */
+    collector() {
+      try {
+        return JSON.parse(readFileSync(entry, 'utf8'));
+      } catch {
+        return null;
+      }
+    },
     line: (file, mark) => readFileSync(path.join(folder, file), 'utf8').split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1,
     /** Runs the command in a terminal. `inside`: code that runs in the same process before it. */
     run(args, { env = {}, command = cli, inside } = {}) {
@@ -80,6 +88,9 @@ import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(
   };
 }
 
+/** What only the collector with this token knows. Every answer of it has this in a header, and `/health` also as its text. */
+const proofOf = (token) => createHash('sha256').update(token).digest('hex');
+
 /** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. */
 async function otherTerminal(t, { entry }) {
   const token = randomUUID();
@@ -87,6 +98,8 @@ async function otherTerminal(t, { entry }) {
   const streams = [];
   const server = http.createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+    response.setHeader('x-but-why-proof', proofOf(token));
+    if (request.url === '/health') return response.end(proofOf(token));
     if (request.url.startsWith('/watching')) streams.push(response);
     if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
     let body = '';
@@ -177,6 +190,22 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.equal(commandLine('npm', ['run', 'dev', '--', '--port=3000', '/c'], process.env), 'npm run dev -- --port=3000 /c');
   });
 
+  test('a line break in an argument arrives, or where cmd.exe would cut the command there, nothing is started', async (t) => {
+    const app = await project(t);
+    const code = 'console.log("args " + JSON.stringify(process.argv.slice(1)));\nprocess.exit(7);';
+    for (const [language, line] of [
+      ['en_US.UTF-8', 'could not start node (cmd.exe drops everything after a line break in an argument; put that text into a file)'],
+      ['tr_TR.UTF-8', 'node açılamadı (cmd.exe bir argümandaki satır sonundan sonrasını atıyor; o metni bir dosyaya koy)'],
+    ]) {
+      for (const args of [['node', '-e', code, 'after'], ['node', '-e', code.replace('\n', '\r'), 'after']]) {
+        const terminal = app.run(args, { env: { LC_ALL: language } });
+        assert.equal(await terminal.ended, windows ? 1 : 7);
+        assert.equal(terminal.out, windows ? '' : 'args ["after"]\n');
+        assert.deepEqual(terminal.lines(), windows ? [line] : []);
+      }
+    }
+  });
+
   test('NODE_OPTIONS of the user stay', async (t) => {
     const app = await project(t);
     const terminal = app.run(['node', '-e', 'console.log("options " + process.env.NODE_OPTIONS); console.log("limit " + v8.getHeapStatistics().heap_size_limit / 2 ** 20)'],
@@ -237,13 +266,29 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.ok(waited > 2_000 && waited < 6_000, `${waited} ms`);
   });
 
-  test('a program that took over the port of a dead collector is not one', async (t) => {
-    const app = await project(t);
-    const { events } = await otherTerminal(t, app);
-    writeFileSync(app.entry, JSON.stringify({ ...app.collector(), token: 'wrong', pid: await deadPid() }));
-    const url = await app.run(stay).said('collector');
-    assert.equal(url, app.collector().url);
-    assert.deepEqual(events, []);
+  for (const [program, answer] of [
+    ['gives its page for every address', (response) => response.setHeader('content-type', 'text/html').end('<!doctype html>')],
+    ['is a collector with another token', (response) => response.writeHead(401).end()],
+  ]) test(`a program that took over the port of a dead collector is not one, even if it ${program}`, async (t) => {
+    const asked = [];
+    const foreign = http.createServer((request, response) => {
+      asked.push(`${request.method} ${request.url}`);
+      answer(response);
+    }).listen(0, '127.0.0.1');
+    t.after(() => { foreign.close(); foreign.closeAllConnections(); });
+    await new Promise((resolve) => foreign.once('listening', resolve));
+    const url = `http://127.0.0.1:${foreign.address().port}`;
+    const start = async (pid) => {
+      const app = await project(t);
+      writeFileSync(app.entry, JSON.stringify({ url, token: 'old', pid }));
+      const found = await app.run(stay).said('collector');
+      assert.notEqual(found, url);
+      assert.equal(found, app.collector().url);
+    };
+    await start(await deadPid());
+    assert.deepEqual(asked, []);
+    await start(process.pid);                                // by now another program has the number of that process too
+    assert.deepEqual([...new Set(asked)], ['GET /health']);
   });
 
   test('the terminal with the collector closes: another one starts its own within 2 seconds', async (t) => {
@@ -257,13 +302,13 @@ describe('but-why', { concurrency: 4 }, () => {
     const start = Date.now();
     await stopTree(first.child);                             // as when its window is closed: nothing is tidied up
     const now = await until(() => {
-      const found = existsSync(app.entry) && readFileSync(app.entry, 'utf8');
-      return found && JSON.parse(found).pid !== before.pid && JSON.parse(found);
+      const found = app.collector();
+      return found && found.pid !== before.pid && found;
     }, 'a new collector');
     assert.ok(Date.now() - start < 2_000, `${Date.now() - start} ms`);
     assert.ok(others.some(({ child }) => child.pid === now.pid));
     const answer = await fetch(`${now.url}/health`, { headers: { authorization: `Bearer ${now.token}` } });
-    assert.equal(answer.status, 200);
+    assert.deepEqual([answer.status, await answer.text()], [200, proofOf(now.token)]);
   });
 
   test('the command with the collector ends while another one listens to it: it returns at once, and the other one goes on', async (t) => {
@@ -276,7 +321,7 @@ describe('but-why', { concurrency: 4 }, () => {
     const asked = Date.now();
     assert.equal(await first.ended, 5);
     assert.ok(Date.now() - asked < 1_500, `${Date.now() - asked} ms`);
-    await until(() => existsSync(app.entry) && app.collector().pid === second.child.pid, 'a new collector', 2_000);
+    await until(() => app.collector()?.pid === second.child.pid, 'a new collector', 2_000);
     assert.deepEqual([...first.lines(), ...second.lines()], []);
   });
 
@@ -433,6 +478,49 @@ setInterval(() => {}, 1000);` };
     await until(() => terminal.lines().length, 'the line');
     assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (NODE_ENV is production)']);
     assert.deepEqual(events.filter(({ t }) => t !== 'watching'), []);
+  });
+
+  const OLD = '--no-experimental-require-module';             // with it a Node cannot load the tool, like one before 22.12
+  const older = (version) => `Object.defineProperty(process.versions, 'node', { value: '${version}' });`;
+
+  test('the command runs on a Node that is too old: one line, and the app runs as without it', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8', mongodb: '6' } }, 'server.mjs': server(page) });
+    for (const [version, language, line, options] of [
+      [process.versions.node, 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { env: { NODE_OPTIONS: OLD } }],
+      [process.versions.node, 'tr_TR.UTF-8', 'izlenmiyor; bana 22.15 ya da daha yenisi gerek, --no-experimental-require-module olmadan', { env: { NODE_OPTIONS: OLD } }],
+      ['22.14.0', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { inside: older('22.14.0') }],
+      ['20.19.4', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { inside: older('20.19.4') }],
+    ]) {
+      const terminal = app.run(['node', 'server.mjs'], { ...options, env: { LC_ALL: language, ...options.env } });
+      const response = await get(await terminal.said('listening'));
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+      assert.deepEqual(terminal.lines(), [`Node ${version} ${line}`]);
+      assert.equal(app.collector(), null);
+      await stopTree(terminal.child);
+    }
+  });
+
+  test('a script starts another Node that is too old: one line for all its processes, and they run as without the tool', async (t) => {
+    const app = await project(t, { 'server.mjs': server(page, 'import { fork } from "node:child_process";\nif (!process.argv[2]) fork("server.mjs", ["child"]);'),
+      'older.cjs': older('20.19.4'),                         // this one could load the tool, but too much else is missing there
+      'start.cjs': "require('child_process').spawn(process.execPath, ['server.mjs'], { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS: process.argv[2] + ' ' + process.env.NODE_OPTIONS } });" });
+    for (const [option, version] of [[OLD, process.versions.node], ['--require=./older.cjs', '20.19.4']]) {
+      const terminal = app.run(['node', 'start.cjs', option], { inside: HOLD });
+      const response = await get(await terminal.said('listening'));
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+      await until(() => terminal.lines().length, 'the line');
+      await until(() => terminal.out.match(/^listening/gm).length === 2, 'both processes');
+      await terminal.later();                                // it does not guess why it saw no server
+      assert.deepEqual(terminal.lines(), [`Node ${version} is not watched; I need 22.15 or newer, without --no-experimental-require-module`]);
+      await stopTree(terminal.child);
+    }
+  });
+
+  test('a Node as old as 12 can read the file that every process of the app loads', async () => {
+    const code = `require('internal/deps/acorn/acorn/dist/acorn').parse(require('fs').readFileSync(process.argv[1], 'utf8'), { ecmaVersion: 2019 })`;
+    await promisify(execFile)(process.execPath, ['--expose-internals', '-e', code, path.join(dist, 'preload/register.cjs')], { env: { ...process.env, NODE_OPTIONS: '' } });
   });
 
   test('a script in package.json that sets NODE_OPTIONS again: the tool says it did not see the server', async (t) => {

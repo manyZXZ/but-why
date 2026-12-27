@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -27,10 +29,10 @@ async function start(t) {
 }
 
 /** A process of the app that only answers what `answer` says. Undefined: it stays silent. */
-async function connect(t, collector, answer, run = 'run-1') {
+async function connect(t, collector, answer, run = 'run-1', process = '') {
   const stop = new AbortController(), asked = [];
   t.after(() => stop.abort());
-  const { body } = await collector.call('/commands', { headers: { 'x-but-why-run': run }, signal: stop.signal });
+  const { body } = await collector.call('/commands', { headers: { 'x-but-why-run': run, 'x-but-why-process': process }, signal: stop.signal });
   const listen = async () => {
     let rest = '';
     for await (const part of body.pipeThrough(new TextDecoderStream())) {
@@ -50,7 +52,7 @@ async function connect(t, collector, answer, run = 'run-1') {
 /** Runs code in a process of its own, with the tool's real connection to the collector. */
 function run(t, { url, token }, code, env = {}) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { send, listen } = await import('./dist/preload/link.js');
+    const { send, listen, delivered } = await import('./dist/preload/link.js');
     const catalog = ${JSON.stringify(catalog)}, write = ${write}, say = (text) => process.stdout.write(text + '\\n');
     const word = () => new Promise((resolve) => { process.once('message', resolve); });
     ${code}`], { cwd: root, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], detached: process.platform !== 'win32',
@@ -72,6 +74,15 @@ test('without the token: 401', async (t) => {
     }
   }
   assert.deepEqual([(await collector.call('/health')).status, (await collector.call('/nothing')).status, (await collector.call('/events')).status], [200, 404, 404]);
+});
+
+test('every answer proves that it comes from the collector, a refusal proves nothing', async (t) => {
+  const collector = await start(t), proof = createHash('sha256').update(collector.token).digest('hex');
+  const proofOf = ({ headers }) => headers.get('x-but-why-proof');
+  assert.equal(proofOf(await collector.call('/events', { body: [] })), proof);
+  assert.equal(proofOf(await collector.call('/answers', { body: { id: '1', done: true } })), proof);
+  assert.equal(await (await collector.call('/health')).text(), proof);
+  assert.equal(proofOf(await fetch(`${collector.url}/health`)), null);
 });
 
 test('listens on 127.0.0.1 only and creates no file', async (t) => {
@@ -110,6 +121,70 @@ test('a body that cannot be read is refused, and the next one is taken', async (
   for (const body of ['[{', '{}', 'null', '']) assert.equal((await fetch(`${collector.url}/events`, { method: 'POST', body, headers: { authorization } })).status, 400, body);
   assert.equal((await collector.call('/events', { body: [catalog, write(20)] })).status, 200);
   assert.equal(collector.store.writes(cell()).length, 1);
+});
+
+test('a batch that fails is not lost silently', async (t) => {
+  const collector = await start(t), said = t.mock.method(process, 'emitWarning', () => {});
+  const headers = { 'x-but-why-process': 'a', 'x-but-why-batch': '1' };
+  assert.equal((await collector.call('/events', { body: [catalog, null, write(20)], headers })).status, 500);
+  assert.equal((await collector.call('/events', { body: [catalog, null, write(20)], headers })).status, 500);         // the same one again
+  assert.deepEqual([collector.store.forgotWrites, said.mock.callCount()], [true, 1]);
+  assert.equal(said.mock.calls[0].arguments[0].split('\n').length, 1);
+
+  const other = await start(t), headersOf = { authorization: `Bearer ${other.token}` };
+  assert.equal((await fetch(`${other.url}/events`, { method: 'POST', body: '[{"rows":[["my secret"],', headers: headersOf })).status, 400);
+  assert.deepEqual([other.store.forgotWrites, said.mock.callCount()], [true, 2]);
+  assert.doesNotMatch(said.mock.calls[1].arguments[0], /secret/);
+});
+
+test('a batch that comes twice counts once, and is answered like the first time', async (t) => {
+  const collector = await start(t);
+  const post = (process, no, ...body) => collector.call('/events', { body, headers: { 'x-but-why-process': process, 'x-but-why-batch': String(no) } });
+  const written = () => collector.store.writes(cell()).map(({ stored }) => stored);
+  const batch = [catalog, { t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }, write(20)];
+  assert.deepEqual((await Promise.all([post('a', 1, ...batch), post('a', 1, ...batch)])).map(({ status }) => status), [200, 200]);      // the first one is still being read
+  assert.equal((await post('a', 1, ...batch)).status, 200);
+  assert.deepEqual([written(), collector.store.request('r1').writes, collector.store.request('r1').queries.length], [['20'], 1, 1]);
+
+  await post('b', 1, write(30, { at: 2 }));                  // another process counts for itself
+  await post('a', 2, write(40, { at: 3 }));
+  await post('a', 1, ...batch);                              // it was read from a broken connection only now
+  assert.deepEqual(written(), ['40', '30', '20']);
+  const next = await start(t);
+  await next.call('/events', { body: [catalog, write(50)], headers: { 'x-but-why-process': 'a', 'x-but-why-batch': '7' } });
+  assert.equal(next.store.writes(cell()).length, 1);
+});
+
+test('a batch that was cut off was not taken: it counts when it comes again', async (t) => {
+  const collector = await start(t);
+  const headers = { authorization: `Bearer ${collector.token}`, 'x-but-why-run': 'run-1', 'x-but-why-process': 'a', 'x-but-why-batch': '1' }, body = JSON.stringify([catalog, write(20)]);
+  const cut = http.request(`${collector.url}/events`, { method: 'POST', headers }).on('error', () => {});
+  await new Promise((resolve) => { cut.write(body.slice(0, 50), resolve); });
+  await collector.call('/health');                           // by now the server has the first half
+  cut.destroy();
+  assert.equal((await fetch(`${collector.url}/events`, { method: 'POST', headers, body })).status, 200);
+  assert.equal(collector.store.writes(cell()).length, 1);
+});
+
+test('the answer to a batch is lost, as after a long breakpoint: the app sends it again, and its write counts once', async (t) => {
+  const collector = await start(t);
+  let sent = 0, cut = false;
+  const between = net.createServer((app) => {
+    const line = net.connect(Number(new URL(collector.url).port), '127.0.0.1');
+    for (const end of [app, line]) end.on('error', () => {}).on('close', () => { app.destroy(); line.destroy(); });
+    app.on('data', (data) => { cut = String(data).includes('update users') && ++sent === 1; line.write(data); });
+    line.on('data', (data) => { if (cut) app.destroy(); else app.write(data); });
+  }).listen(0, '127.0.0.1');
+  t.after(() => between.close());
+  await once(between, 'listening');
+  const app = run(t, { url: `http://127.0.0.1:${between.address().port}`, token: collector.token }, `
+    send(catalog); await delivered();
+    send({ t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }); send(write(20)); await delivered();
+    send({ t: 'response', id: 'r1', status: 200, at: 2 });
+    process.disconnect();`);
+  assert.deepEqual(await app.ended, { status: 0, err: '' });
+  const { status, writes, queries } = collector.store.request('r1');
+  assert.deepEqual({ status, writes, queries: queries.length, sent }, { status: 200, writes: 1, queries: 1, sent: 2 });
 });
 
 test('the current value: in the form of the history, gone, or why it could not be read', async (t) => {
@@ -236,6 +311,18 @@ test('the page asks while a query waits for a newer catalog: the answer knows th
   assert.match(await lastLine(collector), /1 write seen$/);
 });
 
+test('a process at a breakpoint owes a newer catalog: the page waits two seconds for it, not until the question runs out', async (t) => {
+  const collector = await start(t);
+  await collector.call('/events', { body: [catalog, ...bought, write(20)] });
+  const { asked } = await connect(t, collector, () => undefined);
+  await collector.call('/events', { body: [{ ...write(5), requestId: 'r2', text: 'update users set level = $1 where id = $2' }] });
+  await until(() => asked.length === 1, 'the question for the catalog');
+  const start_ = performance.now();
+  assert.match(await lastLine(collector), /1 write seen$/);
+  const time = performance.now() - start_;
+  assert.ok(time > 1_500 && time < 4_000, `${time} ms`);
+});
+
 test('the page asks before the first catalog has come: the answer knows the query', async (t) => {
   const collector = await start(t);
   await collector.call('/events', { body: [...bought, write(20)] });          // the app's process still reads the catalog, on a connection of its own
@@ -247,10 +334,16 @@ test('the page asks before the first catalog has come: the answer knows the quer
 
 test('the process restarts: old writes stay, the new process answers readNow', async (t) => {
   const collector = await start(t);
+  // As with Prisma: every start gives the database another name.
   const app = (coins) => run(t, collector, `
-    send(catalog);
-    if (${coins} === 20) send(write(20));
-    listen({ knows: (db) => db === 'local', read: async ({ column }) => column === 'coins' ? '${coins}' : undefined, catalog: async () => send(catalog) });
+    const db = 'prisma:${coins}', own = { ...catalog, db };
+    send(own);
+    if (${coins} === 20) send(write(20, { db }));
+    const read = async ({ column }) => {
+      if (column === 'price') throw Object.assign(new Error('permission denied'), { code: '42501' });
+      return column === 'coins' ? '${coins}' : undefined;
+    };
+    listen({ knows: (name) => name === db, read, catalog: async () => send(own) });
     say('ready');
     await word();`);
   const first = app(20);
@@ -261,8 +354,45 @@ test('the process restarts: old writes stay, the new process answers readNow', a
 
   app(30);
   await until(async () => 'stored' in await collector.readNow(cell()), 'the new process');
-  assert.deepEqual([await collector.readNow(cell()), await collector.readNow(cell('id'))], [{ stored: '30' }, { gone: true }]);
+  assert.deepEqual([await collector.readNow(cell()), await collector.readNow(cell('id')), await collector.readNow(cell('price'))], [{ stored: '30' }, { gone: true }, { error: 'permission denied' }]);
   assert.deepEqual(collector.store.writes(cell()).map(({ stored }) => stored), ['20']);
+});
+
+test('Prisma names its database anew at every start: a name whose process has ended is not asked, what it told stays', async (t) => {
+  const collector = await start(t);
+  const refuse = ({ db }) => (db === current ? { error: { code: '42501', message: 'permission denied' } } : undefined);     // a process does not know the names of others
+  let current;
+  const begin = async (no) => {
+    current = `prisma:${no}`;
+    const app = await connect(t, collector, refuse, 'run-1', `process ${no}`);
+    await collector.call('/events', { body: [{ ...catalog, db: current }, write(no, { db: current, at: no })], headers: { 'x-but-why-process': `process ${no}` } });
+    return app;
+  };
+  const known = () => collector.store.known('shop:5:1').map(({ db }) => db);
+  for (const no of [1, 2, 3]) {
+    const app = await begin(no);
+    assert.deepEqual(known(), [current]);
+    assert.deepEqual(await collector.readNow(cell()), { error: 'permission denied' });      // not after the time limit of a name that nobody knows
+    assert.equal(app.asked.length, 1);
+    // Its last events may come after the end of its open request.
+    app.leave();
+    await until(() => !known().length, 'the end of the process');
+    await collector.call('/events', { body: [write(no * 10, { db: current, at: no + 0.5 })], headers: { 'x-but-why-process': `process ${no}` } });
+  }
+  assert.deepEqual(collector.store.writes(cell()).map(({ stored }) => stored), ['30', '3', '20', '2', '10', '1']);
+});
+
+test('one process of two ends: the database they share is still known', async (t) => {
+  const collector = await start(t);
+  const apps = [];
+  for (const [process, value] of [['a', '1'], ['b', '2']]) {
+    apps.push(await connect(t, collector, () => ({ value }), 'run-1', process));
+    await collector.call('/events', { body: [catalog], headers: { 'x-but-why-process': process } });
+  }
+  apps[0].leave();
+  await until(async () => (await collector.readNow(cell())).stored === '2', 'only the second one to answer');
+  await collector.call('/events', { body: [{ ...catalog, db: 'another', identity: 'other:6:1' }], headers: { 'x-but-why-process': 'b' } });
+  assert.deepEqual(await collector.readNow(cell()), { stored: '2' });
 });
 
 test('the collector goes away: the app keeps answering; a new one gets catalog and models first', async (t) => {
