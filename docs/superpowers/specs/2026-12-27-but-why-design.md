@@ -168,11 +168,20 @@ Kod yazılmadan önce plan gerçek Next.js, Vite, Prisma 5, 6 ve 7, Drizzle, Pos
 
 Her parçayı yazan ajandan başka bir ajan inceledi ve bulduğunu gerçek Postgres'te ya da tarayıcıda gösterdi. Aşağıdaki kurallar bu yüzden değişti; hepsi yanlış bir şey söylemektense susmayı seçiyor.
 
-- **Güçlü eşleşme.** Bir paketin fiyatı 20, oyuncunun parası da 20 ise paketin fiyatı oyuncunun parası sanılabiliyordu. Artık metne en yakın veri de hücreyi doğrulamalı. Bedeli: zor metinlerde 2 doğru güçlü eşleşme zayıfa düştü.
-- **Ekran eski.** Koda yazılmış "pending" gibi bir metin, eski bir cevapta aynı değer geçti diye eski sayılabiliyordu. Sayfanın arkada artırdığı sayaçlar da öyle. Bedeli: tıklamadan çok sonra başlayan bir kaydetme isteğinin eskittiği değer söylenmez.
+- **Güçlü eşleşme.** Bir paketin fiyatı 20, oyuncunun parası da 20 ise paketin fiyatı oyuncunun parası sanılabiliyordu. Artık metne en yakın veri de hücreyi doğrulamalı. Metinle o veri arasında sayfanın kendi durumu aynı değeri tutuyorsa (adet seçici, sayfa numarası) eşleşme zayıf sayılır. Bedeli: zor metinlerde 2 doğru güçlü eşleşme zayıfa düştü.
+- **Ekran eski.** Koda yazılmış "pending" gibi bir metin, eski bir cevapta aynı değer geçti diye eski sayılabiliyordu. Sayfanın arkada artırdığı sayaçlar da öyle. İlk değerini sunucudan alıp sonra kendi güncelleyen sayfalarda da (`useState(initial)`) sayfanın şu an tuttuğu değere bakılır, güncelse "eski" denmez. Bedeli: tıklamadan çok sonra başlayan bir kaydetme isteğinin eskittiği değer söylenmez.
 - **Tek haneli sayılar.** Sayfadaki veri hücreyi doğrulamıyorsa 7 gibi bir sayı için sebep söylenmez; 1, 2, 3 çoğu sayfada adet ya da sayfa numarasıdır. Geçmiş ve güncel değer yine görünür. Bedeli: 12 hatadan biri (sunucuda çizilen sayfada eskiyen bir 7) sebepsiz kalıyor.
-- **Kayıp yazma.** Son yazan araya giren değeri zaten görmüşse söylenmez.
+- **Kayıp yazma.** Son yazan araya giren değeri zaten görmüşse söylenmez. İki süreç aynı hücreyi 100 ms içinde yazdıysa ve sıraları değerlerden anlaşılmıyorsa da söylenmez; doğru çalışan 40 satın almanın 11 ile 31'i arasında yanlış alarm veriyordu.
 - **"Olabilir" diyen satır.** Satırı ya da sütunu kesin bilinmeyen yazmalar artık kesin yazan gibi gösterilmiyor. Prisma'nın kendiliğinden güncellediği tarih sütunları (`@updatedAt`) da buraya girer, çünkü çalışma anında hangi sütun olduğu anlaşılmıyor.
 - **Şema değiştiren bağlantılar.** Uygulama bağlantıda `set search_path` çalıştırdıysa, şemasız yazılmış tablo adı hangi tabloyu gösterdiği bilinmeden kullanılmaz.
 - **Bir istekte oluşturulup sonra zamanlayıcıyla çalışan Drizzle sorgusu.** İsteğin cevabı gittiyse sorgu artık o isteğe yazılmaz.
 - **Çalışırken değişen dosya.** Eski kodu çalıştırmaya devam eden bir işlem için yeni dosyadan yanlış satır gösterilmez, satır boş kalır.
+- **Aynı yola giden iki istek.** Yalnız kullanıcısı ya da filtresi farklı iki cevap aynı sayılıyor, güçlü eşleşme yanlış satırı gösterebiliyordu. Artık adresin tamamı ve gönderilen metin de karşılaştırılıyor. İkisi de sayfadan çıkmaz.
+- **Tünel.** ngrok gibi bir tünelden gelen istekler reddedilir, çünkü sayfayı dışarıdan açan biri de geçmişe soru sorabiliyordu. Araç bu yüzden tarayıcıda açılan Codespaces ve VS Code tünellerinde çalışmaz.
+- **Gizlenen değerler.** Liste genişledi: doğrulama kodu, kartın güvenlik kodu, IBAN, oturum kimliği, çerez. Adı ve değeri ayrı sütunlarda duran ayar tablolarında satırın adına da bakılır. Adresteki uzun rastgele parçalar gizlenir. AI'a giden metinde başka satırların kimliği yalnız sayı ya da üretilmiş kimlikse geçer.
+- **Şimdiki değer.** Araç bunu kendi bağlantısından okur. Prisma'nın adresi bir kez çözülüp o bağlantıya açıkça verilir; yoksa başka bir müşterinin veritabanı okunabiliyordu. Bağlantısını `stream` ile kuran uygulamalarda (Cloud SQL gibi) şimdiki değer okunmaz. Bağlantı yarım saniye sonra kapanır; ilk hâlinde 5 saniye açık kalıp `DROP DATABASE`'i bekletiyordu.
+- **Geçmiş dolunca** önce kendini tekrarlayan okumalar unutulur. Yoksa sürekli yenilenen bir pano birkaç dakikada kendi ilk değerlerini kaybediyordu.
+- **Alt basılıyken klavye.** Fareyle yapılmayan tıklamalar, yani kısayollar ve erişim tuşları, uygulamaya ulaşır.
+- **Kartın yeri.** Kutu, React sayfayı devralana kadar `<body>`'nin sonunda bekler. Daha erken eklenince React 18 sayfaları baştan çiziyordu.
+- **Hata izinde bir satır.** `pg`'nin geri çağırması içinde oluşan bir hatanın izinde araçtan da bir satır görünür.
+- **Windows'ta satır sonu.** İçinde satır sonu olan bir argüman kabul edilmez ve araç bunu söyler; `cmd.exe` böyle bir komutu yarıda kesiyor.
