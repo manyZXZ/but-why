@@ -332,6 +332,11 @@ test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has chan
   assert.deepEqual(await say(open(meeting()), ['open'], '2026-12-27 09:30:00.000'), ['yes', false, 1], 'half an hour later is a change');
   const again = move(open(meeting()), '2026-12-27T09:00:00.000Z');
   assert.equal(await again.cause(shown.text, ['open', 'move'], '2026-12-27 09:00:00.000', shown), 'no', 'the same moment was written again');
+
+  // Another part of the app leaves the clock as it is.
+  const listed = (at) => meeting().request('list', 'GET /api/meetings').sql('list', 'lib/meetings.ts:7', 'SELECT id, starts_at FROM meetings', [], { table: 'meetings', rows: [{ id: 1, starts_at: at }] }).response('list');
+  const before = async (at) => (await open(listed(at)).card(shown, ['list', 'open'], '2026-12-27 09:00:00.000')).before?.stored ?? null;
+  assert.deepEqual([await before('2026-12-27T09:00:00.000+03:00'), await before('2026-12-26T09:00:00.000+03:00')], [null, '2026-12-26 09:00:00.000'], 'the same moment, and the day before');
 });
 
 // ---- Who changed it, if the history does not say: a write whose row is not known may have
@@ -354,7 +359,7 @@ const UNKNOWN_ROW = `Current value: 500. I saw a write to this table but do not 
 test('a write that surely went to another row is no suspect', async () => {
   for (const [name, write] of [['upsert', signIn], ['UPDATE inside of WITH', gift]]) {
     const other = wallet(write(wallet(players(), 'me', 50), 'u2'), 'again', 500);
-    assert.deepEqual(await told(other, 500, 500), { unseen: 'no', written: 'not seen', before: undefined, notes: [] }, `${name}: changed in Prisma Studio`);
+    assert.deepEqual(await told(other, 500, 500), { unseen: 'no', written: 'not seen', before: '50, read with GET /api/me, app/api/me/route.ts:6', notes: [] }, `${name}: changed in Prisma Studio`);
     const after = write(wallet(buy(players(), '50'), 'again', 50), 'u2');
     assert.deepEqual(await told(after, 50, 500), { unseen: 'yes', written: `"Buy", ${BUY}:31`, before: undefined, notes: ['Current value: 500. I did not see this change.'] }, name);
   }
@@ -383,9 +388,14 @@ test('an atomic write, then an UPDATE for a whole level: Buy may not be the one 
   const unsure = { unseen: 'maybe', written: 'not seen', before: `unknown value, "Buy", ${BUY}:31`, notes: [UNKNOWN_ROW] };
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, 500), unsure);
   assert.deepEqual(await told(after(bonus(buy(start(), '70'))), 500, 500), { ...unsure, before: `70, "Buy", ${BUY}:31` }, 'for comparison: a plain number');
-  const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: undefined, notes: [] };
+  const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: '100, read with GET /api/me, app/api/me/route.ts:6', notes: [] };
   assert.deepEqual(await told(after(bonus(buy(start()), 'level'), 70), 70, 70), sure, 'another column');
-  assert.deepEqual(await told(after(buy(bonus(start())), 470), 470, 470), sure, 'Buy came after it');
+  assert.deepEqual(await told(after(buy(bonus(start())), 470), 470, 470), { ...sure, before: undefined }, 'Buy came after it, and nobody knows what it found');
+  assert.deepEqual(await told(after(buy(wallet(bonus(players()), 'me', 100)), 70), 70, 70), sure, 'the level came first, and the page read what it left');
+  assert.deepEqual(await told(after(bonus(start())), 500, 500), { ...sure, unseen: 'maybe', written: 'not seen', notes: [UNKNOWN_ROW] }, 'only the level came in between, and it may be what changed the value');
+  for (const text of ["INSERT INTO users (name) VALUES ('Bora')", 'DELETE FROM users WHERE level < 0']) {
+    assert.deepEqual(await told(after(buy(start().request('other', 'POST /api/other').sql('other', BONUS, text, [], { rowCount: 1 }).response('other')), 70), 70, 70), sure, text);
+  }
   assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 70), sure, 'the page had read it before, and it is still the same');
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, undefined), { ...unsure, unseen: 'no', notes: ['I could not read the current value.'] }, 'the database gives no answer');
   assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 500), { ...sure, unseen: 'maybe', notes: [UNKNOWN_ROW] }, 'changed after the page read it');

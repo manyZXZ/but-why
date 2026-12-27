@@ -138,6 +138,7 @@ test('a stale screen: the card', async () => {
     list: null, notes: [],
     causes: [{ title: 'Olası sebep: ekran eski', text: ['Sayfa bu değeri okuduktan sonra kayıt değişti: New mug. Ekranda hâlâ eskisi duruyor.'] }],
   });
+  assert.deepEqual(viewOf(await cardOf(saved(), 'Old mug', MUG)).causes.map(({ text }) => text), [['After the page read this value, the record changed to New mug. The screen still shows the old value.']]);
 });
 
 test('a stale screen: nobody saw the later change', async () => {
@@ -231,6 +232,48 @@ test('a change that nobody saw is not blamed on the last known writer', async ()
   assert.equal(lineOf(view, 'Before'), '150, POST /api/daily');
 });
 
+test('nobody saw a write before, but the old value had been read', async () => {
+  const ME = 'app/api/me/route.ts:6', BUY = 'app/api/buy/route.ts:31', seen = (ids, more) => ({ ids, evidence: [inAnswer(ids.at(-1), 'coins', { id: 'u1' })], ...more });
+  const first = () => story().send('me', 'GET /api/me').read('me', coins, 50, { site: ME });
+  const again = (store, value, id = 'again') => (id ? store.send(id, 'GET /api/me') : store).read(id, coins, value, { site: ME });
+  const buy = (store, value = 20) => store.send('buy', 'POST /api/buy', { click: 'c1', label: 'Buy' }).write('buy', coins, value, { site: BUY });
+  const linesOf = async (store, text, more, lang = 'en') => {
+    const card = await cardOf(store, text, { ...seen(['again']), ...more, lang }), t = lang === 'en' ? ['Written', 'Before'] : ['Yazan', 'Önceki'];
+    return [...t.map((name) => lineOf(viewOf(card, lang), name).replace(/^\d+ s(n önce| ago), /, '')), ...(/^(?:History|Geçmiş).*\n((?: {2}.*\n)+)/m.exec(card.prompt)?.[1].trimEnd().split('\n') ?? [])];
+  };
+
+  assert.deepEqual(await linesOf(again(buy(first()), 20), '20'), [`"Buy", ${BUY}`, `50, read with GET /api/me, ${ME}`, `  20  POST /api/buy          ${BUY}`, `  50  read with GET /api/me  ${ME}`]);
+  assert.deepEqual(await linesOf(again(buy(first()), 20), '20', {}, 'tr'), [`"Buy", ${BUY}`, `50, GET /api/me ile okundu, ${ME}`, `  20  POST /api/buy           ${BUY}`, `  50  GET /api/me ile okundu  ${ME}`]);
+  assert.deepEqual(await linesOf(again(first(), 20), '20'), ['not seen', `50, read with GET /api/me, ${ME}`, '  20  I did not see who wrote it', `  50  read with GET /api/me  ${ME}`], 'a change that nobody saw');
+  assert.deepEqual(await linesOf(again(again(first(), 50, 'poll'), 20), '20', { now: '35' }), ['not seen', `50, read with GET /api/me, ${ME}`, '  20  I did not see who wrote it', `  50  read with GET /api/me  ${ME}`], 'read twice');
+
+  // The write before tells more than a read: who it was. Only a value that nobody wrote is newer than it.
+  const daily = (store) => store.send('daily', 'POST /api/daily').write('daily', coins, 45, { site: 'app/api/daily/route.ts:18' }), DAILY = 'POST /api/daily, app/api/daily/route.ts:18';
+  assert.equal((await linesOf(again(buy(daily(first())), 20), '20'))[1], `45, ${DAILY}`, 'the write came after the read');
+  assert.equal((await linesOf(again(buy(again(daily(first()), 45, 'poll')), 20), '20'))[1], `45, ${DAILY}`, 'it wrote what was read');
+  assert.deepEqual((await linesOf(again(buy(again(daily(first()), 60, 'poll')), 20), '20')).slice(1), [`60, read with GET /api/me, ${ME}`, `  20  POST /api/buy          ${BUY}`, `  60  read with GET /api/me  ${ME}`, '  45  POST /api/daily        app/api/daily/route.ts:18'], 'a change in between');
+  assert.equal((await linesOf(again(buy(first(), 50), 50), '50'))[1], '', 'the same value again');
+  assert.equal((await linesOf(again(buy(again(first(), 60, null)), 20), '20'))[1], `50, read with GET /api/me, ${ME}`, 'a script had read another one');
+  assert.equal((await linesOf(again(again(buy(first()), 35, 'poll'), 20), '20'))[1], `50, read with GET /api/me, ${ME}`, 'what stood there in between was not before the writer');
+  const plus = (store) => store.send('plus', 'POST /api/plus').write('plus', coins, undefined, { site: 'app/api/plus/route.ts:9', how: 'computed' });
+  assert.deepEqual((await linesOf(again(buy(again(plus(first()), 60, 'poll')), 20), '20')).slice(1),
+    [`60, read with GET /api/me, ${ME}`, `  20             POST /api/buy          ${BUY}`, `  60             read with GET /api/me  ${ME}`, '  unknown value  POST /api/plus         app/api/plus/route.ts:9'], 'the write before does not tell its value');
+  assert.equal((await linesOf(again(buy(story()), 20), '20'))[1], '', 'nobody had read it');
+  assert.equal((await linesOf(Object.assign(again(buy(first()), 20), { forgotWrites: true }), '20'))[1], '', 'a write in between may be forgotten');
+  assert.equal((await linesOf(buy(again(first(), 20)), '20', { now: '20' }))[1], `50, read with GET /api/me, ${ME}`, 'the writer came after the page');
+  assert.equal((await linesOf(again(story().send('buy', 'POST /api/buy').write('buy', coins, 20).read('buy', coins, 20, { fromWrite: true }), 20), '20'))[1], '', 'what a write gave back is its own value');
+});
+
+test('a secret that was there before is hidden too', async () => {
+  for (const [old, next] of [['quiet-river-lamp', 'loud-lake-door'], ['K7P2QX', 'M3R9TZ']]) {
+    const token = cellOf('users', { id: 'u1' }, 'api_token');
+    const store = story().send('me', 'GET /api/me').read('me', token, old).send('save', 'POST /api/token').write('save', token, next).send('again', 'GET /api/me').read('again', token, next);
+    const card = await cardOf(store, next, { ids: ['again'], evidence: [inAnswer('again', 'api_token', { id: 'u1' })] });
+    assert.match(card.prompt, /^ {2}••• {2}read with GET \/api\/me$/m);
+    for (const secret of [old, next]) assert.ok(!JSON.stringify([card, viewOf(card)]).includes(secret), secret);
+  }
+});
+
 test('the history was full', async () => {
   const store = Object.assign(readBy(story()), { forgotWrites: true });
   assert.equal(lineOf(viewOf(await cardOf(store, '500', MINE)), 'Written'), 'The history was full, so I dropped older writes.');
@@ -266,6 +309,9 @@ test('a value of 500 characters: at most 60 on the card, more in the text for th
 
   const lost = write(story().send('save', 'PUT /api/items/1').read('save', itemName, long('b')), 'other', 'a').write('save', itemName, long('b')).send('open', 'GET /items/1').read('open', itemName, long('b'));
   check(await cardOf(lost, long('b'), { ids: ['open'] }), [` read ${cut('b')}, then POST /api/other wrote ${cut('a')}.`, ` wrote ${cut('b')} without`]);
+
+  const seen = write(story().send('first', 'GET /items/1').read('first', itemName, long('a')), 'second', 'b').send('open', 'GET /items/1').read('open', itemName, long('b'));
+  check(await cardOf(seen, long('b'), { ids: ['open'] }), [`"Before","text":"${cut('a')}, read with`]);
 
   const keyed = story().send('open', 'GET /pages').read('open', cellOf('pages', { slug: long('k') }, 'title'), long('t')).read('open', cellOf('pages', { slug: 'x' }, 'title'), long('t'));
   check(await cardOf(keyed, 'nothing', { ids: ['open'] }), [`pages, slug = ${cut('k')}: title = ${cut('t')}`]);
@@ -606,7 +652,7 @@ test('a file that was saved again is marked, in the project of the request', asy
   const store = story().send('buy', 'POST /api/buy', { at: 50_000 }).send('daily', 'POST /api/daily').read('buy', coins, 50, { site: 'app/api/buy/route.ts:24' })
     .write('daily', coins, 150, { site: 'app/api/daily/route.ts:18' }).write('buy', coins, 20, { site: 'app/api/buy/route.ts:31' }).send('again', 'GET /api/me').read('again', coins, 20);
   const runs = new Set();
-  const card = (root, lang) => ask({ ...sourcesOf(store, '20'), folder: root, root(run) { runs.add(run); return this.folder; } }, 'card',
+  const card = (root, lang, from = store) => ask({ ...sourcesOf(from, '20'), folder: root, root(run) { runs.add(run); return this.folder; } }, 'card',
     { requestIds: ['again'], shown: shownAs('20', { evidence: COINS.evidence }), label: null, page: '/', lang });
 
   const { prompt } = await card(folder, 'tr');
@@ -614,6 +660,8 @@ test('a file that was saved again is marked, in the project of the request', asy
   assert.match(prompt, /app\/api\/daily\/route\.ts:18$/m);
   assert.match(lineOf(viewOf(await card(folder, 'en')), 'Written'), /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)$/);
   assert.deepEqual([...runs], ['run']);
+  const nobodyWrote = story().send('me', 'GET /api/me', { at: 50_000 }).read('me', coins, 50, { site: 'app/api/buy/route.ts:24' }).send('again', 'GET /api/me').read('again', coins, 20);
+  assert.match((await card(folder, 'en', nobodyWrote)).prompt, /^ {2}50 {2}read with GET \/api\/me {2}app\/api\/buy\/route\.ts:24 \(the file has changed since then\)$/m, 'the line that had read the value before');
   store.read('again', user('api_token'), 'route.ts');
   assert.match((await card(folder, 'en')).prompt, /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)/, 'a secret that is called like a file');
   for (const nowhere of [null, path.join(folder, 'missing')]) assert.doesNotMatch((await card(nowhere, 'en')).prompt, /has changed/);
