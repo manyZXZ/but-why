@@ -74,7 +74,8 @@ const same = [
   ['timestamptz', '1890-01-01 00:00:00+01:56:56', '1889-12-31T22:03:04.000Z'],
   ['date', '2026-12-27', '2026-12-27T00:00:00.000+03:00', '2026-12-27T00:00:00.000Z'],
   ['bpchar', 'TR   ', 'TR'], ['bool', 't', 'true', true, 'on', 1], ['bool', 'f', false, 'no', 0], ['float8', 1e21, '1e+21', '1000000000000000000000'],
-  ['float4', 13 / 3, '4.3333335'], ['float4', 0.1, '0.1'], ['inet', '10.0.0.1', '10.0.0.1/32'], ['inet', '2001:DB8::1', '2001:db8::1/128'],
+  ['float8', 0.1 + 0.2, '0.30000000000000004', '0.3'], ['float8', '41.580000000000005', '41.58000000000001'], ['float8', '1234567890123456.5', '1234567890123456'],
+  ['float4', 13 / 3, '4.3333335', '4.333333'], ['float4', 0.1, '0.1'], ['float4', '65504.125', '65504.12'], ['float4', '65504.375', '65504.38'], ['float4', '1.6777216e+07', 16777220], ['inet', '10.0.0.1', '10.0.0.1/32'], ['inet', '2001:DB8::1', '2001:db8::1/128'],
   ['uuid', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{a0eebc999c0b4ef8bb6d6bb9bd380a11}'],
   ['int4', 20, '20'], ['int8', '9007199254740993', '9007199254740993'], ['enum', 'member_role', 'member_role'], ['money', '$12.50', '$12.50'],
   ['time', '09:05:00', '09:05:00.000', '09:05:00.0004', '1970-01-01T09:05:00.000Z'], ['time', '09:05:00.12', '09:05:00.120456', '1970-01-01T09:05:00.120Z'],
@@ -86,7 +87,7 @@ for (const [type, ...values] of same) test(`storedText, ${type}: ${values.join('
 });
 
 const different = [['int4', 20, 200], ['timestamptz', '2026-12-27T09:00:00.000Z', '2026-12-27T12:00:00.000Z'], ['int8', '9007199254740993', '9007199254740992'],
-  ['text', '007', '7'], ['text', '1.0', '1.00'], ['text', 'TR   ', 'TR'], ['inet', '2001:db8::/32', '2001:db8::'], ['numeric', '0.1', '0.10000000000000000000000001']];
+  ['text', '007', '7'], ['text', '1.0', '1.00'], ['text', 'TR   ', 'TR'], ['inet', '2001:db8::/32', '2001:db8::'], ['numeric', '0.1', '0.10000000000000000000000001'], ['float8', '0.1', '0.1000000000000001'], ['float4', '4.33333', '4.33334']];
 for (const [type, a, b] of different) test(`storedText, ${type}: ${a} is not ${b}`, () => assert.notEqual(storedText(a, type), storedText(b, type)));
 
 const unknown = [['date', '0044-03-15 BC'], ['timestamp', '0044-03-15 00:00:00 BC'], ['timestamptz', '2026-12-27 09:00:00'], ['timestamptz', '27.12.2026'], ['timestamp', '2026-13-45 09:00:00'],
@@ -388,6 +389,8 @@ test('what Postgres rewrites in its own way: the value is kept, the stored form 
   assert.deepEqual(await stored('price = NULL'), [[null, null]]);
   assert.deepEqual(await stored('made = $1::timestamptz, day = $1::timestamptz', '2026-12-27T22:30:00Z'), [['2026-12-27T22:30:00Z', undefined], ['2026-12-27T22:30:00Z', undefined]]);
   assert.deepEqual(await stored('sum = $1::numeric(10,1)', '12.55'), [['12.55', undefined]]);
+  assert.deepEqual(await stored('sum = $1', 59.970000000000006), [[59.970000000000006, undefined]]);
+  assert.deepEqual(await stored('sum = $1', '12.500'), [['12.500', '12.5']]);
   assert.deepEqual(await stored('made = $1::timestamp, sum = $2::int', '2026-12-27T22:30', 5), [['2026-12-27T22:30', '2026-12-27 22:30:00.000'], [5, '5']]);
   const back = await run('SELECT price, at FROM t WHERE id = 1', [], { columns: 't.price, t.at', rows: [['$12.50', '09:05:00']], from });
   assert.deepEqual(back.reads.map((one) => one.stored), ['$12.50', '09:05:00']);
