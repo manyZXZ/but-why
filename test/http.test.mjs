@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import os from 'node:os';
+import { after, before, test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { startApp, until } from './support/app.mjs';
+import { freePort } from './support/postgres.mjs';
+import { startRecorder } from './support/recorder.mjs';
+
+const command = [process.execPath, 'test/fixtures/http-app.mjs'];
+const PAGE = { 'sec-fetch-dest': 'document' };
+const TAG = /<script src="\/__but-why\/overlay\.js" data-request="([0-9a-f-]{36})"( nonce="[^"]*")?><\/script>/g;
+const range = (count) => Array.from({ length: count }, (_, i) => i);
+const body = `<title>Shop</title></head><body>${'Coins 20 '.repeat(200)}<p>END</p></body></html>`;
+
+let app;                                                     // under the tool
+let back;                                                    // a second server under the tool, with a collector of its own
+let plain;                                                   // the same app without the tool
+let recorder;
+
+before(async () => {
+  recorder = await startRecorder();
+  [app, back, plain] = await Promise.all([startApp(command, { env: recorder.env }), startApp(command), startApp(command, { env: { NODE_OPTIONS: '' } })]);
+});
+after(() => Promise.all([app?.stop(), back?.stop(), plain?.stop(), recorder?.stop()]));
+
+/** One request with exactly these headers. */
+function send(address, { method = 'GET', headers = {}, content } = {}) {
+  return new Promise((resolve, reject) => {
+    http.request(address, { method, headers, agent: false }, (answer) => {
+      const parts = [];
+      answer.on('data', (part) => parts.push(part)).on('error', reject)
+        .on('end', () => resolve({ status: answer.statusCode, message: answer.statusMessage, headers: answer.headers, body: Buffer.concat(parts) }));
+    }).on('error', reject).end(content);
+  });
+}
+
+const id = ({ headers }) => headers['x-but-why-request'];
+const html = (answer) => answer.body.toString().replace(TAG, '[script]');
+const events = (t) => recorder.events.filter((event) => event.t === t);
+/** Every event of the requests before this one has arrived: a process sends them in order. */
+async function allEvents() {
+  const marker = id(await send(`${app.url}/json`));
+  await until(() => events('response').some((event) => event.id === marker), 'the last event');
+}
+
+test('the script stands right behind <head>, or before the first tag of a page without one, once', async () => {
+  const cases = [
+    [['<!doctype html><html><head><title>x</title></head></html>'], '<!doctype html><html><head>[script]<title>x</title></head></html>'],
+    [['<!doctype html><html><he', 'ad><title>x</title></head></html>'], '<!doctype html><html><head>[script]<title>x</title></head></html>'],
+    [[...'\n<!DOCTYPE html>\n<html lang="tr"><HEAD data-a="x>y"><title>ş</title>'], '\n<!DOCTYPE html>\n<html lang="tr"><HEAD data-a="x>y">[script]<title>ş</title>'],
+    [['<!-- <head> --><!doctype html><html>', '<!-- a --', '> <head><title>x</title>'], '<!-- <head> --><!doctype html><html><!-- a --> <head>[script]<title>x</title>'],
+    [['\ufeff<!doctype html><head><title>x</title>'], '\ufeff<!doctype html><head>[script]<title>x</title>'],
+    [['<!doctype html>\n<h1>Coins 20</h1>', '<head>'], '<!doctype html>\n[script]<h1>Coins 20</h1><head>'],
+    [['<!doctype html><html lang="en">', '<body>20</body></html>'], '<!doctype html>[script]<html lang="en"><body>20</body></html>'],
+    [['<!doctype html><html><header>20</header></html>'], '<!doctype html>[script]<html><header>20</header></html>'],
+    [['Coins 20'], '[script]Coins 20'],
+    [['<!doctype html><!-- never closed <head>'], '<!doctype html>[script]<!-- never closed <head>'],
+    [[''], ''],
+  ];
+  for (const [parts, expected] of cases) {
+    const answer = await send(`${app.url}/parts?${new URLSearchParams(parts.map((part) => ['part', part]))}`, { headers: PAGE });
+    assert.equal(html(answer), expected, JSON.stringify(parts));
+  }
+});
+
+test('the script carries the id of the request that brought the page', async () => {
+  const answer = await send(`${app.url}/one-end`, { headers: PAGE });
+  assert.equal([...answer.body.toString().matchAll(TAG)][0][1], id(answer));
+  await until(() => events('request').some((event) => event.id === id(answer) && event.path === '/one-end'), 'the request');
+});
+
+test('only a page that the browser opens gets the script', async () => {
+  for (const headers of [{}, { 'sec-fetch-dest': 'empty' }, { 'sec-fetch-dest': 'iframe' }]) {
+    const answer = await send(`${app.url}/set-length`, { headers });
+    assert.equal(html(answer), `<!doctype html><html lang="en"><head>${body}`);
+    assert.equal(Number(answer.headers['content-length']), answer.body.length);
+  }
+});
+
+test('a length and two cookies given to writeHead in every form: the last byte arrives, both cookies stay', async () => {
+  for (const path of ['/set-length', '/head-object', '/head-message', '/head-flat', '/head-pairs']) {
+    const answer = await send(app.url + path, { headers: PAGE });
+    assert.equal(html(answer), `<!doctype html><html lang="en"><head>[script]${body}`, path);
+    if (path !== '/set-length') assert.deepEqual(answer.headers['set-cookie'], ['a=1', 'b=2'], path);
+    assert.equal(answer.message, path === '/head-message' ? 'Fine' : 'OK');
+  }
+});
+
+test('a page that the browser has kept comes again, with the script and without its ETag', async () => {
+  const headers = { ...PAGE, 'If-None-Match': '"v1"', 'If-Modified-Since': 'Sun, 27 Dec 2026 10:00:00 GMT' };
+  assert.equal((await send(`${plain.url}/etag`, { headers })).status, 304);
+  const answer = await send(`${app.url}/etag`, { headers });
+  assert.equal(answer.status, 200);
+  assert.equal(html(answer), `<!doctype html><html lang="en"><head>[script]${body}`);
+  assert.deepEqual([answer.headers.etag, answer.headers['last-modified'], answer.headers['cache-control']], [undefined, undefined, 'no-store']);
+});
+
+test('the app finds the removed headers nowhere, and the others everywhere', async () => {
+  const headers = { ...PAGE, 'Accept-Encoding': 'gzip', 'If-None-Match': '"v1"', 'If-Modified-Since': 'x', 'X-Last': 'here' };
+  const none = [false, false, false];
+  assert.deepEqual(JSON.parse((await send(`${app.url}/headers`, { headers })).body), [none, none, ['here']]);
+  assert.deepEqual(JSON.parse((await send(`${app.url}/headers`, { headers: { ...headers, ...{ 'sec-fetch-dest': 'empty' } } })).body), [none, none, ['here']].map((list) => list.map((item) => item || true)));
+});
+
+test('a browser that accepts gzip can read the page, and it has the script', async () => {
+  const headers = { ...PAGE, 'Accept-Encoding': 'gzip, br' };
+  assert.equal(html(await send(`${app.url}/gzip`, { headers })), `<!doctype html><html lang="en"><head>[script]${body}`);
+  // An app that compresses without being asked is left alone.
+  assert.equal(gunzipSync((await send(`${app.url}/always-gzip`, { headers })).body).toString(), `<!doctype html><html lang="en"><head>${body}`);
+});
+
+test('the script carries the nonce of the page', async () => {
+  assert.match((await send(`${app.url}/csp`, { headers: PAGE })).body.toString(), /<head><script src="\/__but-why\/overlay\.js" data-request="[^"]+" nonce="abc"><\/script>/);
+});
+
+test('an answer that is no page is the same with and without the tool', async () => {
+  const seen = async (url, options) => {
+    const { status, message, headers, body } = await send(url, options);
+    const { date, 'x-but-why-request': own, ...rest } = headers;
+    return { status, message, headers: rest, body: body.toString('latin1') };
+  };
+  for (const path of ['/attachment', '/json', '/json-head', '/json-parts', '/bad-header', '/bad-status']) {
+    for (const options of [{ headers: PAGE }, {}, { method: 'HEAD', headers: PAGE }]) {
+      assert.deepEqual(await seen(app.url + path, options), await seen(plain.url + path, options), `${options.method ?? 'GET'} ${path}`);
+    }
+  }
+  assert.deepEqual(await seen(`${app.url}/one-end`, { method: 'HEAD', headers: PAGE }), await seen(`${plain.url}/one-end`, { method: 'HEAD', headers: PAGE }));
+});
+
+test('a phone in the same network gets the page as it is, and nothing of the tool', async () => {
+  const address = Object.values(os.networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal)?.address;
+  assert.ok(address, 'this machine has no network address');
+  const { port } = new URL(app.url);
+  // The second one lies about the address it wants to reach.
+  for (const headers of [{ ...PAGE }, { ...PAGE, Host: `localhost:${port}` }]) {
+    const answer = await send(`http://${address}:${port}/etag`, { headers });
+    assert.equal(html(answer), `<!doctype html><html lang="en"><head>${body}`);
+    assert.equal(answer.headers.etag, '"v1"');
+    assert.equal((await send(`http://${address}:${port}/etag`, { headers: { ...headers, 'If-None-Match': '"v1"' } })).status, 304);
+    assert.equal((await send(`http://${address}:${port}/__but-why/overlay.js`, { headers })).status, 403);
+  }
+});
+
+test('another website reaches neither the script in the page nor the tool', async () => {
+  const { port, host } = new URL(app.url);
+  const calls = recorder.calls.length;
+  const foreign = [{ Host: 'evil.example' }, { Host: `evil.example:${port}` }, { Host: 'localhost.evil.example' }, { Origin: 'https://evil.example' }, { Origin: 'null' },
+    { Origin: `http://127.0.0.1:${Number(port) + 1}` }];
+  for (const headers of foreign) {
+    assert.equal((await send(`${app.url}/__but-why/overlay.js`, { headers })).status, 403, JSON.stringify(headers));
+    assert.equal((await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[]' })).status, 403, JSON.stringify(headers));
+    assert.equal(html(await send(`${app.url}/one-end`, { headers: { ...PAGE, ...headers } })), `<!doctype html><html lang="en"><head>${body}`);
+  }
+  assert.equal(recorder.calls.length, calls);
+  for (const headers of [{ Host: host, Origin: `http://${host}` }, { Host: `localhost:${port}` }, { Host: `shop.localhost:${port}`, Origin: `http://shop.localhost:${port}` }, { Host: `[::1]:${port}` }]) {
+    const answer = await send(`${app.url}/__but-why/overlay.js`, { headers });
+    assert.equal(answer.status, 200, JSON.stringify(headers));
+    assert.match(answer.headers['content-type'], /^text\/javascript/);
+  }
+});
+
+test('the collector learns the path of a request, never its query', async () => {
+  const answer = await send(`${app.url}/api/me?id=u1`);
+  const { method, path } = await until(() => events('request').find((event) => event.id === id(answer)), 'the request');
+  assert.deepEqual({ method, path }, { method: 'GET', path: '/api/me' });
+  const response = await until(() => events('response').find((event) => event.id === id(answer)), 'the response');
+  assert.equal(response.status, 200);
+});
+
+test('a page of another origin may read the id of the request', async () => {
+  assert.equal((await send(`${app.url}/api/me`)).headers['access-control-expose-headers'], undefined);
+  const headers = { Origin: 'http://localhost:5173' };
+  assert.equal((await send(`${app.url}/api/me`, { headers })).headers['access-control-expose-headers'], 'x-but-why-request');
+  assert.equal((await send(`${app.url}/api/exposing`, { headers })).headers['access-control-expose-headers'], 'X-Total, x-but-why-request');
+});
+
+test('behind a proxy the browser gets the id of the proxy, and `child` leads to the server behind it', async () => {
+  const answer = await send(`${app.url}/proxy?to=${encodeURIComponent(`${back.url}/api/behind`)}`);
+  const inner = await until(() => back.events.find((event) => event.t === 'request' && event.path === '/api/behind'), 'the inner request');
+  const child = await until(() => events('child').find((event) => event.parent === id(answer)), 'the child');
+  assert.equal(child.id, inner.id);
+  assert.notEqual(child.id, child.parent);
+  assert.equal(events('request').find((event) => event.path === '/proxy').id, id(answer));
+});
+
+test('20 saves at once through a proxy that pipes their bodies: each child has the right parent', async () => {
+  const answers = await Promise.all(range(20).map((n) => send(`${app.url}/proxy?to=${encodeURIComponent(`${back.url}/api/save/${n}`)}`,
+    { method: 'POST', headers: { 'content-type': 'application/json' }, content: JSON.stringify({ n }) })));
+  assert.deepEqual(answers.map((answer) => JSON.parse(JSON.parse(answer.body).got).n), range(20));
+  await allEvents();
+  const inner = range(20).map((n) => back.events.find((event) => event.t === 'request' && event.path === `/api/save/${n}`).id);
+  assert.deepEqual(answers.map((answer) => events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id)), inner.map((one) => [one]));
+});
+
+test('20 requests at once that each call their own API with fetch and http.get: 40 children, all with the right parent', async () => {
+  const answers = await Promise.all(range(20).map((n) => send(`${app.url}/both/${n}`)));
+  await allEvents();
+  const idOf = (path) => events('request').find((event) => event.path === path).id;
+  for (const n of range(20)) {
+    const children = events('child').filter(({ parent }) => parent === id(answers[n])).map((child) => child.id);
+    assert.deepEqual(children.sort(), [idOf(`/api/item/${n}/fetch`), idOf(`/api/item/${n}/get`)].sort());
+  }
+});
+
+test('a server behind the app that dies before it answers, or runs without the tool: the child is null', async () => {
+  const dies = http.createServer((request) => { request.resume().on('end', () => request.socket.destroy()); }).listen(0);
+  await new Promise((resolve) => dies.once('listening', resolve));
+  try {
+    for (const inner of [`http://localhost:${dies.address().port}/api/save`, `${plain.url}/api/save`]) {
+      for (const way of ['proxy', 'fetch']) {
+        const answer = await send(`${app.url}/${way}?to=${encodeURIComponent(inner)}`, { method: 'POST', content: '{}' });
+        await allEvents();
+        assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), [null], `${way} ${inner}`);
+      }
+    }
+  } finally {
+    dies.closeAllConnections();
+    await new Promise((resolve) => dies.close(resolve));
+  }
+});
+
+test('a server behind the app that is down: no child, the request never got there', async () => {
+  const inner = encodeURIComponent(`http://localhost:${await freePort()}/api/save`);
+  for (const way of ['proxy', 'fetch']) {
+    const answer = await send(`${app.url}/${way}?to=${inner}`, { method: 'POST', content: '{}' });
+    assert.equal(answer.body.toString(), 'ECONNREFUSED');
+    await allEvents();
+    assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)), []);
+  }
+});
+
+test('what the tool sends to its collector is nobody\'s child', async () => {
+  await allEvents();
+  const requests = new Set(events('request').filter((event) => !/^\/(?:proxy|fetch|both)/.test(event.path)).map((event) => event.id));
+  assert.deepEqual(events('child').filter(({ parent }) => requests.has(parent)), []);
+});
+
+test('relay: the collector gets the body and the key, the page gets the answer', async () => {
+  recorder.answer = ({ url, body }) => ({ url, line: `heard ${body}` });
+  const headers = { Origin: app.url, 'Content-Type': 'application/json' };
+  const answer = await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[{"label":"Kaydet, ş"}]' });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(JSON.parse(answer.body), { url: '/api/page', line: 'heard [{"label":"Kaydet, ş"}]' });
+  assert.deepEqual(recorder.calls.at(-1), { method: 'POST', url: '/api/page', authorization: `Bearer ${recorder.env.BUT_WHY_TOKEN}`, type: 'application/json', body: '[{"label":"Kaydet, ş"}]' });
+  await allEvents();
+  assert.equal(events('request').some((event) => event.path.startsWith('/__but-why')), false);
+
+  const calls = recorder.calls.length;
+  for (const [method, path] of [['GET', '/__but-why/api/page'], ['POST', '/__but-why/events'], ['POST', '/__but-why/api/../events'], ['POST', '/__but-why/api/'], ['GET', '/__but-why/x']]) {
+    assert.equal((await send(app.url + path, { method, content: '[]' })).status, 404, `${method} ${path}`);
+  }
+  assert.equal(recorder.calls.length, calls);
+});
+
+test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {
+  const lonely = await startApp(command, { env: { BUT_WHY_URL: `http://127.0.0.1:${await freePort()}` } });
+  try {
+    const answer = await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{}' });
+    assert.equal(answer.status, 200);
+    assert.match(JSON.parse(answer.body).error, /ECONNREFUSED/);
+    assert.equal(html(await send(`${lonely.url}/one-end`, { headers: PAGE })), `<!doctype html><html lang="en"><head>[script]${body}`);
+    assert.deepEqual(lonely.output, []);
+  } finally {
+    await lonely.stop();
+  }
+});

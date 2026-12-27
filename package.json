@@ -10,7 +10,7 @@
   "bin": { "but-why": "./dist/cli.js" },
   "files": ["dist", "docs/README.tr.md"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build-overlay.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:integration": "npm run build && node --test --test-concurrency=1 test/integration/*.test.mjs",
     "prepack": "npm run build"
