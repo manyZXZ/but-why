@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { subscribe } from 'node:diagnostics_channel';
+import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import http2 from 'node:http2';
@@ -84,6 +85,7 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   response.once('close', () => quietly(() => {
     if (response.headersSent) send({ t: 'response', id, status: response.statusCode, at: tick() });
   }));
+  for (const part of [request, response]) keepRequest(id, part);
 
   const foreign = isForeign(request);
   const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && fromOwnPage(request);
@@ -95,6 +97,17 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
     if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
     addScript?.();
   });
+}
+
+/**
+ * Node reports the end of a body and a broken connection in the context of the connection. Only the tool's own context is put back:
+ * an app that loses its own one there must see that with the tool too.
+ */
+function keepRequest(id: string, part: EventEmitter): void {
+  const { emit } = part;
+  part.emit = function (this: EventEmitter, ...args: unknown[]): boolean {
+    return runInRequest(id, () => Reflect.apply(emit, this, args) as boolean);
+  } as typeof emit;
 }
 
 /** The app never sees these headers. A page that the browser has kept would come back as "not modified", without the script. */
