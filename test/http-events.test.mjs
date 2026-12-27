@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import http from 'node:http';
 import { after, before, test } from 'node:test';
-import { startApp, until } from './support/app.mjs';
+import { runScript, startApp, until } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
 
 const agent = new http.Agent({ keepAlive: true });
@@ -60,4 +60,9 @@ test('a write in the `close` event after a broken connection belongs to the requ
   await until(() => idOf('broken'), 'the request');
   request.destroy();
   assert.deepEqual(await writersOf('br gone', 2), [idOf('broken'), idOf('broken')]);
+});
+
+test('a request is open until its answer or the end of its connection', async () => {
+  assert.deepEqual(await runScript('http-open.mjs', { watch: true }),
+    [[['/answered'], []], [['/waiting'], []], [['/half-a-body'], []], [['/first', '/behind-it'], []]]);
 });

@@ -7,7 +7,7 @@ import http2 from 'node:http2';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
-import { current, runInRequest, tick } from './context.js';
+import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { currentCollector, delivered, nextCollector, send } from './link.js';
 
@@ -25,6 +25,7 @@ const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 const ask = http.request;                                    // taken before the app or the tool changes it
 const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
+const waiting = new WeakMap<object, Set<string>>();          // by connection: its requests without an answer
 
 /** Gives every request an id, tells the collector about it, connects the requests it leads to and puts the script into a page. */
 export function watchHttp(): void {
@@ -82,8 +83,17 @@ function fromOwnPage(request: IncomingMessage): boolean {
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
   send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick() });
+  openRequest(id);
+  const { socket } = request;
+  const open = waiting.get(socket) ?? new Set<string>();
+  waiting.set(socket, open.add(id));
   response.once('close', () => quietly(() => {
     if (response.headersSent) send({ t: 'response', id, status: response.statusCode, at: tick() });
+    // When a connection breaks, Node 22 does not close the answers that wait behind this one (pipelining).
+    for (const one of socket.destroyed ? open : [id]) {
+      open.delete(one);
+      closeRequest(one);
+    }
   }));
   for (const part of [request, response]) keepRequest(id, part);
 
