@@ -122,7 +122,7 @@ const routes = {
   },
 };
 
-http.createServer(async (request, response) => {
+const answer = async (request, response) => {
   const url = new URL(request.url, self);
   if (routes[url.pathname]) return routes[url.pathname](request, response, url);
   if (url.pathname.startsWith('/both/')) {
@@ -141,4 +141,7 @@ http.createServer(async (request, response) => {
   if (request.headers.origin) response.setHeader('Access-Control-Allow-Origin', '*');
   if (url.pathname === '/api/exposing') response.setHeader('Access-Control-Expose-Headers', 'X-Total');
   response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ got: body }));
-}).listen(Number(process.env.PORT));
+};
+http.createServer(answer).listen(Number(process.env.PORT));
+// To this one everybody seems to be a phone in the same network. A real one needs a network, and its address.
+http.createServer(answer).on('connection', (socket) => Object.defineProperty(socket, 'remoteAddress', { value: '::ffff:192.168.1.20' })).listen(Number(process.env.PHONE_PORT ?? 0));

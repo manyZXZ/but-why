@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import os from 'node:os';
 import { after, before, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { startApp, until } from './support/app.mjs';
@@ -17,10 +16,12 @@ let app;                                                     // under the tool
 let back;                                                    // a second server under the tool, with a collector of its own
 let plain;                                                   // the same app without the tool
 let recorder;
+let phonePort;                                                // where everybody seems to be a phone
 
 before(async () => {
   recorder = await startRecorder();
-  [app, back, plain] = await Promise.all([startApp(command, { env: recorder.env }), startApp(command), startApp(command, { env: { NODE_OPTIONS: '' } })]);
+  phonePort = await freePort();
+  [app, back, plain] = await Promise.all([startApp(command, { env: { ...recorder.env, PHONE_PORT: String(phonePort) } }), startApp(command), startApp(command, { env: { NODE_OPTIONS: '' } })]);
 });
 after(() => Promise.all([app?.stop(), back?.stop(), plain?.stop(), recorder?.stop()]));
 
@@ -130,16 +131,14 @@ test('an answer that is no page is the same with and without the tool', async ()
 });
 
 test('a phone in the same network gets the page as it is, and nothing of the tool', async () => {
-  const address = Object.values(os.networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal)?.address;
-  assert.ok(address, 'this machine has no network address');
-  const { port } = new URL(app.url);
+  const url = `http://127.0.0.1:${phonePort}`;
   // The second one lies about the address it wants to reach.
-  for (const headers of [{ ...PAGE }, { ...PAGE, Host: `localhost:${port}` }]) {
-    const answer = await send(`http://${address}:${port}/etag`, { headers });
+  for (const headers of [{ ...PAGE, Host: `192.168.1.10:${phonePort}` }, { ...PAGE, Host: `localhost:${phonePort}` }]) {
+    const answer = await send(`${url}/etag`, { headers });
     assert.equal(html(answer), `<!doctype html><html lang="en"><head>${body}`);
     assert.equal(answer.headers.etag, '"v1"');
-    assert.equal((await send(`http://${address}:${port}/etag`, { headers: { ...headers, 'If-None-Match': '"v1"' } })).status, 304);
-    assert.equal((await send(`http://${address}:${port}/__but-why/overlay.js`, { headers })).status, 403);
+    assert.equal((await send(`${url}/etag`, { headers: { ...headers, 'If-None-Match': '"v1"' } })).status, 304);
+    assert.equal((await send(`${url}/__but-why/overlay.js`, { headers })).status, 403);
   }
 });
 
@@ -147,17 +146,39 @@ test('another website reaches neither the script in the page nor the tool', asyn
   const { port, host } = new URL(app.url);
   const calls = recorder.calls.length;
   const foreign = [{ Host: 'evil.example' }, { Host: `evil.example:${port}` }, { Host: 'localhost.evil.example' }, { Origin: 'https://evil.example' }, { Origin: 'null' },
-    { Origin: `http://127.0.0.1:${Number(port) + 1}` }];
+    { Origin: `http://127.0.0.1:${Number(port) + 1}` },
+    // A tunnel may write this server's own name into `Host` and `Origin`. What it says about the visitor stays.
+    ...['X-Forwarded-For: 203.0.113.7', 'X-Forwarded-For: 127.0.0.1, 203.0.113.7', 'X-Forwarded-For: 192.168.1.20', 'X-Forwarded-For: 2001:db8::1', 'X-Forwarded-For: unknown',
+      'X-Forwarded-For: 127.0.0.1.evil.example', 'X-Forwarded-Host: shop.ngrok-free.app', 'X-Forwarded-Host: shop-3000.app.github.dev:443', 'Forwarded: for=203.0.113.7;proto=https',
+      'Forwarded: for=127.0.0.1, for="[2001:db8::17]:4711"', 'Forwarded: proto=https; Host="shop.example"', 'Forwarded: for=_hidden'].map((line) => {
+      const [name, value] = line.split(/: (.*)/);
+      return { Host: host, Origin: `http://${host}`, [name]: value };
+    })];
   for (const headers of foreign) {
     assert.equal((await send(`${app.url}/__but-why/overlay.js`, { headers })).status, 403, JSON.stringify(headers));
     assert.equal((await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[]' })).status, 403, JSON.stringify(headers));
     assert.equal(html(await send(`${app.url}/one-end`, { headers: { ...PAGE, ...headers } })), `<!doctype html><html lang="en"><head>${body}`);
   }
   assert.equal(recorder.calls.length, calls);
-  for (const headers of [{ Host: host, Origin: `http://${host}` }, { Host: `localhost:${port}` }, { Host: `shop.localhost:${port}`, Origin: `http://shop.localhost:${port}` }, { Host: `[::1]:${port}` }]) {
+  // What a proxy on this machine adds, for example Vite's with `xfwd`.
+  const proxied = { 'X-Forwarded-For': '::ffff:127.0.0.1, ::1', 'X-Forwarded-Host': 'localhost:5173', 'X-Forwarded-Port': '5173', 'X-Forwarded-Proto': 'http', Forwarded: 'for="[::1]:4711";host="shop.localhost:5173";proto=http, for=127.0.0.1' };
+  for (const headers of [{ Host: host, Origin: `http://${host}` }, { Host: host, Origin: `http://${host}`, ...proxied }, { Host: `localhost:${port}` }, { Host: `shop.localhost:${port}`, Origin: `http://shop.localhost:${port}` }, { Host: `[::1]:${port}` }]) {
     const answer = await send(`${app.url}/__but-why/overlay.js`, { headers });
     assert.equal(answer.status, 200, JSON.stringify(headers));
     assert.match(answer.headers['content-type'], /^text\/javascript/);
+  }
+});
+
+test('a page that a form brought under `Referrer-Policy: no-referrer` has the script, one that another website sent has not', async () => {
+  const sent = async (from, target = 'document') => {
+    const headers = { 'sec-fetch-dest': target, 'sec-fetch-site': from, Origin: 'null' };
+    return html(await send(`${app.url}/one-end`, { method: 'POST', headers, content: 'a=1' })).includes('[script]');
+  };
+  assert.deepEqual([await sent('same-origin'), await sent('same-site'), await sent('cross-site'), await sent('same-origin', 'empty')], [true, false, false, false]);
+  // The tool itself takes no such request: the script of a page names its origin.
+  for (const target of ['document', 'empty']) {
+    const headers = { 'sec-fetch-dest': target, 'sec-fetch-site': 'same-origin', Origin: 'null' };
+    assert.equal((await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[]' })).status, 403);
   }
 });
 

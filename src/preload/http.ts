@@ -19,8 +19,8 @@ const OWN = '/__but-why/';
 const SCRIPT = new URL('../overlay.js', import.meta.url);
 const START_LIMIT = 100_000;                                 // a page that still has no first tag after this many bytes gets its script there
 
-const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
-const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
+// A name or an address of this machine, with or without a port.
+const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
 
 const ask = http.request;                                    // taken before the app or the tool changes it
 const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
@@ -76,9 +76,12 @@ function isForeign({ headers: { host = '', origin } }: IncomingMessage): boolean
   return origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host.toLowerCase());
 }
 
-/** Whether a request was sent on this machine, by a page of this server. Not so: a phone in the same network, another website. */
-function fromOwnPage(request: IncomingMessage): boolean {
-  return /^(?:::1$|(?:::ffff:)?127\.)/.test(request.socket.remoteAddress ?? '') && LOCAL_HOST.test(request.headers.host ?? '') && !isForeign(request);
+/** Whether a request was sent on this machine, to this machine. Not so: a phone in the same network, a visitor who comes through a tunnel. */
+function isLocal({ headers, socket }: IncomingMessage): boolean {
+  // A tunnel may write this server's own name into `Host` and `Origin`. It says elsewhere who the visitor is and what they asked for.
+  const told = `${headers['x-forwarded-for'] ?? ''},${headers['x-forwarded-host'] ?? ''}`.split(',').map((name) => name.trim()).filter(Boolean);
+  for (const [, name] of (headers.forwarded ?? '').matchAll(/(?:for|host)=("[^"]*"|[^;,]*)/gi)) told.push(name!.replaceAll('"', '').trim());
+  return [socket.remoteAddress ?? '', headers.host ?? '', ...told].every((name) => LOCAL.test(name));
 }
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
@@ -97,8 +100,10 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   }));
   for (const part of [request, response]) keepRequest(id, part);
 
-  const foreign = isForeign(request);
-  const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && fromOwnPage(request);
+  // Under `Referrer-Policy: no-referrer` the server's own forms send `Origin: null`, as those of another website do.
+  const ownForm = request.headers.origin === 'null' && request.headers['sec-fetch-site'] === 'same-origin';
+  const foreign = !ownForm && isForeign(request);
+  const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && isLocal(request) && !foreign;
   if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
   const addScript = page ? scriptFor(id, response) : null;
   onHead(response, () => {
@@ -245,7 +250,7 @@ function placeIn(start: string, complete: boolean): number | null {
 /** Answers what the page asks the tool. Always true: the app never hears of it. */
 function answerOwn(request: IncomingMessage, response: ServerResponse): true {
   const path = pathOf(request);
-  if (!fromOwnPage(request)) response.writeHead(403).end();
+  if (!isLocal(request) || isForeign(request)) response.writeHead(403).end();
   else if (path === `${OWN}overlay.js`) {
     const script = readFileSync(SCRIPT);
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(script);
@@ -290,7 +295,7 @@ function watchCalls(): void {
   const begin = (call: object, server: string, address: string): void => {
     // The parent is what runs now. When the answer comes, a shared connection may belong to another request.
     const parent = current().requestId;
-    if (parent && address !== new URL(collector().url).host) calls.set(call, { parent, local: LOCAL_SERVER.test(server) });
+    if (parent && address !== new URL(collector().url).host) calls.set(call, { parent, local: LOCAL.test(server) });
   };
   // Without an id: nobody knows what the server behind this call has written.
   const finish = (call: object, id: string | null): void => {
