@@ -345,12 +345,16 @@ class ObjectCells {
     const found = this.places.get(model);
     if (found) return found;
     const { schema = null, table: name = '', fields = [] } = this.models[model] ?? {};
-    const table = tablesOf(this.catalog).find({ schema, table: name }), relations = fields.filter((field) => field.kind === 'object');
+    // Once the connection has changed its search path, a name without a schema tells nothing. Prisma always writes the schema.
+    const isHidden = this.event.ownPath === true && this.event.via === 'drizzle' && schema === null;
+    const table = isHidden ? null : tablesOf(this.catalog).find({ schema, table: name }), relations = fields.filter((field) => field.kind === 'object');
     const columns = fields.flatMap((field) => {
       const column = field.kind === 'object' ? undefined : table?.columns.find((one) => one.column === field.column);
       return column ? [{ field, column }] : [];
     });
-    const place = { model, table, columns, relations, names: new Set(fields.map((field) => field.name)), complete: table !== null && columns.length + relations.length === fields.length };
+    // Of a hidden table a newer catalog says no more.
+    const complete = isHidden || table !== null && columns.length + relations.length === fields.length;
+    const place = { model, table, columns, relations, names: new Set(fields.map((field) => field.name)), complete };
     this.places.set(model, place);
     return place;
   }

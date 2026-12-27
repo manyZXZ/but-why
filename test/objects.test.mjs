@@ -471,6 +471,19 @@ test('the schema of a model, else the search path', () => {
   const schemaOf = (schema) => run('User.findFirst', {}, { id: 'u1' }, { catalog: two, models: modelsOf({ User: { schema } }) }).reads[0].cell.schema;
   assert.deepEqual([schemaOf(null), schemaOf('public')], ['shop', 'public']);
 });
+test('Drizzle on a connection with its own search path: a model without a schema gives no cells, one with a schema does', () => {
+  const from = catalogOf({ 'public.users': TABLES.users, 'public.orders': TABLES.orders, 'tenant_b.users': TABLES.users });
+  const Order = { ...models.Order, schema: 'public' }, own = { catalog: from, models: { ...models, Order } };
+  const cells = (operation, result, event) => run(operation, {}, result, { ...own, event }).reads.map(({ cell }) => `${cell.schema}.${nameOf(cell)}`);
+  const users = [{ id: 'u1', coins: 777, orders: [{ id: 7, total: '12.5' }] }], orders = { id: 7, total: '12.5', user: { id: 'u1', coins: 777 } };
+  const drizzle = { via: 'drizzle' }, moved = { ...drizzle, ownPath: true }, ofUser = ['public.users.u1.id', 'public.users.u1.coin_balance'], ofOrder = ['public.orders.7.id', 'public.orders.7.total'];
+  assert.deepEqual([cells('User.findMany', users, drizzle), cells('User.findMany', users, moved)], [[...ofUser, ...ofOrder], ofOrder]);
+  assert.deepEqual([cells('Order.findFirst', orders, drizzle), cells('Order.findFirst', orders, moved)], [[...ofOrder, ...ofUser], ofOrder]);
+  // Prisma writes the schema into its SQL.
+  assert.deepEqual(cells('User.findMany', users, { ownPath: true }), [...ofUser, ...ofOrder]);
+  // A newer catalog says no more.
+  assert.equal(objectsAreKnown(eventOf('User.findMany', {}, users, moved), own.models, from), true);
+});
 test('a table that the catalog does not have yet', () => {
   const old = catalogOf({ orders: TABLES.orders });
   assert.deepEqual(run('User.findFirst', { where: { id: 'u1' } }, { id: 'u1' }, { catalog: old }), nothing);
