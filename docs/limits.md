@@ -39,6 +39,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - A row whose primary key changes counts as a new row.
+- If a trigger rewrites the primary key and the query does not return it, the write can be shown for the key in the query.
 - A column with `@updatedAt` is only ever "maybe written by".
 - `money` and `timetz` values through Prisma are not followed.
 - Two `timestamptz` keys less than 1 ms apart count as one row.
