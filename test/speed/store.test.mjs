@@ -35,6 +35,20 @@ test('300 texts against 100,000 cells: under 300 ms', async () => {
   assert.ok(median < 300, `${times.map(Math.round)} ms`);
 });
 
+test('a route saves 33,000 rows one by one, more than the history holds: a batch of 500 takes less than a second', async () => {
+  const store = new HistoryStore(), columns = ['id', 'name', 'price', 'stock'], text = `insert into products (${columns}) values ($1, $2, $3, $4)`;
+  await store.add([catalog, { t: 'request', id: 'import', method: 'POST', path: '/api/import', at: 1 }], 'run');
+  const insert = (i) => ({ t: 'sql', via: null, db: 'local', tx: null, text, params: columns.map((name) => product(i)[name]), requestId: 'import', site: { file: 'app/api/import/route.ts', line: 3 }, at: 2 + i,
+    fields: [], rows: [], rowCount: 1, truncated: false, error: null });
+  for (let i = 0; i < 33_000; i += 500) {
+    const events = Array.from({ length: 500 }, (_, n) => insert(i + n)), start = performance.now();
+    await store.add(events, 'run');
+    const took = performance.now() - start;
+    assert.ok(took < 1_000, `${Math.round(took)} ms after ${i} rows. The app waits ten seconds for an answer`);
+  }
+  assert.equal(store.writes({ db: 'shop:5:1', schema: 'public', table: 'products', key: { id: 'p32999' }, column: 'stock' }).length, 1);
+});
+
 const LIST = { id: 'text', title: 'text', status: 'text', price: 'numeric', stock: 'int4', active: 'bool', created_at: 'timestamptz', updated_at: 'timestamptz', category: 'text', owner_id: 'int4' };
 const PROFILE = { id: 'text', name: 'text', coins: 'int4' };
 const both = { ...catalog, columns: [['orders', LIST], ['users', PROFILE]].flatMap(([table, columns], at) => Object.entries(columns).map(([column, type], i) =>
