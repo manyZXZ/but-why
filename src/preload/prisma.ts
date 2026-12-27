@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { isDate } from 'node:util/types';
 import type { AppEvent, Models } from '../shared/protocol.js';
 import { current, runWithCall, tick, type Call } from './context.js';
@@ -11,7 +12,8 @@ import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './s
 // What the tool uses of Prisma's own objects. None of it has public types; it is the same in 5, 6 and 7 where nothing is said.
 interface Field { name: string; dbName?: string | null; kind: string; type: string }
 interface Model { dbName: string | null; schema?: string | null; fields: Field[] }              // 5 has no schema
-interface DataModel { models: Record<string, Model>; enums: Record<string, { values: { name: string; dbName: string | null }[] }> }   // 7 has no enums
+interface Enum { values: { name: string; dbName: string | null }[] }
+interface DataModel { models: Record<string, Model>; enums: Record<string, Enum> }               // `enums` is empty in 7
 interface EngineConfig {
   adapter?: { adapterName?: string; config?: object; options?: { schema?: string } };
   inlineSchema?: string;
@@ -19,7 +21,9 @@ interface EngineConfig {
   overrideDatasources?: Record<string, { url?: string }>;
   env?: Record<string, string>;
 }
-interface Engine { transaction(action: 'start' | 'commit' | 'rollback', headers: unknown, info: { id: string; newTxId?: string }): Promise<{ id: string }> }
+interface Engine {
+  transaction(action: 'start' | 'commit' | 'rollback', headers: unknown, info: { id: string; newTxId?: string }): Promise<{ id: string }>;
+}
 interface Client {
   _originalClient: Client;
   _clientVersion: string;
@@ -86,10 +90,10 @@ const wrapped = new WeakSet<object>();
 
 function nameOf(client: Client): string | null {
   const name = names.get(client);
-  return name === undefined ? start(client) : name;
+  return name === undefined ? introduce(client) : name;
 }
 
-function start(client: Client): string | null {
+function introduce(client: Client): string | null {
   const { adapter } = client._engineConfig;
   let owner = Object.getPrototypeOf(client);
   while (owner && !Object.hasOwn(owner, '_executeRequest')) owner = Object.getPrototypeOf(owner);
@@ -139,7 +143,8 @@ function modelsOf({ _runtimeDataModel: { models, enums }, _engineConfig: config 
 /** The text between the braces of every model and enum in a Prisma schema, without comments. */
 function blocksOf(schema: string): Map<string, string> {
   const text = schema.replace(/("(?:[^"\\\n]|\\.)*")|\/\/.*|\/\*[\s\S]*?\*\//g, '$1');
-  return new Map([...text.matchAll(/^\s*(?:model|view|enum)\s+(\w+)\s*\{((?:"(?:[^"\\\n]|\\.)*"|[^"}])*)\}/gm)].map(([, name, body]) => [name!, body!]));
+  const blocks = text.matchAll(/^\s*(?:model|view|enum)\s+(\w+)\s*\{((?:"(?:[^"\\\n]|\\.)*"|[^"}])*)\}/gm);
+  return new Map([...blocks].map(([, name, body]) => [name!, body!]));
 }
 
 /** Prisma 5 and 6 do not follow the `search_path` of the database, only this parameter of the address. */
@@ -152,7 +157,8 @@ function schemaOfConnection({ inlineDatasources = {}, overrideDatasources = {}, 
 // ---- Transactions
 
 type State = Extract<AppEvent, { t: 'tx' }>['state'];
-interface Transaction { tx: string; used: boolean; aborted: boolean; marks: boolean[] }       // marks: `aborted` at the start of each inner one
+/** marks: one for each inner transaction that is open, with what `aborted` was at its start. */
+interface Transaction { tx: string; used: boolean; aborted: boolean; marks: boolean[] }
 
 const transactions = new Map<string, Transaction>();
 const batches = new WeakMap<object, { tx: string; open: number; failed: boolean }>();
@@ -186,8 +192,9 @@ function watchTransactions(engine: Engine): void {
 const nameIn = (id: string): string => `prisma:${id}`;
 
 function started(id: string, outer?: string): void {
-  if (outer) mark(transactions.get(nameIn(outer)) ?? open(nameIn(outer)));
-  else open(nameIn(id));
+  if (!outer) return void open(nameIn(id));
+  const around = transactions.get(nameIn(outer));
+  if (around) mark(around);            // if it is not known yet, its first operation tells how deep it is
 }
 
 function open(tx: string): Transaction {
@@ -217,8 +224,8 @@ function ended(tx: string, action: 'commit' | 'rollback', succeeded: boolean): v
 }
 
 function close({ tx, used }: Transaction, state: 'commit' | 'rollback'): void {
-  transactions.delete(tx);
-  if (used) tell(tx, state);           // 7 also runs `$transaction([...])` this way, and its parts do not carry this id
+  // Work that comes too late finds it closed already.
+  if (transactions.delete(tx) && used) tell(tx, state);       // 7 also runs `$transaction([...])` this way, and its parts do not carry this id
 }
 
 /** The transaction that this client stands for. */
@@ -285,7 +292,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
-        error: own ? { code: error?.code ?? null, message: String(error?.message ?? error).slice(-longest) } : null,
+        error: own ? { code: error?.code ?? null, message: stripVTControlCharacters(String(error?.message ?? error)).slice(-longest) } : null,
         requestId: call.requestId, site: call.site, at: tick() });
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
@@ -336,7 +343,8 @@ function plain(top: unknown, topModel: string | null, models: DataModel['models'
   let room = most;
   let cut = false;
   const copy = (value: unknown, model: string | null, keys: Keys): unknown => {
-    if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
+    if (value === null || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
     if (typeof value === 'string') return value.length > longest ? omitted : value;
     if (typeof value === 'bigint') return String(value);
     if (typeof value !== 'object') return undefined;
@@ -391,7 +399,7 @@ function written(value: unknown): string {
   if (isDate(value)) return Number.isNaN(value.getTime()) ? 'null' : value.toISOString().slice(0, 23).replace('T', ' ').replace('.000', '');
   if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
   if (Array.isArray(value)) return `[${value.map(written)}]`;
-  if (typeof value !== 'object' || value === null || (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype) return String(value);
+  if (typeof value !== 'object' || value === null || (Object.getPrototypeOf(value) ?? Object.prototype) !== Object.prototype) return String(value ?? null);
   return JSON.stringify(value, (_key, item) => (typeof item === 'bigint' ? String(item) : item));
 }
 
@@ -399,14 +407,15 @@ const inAdapter = (file: string): boolean => /[\\/]@prisma[\\/]adapter-pg[\\/]/.
 /** Next.js packs the adapter into files of its own, and only their source maps tell. */
 const fromAdapter = (frame: Frame): boolean => inAdapter(frame.file) || (hasAdapter && inAdapter(mapFrame(frame).file));
 
-// Prisma sends the work of one moment in the context of its first query. So the stack says whether a query is Prisma's,
-// and text and parameters say which raw call it belongs to.
+// Prisma sends the transactions of one moment, and the reads it can join, in the context of the first query. So the stack says
+// whether a query is Prisma's, and text and parameters say which raw call it belongs to. The context only decides between equal ones.
 claimQueries((text, values, frames) => {
   if (!frames.some(fromAdapter)) return null;
-  const same = [...waiting].filter((raw) => text === raw.text || text.startsWith(`${raw.text} /*`));
-  const exact = same.filter((raw) => raw.values.length === values.length && raw.values.every((value, i) => written(value) === written(values[i])));
   const { call } = current();
-  const found = exact.find((raw) => raw.call === call) ?? exact[0] ?? same[0];
+  const fits = (raw: Raw): boolean => raw.values.length === values.length && raw.values.every((value, i) => written(value) === written(values[i]));
+  const rank = (raw: Raw): number => (fits(raw) ? 2 : 0) + (raw.call === call ? 1 : 0);
+  const same = [...waiting].filter((raw) => text === raw.text || text.startsWith(`${raw.text} /*`));
+  const [found] = same.sort((a, b) => rank(b) - rank(a));
   if (!found) return 'hidden';
   waiting.delete(found);
   return { call: found.call, db: found.db };
