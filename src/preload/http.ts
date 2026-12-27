@@ -21,6 +21,8 @@ const EXPOSE = 'access-control-expose-headers';
 const OWN = '/__but-why/';
 const SCRIPT = new URL('../overlay.js', import.meta.url);
 const START_LIMIT = 100_000;                                 // a page that still has no first tag after this many bytes gets its script there
+const NAMES = 5;                                             // that get a line in the terminal: a visitor can make up as many as they like
+const NAME_LENGTH = 60;
 
 // A name or an address of this machine, with or without a port.
 const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
@@ -78,12 +80,23 @@ function isForeign({ headers: { host = '', origin } }: IncomingMessage): boolean
   return origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host.toLowerCase());
 }
 
+/**
+ * The names that a request calls this server by, and the addresses that it comes from. A tunnel may write the server's own name into
+ * `Host` and `Origin`: it says elsewhere who the visitor is and what they asked for.
+ */
+function wayOf({ headers, socket }: IncomingMessage): { names: string[]; addresses: string[] } {
+  const listed = (header: unknown): string[] => String(header ?? '').split(',').map((one) => one.trim()).filter(Boolean);
+  const forwarded = (part: RegExp): string[] => [...(headers.forwarded ?? '').matchAll(part)].map(([, one]) => one!.replaceAll('"', '').trim());
+  return {
+    names: [headers.host ?? '', ...listed(headers['x-forwarded-host']), ...forwarded(/host=("[^"]*"|[^;,]*)/gi)],
+    addresses: [socket.remoteAddress ?? '', ...listed(headers['x-forwarded-for']), ...forwarded(/for=("[^"]*"|[^;,]*)/gi)],
+  };
+}
+
 /** Whether a request was sent on this machine, to this machine. Not so: a phone in the same network, a visitor who comes through a tunnel. */
-function isLocal({ headers, socket }: IncomingMessage): boolean {
-  // A tunnel may write this server's own name into `Host` and `Origin`. It says elsewhere who the visitor is and what they asked for.
-  const told = `${headers['x-forwarded-for'] ?? ''},${headers['x-forwarded-host'] ?? ''}`.split(',').map((name) => name.trim()).filter(Boolean);
-  for (const [, name] of (headers.forwarded ?? '').matchAll(/(?:for|host)=("[^"]*"|[^;,]*)/gi)) told.push(name!.replaceAll('"', '').trim());
-  return [socket.remoteAddress ?? '', headers.host ?? '', ...told].every((name) => LOCAL.test(name));
+function isLocal(request: IncomingMessage): boolean {
+  const { names, addresses } = wayOf(request);
+  return [...names, ...addresses].every((one) => LOCAL.test(one));
 }
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
@@ -105,14 +118,17 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   // Under `Referrer-Policy: no-referrer` the server's own forms send `Origin: null`, as those of another website do.
   const ownForm = request.headers.origin === 'null' && request.headers['sec-fetch-site'] === 'same-origin';
   const foreign = !ownForm && isForeign(request);
-  const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && isLocal(request) && !foreign;
+  const { accept = '', 'sec-fetch-dest': target } = request.headers;
+  // At a name that is neither HTTPS nor localhost a browser does not say what it wants the answer for.
+  const opened = request.method !== 'HEAD' && !foreign && (target === undefined ? accept.includes('text/html') : target === 'document');
+  const local = opened && isLocal(request), page = local && target !== undefined;
   if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
-  const addScript = page ? scriptFor(id, request, response) : null;
+  const atHead = page ? scriptFor(id, request, response) : opened && !local ? lineFor(request, response) : null;
   onHead(response, (status) => {
     // Always the own id, also over one that a proxy has copied from the server behind it.
     response.setHeader(ID, id);
     if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
-    addScript?.(status);
+    atHead?.(status);
   });
 }
 
@@ -236,11 +252,32 @@ function sayStopped(path: string): void {
   saidStopped = true;
 }
 
-function isPage(response: ServerResponse): boolean {
-  const header = (name: string): string => String(response.getHeader(name) ?? '');
-  return /^text\/html\b(?!.*utf-16)/i.test(header('content-type')) && /^(?:identity)?$/i.test(header('content-encoding'))
-    && !/^\s*attachment/i.test(header('content-disposition'));
+const named = new Set<string>();
+
+/** Says why a page gets no script that was not opened at localhost, once for each name. What it returns runs when the head is written. */
+function lineFor(request: IncomingMessage, response: ServerResponse): (status: number) => void {
+  const { names, addresses } = wayOf(request), { tool } = systemTexts();
+  const other = names.find((name) => !LOCAL.test(name)), name = other ?? names[0]!;
+  // Another server on this machine may stand in front, with a port of its own. A container's port may have another number outside.
+  const port = LOCAL.test(addresses[0]!) ? request.socket.localPort : /:(\d+)$/.exec(name)?.[1];
+  const short = name.length > NAME_LENGTH ? `…${name.slice(-NAME_LENGTH)}` : name, own = `localhost${port ? `:${port}` : ''}`;
+  return (status) => {
+    // The browser has kept the page of a 304. One that leads on to another says nothing yet.
+    if (status !== 304 && !(status < 300 && isHtml(response))) return;
+    // The visitor has sent it: the terminal gets nothing that is no name. Without an address, as from a pipe, the reason is not known.
+    if (!/^[\w.:[\]-]+$/.test(name) || !addresses[0] || named.has(name) || named.size >= NAMES) return;
+    named.add(name);
+    process.stderr.write(`but-why: ${other ? tool.otherName(short, own) : tool.otherAddress(short)}\n`);
+  };
 }
+
+const headerOf = (response: ServerResponse, name: string): string => String(response.getHeader(name) ?? '');
+
+const isHtml = (response: ServerResponse): boolean =>
+  /^text\/html\b(?!.*utf-16)/i.test(headerOf(response, 'content-type')) && !/^\s*attachment/i.test(headerOf(response, 'content-disposition'));
+
+/** Whether the script can be written into this answer. */
+const isPage = (response: ServerResponse): boolean => isHtml(response) && /^(?:identity)?$/i.test(headerOf(response, 'content-encoding'));
 
 // What can stand before the first tag: white space, comments, the doctype.
 const FILLER = /(?:\xef\xbb\xbf|[\t\n\f\r ]|<!--[^]*?-->|<(?!!--)[!?][^>]*>)*/y;

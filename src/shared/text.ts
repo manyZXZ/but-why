@@ -11,6 +11,8 @@ const en = {
     nothing: (reason: string) => `can show nothing about the values in your database, neither where they came from nor what is stored now (${reason})`,
     oneSocket: 'your app has one open socket to it, and a second connection needs a socket of its own',
     noScript: (path: string) => `cannot work on ${path}, the page's Content-Security-Policy does not let it in`,
+    otherName: (name: string, own: string) => `cannot work on ${name}, open the page at ${own}`,
+    otherAddress: (name: string) => `cannot work on ${name}, the requests reach your app from another address. If it runs in a container, start it outside of one`,
   },
   /** The command `but-why`. */
   command: {
@@ -138,6 +140,8 @@ const tr: typeof en = {
     nothing: (reason) => `veritabanından hiçbir şey gösteremez, değerlerin ne kaynağını ne de şimdiki halini (${reason})`,
     oneSocket: 'uygulamanın oraya açık tek bir soketi var, ikinci bir bağlantıya ayrı bir soket gerekir',
     noScript: (path: string) => `${path} sayfasında çalışamaz, sayfanın Content-Security-Policy başlığı ona izin vermiyor`,
+    otherName: (name: string, own: string) => `${name} adresinde çalışamaz, sayfayı ${own} adresinde aç`,
+    otherAddress: (name: string) => `${name} adresinde çalışamaz, istekler uygulamana başka bir adresten geliyor. Uygulama bir container içindeyse onu dışarıda başlat`,
   },
   command: {
     usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev',

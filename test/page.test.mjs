@@ -32,7 +32,7 @@ before(async () => {
   const bundle = (name, contents, options) => build({ stdin: { contents, resolveDir: root, loader: 'ts' }, outfile: path.join(files, name), bundle: true, format: 'iife', logLevel: 'error', ...options });
   const env = { FILES: files };
   [browser, app, api, plain, proxy] = await Promise.all([
-    chromium.launch({ channel: 'chrome', headless: true }),
+    chromium.launch({ channel: 'chrome', headless: true, args: ['--host-resolver-rules=MAP *.test 127.0.0.1'] }),
     startApp(command, { env: { ...env, ...recorder.env } }),
     startApp(command, { env: { ...env, ...recorder.env } }),
     startApp(command, { env: { ...env, NODE_OPTIONS: '' } }),
@@ -662,6 +662,21 @@ test('a page that is open at another address than its server knows, through a se
   await answered(page, '/api/through-a-front');
   assert.equal(await askFor(page, ...sentences), sentences.join(' '));
   assert.deepEqual([said, recorder.calls.length], [[], calls]);
+  await close();
+});
+
+test('a page that is opened by another name than localhost stays as it is, and the terminal says once where to open it', async (t) => {
+  const shop = await startApp(command, { env: { FILES: files, ...recorder.env, LC_ALL: 'en_US.UTF-8' } });
+  t.after(() => shop.stop());
+  const { port } = new URL(shop.url), lines = () => shop.output.join('').split('\n').filter(Boolean);
+  const { page, said, close } = await open(`http://myshop.test:${port}/`);
+  assert.equal(await page.evaluate(() => typeof window.__BUT_WHY_PAGE__), 'undefined');
+  await page.evaluate(() => fetch('/').then((response) => response.text()));
+  await page.reload();
+  await page.goto(`http://other.test:${port}/`);              // what came before it has arrived when its line is there
+  await until(() => lines().length > 1, 'the second line');
+  assert.deepEqual(lines(), ['myshop.test', 'other.test'].map((name) => `but-why: cannot work on ${name}:${port}, open the page at localhost:${port}`));
+  assert.deepEqual(said, []);
   await close();
 });
 
