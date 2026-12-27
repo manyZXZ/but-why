@@ -9,7 +9,8 @@ const OBJECTS = 100_000;                                     // per press of Alt
 const BIG = 50;                                              // elements or fields: such a list is often handed to every row
 const MOST = 40;                                             // objects per text: more of them would be candidates anyway
 const CHECKS = 5_000;                                        // comparisons of rows per text
-const ANSWERS = 20;                                          // per method and path
+const ANSWERS = 20;                                          // per method and path, or as many as have together
+const SMALL = 2_000;                                         // objects
 const LONG = 2_000;                                          // the history keeps no longer text either
 const BESIDE = 200;                                          // the same for a text beside the value: it is sent with every text on the screen
 const HELD = 20;                                             // values that stand in place of the shown one
@@ -51,12 +52,15 @@ interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single val
 /** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
 interface Holding extends Part { props: Part; kept: Part;    // kept: in a state or a context
   lone: Set<Scalar> }                                        // single values that are a state of their own
-interface Answer { requestId: string; walks: Walk[] }
+interface Answer { requestId: string; walks: Walk[]; path: string;
+  like: string }                                             // the question without its long numbers: every poll with the time in it asks alike
 /** A React key above a text. `place`: it may only be the number of this place in the list. Then it stands for nothing but the row with this id at the same place. */
 interface Key { id: string; place: number | null; element: Element | null }   // element: what it is the key of, as far as it is around the text
 /** What one component or one answer has to say about a text. */
-interface Group { from: Evidence['from']; requestId: string | null; distance: number; walks: Walk[]; found: Found[];
+interface Group { from: Evidence['from']; answer: Answer | null; distance: number; walks: Walk[]; found: Found[];
   handed: boolean; isState: boolean; named: boolean }        // handed: the component got the value alone
+
+const NOTHING: Found = { direct: [], inRows: [], byId: new Map(), positions: new Set(), named: false, deep: false };
 
 const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
 const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
@@ -126,6 +130,7 @@ class Search {
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
   private reads = 0;
   private newest: Answer[] | null = null;
+  readonly leftOut = new Set<string>();                      // the paths of which not all answers are read
 
   /**
    * The copy of this fiber that is on screen. React keeps two, and the one a DOM node points to is often one update old:
@@ -340,16 +345,24 @@ class Search {
     return [];
   }
 
-  /** The newest answer to each question of the page, the newest first. An address with the time in it is a new question every time, so there is a limit. */
+  /**
+   * The newest answer to each question of the page, the newest first. An address with the time in it is a new question every time, so there is a limit.
+   * A list in which every row asks for its own value has many small answers: they are all read.
+   */
   answers(requests: PageRequest[]): Answer[] {
     if (this.newest) return this.newest;
-    const asked = new Set<string>(), perPath = new Map<string, number>(), answers: Answer[] = this.newest = [];
+    const asked = new Set<string>(), perPath = new Map<string, { count: number; objects: number }>(), answers: Answer[] = this.newest = [];
     for (let i = requests.length - 1; i >= 0; i--) {
-      const request = requests[i]!, { id, method, path, json } = request, question = askedOf(request), before = perPath.get(`${method} ${path}`) ?? 0;
-      if (id === null || !isPlain(json) || asked.has(question) || before === ANSWERS) continue;
+      const request = requests[i]!, { id, json } = request, path = `${request.method} ${request.path}`, question = askedOf(request);
+      if (id === null || !isPlain(json) || asked.has(question)) continue;
       asked.add(question);
-      perPath.set(`${method} ${path}`, before + 1);
-      answers.push({ requestId: id, walks: this.walk(json, 1) });
+      const { count, objects } = perPath.get(path) ?? { count: 0, objects: 0 }, left = this.left;
+      if (count >= ANSWERS && objects >= SMALL) {
+        this.leftOut.add(path);
+        continue;
+      }
+      answers.push({ requestId: id, walks: this.walk(json, 1), path, like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
+      perPath.set(path, { count: count + 1, objects: objects + left - this.left });
     }
     return answers;
   }
@@ -368,9 +381,9 @@ class Search {
   find(walk: Walk, text: string, locales: string[]): Found {
     let found = walk.found.get(text);
     if (found) return found;
-    found = { direct: [], inRows: [], byId: new Map(), positions: new Set(), named: false, deep: false };
-    walk.found.set(text, found);
-    for (const value of this.meaning(text, locales)) for (const place of walk.places.get(value) ?? []) {
+    const values = this.meaning(text, locales).filter((value) => walk.places.has(value));
+    walk.found.set(text, found = values.length ? { direct: [], inRows: [], byId: new Map(), positions: new Set(), named: false, deep: false } : NOTHING);
+    for (const value of values) for (const place of walk.places.get(value)!) {
       const { path, ids, deep } = place.held, row = path.at(-1);
       if (deep) {
         found.deep = true;
@@ -461,7 +474,7 @@ class Search {
 function rowsLacking(field: string, id: string, walk: Walk): Held[] {
   const name = `${id} ${field}`;
   let rows = walk.lacking.get(name);
-  if (!rows) walk.lacking.set(name, rows = (walk.rows.get(id) ?? []).filter(({ object }) => !(field in object)));
+  if (!rows) walk.lacking.set(name, rows = walk.rows.get(id)!.filter(({ object }) => !(field in object)));
   return rows;
 }
 
@@ -481,6 +494,15 @@ function tied(path: Step[], keys: Key[], anywhere = false): number[] | null {
 /** Whether the element that is tied to this key is what the key stands for. Else it only refers to that. */
 function isItself(path: Step[], used: number[], at: number, keys: Key[]): boolean {
   return path[path.length - 1 - used.indexOf(at)]!.own.includes(keys[at]!.id);
+}
+
+/** What a record calls itself. */
+function idOf(object: Record<string, unknown>): string | null {
+  for (const field of ['id', 'key', 'slug', 'uuid']) {
+    const id = scalar(read(object, field));
+    if (id !== undefined && id !== null) return `${field} ${id}`;
+  }
+  return null;
 }
 
 function siblingsOf(held: Held): Record<string, Scalar> {
@@ -542,11 +564,14 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     const { walks, bare } = search.holding(maker), found = look(walks), roots = found.flatMap(({ direct }) => direct.filter(({ held }) => held.root));
     const handed = roots.length > 0 || walks.some(({ children }) => isIn(children)), isState = isIn(bare);
     if (!handed && !isState && !found.some(({ direct, inRows }) => direct.length || inRows.length)) break;
-    groups.push({ from: 'react', requestId: null, distance: i + 1, walks, found, handed, isState,
+    groups.push({ from: 'react', answer: null, distance: i + 1, walks, found, handed, isState,
       named: handed ? roots.some(({ held }) => held.ids.length) : found.some(({ named }) => named) });
   }
   const answers = search.answers(requests), theirs = answers.flatMap(({ walks }) => walks);
-  for (const { requestId, walks } of answers) groups.push({ from: 'json', requestId, distance: FROM_JSON, walks: theirs, found: look(walks), handed: false, isState: false, named: false });
+  for (const answer of answers) {
+    const found = look(answer.walks);
+    if (found.some((one) => one !== NOTHING)) groups.push({ from: 'json', answer, distance: FROM_JSON, walks: theirs, found, handed: false, isState: false, named: false });
+  }
 
   const isBound = ({ held, key }: Place, walks: Walk[]): boolean => {
     if (--checks < 0) return false;
@@ -555,7 +580,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     // Orders and users may carry the same numbers. Then nobody knows which of the two a key means.
     // The lines of an order carry its number too, but as `orderId`: they do not make the order doubtful.
     const near = used[0]!, itself = isItself(held.path, used, near, keys);
-    for (const { id } of keys.slice(0, near + 1)) for (const walk of walks) for (const other of rowsLacking(key, id, walk)) {
+    for (const { id } of keys.slice(0, near + 1)) for (const walk of walks) if (walk.rows.has(id)) for (const other of rowsLacking(key, id, walk)) {
       if (--checks < 0) return false;
       const its = held.path.some((step) => step.object === other.object) ? null : tied(other.path, keys, true);
       if (its && used.every((at) => its.includes(at)) && (!itself || isItself(other.path, its, near, keys))) return false;
@@ -577,10 +602,18 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   const count = String(Number(shown)) === shown ? Number(shown) : null;
   // A lone state or context nearer than the object: a counter that starts at 1 is not the `id` of product 1 around it.
   let rival = keys.some(({ id }) => id === shown) || groups.slice(0, main + 1).some(({ isState }) => isState);
+  const newest = new Map<string, Answer>();                  // by what was asked, the field and the id
   for (const group of groups) {
-    const { from, requestId, distance, walks, found, handed } = group, names = new Set<string>();
+    const { from, answer, distance, walks, found, handed } = group, requestId = answer?.requestId ?? null, names = new Set<string>();
     const add = (place: Place, row: Evidence['row']): boolean => {
       const list = row === 'loose' ? loose : evidence, passed = handed && !place.held.root;
+      if (answer) {
+        // An answer that was not read could name another row, unless React has the record itself.
+        if (row !== 'loose' && main < 0 && search.leftOut.has(answer.path)) cut = true;
+        const id = idOf(place.held.object), name = `${answer.like} ${place.key} ${id}`;
+        if (id !== null && !newest.has(name)) newest.set(name, answer);
+        if (id !== null && newest.get(name) !== answer) return true;     // a page that polls gets the same record again and again
+      }
       if (list.length === MOST) {
         cut ||= row !== 'loose';
         return false;

@@ -74,9 +74,9 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
 }
 
 /** The same question on a page of `cases.jsx` with both versions. They have to answer alike. */
-async function askBoth(name, texts, use = (page) => page.evaluate((all) => all.map((text) => window.ask(...[text].flat())), texts), data = {}) {
+async function askBoth(name, texts, use = (page) => page.evaluate((all) => all.map((text) => window.ask(...[text].flat())), texts), data = {}, file = 'cases') {
   const answers = await Promise.all(Object.keys(REACTS).map(async (version) => {
-    const page = await open(version, 'cases', name, { data, texts: texts.map((text) => [text].flat()[0]) });
+    const page = await open(version, file, name, { data, texts: texts.map((text) => [text].flat()[0]) });
     try {
       const answer = await use(page);
       assert.deepEqual(page.errors, [], `React ${version}`);
@@ -270,22 +270,61 @@ for (const [how, ask] of [
     await page.close();
   }
 });
-test('answers: of the same question only the newest, of many questions to one path only the 20 newest', async () => {
+for (const [how, ask] of [['a text', (table) => ['/api/rpc', post({ table, id: 1 })]], ['a query', (table) => [`/api/row?table=${table}&id=1`]], ['a number', (table) => [`/api/row?table=${table.length}&id=1`]]]) test(`answers: record 1 of two tables from one address, asked for with ${how}: both are offered`, async () => {
+  const tables = ['users', 'team'], tableOf = (address, body) => tables.find((table) => [table, String(table.length)].includes(body?.table ?? /table=(\w+)/.exec(address)[1]));
+  const reads = tables.flatMap((table) => { const key = { id: '1' }; return [['id', 1], ['coins', 20]].map(([column, value]) => ({ requestId: `request ${table}`, table, key, column, value })); });
+  const { ids, store } = await historyOf({ reads, data: {} });
+  const page = await open('19', 'cases', 'AskedTwice', { data: tables.map(ask), texts: ['ask 0', 'ask 1'], answer: (address, body) => ({ id: `request ${tableOf(address, body)}`, json: { id: 1, coins: 20 } }) });
+  try {
+    for (const name of ['ask 0', 'ask 1']) {
+      const shown = await page.evaluate((text) => window.ask(text), name), { fed, older } = store.find(shown.text, LOCALES, ids);
+      assert.deepEqual([shown.evidence.map(({ requestId }) => requestId).sort(), findSource(shown, fed, older, ids, store).kind], [['request team', 'request users'], 'candidates'], name);
+    }
+  } finally {
+    await page.close();
+  }
+});
+/** 22 users, of whom the first and the last one have 500 coins, and every row asks for its own. */
+const LOG = Array.from({ length: 200 }, (_, i) => ({ at: 1_000 + i }));
+const OWN = Array.from({ length: 22 }, (_, i) => [`/api/balance?user=${i + 1}`]), coinsOf = (user) => (user === 1 || user === 22 ? 500 : 100 + user);
+for (const [what, json, evidence, cut, kind] of [
+  ['small answers: all are read, and both users with 500 coins are offered', (user) => ({ coins: coinsOf(user) }), ['request 1', 'request 22'], false, 'candidates'],
+  ['big ones: only the 20 newest are read, and the page says so', (user) => ({ coins: coinsOf(user), log: LOG }), ['request 22'], true, 'candidates'],
+]) test(`answers: 22 rows that each ask for their own, ${what}`, async () => {
+  const user = (address) => Number(address.split('=')[1]);
+  const reads = OWN.flatMap(([address]) => { const key = { id: String(user(address)) }; return [['id', user(address)], ['coins', coinsOf(user(address))]].map(([column, value]) => ({ requestId: `request ${user(address)}`, table: 'users', key, column, value })); });
+  const { ids, store } = await historyOf({ reads, data: {} });
+  const page = await open('19', 'cases', 'AskedTwice', { data: OWN, texts: OWN.map((_, i) => `ask ${i}`), answer: (address) => ({ id: `request ${user(address)}`, json: json(user(address)) }) });
+  try {
+    for (const name of ['ask 0', 'ask 21']) {
+      const shown = await page.evaluate((text) => window.ask(text), name), { fed, older } = store.find(shown.text, LOCALES, ids);
+      assert.deepEqual([shown.text, shown.evidence.map(({ requestId }) => requestId).sort(), shown.cut], ['500', evidence, cut], name);
+      assert.equal(findSource(shown, fed, older, ids, store).kind, kind, name);
+    }
+    assert.equal((await page.evaluate(() => window.ask('ask 1'))).cut, false, 'no other answer has the coins of user 2');
+  } finally {
+    await page.close();
+  }
+});
+test('answers: of the same question and of the same record only the newest', async () => {
   let sent = 0;
-  const answer = () => ({ id: `request ${++sent}`, json: { id: 1, coins: 20 } });
-  const evidenceOf = async (data) => {
+  const evidenceOf = async (data, more = {}, name = 'AskedTwice') => {
     sent = 0;
-    const page = await open('19', 'cases', 'AskedTwice', { data, texts: data.map((_, i) => `ask ${i}`), answer });
+    const page = await open('19', 'cases', name, { data, texts: data.map((_, i) => `ask ${i}`), answer: () => ({ id: `request ${++sent}`, json: { id: 1, coins: 20, ...more } }) });
     try {
-      return (await page.evaluate(() => [window.ask('ask 0').evidence, window.__BUT_WHY_PAGE__.requests.filter(({ json }) => json).map(({ id }) => id)])).map((list) => list.map((one) => one.requestId ?? one));
+      return await page.evaluate(() => { const { evidence, cut } = window.ask('ask 0'); return { of: evidence.map(({ from, requestId }) => requestId ?? from), cut, all: window.__BUT_WHY_PAGE__.requests.filter(({ json }) => json).map(({ id }) => id) }; });
     } finally {
       await page.close();
     }
   };
-  const [same, all] = await evidenceOf([['/api/me'], ['/api/me'], ['/api/me']]);
-  assert.deepEqual([same, all.length], [[all.at(-1)], 3]);
-  const [some, every] = await evidenceOf(Array.from({ length: 30 }, (_, i) => [`/api/me?t=${i}`]));
-  assert.deepEqual([some, every.length], [every.slice(-20).reverse(), 30]);
+  const same = await evidenceOf([['/api/me'], ['/api/me'], ['/api/me']]);
+  assert.deepEqual([same.of, same.cut, same.all.length], [[same.all.at(-1)], false, 3]);
+  const polls = Array.from({ length: 60 }, (_, i) => [`/api/me?t=${1_766_861_234_567 + 5_000 * i}`]), small = await evidenceOf(polls);
+  assert.deepEqual([small.of, small.cut, small.all.length], [[small.all.at(-1)], false, 60]);
+  // Answers were left out. Where React has the record itself, they could not say anything new.
+  const big = await evidenceOf(polls, { log: LOG }), whole = await evidenceOf(polls, { log: LOG }, 'AskedWhole');
+  assert.deepEqual([big.of, big.cut], [[big.all.at(-1)], true]);
+  assert.deepEqual([whole.of, whole.cut], [['react', whole.all.at(-1)], false]);
 });
 // ---- The key that tells a component from its neighbours
 for (const [name, itemKey, kind] of [
