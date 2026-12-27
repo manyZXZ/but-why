@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+process.env.TZ = 'Europe/Istanbul';                          // the page of these tests is in UTC+3
+const { isSecret, sameValue, ValueIndex } = await import('../dist/shared/value.js');
+
+const languages = ['tr', 'en', 'en-US', 'en-IN', 'hi-IN', 'de', 'de-CH', 'fr', 'fr-CH', 'es', 'es-MX', 'it', 'pt-BR', 'pt-PT', 'nl', 'sv', 'nb', 'da',
+  'fi', 'pl', 'cs', 'ru', 'uk', 'hu', 'ro', 'ja', 'zh-CN', 'ko', 'ar', 'ar-EG', 'fa', 'he', 'id', 'vi', 'th'];
+
+test('columns that hold a secret', () => {
+  const secret = ['password_hash', 'apiKey', 'reset_token', 'key', 'accesstoken', 'accessTokens', 'hashedpassword', 'recovery_keys', 'privatekey', 'sshkey',
+    'userpwd', 'şifre', 'otp', 'Şifre', 'ŞİFRE', 'APIKey', 'api-key', 'private_key', 'webhookSecret', 'cvv', 'refreshToken', 'usage_token_secret', 'gizliAnahtar'];
+  const open = ['keyword', 'coins', 'monkey', 'turkey', 'pinned', 'shipping', 'hashtag', 'token_count', 'maxTokens', 'tokenBalance', 'tokens_used', 'hotkey',
+    'spinner', 'position', 'asphalt', 'publicname'];
+  assert.deepEqual(secret.filter((name) => !isSecret(name)), []);
+  assert.deepEqual(open.filter(isSecret), []);
+});
+
+const at = '2026-12-07T09:05:00.000Z';                       // 12:05 in the page
+const rows = [
+  // text, languages, value, whether it is the same
+  ['1.234,50 ₺', ['tr', 'en'], '1234.50', true],
+  ['$1,234.50', ['en'], 1234.5, true],
+  ['1\u202f234', ['fr'], 1234, true],
+  ['$19.99', ['en'], 1999, true],
+  ['$19.99', ['en'], 19.99, true],
+  ['$19.99', ['en'], '1999.00', false],
+  ['20', ['tr'], 200, false],
+  ['20.000', ['tr', 'en'], 20000, true],
+  ['20.000', ['tr', 'en'], 20, false],
+  ['20.000', ['tr', 'en'], '20.000', true],
+  ['1,500', ['tr'], '1.500', true],
+  ['0.500', ['en'], 0.5, true],
+  ['12.5', ['en'], 125, false],
+  ['0532 123 45 67', ['tr'], '5321234567', false],
+  ['05321234567', ['tr'], '5321234567', false],
+  ['532 123 45 67', ['tr'], '5321234567', false],
+  ['12:30', ['en'], 1230, false],
+  ['27.12.2026', ['tr'], 27122026, false],
+  ['Dec 7', ['tr'], 7, false],
+  ['7 Ara', ['tr'], 7, false],
+  ['5 PM', ['en'], 5, false],
+  ['5 pts', ['en'], 5, true],
+  ['1.2.3', ['en'], 123, false],
+  ['(5.00)', ['en'], -5, true],
+  ['\u22125', ['sv'], -5, true],
+  ['50%', ['en'], 50, true],
+  ['%50', ['tr'], 50, true],
+  ['20 TL', ['tr'], 20, true],
+  ['20 coins', ['en'], 20, false],
+  ['Rs500', ['en-IN'], 500, true],
+  ['u1', ['en'], 1, false],
+  ['u1', ['en'], 'u1', true],
+  ['9007199254740993', ['en'], '9007199254740992', false],
+  ['9007199254740993', ['en'], '9007199254740993', true],
+  ['007', ['en'], 7, false],
+  ['007', ['en'], '007', true],
+  ['7', ['en'], '007', false],
+  ['27.12.2026', ['tr'], '2026-12-27T09:00:00.000Z', true],
+  ['27 Aralık 2026', ['tr'], '2026-12-27T09:00:00.000Z', true],
+  ['28 Aralık 2026', ['tr'], '2026-12-27T09:00:00.000Z', false],
+  ['07.12.2026', ['tr'], at, true],
+  ['7.12.2026', ['tr'], at, true],
+  ['07 Ara 2026', ['tr'], at, true],
+  ['12/7/2026', ['en-US'], at, true],
+  ['12/07/2026', ['en-US'], at, true],
+  ['Dec 7', ['en-US'], at, true],
+  ['Dec 7', ['tr'], at, true],                               // en-US always counts
+  ['Dec 7, 2026', ['en-US'], at, true],
+  ['Monday, December 7, 2026', ['en-US'], at, true],
+  ['2026-12-07', ['tr'], at, true],
+  ['12/7/2026, 12:05:00 PM', ['en-US'], at, true],
+  ['12/7/2026, 12:06:00 PM', ['en-US'], at, false],
+  ['12/7/2026, 12:05:01 PM', ['en-US'], at, false],
+  ['Dec 7, 12:05 PM', ['en-US'], at, true],
+  ['Dec 7, 12:05\u202fPM', ['en-US'], at, true],
+  ['Dec 7, 12:06 PM', ['en-US'], at, false],
+  ['Dec 7, 12:05 AM', ['en-US'], at, false],
+  ['Dec 7, 9:05 AM', ['en-US'], at, false],
+  ['December 7, 2026 at 12:05 PM', ['en-US'], at, true],
+  ['7 Aralık 2026 12:05', ['tr'], at, true],
+  ['07.12.2026 12:05:00', ['tr'], at, true],
+  ['7.12.2026 klo 12.05', ['fi'], at, true],
+  ['2026. 12. 7. 오후 12:05:00', ['ko'], at, true],
+  ['12:05:00 7/12/2026', ['vi'], at, true],
+  ['12/7/2026, 1:05 PM', ['en-US'], '2026-12-07T10:05:00.000Z', true],
+  ['12/7/2026, 1:05 AM', ['en-US'], '2026-12-07T10:05:00.000Z', false],
+  // the value as JSON or cut out of it
+  [at, ['en'], '2026-12-07T12:05:00.000+03:00', true],
+  ['2026-12-07 09:05', ['en'], '2026-12-07T12:05:00.000+03:00', true],
+  ['2026-12-07T09:06:00.000Z', ['en'], '2026-12-07T12:05:00.000+03:00', false],
+  ['2026-12-07T09:05:00.123Z', ['en'], '2026-12-07 09:05:00.123456', true],
+  ['2026-12-26', ['en'], '2026-12-27T01:00:00.000+03:00', true],      // toISOString().slice(0, 10)
+  // without a time zone: local time or UTC
+  ['27.12.2026', ['tr'], '2026-12-27 22:30:00', true],
+  ['28.12.2026', ['tr'], '2026-12-27 22:30:00', true],
+  ['29.12.2026', ['tr'], '2026-12-27 22:30:00', false],
+  ['28.12.2026 01:30', ['tr'], '2026-12-27 22:30:00', true],
+  ['27.12.2026', ['tr'], '2026-12-27', true],
+  ['2026-02-30', ['tr'], '2026-02-30', true],                // not a day: only a text
+  ['02.03.2026', ['tr'], '2026-02-30', false],
+  ['true', ['en'], true, true],
+  ['false', ['en'], true, false],
+  ['  New\n  mug ', ['en'], 'New mug', true],
+  ['New mug', ['en'], 'new mug', false],
+  ['', ['en'], null, false],
+  ['-', ['en'], null, false],
+  ['', ['en'], '', false],
+  ['null', ['en'], null, false],
+  ['Dec 7', ['', 'not a language', 'tr_TR'], at, true],
+];
+
+test('what a text on screen shows', () => {
+  for (const [text, locales, value, same] of rows) {
+    const index = new ValueIndex();
+    index.add(value, 'it');
+    for (const used of [locales, ...locales.map((locale) => [locale])]) {
+      const what = `"${text}" in ${used} and ${JSON.stringify(value)}`;
+      assert.equal(sameValue(text, value, used), same, what);
+      assert.deepEqual(index.find(text, used), same ? ['it'] : [], `index: ${what}`);
+    }
+  }
+});
+
+const formats = [{}, { minimumFractionDigits: 2, maximumFractionDigits: 2 }, ...['TRY', 'USD', 'EUR'].map((currency) => ({ style: 'currency', currency }))];
+const amounts = [0, 5, 20, 999, 1000, 1234, 12345, 1234567, 12345678, 1234.5, 1234567.89, 0.5, 12.5, -1234.5, -20];
+
+test('numbers as Intl writes them in 35 languages', () => {
+  assert.equal(languages.length, 35);
+  const missed = [];
+  for (const language of languages) for (const value of amounts) for (const format of formats) {
+    const text = new Intl.NumberFormat(language, format).format(value);
+    if (!sameValue(text, value, [language])) missed.push(`${language}: ${text} is ${value}`);
+  }
+  assert.deepEqual(missed, []);
+});
+
+test('days and times as Intl writes them in 35 languages', () => {
+  const dates = [{ dateStyle: 'full' }, { dateStyle: 'long' }, { dateStyle: 'medium' }, { dateStyle: 'short' }, { year: 'numeric', month: '2-digit', day: '2-digit' },
+    ...['short', 'long'].flatMap((month) => [{ month, day: 'numeric' }, { year: 'numeric', month, day: 'numeric' }])];
+  const missed = [];
+  const wrong = [];
+  for (const language of languages) for (const iso of [at, '2026-03-05T20:45:07.000Z', '2026-11-30T22:09:00.000Z']) {
+    const date = new Date(iso);
+    const texts = [date.toLocaleDateString(language), date.toLocaleString(language), ...dates.map((format) => date.toLocaleDateString(language, format)),
+      ...['long', 'medium', 'short'].flatMap((dateStyle) => ['medium', 'short'].map((timeStyle) => date.toLocaleString(language, { dateStyle, timeStyle }))),
+      date.toLocaleString(language, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })];
+    for (const text of texts) {
+      if (!sameValue(text, iso, [language])) missed.push(`${language}: ${text}`);
+      if (sameValue(text, new Date(date.getTime() + 2 * 86_400_000).toISOString(), [language])) wrong.push(`${language}: ${text}`);     // one day more can be the same day in UTC
+    }
+  }
+  assert.deepEqual(missed, []);
+  assert.deepEqual(wrong, []);
+});
+
+test('the index finds what looking at every value finds, also after values were taken out', () => {
+  let seed = 7;
+  const random = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const pick = (list) => list[random(list.length)];
+  const day = () => Date.UTC(2026, random(3), 1 + random(28), random(24), random(60), random(3) ? 0 : random(60));
+  const pad = (n) => String(n).padStart(2, '0');
+  const plain = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+  const kinds = [() => random(300), () => String(random(300)), () => random(3000) / 100, () => (random(3000) / 100).toFixed(2), () => (random(3000) / 1000).toFixed(3),
+    () => random(40) * 1000, () => -random(50), () => `Name ${random(80)}`, () => `u${random(50)}`, () => random(2) === 0, () => null, () => '', () => 'true',
+    () => new Date(day()).toISOString(), () => plain(day()), () => plain(day()).slice(0, 10), () => `${plain(day())}+03`, () => `0${random(99)}`];
+  const values = Array.from({ length: 2000 }, () => pick(kinds)());
+  const locales = ['tr', 'en-US', 'de', 'ar-EG'];
+  const texts = Array.from({ length: 300 }, () => {
+    const language = pick(locales);
+    const date = new Date(day());
+    return pick([() => String(random(300)), () => (random(3000) / 100).toLocaleString(language, { style: 'currency', currency: 'USD' }), () => (random(40) * 1000).toLocaleString(language),
+      () => (random(3000) / 1000).toFixed(3), () => `Name ${random(80)}`, () => `u${random(50)}`, () => 'true', () => '', () => '-', () => date.toLocaleDateString(language),
+      () => date.toLocaleString(language), () => date.toLocaleDateString(language, { month: 'short', day: 'numeric' }), () => date.toISOString(), () => date.toISOString().slice(0, 10),
+      () => date.toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }), () => `${pad(random(24))}:${pad(random(60))}`, () => `0${random(99)}`])();
+  });
+  const index = new ValueIndex();
+  const entries = values.map((value, no) => ({ value, no }));
+  for (const entry of entries) index.add(entry.value, entry);
+  let hits = 0;
+  const compare = (left, when) => {
+    for (const text of texts) for (const used of [['tr'], ['de', 'ar-EG']]) {
+      const wanted = left.filter((entry) => sameValue(text, entry.value, used)).map((entry) => entry.no);
+      hits += wanted.length;
+      assert.deepEqual(index.find(text, used).map((entry) => entry.no).sort((a, b) => a - b), wanted, `"${text}" in ${used} ${when}`);
+    }
+  };
+  compare(entries, 'at first');
+  assert.ok(hits > 2000, `only ${hits} hits: the texts do not try the index`);
+  for (const entry of entries) if (entry.no % 3 === 0) index.delete(entry.value, entry);
+  compare(entries.filter((entry) => entry.no % 3 !== 0), 'after a third was taken out');
+  for (const entry of entries) index.delete(entry.value, entry);
+  compare([], 'after all were taken out');
+});
+
+test('the same value of two items: one can go, the other stays', () => {
+  const index = new ValueIndex();
+  index.add(20, 'a');
+  index.add(20, 'b');
+  index.add('20.00', 'c');
+  index.delete(20, 'a');
+  index.delete(20, 'never added');
+  index.delete(21, 'b');
+  assert.deepEqual(index.find('20', ['en']).sort(), ['b', 'c']);
+});
