@@ -43,9 +43,9 @@ export function takeCall(frames: Frame[] = framesOf()): Call {
   return { requestId: current().requestId, site: siteFromFrames(frames, projectRoot) };
 }
 
-/** What an event says about where it comes from. */
-export function originOf({ requestId, site }: Call): Pick<SqlEvent, 'requestId' | 'site' | 'stack'> {
-  return { requestId, site, stack: stackOf(site) };
+/** What an event says about where it comes from. `query`: its text, if the app may have written it. */
+export function originOf({ requestId, site }: Call, query?: string): Pick<SqlEvent, 'requestId' | 'site' | 'stack'> {
+  return { requestId, site, stack: stackOf(site, query) };
 }
 
 /** Runs `fn` for this call, and in its request. */

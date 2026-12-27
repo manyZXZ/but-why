@@ -49,6 +49,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A partition used under its own name counts as another table.
 - A `search_path` changed inside a function, or by `set role`, is not noticed.
 - After `set search_path`, a table name without a schema may stay unknown.
+- A query sent through more than three functions of your own, or through one that builds it without SQL text and that only one function has used yet, can show the line of that function instead of the one that asked for it.
 
 ## Which cell a value is
 

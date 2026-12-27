@@ -74,13 +74,30 @@ test('a file of Next.js: the place in its map, and none for the code of a module
   assert.equal(siteOf(root, [replaced, 25, 176]), null, 'the chunk came again, with newer code');
 });
 
-test('the calls that led to a line: three at most, all in the code of the app', () => {
-  const frames = [[`${packages}\\pg-pool\\index.js`, 45], [`${root}\\lib\\db.ts`, 6, 54], [`${packages}\\p-retry\\index.js`, 9],
-    [`${root}\\app\\buy.ts`, 31, 9], ['node:internal/process/task_queues', 105], [`${root}\\app\\page.tsx`, 12, 3], [`${root}\\server.ts`, 80, 7]];
-  const site = siteOf(root, ...frames);
+test('the calls that led to a line: three at most, all in the code of the app, and none behind a library', () => {
+  const library = [`${packages}\\p-retry\\index.js`, 9], [db, buy, page, server] = [['lib\\db.ts', 6], ['app\\buy.ts', 31], ['app\\page.tsx', 12], ['server.ts', 80]]
+    .map(([file, line]) => [`${root}\\${file}`, line]);
+  const linesOf = (...frames) => stackOf(siteOf(root, [`${packages}\\pg-pool\\index.js`, 45], ...frames)).map(({ line }) => line);
+  const site = siteOf(root, db, buy);
   assert.deepEqual(site, { file: 'lib/db.ts', line: 6 });
-  assert.deepEqual(stackOf(site).map(({ file, line }) => [file, line]), [['lib/db.ts', 6], ['app/buy.ts', 31], ['app/page.tsx', 12]]);
+  assert.deepEqual([linesOf(db, buy, page, server), linesOf(db, buy, library, page), linesOf(db, library, buy)], [[6, 31, 12], [6, 31], [6]]);
   assert.deepEqual([stackOf(null), stackOf({ ...site })], [undefined, undefined]);
+});
+
+test('behind a library a call only counts when it holds the text itself', async () => {
+  const file = path.join(folder, 'calls/routes.mjs'), library = [path.join(folder, 'node_modules/p-retry/index.js'), 9];
+  const code = ['const TEXT = "select id from players";', 'const send = (text) => retry(() => pool.query(text));', 'async function login(next) {',
+    "  await send('select id from users');", '  next();', '}', "const buy = async () => await send('select coins from players');", 'const all = async () => await send(TEXT);'];
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, code.join('\n'));
+  const wrote = (query, ...lines) => {
+    const calls = [[file, 2, 39], library, ...lines.map((line) => [file, line, code[line - 1].search(/send\(|next\(\)/) + 1])];
+    return stackOf(siteOf(folder, ...calls), query).map(({ line, wrote }) => (wrote ? `${line} wrote it` : line));
+  };
+  assert.deepEqual(wrote('select coins from players', 7), [2, '7 wrote it']);
+  assert.deepEqual(wrote('select id from players', 8), [2], 'only named there');
+  assert.deepEqual(wrote('select id from users', 5), [2], 'the next() of the function that has sent the same');
+  assert.deepEqual(wrote(undefined, 7), [2]);
 });
 
 test('a call is the same one in every chunk with its module and after an edit beside it, not after an edit in its function', async () => {
@@ -110,13 +127,13 @@ test('a call is the same one in every chunk with its module and after an edit be
   };
   assert.deepEqual(await edit(`// more\n${queryIn(6)}more();\n`, 7), { ...here, line: 7 });
   const other = await edit(`${queryIn(6)}  with more\n`, 6);
-  assert.deepEqual([other.line, other.spot === here.spot], [6, false]);
+  assert.deepEqual([other.line, other.block === here.block], [6, false]);
 
   // Without a map, the text of the file itself tells it.
   const plain = path.join(folder, 'calls/plain.mjs'), change = 'async function change() {\n  await query(1);\n  await query(2);\n}\n';
   const spotsIn = (text, ...lines) => {
     keepSource(plain, text);
-    return lines.map((line) => stackOf(siteOf(folder, [plain, line, 9]))[0].spot);
+    return lines.map((line) => Object.values(stackOf(siteOf(folder, [plain, line, 9]))[0]).slice(2).join());
   };
   const [first, second] = spotsIn(change, 2, 3);
   assert.notEqual(second, first);
