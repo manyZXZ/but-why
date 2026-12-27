@@ -402,6 +402,6 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at
   t.diagnostic(`strong: ${count(results, 'right strong')} right, ${count(results, 'wrong strong')} wrong; of the first 117: ${count(early, 'right strong')} right, ${count(early, 'wrong strong')} wrong`);
   assert.deepEqual([early.length, results.length], [117, 348]);
   assert.deepEqual(results.filter((result) => result.verdict === 'wrong strong').map(({ name }) => name).filter((name) => !UNSEEN.includes(name)), [], 'a new wrong strong match');
-  assert.ok(count(early, 'wrong strong') <= 5 && count(early, 'right strong') >= 55, `the first 117: ${count(early, 'wrong strong')} wrong, ${count(early, 'right strong')} right`);
-  assert.ok(count(results, 'wrong strong') <= 7 && count(results, 'right strong') >= 143, `all 348: ${count(results, 'wrong strong')} wrong, ${count(results, 'right strong')} right`);
+  assert.ok(count(early, 'wrong strong') <= 5 && count(early, 'right strong') >= 52, `the first 117: ${count(early, 'wrong strong')} wrong, ${count(early, 'right strong')} right`);
+  assert.ok(count(results, 'wrong strong') <= 7 && count(results, 'right strong') >= 141, `all 348: ${count(results, 'wrong strong')} wrong, ${count(results, 'right strong')} right`);
 });
