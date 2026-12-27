@@ -22,6 +22,7 @@ export async function startCollector(): Promise<Collector> {
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, string>();       // the open answers to `GET /commands`, with their run
   const questions = new Map<string, (answer: Answer | null) => void>();
+  const queried = new Map<string, Set<string>>();            // by root: the libraries whose queries came
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
@@ -79,12 +80,22 @@ export async function startCollector(): Promise<Collector> {
     for (const listener of listeners) listener({ name, known });
   };
 
+  /** The first request of a command, and the first query of Drizzle and Prisma for every command in the same project. */
+  const notice = (run: string, root: string, events: AppEvent[]): void => {
+    if (events.some(({ t }) => t === 'request')) hear(run, { name: 'request', known: true });
+    const names = queried.get(root) ?? new Set<string>();
+    queried.set(root, names);
+    for (const event of events) if ('via' in event && event.via) names.add(event.via === 'prisma' ? 'Prisma query' : 'Drizzle query');
+    for (const [other, its] of roots) if (its === root) for (const name of names) hear(other, { name, known: true });
+  };
+
   const take = async (request: IncomingMessage, run: string): Promise<void> => {
     const root = decodeURIComponent(String(request.headers['x-but-why-root'] ?? ''));
     const events = await bodyOf(request) as AppEvent[];
     if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
     if (root) roots.set(run, root);
     for (const event of events) if (event.t === 'watching') hear(run, event);
+    notice(run, root, events);
     await store.add(events.filter(({ t }) => t !== 'watching'), run);
   };
 

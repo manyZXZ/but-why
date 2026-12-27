@@ -33,7 +33,7 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
         return other;
       }
       if (!own) {
-        const { startCollector } = await import('../collector/server.js') as unknown as { startCollector(): Promise<Collector> };
+        const { startCollector } = await import('../collector/server.js');
         const collector = await startCollector();
         own = { collector, entry: JSON.stringify({ url: collector.url, token: collector.token, pid: process.pid } satisfies Place) };
       }
