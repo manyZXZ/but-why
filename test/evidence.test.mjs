@@ -1,0 +1,281 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+import { findSource } from '../dist/collector/match.js';
+import { sameValue } from '../dist/shared/value.js';
+import { first, rest } from './fixtures/evidence/sets.mjs';
+
+const place = (path) => fileURLToPath(new URL(path, import.meta.url));
+const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
+const collector = bundle(place('../dist/overlay/evidence.js'), { globalName: 'collector' });
+const files = new Map();
+let browser;
+
+before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+after(async () => { await browser?.close(); });
+
+async function bundle(entry, options) {
+  const { outputFiles } = await build({ entryPoints: [entry], bundle: true, write: false, format: 'iife', target: 'es2022', logLevel: 'error', ...options });
+  return outputFiles[0].text;
+}
+/** A page file with this React. */
+function fixture(file, version) {
+  const name = `${file} ${version}`, suffix = REACTS[version];
+  if (!files.has(name)) files.set(name, bundle(place(`./fixtures/evidence/${file}.jsx`), { jsx: 'automatic', jsxDev: true, define: { 'process.env.NODE_ENV': '"development"' },
+    alias: { react: place(`../node_modules/react${suffix}`), 'react-dom': place(`../node_modules/react-dom${suffix}`) } }));
+  return files.get(name);
+}
+
+/** Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change. */
+async function open(version, file, name, { data = {}, texts = [], tab } = {}) {
+  const page = tab ?? await browser.newPage();
+  if (!tab) page.errors = [];
+  if (!tab) page.on('pageerror', (error) => page.errors.push(error.message)).on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
+  await page.goto('about:blank');
+  await page.setContent('<div id="root"></div>');
+  await page.evaluate(([answers, wanted]) => { window.data = answers; window.page = wanted; }, [data, name]);
+  await page.addScriptTag({ content: await fixture(file, version) });
+  await page.addScriptTag({ content: await collector });
+  await page.evaluate(() => {
+    /** What the page script asks about in this element: its first text that says something. */
+    window.textIn = (name) => {
+      const walker = document.createTreeWalker(document.querySelector(`[data-t="${name}"]`) ?? document.createElement('i'), NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && !/[\p{L}\p{N}]/u.test(node.data)) node = walker.nextNode();
+      return node;
+    };
+    window.ask = (name, part, requests = window.requests) => {
+      const node = window.textIn(name), text = part ?? node.data;
+      return { text, locales: ['en-US'], ...collector.evidenceFor(node, text, ['en-US'], requests) };
+    };
+  });
+  await page.waitForFunction((names) => {
+    const now = document.body.innerHTML;
+    window.still = now === window.last && names.every((name) => window.textIn(name)) ? (window.still ?? 0) + 1 : 0;
+    window.last = now;
+    return window.still >= 3;
+  }, texts, { timeout: 10_000 });
+  return page;
+}
+
+/** The same question on a page of `cases.jsx` with both versions. They have to answer alike. */
+async function askBoth(name, texts, use = (page) => page.evaluate((all) => all.map((text) => window.ask(...[text].flat())), texts)) {
+  const answers = await Promise.all(Object.keys(REACTS).map(async (version) => {
+    const page = await open(version, 'cases', name, { texts: texts.map((text) => [text].flat()[0]) });
+    try {
+      const answer = await use(page);
+      assert.deepEqual(page.errors, [], `React ${version}`);
+      return answer;
+    } finally {
+      await page.close();
+    }
+  }));
+  assert.deepEqual(answers[1], answers[0], 'React 18 and 19 give the same answer');
+  return answers[0];
+}
+const counted = ({ evidence }) => evidence.filter(({ row, passed }) => row !== 'loose' && !passed);
+const brief = ({ evidence }) => evidence.map(({ siblings, key, distance, row, passed, asProp }) => `${siblings.id}.${key} at ${distance}: ${passed ? 'passed ' : ''}${asProp ? 'asProp ' : ''}${row}`);
+
+test('a list drawn in place: the row of the text is bound to its key, the other one is loose', async () => {
+  const [one, two] = await askBoth('Inline', ['u1', 'u2']);
+  assert.deepEqual(brief(one), ['u1.coins at 1: bound', 'u2.coins at 1: loose']);
+  assert.deepEqual(brief(two), ['u2.coins at 1: bound', 'u1.coins at 1: loose']);
+  assert.deepEqual(two.evidence[0], { from: 'react', requestId: null, key: 'coins', siblings: { id: 'u2', name: 'Bo', coins: 20 }, distance: 1, row: 'bound', passed: false, asProp: false });
+  assert.deepEqual([two.rowHints, two.rival, two.literal, two.cut], [['u2'], false, false, false]);
+});
+test('a row component gets the whole record: no array on the way', async () => {
+  const [two] = await askBoth('Rows', ['u2']);
+  assert.deepEqual(brief(two), ['u2.coins at 1: none', 'u2.coins at 2: bound', 'u1.coins at 2: loose']);
+});
+test('a layout that knows the signed-in user did not make the list in it', async () => {
+  const [two] = await askBoth('InLayout', ['u2']);
+  assert.deepEqual(brief(two), ['u2.coins at 1: bound', 'u1.coins at 1: loose']);
+});
+test('a row that got only the number: what it knows from its context is passed', async () => {
+  const [two] = await askBoth('WithContext', ['u2']);
+  assert.deepEqual(brief(two), ['u2.coins at 1: asProp none', 'u1.coins at 1: passed none', 'u2.coins at 2: bound', 'u1.coins at 2: loose']);
+});
+test('the number as a child is handed on like a prop', async () => {
+  const [badge] = await askBoth('AsChild', ['badge']);
+  assert.deepEqual(brief(badge), ['u1.coins at 1: passed none']);
+});
+test('props with the id of an order and the coins of its user: asProp', async () => {
+  const [card] = await askBoth('Orders', ['u1']);
+  assert.deepEqual(brief(card), ['u1.coins at 1: asProp none', 'u2.coins at 2: bound']);
+});
+test('a component that returns only the number is where the search starts', async () => {
+  const [two] = await askBoth('BareText', ['u2']);
+  assert.equal(brief(two)[0], 'u2.coins at 1: none');
+  assert.deepEqual(counted(two).filter(({ distance }) => distance === 1).map(({ siblings }) => siblings.id), ['u2']);
+  assert.deepEqual(two.rowHints, []);
+  assert.deepEqual(brief((await askBoth('Consumer', ['mine']))[0]), ['u1.coins at 1: none']);
+});
+test('keys that only count the rows tie nothing: loose', async () => {
+  const [two] = await askBoth('IndexKeys', ['u2']);
+  assert.deepEqual(brief(two), ['u1.coins at 1: loose', 'u2.coins at 1: loose']);
+  assert.deepEqual(two.rowHints, []);
+});
+test('orders and users with the same numbers: nobody knows what key 2 means', async () => {
+  const [two, three] = await askBoth('SameNumbers', ['2', '3']);
+  assert.deepEqual(counted(two), []);
+  assert.deepEqual(brief(three)[0], '3.coins at 1: bound');
+});
+test('lists in lists: the keys fit in their order', async () => {
+  const [line] = await askBoth('Nested', ['1-2']);
+  assert.deepEqual(brief(line), ['2.quantity at 1: bound', '1.quantity at 1: loose']);
+  assert.deepEqual(line.rowHints, ['2', '1']);
+});
+
+test('rival: a length, a state, the number of the row, another field or a key is the same number', async () => {
+  for (const { text, rival } of await askBoth('Counts', ['page'])) assert.ok(rival, text);
+  const numbered = await askBoth('Numbered', ['from-1-u2', 'from-0-u3', 'u1', 'u4']);
+  assert.deepEqual(numbered.map(({ text, rival }) => [text, rival]), [['2', true], ['2', true], ['2', true], ['7', false]]);
+  const [same, other] = await askBoth('Basket', ['sum-1', 'sum-2']);
+  assert.deepEqual([same.rival, other.rival], [true, false]);
+  assert.equal((await askBoth('Sizes', ['20']))[0].rival, true);
+  assert.equal((await askBoth('OwnBalance', ['mine']))[0].rival, false);
+});
+test('literal: React got a string of digits, not a number', async () => {
+  const names = [['written', '20'], ['number', '20'], ['string'], ['value'], ['beside', '20'], ['words', '20']];
+  const answers = await askBoth('Buttons', names);
+  assert.deepEqual(Object.fromEntries(answers.map(({ literal }, i) => [names[i][0], literal])), { written: true, number: false, string: true, value: false, beside: true, words: true });
+});
+
+test('Buy three times: each time the evidence is that of the number on screen', async () => {
+  const screens = await askBoth('Shop', ['coins'], async (page) => {
+    const seen = [await page.evaluate(() => window.ask('coins'))];
+    for (const coins of ['40', '30', '20']) {
+      await page.click('button');
+      await page.waitForFunction((text) => window.textIn('coins').data === text, coins);
+      seen.push(await page.evaluate(() => window.ask('coins')));
+    }
+    return seen;
+  });
+  assert.deepEqual(screens.map((shown) => [shown.text, counted(shown).map(({ siblings }) => siblings)]),
+    ['50', '40', '30', '20'].map((text) => [text, [{ id: 'u1', coins: Number(text) }]]));
+});
+test('the search stops at the first component that does not hold the value, and after 12', async () => {
+  assert.deepEqual((await askBoth('Stops', ['doubled']))[0].evidence, []);
+  assert.deepEqual(brief((await askBoth('Near', ['coins']))[0]).at(-1), 'u1.coins at 12: none');
+  const [far] = await askBoth('Far', ['coins']);
+  assert.deepEqual([far.evidence.length, far.evidence.every(({ asProp }) => asProp), far.evidence.at(-1).distance], [12, true, 12]);
+});
+test('class state and refs are read, effects are not', async () => {
+  assert.deepEqual(brief((await askBoth('Wallet', ['mine']))[0]), ['u1.coins at 1: none']);
+  assert.deepEqual(brief((await askBoth('Hooks', ['ref']))[0]), ['u2.coins at 1: none']);
+});
+test('only plain objects are entered and no getter runs', async () => {
+  const [seen, touched] = await askBoth('Untouched', ['mine'], async (page) => [await page.evaluate(() => { window.touched.length = 0; return window.ask('mine'); }), await page.evaluate(() => window.touched)]);
+  assert.deepEqual(brief(seen), ['u1.coins at 1: none']);
+  assert.deepEqual(touched, []);
+});
+test('dates become ISO text and bigints text, long texts stay out', async () => {
+  const [big, at, ok] = await askBoth('Kinds', ['big', 'at', 'ok']);
+  const siblings = { id: '12', at: '2026-12-27T09:00:00.000Z', big: '9007199254740993', none: null, ok: true };
+  assert.deepEqual([big, at, ok].map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), ['big', 'at', 'ok'].map((key) => [{ key, siblings }]));
+});
+test('row hints: every key above the text from the inside out, without those that count', async () => {
+  assert.deepEqual((await askBoth('Keyed', ['b']))[0].rowHints, ['b', 'outer']);
+});
+
+test('the limit of 100,000 objects: the answer says that the search was cut', async () => {
+  const [many, again] = await askBoth('Many', [['many'], ['many']]);
+  assert.deepEqual([many.cut, again.cut], [true, true]);
+  assert.ok(many.evidence.length <= 40, `${many.evidence.length} objects are sent`);
+});
+test('deeper than six objects counts as cut only if the value is down there', async () => {
+  const [coins, gems] = await askBoth('Deep', ['coins', 'gems']);
+  assert.deepEqual([coins, gems].map((shown) => [shown.evidence.map(({ siblings }) => siblings.id), shown.cut]), [[['near'], true], [['near'], false]]);
+});
+
+test('answers: the same rule for the row, only the newest one per method and path', async () => {
+  const answer = (id, method, path, json) => ({ id, method, path, status: 200, clickId: null, label: null, json });
+  const list = [{ id: 'u1', coins: 20 }, { id: 'u2', coins: 20 }];
+  const requests = [answer('page', 'GET', '/', null), answer('old', 'GET', '/api/users', [{ id: 'u2', coins: 20, old: true }]), answer('new', 'GET', '/api/users', list),
+    answer('one', 'POST', '/api/users', { user: { id: 'u2', coins: 20 } }), answer(null, 'GET', '/api/none', [{ id: 'u2', coins: 20 }])];
+  const [two] = await askBoth('Inline', [['u2', '20', requests]]);
+  assert.deepEqual(two.evidence.filter(({ from }) => from === 'json').map(({ requestId, siblings, distance, row, passed, asProp }) => [requestId, siblings.id, distance, row, passed, asProp]),
+    [['new', 'u2', 99, 'bound', false, false], ['one', 'u2', 99, 'none', false, false], ['new', 'u1', 99, 'loose', false, false]]);
+});
+test('a text that React did not make: only the answers know it', async () => {
+  const [plain] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', '<p><b data-t="plain">20</b></p>');
+    return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
+  }));
+  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false,
+    evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false }] });
+});
+test('a component that ran on the server: its props and those of its owner', async () => {
+  const [row] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
+    const element = document.querySelector('[data-t="u2"]'), fiber = element[Object.keys(element).find((name) => name.startsWith('__reactFiber$'))];
+    const users = [{ id: 'u1', coins: 20 }, { id: 'u2', coins: 20 }];
+    const list = { name: 'List', env: 'Server', owner: null, props: { users } };
+    for (const copy of [fiber, fiber.alternate]) if (copy) copy._debugOwner = { name: 'Row', env: 'Server', owner: list, props: { user: users[1] } };
+    return [window.ask('u2')];
+  }));
+  assert.deepEqual(brief(row), ['u2.coins at 1: none', 'u2.coins at 2: bound', 'u1.coins at 2: loose']);
+});
+test('what was read does not outlive the task: a later question sees the new state', async () => {
+  const [old, late] = await askBoth('Shop', ['coins'], (page) => page.evaluate(async () => {
+    const old = window.ask('coins');
+    document.querySelector('button').click();
+    while (window.textIn('coins').data !== '40') await new Promise((resolve) => setTimeout(resolve));
+    return [old, window.ask('coins')];
+  }));
+  assert.deepEqual([old, late].map((shown) => counted(shown).map(({ siblings }) => siblings.coins)), [[50], [40]]);
+});
+
+// ---- 348 texts of ordinary pages, to the end: which cell does the collector name?
+
+/** What the history knows after the requests of this page. */
+function historyOf({ reads, data }) {
+  const requests = new Set([...reads.map(({ requestId }) => requestId), ...Object.keys(data).map((url) => `GET ${url}`)]), rows = new Map();
+  for (const { cell, codeName, value } of reads) if (cell.key) {
+    const id = `${cell.table} ${JSON.stringify(cell.key)}`;
+    if (!rows.has(id)) rows.set(id, { table: { db: cell.db, schema: cell.schema, table: cell.table }, key: cell.key, values: {} });
+    rows.get(id).values[codeName] = value;
+  }
+  return {
+    ids: [...requests],
+    find: (text) => reads.filter(({ value }) => sameValue(text, value, LOCALES)),
+    known: {
+      request: (id) => (requests.has(id) ? { id, run: 'run', method: 'GET', path: id.slice(4), status: 200, at: 1, tab: null, clickId: null, label: null, writes: 0, tableWrites: [], rolledBack: null,
+        queries: [{ file: 'api.ts', line: 1 }], errors: [], truncated: false, unanswered: false } : undefined),
+      rowsWithKey: (value) => [...rows.values()].filter(({ key }) => Object.values(key).includes(value)),
+    },
+  };
+}
+const nameOf = ({ table, column, key }) => `${table}.${column}[${key ? Object.values(key).join() : '?'}]`;
+function verdict(source, truth) {
+  const right = 'read' in source ? nameOf(source.read.cell) === truth : source.kind === truth;
+  return source.kind === 'strong' || source.kind === 'weak' ? `${right ? 'right' : 'wrong'} ${source.kind}` : right ? 'right' : 'no claim';
+}
+
+/** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */
+const UNSEEN = ['order-plain row-u2', 'Profile static', 'F9 sum-1', 'H5 pct', 'H5 left', 'ProductPage avg', 'Usage mb'];
+
+for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at most 7 wrong strong matches and none that is not known`, async () => {
+  const queue = [...first.map((page) => ({ ...page, early: true })), ...rest], results = [];
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    const tab = await browser.newPage();
+    try {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const names = Object.keys(next.truth), history = historyOf(next);
+        await open(version, next.file, next.page, { data: next.data, texts: names, tab });
+        for (const [i, shown] of (await tab.evaluate((all) => all.map((name) => window.ask(name)), names)).entries()) {
+          const source = findSource(shown, history.find(shown.text), [], history.ids, history.known);
+          results.push({ name: `${next.page} ${names[i]}`, early: next.early, verdict: verdict(source, next.truth[names[i]]) });
+        }
+      }
+    } finally {
+      await tab.close();
+    }
+  }));
+  const count = (list, kind) => list.filter((result) => result.verdict === kind).length, early = results.filter((result) => result.early);
+  assert.deepEqual([early.length, results.length], [117, 348]);
+  assert.deepEqual(results.filter((result) => result.verdict === 'wrong strong').map(({ name }) => name).filter((name) => !UNSEEN.includes(name)), [], 'a new wrong strong match');
+  assert.ok(count(early, 'wrong strong') <= 5 && count(early, 'right strong') >= 55, `the first 117: ${count(early, 'wrong strong')} wrong, ${count(early, 'right strong')} right`);
+  assert.ok(count(results, 'wrong strong') <= 7 && count(results, 'right strong') >= 143, `all 348: ${count(results, 'wrong strong')} wrong, ${count(results, 'right strong')} right`);
+});
