@@ -1,7 +1,7 @@
 import type { Scalar } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import type { PageRequest } from './net.js';
+import { askedOf, type PageRequest } from './net.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
 const DEPTH = 6;                                             // objects in objects
@@ -9,7 +9,9 @@ const OBJECTS = 100_000;                                     // per press of Alt
 const BIG = 50;                                              // elements or fields: such a list is often handed to every row
 const MOST = 40;                                             // objects per text: more of them would be candidates anyway
 const CHECKS = 5_000;                                        // comparisons of rows per text
+const ANSWERS = 20;                                          // per method and path
 const LONG = 2_000;                                          // the history keeps no longer text either
+const BESIDE = 200;                                          // the same for a text beside the value: it is sent with every text on the screen
 const ITEMS = 1_000;                                         // single values in one array: a longer one is the data of a chart
 const FROM_JSON = 99;
 
@@ -22,10 +24,10 @@ interface Fiber { tag: number; key: string | null; index: number;
 interface ServerComponent { tag?: undefined; props?: Record<string, unknown> | null; owner?: Maker | null }
 type Maker = Fiber | ServerComponent;                        // what makes elements
 const MAKERS = new Set([0, 1, 2, 9, 11, 14, 15]);            // functions, classes, context consumers, forwardRef, memo
-const CLASS = 1, TEXT = 6, FRAGMENT = 7;
+const CLASS = 1, ELEMENT = 5, TEXT = 6, FRAGMENT = 7;
 
-/** An array element on the way to an object. `ids`: the values of its fields that look like an identity; `own`: without those that name something else, like `orderId`. */
-interface Step { index: number; object: object; ids: string[]; own: string[] }
+/** An element of the array `list` on the way to an object. `ids`: the values of its fields that look like an identity; `own`: without those that name something else, like `orderId`. */
+interface Step { list: object; index: number; object: object; ids: string[]; own: string[] }
 interface Held { object: Record<string, unknown>; path: Step[];
   root: boolean; deep: boolean;                              // root: the props themselves; deep: too deep to count
   ids: string[];                                             // the values of its fields that look like an identity
@@ -46,6 +48,8 @@ interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single val
 /** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
 interface Holding extends Part { props: Part; kept: Part }   // kept: in a state or a context
 interface Answer { requestId: string; walks: Walk[] }
+/** A React key above a text. `place`: it may only be the number of this place in the list. Then it stands for a row only if that row is at the same place. */
+interface Key { id: string; place: number | null; element: Element | null }   // element: what it is the key of, as far as it is around the text
 /** What one component or one answer has to say about a text. */
 interface Group { from: Evidence['from']; requestId: string | null; distance: number; walks: Walk[]; found: Found[];
   handed: boolean; isState: boolean; named: boolean }        // handed: the component got the value alone
@@ -58,13 +62,20 @@ const plainName = (field: string): string => field.replaceAll('_', '').toLowerCa
 function isPlain(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
-  return (prototype === Object.prototype || prototype === Array.prototype || prototype === null) && !Object.hasOwn(value, '$$typeof');
+  if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) return false;
+  try {
+    return !Object.hasOwn(value, '$$typeof');
+  } catch {
+    return false;                                            // a window of another origin
+  }
 }
 
 /** Reads one field, but never runs a getter: React warns when `key` is read from props. */
 function read(object: object, field: string): unknown {
   return Object.getOwnPropertyDescriptor(object, field)?.value;
 }
+
+const isEffect = (state: unknown): boolean => isPlain(state) && typeof read(state, 'create') === 'function';
 
 function scalar(value: unknown): Scalar | undefined {
   if (typeof value === 'string') return value.length > LONG ? undefined : value;
@@ -92,6 +103,8 @@ class Search {
   private readonly fibers = new Map<Fiber, Fiber | null>();
   private readonly holdings = new Map<Maker, Holding>();
   private readonly given = new Map<unknown, Set<object>>();  // the props in what `root.render` got
+  private readonly counting = new Map<Fiber | null, number | null>();           // by the parent of the list
+  private readonly shown = new Map<Element, { all: string; names: Set<string> }>();
   private readonly walks: Map<object, Walk[]>[] = [];          // by the depth they start at
   private readonly values = new ValueIndex<Scalar>();        // every value once: what a text can mean is worked out here
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
@@ -116,6 +129,54 @@ class Search {
 
   parent(fiber: Fiber): Fiber | null {
     return fiber.return && this.current(fiber.return);
+  }
+
+  /** What the keys in a list count from, if all they do is count the places. Null: at least one does not, so they are ids. */
+  private countsFrom(list: Fiber | null): number | null {
+    let from = this.counting.get(list);
+    if (from !== undefined) return from;
+    from = null;
+    for (let at = list?.child ?? null; at; at = at.sibling) if (at.key !== null && at.key !== String(at.index + (from ??= Number(at.key) - at.index))) {
+      from = null;
+      break;
+    }
+    this.counting.set(list, from);
+    return from;
+  }
+
+  /** The keys above, from the inside out, without those that count the places from 0. */
+  keysAbove(fiber: Fiber | null): Key[] {
+    const keys: Key[] = [];
+    let element: Element | null = null;
+    for (let at = fiber; at; at = this.parent(at)) {
+      if (at.tag === ELEMENT) element = at.stateNode as unknown as Element;
+      if (at.key === null) continue;
+      const from = this.countsFrom(this.parent(at));
+      if (from !== 0) keys.push({ id: at.key, place: from === 1 ? at.index : null, element });
+    }
+    return keys;
+  }
+
+  /**
+   * Whether the element of a key shows the name of another row in the list, and not that of the row with this id. Then the key is no id:
+   * a ranking sorted in the browser and a virtual list count their places too, and row 3 of the list can stand at place 2.
+   */
+  showsAnother({ element }: Key, row: Step, walks: Walk[]): boolean {
+    if (!element) return false;
+    let shown = this.shown.get(element);
+    if (!shown) {
+      this.shown.set(element, shown = { all: element.textContent ?? '', names: new Set() });
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) shown.names.add(words(walker.currentNode.textContent) ?? '');
+    }
+    const { all, names } = shown, isMissing = (field: string): boolean => {
+      const own = read(row.object, field);
+      return typeof own === 'string' && !all.includes(own);
+    };
+    return Array.from(names).some((name) => walks.some(({ places }) => places.get(name)?.some(({ held, key }) => {
+      const other = held.path.at(-1);
+      return other?.object === held.object && other.list === row.list && isMissing(key);
+    })));
   }
 
   /** The component that made the text, then the one that made that component, and so on. */
@@ -179,18 +240,26 @@ class Search {
     add(maker.memoizedProps ?? undefined, props, 0);
     if (maker.tag === CLASS) add(maker.memoizedState, kept);
     else for (let hook = maker.memoizedState; hook && typeof hook === 'object' && 'memoizedState' in hook; hook = hook.next) {
-      // `create`: an effect. `queue`: a state, a reducer or a store outside of React; refs and memos have none.
-      if (!hook.memoizedState?.create) add(hook.memoizedState, hook.queue ? kept : null);
+      // `queue`: a state, a reducer or a store outside of React; refs and memos have none. A memo is kept in a pair with what it depends on.
+      const { memoizedState: state, queue } = hook, isMemo = !queue && Array.isArray(state) && state.length === 2 && (state[1] === null || Array.isArray(state[1]));
+      if (!isEffect(state)) add(isMemo ? state[0] : state, queue ? kept : null);
     }
     for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue, kept);
     return holding;
   }
 
+  /** The newest answer to each question of the page, the newest first. An address with the time in it is a new question every time, so there is a limit. */
   answers(requests: PageRequest[]): Answer[] {
     if (this.newest) return this.newest;
-    const newest = new Map<string, [requestId: string, json: object]>();
-    for (const { id, method, path, json } of requests) if (id !== null && isPlain(json)) newest.set(`${method} ${path}`, [id, json]);
-    return this.newest = Array.from(newest.values(), ([requestId, json]) => ({ requestId, walks: this.walk(json, 1) }));
+    const asked = new Set<string>(), perPath = new Map<string, number>(), answers: Answer[] = this.newest = [];
+    for (let i = requests.length - 1; i >= 0; i--) {
+      const request = requests[i]!, { id, method, path, json } = request, question = askedOf(request), before = perPath.get(`${method} ${path}`) ?? 0;
+      if (id === null || !isPlain(json) || asked.has(question) || before === ANSWERS) continue;
+      asked.add(question);
+      perPath.set(`${method} ${path}`, before + 1);
+      answers.push({ requestId: id, walks: this.walk(json, 1) });
+    }
+    return answers;
   }
 
   /** The values among all that were read so far that this text can stand for. */
@@ -263,7 +332,7 @@ class Search {
           for (const index of Object.keys(object)) {         // by its keys: an array can be long and nearly empty
             const value = read(object, index), single = object.length > ITEMS ? undefined : scalar(value);
             if (single !== undefined) this.keep(single, walk.items);
-            else if (isPlain(value)) next.push([value, [...path, { index: Number(index), object: value, ids: [], own: [] }]]);
+            else if (isPlain(value)) next.push([value, [...path, { list: object, index: Number(index), object: value, ids: [], own: [] }]]);
           }
           continue;
         }
@@ -304,13 +373,13 @@ function rowsLacking(field: string, id: string, walk: Walk): Held[] {
   return rows;
 }
 
-/** Which keys above the text the array elements on a path are tied to, from the inside out. Null: one of them to none. */
-function tied(path: Step[], keys: string[]): number[] | null {
+/** Which keys above the text the array elements on a path are tied to, from the inside out. Null: one of them to none. `anywhere`: the place does not matter. */
+function tied(path: Step[], keys: Key[], anywhere = false): number[] | null {
   const used: number[] = [];
   let at = 0;
   for (let i = path.length - 1; i >= 0; i--) {
-    const { ids } = path[i]!;
-    while (at < keys.length && !ids.includes(keys[at]!)) at++;
+    const { ids, index } = path[i]!, fits = ({ id, place }: Key): boolean => ids.includes(id) && (anywhere || place === null || place === index);
+    while (at < keys.length && !fits(keys[at]!)) at++;
     if (at === keys.length) return null;
     used.push(at++);
   }
@@ -318,8 +387,8 @@ function tied(path: Step[], keys: string[]): number[] | null {
 }
 
 /** Whether the element that is tied to this key is what the key stands for. Else it only refers to that. */
-function isItself(path: Step[], used: number[], at: number, keys: string[]): boolean {
-  return path[path.length - 1 - used.indexOf(at)]!.own.includes(keys[at]!);
+function isItself(path: Step[], used: number[], at: number, keys: Key[]): boolean {
+  return path[path.length - 1 - used.indexOf(at)]!.own.includes(keys[at]!.id);
 }
 
 function siblingsOf(held: Held): Record<string, Scalar> {
@@ -327,7 +396,7 @@ function siblingsOf(held: Held): Record<string, Scalar> {
   held.siblings = {};
   for (const field of Object.keys(held.object)) {
     const single = field === 'children' ? undefined : scalar(read(held.object, field));
-    if (single !== undefined) held.siblings[field] = single;
+    if (single !== undefined && !(typeof single === 'string' && single.length > BESIDE)) held.siblings[field] = single;
   }
   return held.siblings;
 }
@@ -366,8 +435,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   if (!searching) beginSearch();
   const search = searching!, shown = text.trim();
   const start = fiberOf(node), fiber = start && search.current(start);
-  const keys: string[] = [];                                 // without those that only count the rows
-  for (let at = fiber; at; at = search.parent(at)) if (at.key !== null && at.key !== String(at.index)) keys.push(at.key);
+  const keys = search.keysAbove(fiber), proven = new Set<Key>(), denied = new Set<Key>();   // proven: a row with this value is tied to it; denied: it is no id
 
   const groups: Group[] = [];
   let cut = false, checks = CHECKS;
@@ -395,22 +463,28 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     // Orders and users may carry the same numbers. Then nobody knows which of the two a key means.
     // The lines of an order carry its number too, but as `orderId`: they do not make the order doubtful.
     const near = used[0]!, itself = isItself(held.path, used, near, keys);
-    for (const id of keys.slice(0, near + 1)) for (const walk of walks) for (const other of rowsLacking(key, id, walk)) {
+    for (const { id } of keys.slice(0, near + 1)) for (const walk of walks) for (const other of rowsLacking(key, id, walk)) {
       if (--checks < 0) return false;
-      const its = held.path.some((step) => step.object === other.object) ? null : tied(other.path, keys);
+      const its = held.path.some((step) => step.object === other.object) ? null : tied(other.path, keys, true);
       if (its && used.every((at) => its.includes(at)) && (!itself || isItself(other.path, its, near, keys))) return false;
     }
-    return true;
+    const wrong = used.filter((at, i) => {
+      const { id } = keys[at]!, row = held.path[held.path.length - 1 - i]!;
+      return /^\d+$/.test(id) && row.own.includes(id) && search.showsAnother(keys[at]!, row, walks);
+    });
+    for (const at of used) (wrong.includes(at) ? denied : proven).add(keys[at]!);
+    return !wrong.length;
   };
   // All lines of an order carry its id, so each of them is tied to the key of the order. The one that is tied to a nearer key stands in this row.
   const nearest = new Map<string, number>();                 // by the name of the field
-  for (const { walks, found } of groups) for (const { byId } of found) keys.forEach((key, at) => byId.get(key)?.forEach((places, name) => {
+  for (const { walks, found } of groups) for (const { byId } of found) keys.forEach(({ id }, at) => byId.get(id)?.forEach((places, name) => {
     if ((nearest.get(name) ?? keys.length) > at && places.some((place) => isBound(place, walks))) nearest.set(name, at);
   }));
 
-  const evidence: Evidence[] = [], loose: Evidence[] = [], main = groups.find(({ named }) => named);
+  const evidence: Evidence[] = [], loose: Evidence[] = [], main = groups.findIndex(({ named }) => named);
   const count = String(Number(shown)) === shown ? Number(shown) : null;
-  let rival = keys.includes(shown);
+  // A lone state or context nearer than the object: a counter that starts at 1 is not the `id` of product 1 around it.
+  let rival = keys.some(({ id }) => id === shown) || groups.slice(0, main + 1).some(({ isState }) => isState);
   for (const group of groups) {
     const { from, requestId, distance, walks, found, handed } = group, names = new Set<string>();
     const add = (place: Place, row: Evidence['row']): boolean => {
@@ -427,7 +501,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       direct.every((place) => add(place, 'none'));
       const tried = new Set<Place>();
       // From the inside out: the row of this text comes first.
-      keys.forEach((key, at) => byId.get(key)?.forEach((places, name) => {
+      keys.forEach(({ id }, at) => byId.get(id)?.forEach((places, name) => {
         const isNearest = nearest.get(name) === at;
         places.every((place) => {
           if (tried.has(place)) return true;
@@ -438,7 +512,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       }));
       inRows.every((place) => tried.has(place) || add(place, 'loose'));
     }
-    if (group === main) rival ||= group.isState || names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
+    if (group === groups[main]) rival ||= names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
       || (count !== null && found.some(({ positions }) => positions.has(count) || positions.has(count - 1)));
   }
   cut ||= checks < 0;
@@ -457,7 +531,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     return last?.tag !== undefined && search.isGiven(last) ? 'server' : null;
   };
   const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search);
-  return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut, origin: originOf() };
+  return { evidence: [...evidence, ...loose], rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin: originOf() };
 }
 
 const LABEL = 40;
