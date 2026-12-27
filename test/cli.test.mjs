@@ -189,6 +189,22 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.equal(commandLine('npm', ['run', 'dev', '--', '--port=3000', '/c'], process.env), 'npm run dev -- --port=3000 /c');
   });
 
+  test('a line break in an argument arrives, or where cmd.exe would cut the command there, nothing is started', async (t) => {
+    const app = await project(t);
+    const code = 'console.log("args " + JSON.stringify(process.argv.slice(1)));\nprocess.exit(7);';
+    for (const [language, line] of [
+      ['en_US.UTF-8', 'could not start node (cmd.exe drops everything after a line break in an argument; put that text into a file)'],
+      ['tr_TR.UTF-8', 'node açılamadı (cmd.exe bir argümandaki satır sonundan sonrasını atıyor; o metni bir dosyaya koy)'],
+    ]) {
+      for (const args of [['node', '-e', code, 'after'], ['node', '-e', code.replace('\n', '\r'), 'after']]) {
+        const terminal = app.run(args, { env: { LC_ALL: language } });
+        assert.equal(await terminal.ended, windows ? 1 : 7);
+        assert.equal(terminal.out, windows ? '' : 'args ["after"]\n');
+        assert.deepEqual(terminal.lines(), windows ? [line] : []);
+      }
+    }
+  });
+
   test('NODE_OPTIONS of the user stay', async (t) => {
     const app = await project(t);
     const terminal = app.run(['node', '-e', 'console.log("options " + process.env.NODE_OPTIONS); console.log("limit " + v8.getHeapStatistics().heap_size_limit / 2 ** 20)'],

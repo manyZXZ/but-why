@@ -20,6 +20,7 @@ const en = {
     production: 'NODE_ENV is production, so I watch nothing',
     oldNode: (version: string) => `Node ${version} is not watched; I need 22.15 or newer, without --no-experimental-require-module`,
     notStarted: (command: string, reason: string) => `could not start ${command} (${reason})`,
+    lineBreak: 'cmd.exe drops everything after a line break in an argument; put that text into a file',
   },
   /** The card, the last action and the text for the AI. */
   card: {
@@ -132,6 +133,7 @@ const tr: typeof en = {
     production: 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum',
     oldNode: (version: string) => `Node ${version} izlenmiyor; bana 22.15 ya da daha yenisi gerek, --no-experimental-require-module olmadan`,
     notStarted: (command: string, reason: string) => `${command} açılamadı (${reason})`,
+    lineBreak: 'cmd.exe bir argümandaki satır sonundan sonrasını atıyor; o metni bir dosyaya koy',
   },
   card: {
     title: (value: string) => `Neden ${value}?`,

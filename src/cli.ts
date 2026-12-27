@@ -19,6 +19,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     process.stderr.write(`${text.usage}\n`);
     return 1;
   }
+  if (process.platform === 'win32' && argv.some((arg) => /[\r\n]/.test(arg))) {
+    say(text.notStarted(argv[0], text.lineBreak));
+    return 1;
+  }
 
   const run = randomUUID();
   const folder = realpathSync(process.cwd());
