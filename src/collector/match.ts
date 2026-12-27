@@ -3,7 +3,8 @@ import type { Evidence, Shown } from '../shared/value.js';
 import type { History, KnownRow } from './store.js';
 
 export type Source =
-  | { kind: 'strong' | 'weak' | 'cache'; read: CellRead; confirmed: boolean }   // confirmed: a piece of evidence confirmed the cell
+  /** confirmed: the text shows this cell, says a React object that counts and is not `loose`. A JSON answer says only that the page once received the value. */
+  | { kind: 'strong' | 'weak' | 'cache'; read: CellRead; confirmed: boolean }
   | { kind: 'candidates'; reads: CellRead[] }                                   // at most 8
   | { kind: 'computed'; requestId: string; key: string }
   | { kind: 'missing' };
@@ -48,13 +49,12 @@ class Match {
     const earlier = () => before ??= this.fits(older, false);
     // Props like { id: order.id, coins } may carry the key of something else. An object further up that confirms a cell knows better.
     const props = this.holders.filter((h) => h.asProp);
-    const isBetter = (h: Holder) => h.from === 'react' && h.counts && !h.asProp && h.row !== 'loose';
-    if (props.length && [...cells, ...earlier()].some(({ proofs }) => proofs.some(isBetter))) for (const holder of props) holder.counts = false;
+    if (props.length && [...cells, ...earlier()].some(({ proofs }) => proofs.some((h) => isShown(h) && !h.asProp))) for (const holder of props) holder.counts = false;
 
     const confirmed = this.confirmed(cells);
     if (confirmed) return confirmed;
     const { picked } = this.choose(earlier());
-    if (picked) return { kind: 'cache', read: this.best(picked), confirmed: true };
+    if (picked) return { kind: 'cache', read: this.best(picked), confirmed: picked.proofs.some(isShown) };
     const found = this.unconfirmed(cells) ?? this.notRead(earlier());
     // Rows that were not kept may hold the value too.
     const truncated = found.kind !== 'missing' && this.pageRequests.some((id) => this.known.request(id)?.truncated);
@@ -159,20 +159,21 @@ class Match {
     if (!confirmed.length) return null;
     if (!picked) {
       const hinted = this.hinted(confirmed);
-      return hinted ? { kind: 'weak', read: this.best(hinted), confirmed: true } : this.candidates(confirmed);
+      return hinted ? { kind: 'weak', read: this.best(hinted), confirmed: hinted.proofs.some(isShown) } : this.candidates(confirmed);
     }
     const others = cells.filter((fit) => fit !== picked);
     const nearest = this.holders.filter((h) => h.counts && h.distance === near), names = namesIn(nearest);
     const rivals = others.filter((fit) => (!bound && fit.proofs.some((h) => h.passed))
       || (fit.cell.key === null && !sameTable(fit.cell, picked.cell) && isNamed(fit, names)));
     if (rivals.length) return this.candidates([picked, ...rivals]);
-    const second = nearest.some((h) => h.from === 'react' && h.row !== 'loose' && !picked.proofs.includes(h));
+    // Another object in the same component, or any nearer to the text, holds the value too.
+    const second = this.holders.some((h) => h.counts && h.from === 'react' && !picked.proofs.includes(h) && (h.distance < near || (h.distance === near && h.row !== 'loose')));
     if (second && others.length && !this.hinted([picked])) return this.candidates([picked, ...others]);
 
-    const read = this.best(picked), { rival, cut, literal } = this.shown;
+    const read = this.best(picked), { rival, cut, literal, origin } = this.shown;
     const loose = !picked.proofs.some((h) => h.counts && h.distance === near && h.row !== 'loose');
-    const doubt = second || loose || rival || cut || (literal && typeof read.value === 'number');
-    return { kind: doubt ? 'weak' : 'strong', read, confirmed: true };
+    const doubt = second || loose || rival || cut || origin === null || (literal && typeof read.value === 'number');
+    return { kind: doubt ? 'weak' : 'strong', read, confirmed: picked.proofs.some(isShown) };
   }
 
   /** No evidence confirms a cell the page read: what is left after everything that speaks against one. */
@@ -256,6 +257,11 @@ function plain(name: string): string {
     plainNames.set(name, known = name.replaceAll('_', '').toLowerCase());
   }
   return known;
+}
+
+/** An object in a component around the text, and it is the one that belongs to the text. */
+function isShown({ from, counts, row }: Holder): boolean {
+  return from === 'react' && counts && row !== 'loose';
 }
 
 function namesOf(read: CellRead): Names {
