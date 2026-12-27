@@ -1,6 +1,8 @@
 // A server with one path for each thing that `pg.test.mjs` looks at. "// <name>" marks the line of a query.
 // It needs an empty table: notes (id int primary key, name text).
 import http from 'node:http';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 
 const connectionString = process.env.DATABASE_URL;
@@ -8,6 +10,25 @@ const pool = new pg.Pool({ connectionString, max: 2 });
 const single = new pg.Pool({ connectionString, max: 1 });
 for (const each of [pool, single]) each.on('error', () => {});
 single.on('connect', (client) => { client.query("set application_name = 'listener'"); }); // listener
+
+/** Pools whose one connection is opened by the first request, in one of two ways. */
+const notes = pgTable('notes', { id: integer().primaryKey(), name: text() });
+const opened = Object.fromEntries(['drizzle', 'pg'].map((by) => {
+  const own = new pg.Pool({ connectionString, max: 1, idleTimeoutMillis: 0 });
+  own.on('error', () => {});
+  own.on('connect', (client) => { client.query("set application_name = 'opened'"); }); // opened
+  return [by, own];
+}));
+
+/** Sends a statement of its own before each query, as apps with row level security do. */
+class TenantClient extends pg.Client {
+  query(...args) {
+    super.query("select set_config('app.tenant', '1', false) as name").catch(() => {});
+    return super.query(...args);
+  }
+}
+const tenants = new pg.Pool({ connectionString, max: 1, Client: TenantClient });
+tenants.on('error', () => {});
 
 async function inTransaction(end, work) {
   const client = await pool.connect();
@@ -67,6 +88,33 @@ const routes = {
   '/long': async () => (await pool.query("select 1 as id, repeat('x', 5000) as text, repeat('y', 2000) as short")).rows[0].text.length,
   '/at-once': () => Promise.all(Array.from({ length: 50 }, (_, n) => pool.query('select $1::int as n', [n]))).then((results) => results.length),
   '/nested': (id) => nested(id),
+  '/open': async (by) => {
+    if (by === 'drizzle') await drizzle(opened.drizzle).select().from(notes);
+    else await opened.pg.query('select 1 as first');
+  },
+  // The events of a connection come from its socket, which belongs to the request that opened it.
+  '/events': async (by) => {
+    const client = await opened[by].connect();
+    await new Promise((resolve, reject) => {
+      client.query(new pg.Query('select 1 as n')).on('error', reject).on('end', () => {
+        client.query('select 1 as after_end').then(resolve, reject); // after the end
+      });
+    });
+    const told = new Promise((resolve, reject) => {
+      client.once('notification', () => {
+        client.query('select 1 as when_told').then(resolve, reject); // when told
+      });
+    });
+    await client.query('listen news');
+    await pool.query('notify news');
+    await told;
+    client.release();
+  },
+  '/tenant': async () => {
+    const insert = () => tenants.query("insert into notes values (10, 'ten') returning name"); // insert
+    await insert();
+    return insert().catch(({ code }) => code);
+  },
   '/promise': async (id) => (await single.query('select $1::text as id', [id])).rows[0].id, // promise
   '/types': async () => (await pool.query(`select 1::int2 as small, 2.50::numeric as amount, 9007199254740993::int8 as big, true as yes, null::int as nothing,
     'NaN'::float8 as nan, '2026-12-27 09:00:00+00'::timestamptz as moment, '{"a":1}'::jsonb as json, array[1,2] as list, '\\x01'::bytea as bytes, interval '1 day' as span`)).rowCount,

@@ -53,6 +53,13 @@ for (const name of ['awaited', 'returned', 'executed', 'selected', 'shared', 'pr
   });
 }
 
+test('a shared query that a job runs after the answer belongs to no request', async () => {
+  await visit('leave', 'u6');
+  await visit('work');
+  const sent = app.events.filter((e) => e.t === 'sql' && e.site?.line === app.lineOf('left'));
+  assert.deepEqual(sent.map((e) => [e.requestId, e.via, e.params.at(-1)]), [[null, 'drizzle', 'u6']]);
+});
+
 test('the names of the code come with the columns', async () => {
   assert.deepEqual(namesOf(await visit('executed')), ['customer']);
   assert.deepEqual(namesOf(await visit('prepared')), ['who', 'balance']);
@@ -105,6 +112,11 @@ test('a relational query in a transaction names the same database', async () => 
   assert.deepEqual([db, model, result.userId], [sql[0].db, 'orders', 'u7']);
 });
 
+test('a client class of the app is used once for each connection', async () => {
+  const { answer, sql, objects } = await visit('owned');
+  assert.deepEqual([answer, objects[0].db], [{ id: 'u3', made: 1 }, sql[0].db]);
+});
+
 test('200 objects are kept, counted with the rows inside', async () => {
   const { answer, objects: [{ result, truncated }] } = await visit('everything');
   assert.equal(answer.length, 25);
@@ -151,6 +163,13 @@ test('the app sees the same with and without the tool', async () => {
     assert.equal(alone.events.length, 0);
     // Of the line the tool adds to, only the column differs.
     const [withTool, withoutTool] = [JSON.stringify(watched.answer), body].map((text) => JSON.parse(text.replace(/(query-promise\.js:\d+):\d+/g, '$1')));
+    for (const name of ['what a logger sees of raw SQL', 'raw SQL without a value']) {
+      // Raw SQL runs inside the tool: its frames are in these stacks, and none of the others is missing.
+      const [long, whole] = [withTool, withoutTool].map((seen) => seen[name].error.stack.split('\n'));
+      const others = long.filter((line) => !/\/dist\/preload\/|at AsyncLocalStorage\.|at file:.*\/query-promise\.js/.test(line));
+      assert.deepEqual(others.slice(0, whole.length), whole);
+      withTool[name] = withoutTool[name];
+    }
     assert.deepEqual(withTool, withoutTool);
   } finally {
     await alone.stop();

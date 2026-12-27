@@ -49,7 +49,7 @@ test('the app sees the same with and without the tool', async () => {
   assert.equal(plain['the same key again'].code, '23505');
   assert.match(plain['the same key again'].stack, /pg-behaviour\.mjs/);
   assert.deepEqual(events.filter(({ text }) => /^insert into "?things/.test(text)).map(({ rowCount, error }) => rowCount ?? error?.code ?? 'several').join(' '),
-    `${'1 '.repeat(11)}several 23505 23505 23505 08P01 1 1 1 1`, 'each insert once; the query object is left alone');
+    `${'1 '.repeat(14)}several 23505 23505 23505 08P01 1 1 1 1`, 'each insert once; the query object is left alone');
 });
 
 test('the end of a transaction is reported correctly', async () => {
@@ -131,6 +131,26 @@ test('20 requests at once over one connection: every query keeps its line and it
   assert.deepEqual(own.map(({ site }) => site), [{ file: fixture, line: app.lineOf('listener') }]);
 });
 
+for (const by of ['pg', 'drizzle']) test(`a connection that ${by} opened for one request does not give that request to later queries`, async () => {
+  const opener = await visit(`/open?id=${by}`);
+  const siteOf = (name) => ({ file: fixture, line: app.lineOf(name) });
+  const listener = opener.sql.find(({ text }) => text.startsWith('set application_name'));
+  assert.deepEqual([listener?.site, listener?.via], [siteOf('opened'), null], 'what a listener of the pool sends has its own line');
+  await visit(`/events?id=${by}`);
+  const find = (name) => app.events.filter(({ t, text }) => t === 'sql' && text.includes(name)).slice(-1).map(({ requestId, site, via }) => [requestId, site, via]);
+  assert.deepEqual(find('after_end'), [[null, siteOf('after the end'), null]]);
+  assert.deepEqual(find('when_told'), [[null, siteOf('when told'), null]]);
+});
+
+test('a client that sends a statement of its own first: each answer goes to its own text', async () => {
+  const { body, sql } = await visit('/tenant');
+  assert.equal(JSON.parse(body), '23505');
+  const own = ["select set_config('app.tenant', '1', false) as name", 1, null];
+  const insert = "insert into notes values (10, 'ten') returning name";
+  assert.deepEqual(sql.map(({ text, rowCount, error }) => [text, rowCount, error?.code ?? null]), [own, [insert, 1, null], own, [insert, null, '23505']]);
+  for (const { site } of sql) assert.deepEqual(site, { file: fixture, line: app.lineOf('insert') });
+});
+
 test('every kind of value', async () => {
   const omitted = { omitted: true };
   const local = (iso) => {
@@ -157,7 +177,7 @@ test('two columns with one name: an object keeps the last, a row in order keeps 
 
 test('a claimed query goes to its owner, a hidden one only shows in the transaction', async () => {
   const events = [];
-  const asked = await runScript('pg-claims.mjs', { watch: true, env, events });
+  const { asked, pools } = await runScript('pg-claims.mjs', { watch: true, env, events });
   assert.deepEqual(asked.map(([text, values]) => [text, values]), [['begin', []], ['select 1 as hidden', []], ['select $1::int as claimed', [5]], ['commit', []], ['select 2 as own', []]]);
   assert.ok(asked.every(([, , line]) => typeof line === 'number'), 'the frames begin where the app calls `pg`');
   const [claimed, commit, own, ...more] = events.filter(({ t }) => t === 'sql' || t === 'tx');
@@ -165,6 +185,7 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   assert.deepEqual([commit.t, commit.state, commit.tx], ['tx', 'commit', claimed.tx]);
   assert.deepEqual([own.text, own.requestId, own.tx, own.site.file, more], ['select 2 as own', null, null, 'test/fixtures/pg-claims.mjs', []]);
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
+  assert.deepEqual(pools, [null, own.db], 'the database of a pool is known after its first query');
 });
 
 for (const [HOW, sourcemap] of [['import', true], ['require', 'inline']]) test(`a compiled ES module, by ${HOW}: the line of its source, also when its files changed after it was loaded`, async () => {

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { subscribe } from 'node:diagnostics_channel';
+import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import http2 from 'node:http2';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
-import { current, runInRequest, tick } from './context.js';
+import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { currentCollector, delivered, nextCollector, send } from './link.js';
 
@@ -24,6 +25,7 @@ const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 const ask = http.request;                                    // taken before the app or the tool changes it
 const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
+const waiting = new WeakMap<object, Set<string>>();          // by connection: its requests without an answer
 
 /** Gives every request an id, tells the collector about it, connects the requests it leads to and puts the script into a page. */
 export function watchHttp(): void {
@@ -81,9 +83,19 @@ function fromOwnPage(request: IncomingMessage): boolean {
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
   send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick() });
+  openRequest(id);
+  const { socket } = request;
+  const open = waiting.get(socket) ?? new Set<string>();
+  waiting.set(socket, open.add(id));
   response.once('close', () => quietly(() => {
     if (response.headersSent) send({ t: 'response', id, status: response.statusCode, at: tick() });
+    // When a connection breaks, Node 22 does not close the answers that wait behind this one (pipelining).
+    for (const one of socket.destroyed ? open : [id]) {
+      open.delete(one);
+      closeRequest(one);
+    }
   }));
+  for (const part of [request, response]) keepRequest(id, part);
 
   const foreign = isForeign(request);
   const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && fromOwnPage(request);
@@ -95,6 +107,17 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
     if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
     addScript?.();
   });
+}
+
+/**
+ * Node reports the end of a body and a broken connection in the context of the connection. Only the tool's own context is put back:
+ * an app that loses its own one there must see that with the tool too.
+ */
+function keepRequest(id: string, part: EventEmitter): void {
+  const { emit } = part;
+  part.emit = function (this: EventEmitter, ...args: unknown[]): boolean {
+    return runInRequest(id, () => Reflect.apply(emit, this, args) as boolean);
+  } as typeof emit;
 }
 
 /** The app never sees these headers. A page that the browser has kept would come back as "not modified", without the script. */
