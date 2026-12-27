@@ -82,6 +82,21 @@ test('Alt underlines the known values, an old one in yellow, and leaves nothing 
   assert.deepEqual(said, []);
 });
 
+test('at most 300 texts are asked at once', async (t) => {
+  const { page, server, lines } = await open(t, `<div style="font-size: 8px">Ada ${'<span>Coins 20</span> '.repeat(200)}</div>`);
+  await page.keyboard.down('Alt');
+  await lines.first().waitFor();
+  assert.equal(server.bodies('xray')[0].items.length, 300);
+});
+
+test('a screen reader is told what the corner and the card are', async (t) => {
+  const { page } = await open(t);
+  await page.keyboard.down('Alt');
+  await page.getByRole('status').getByText('"Save", POST /api/items, 500, no write seen').waitFor();
+  await page.click('#coins');
+  await page.getByRole('dialog', { name: 'Why 20?' }).waitFor();
+});
+
 test('with reduced motion the lines are there at once', async (t) => {
   const { page, lines } = await open(t, shop, { reducedMotion: 'reduce' });
   await page.keyboard.down('Alt');
@@ -506,6 +521,11 @@ test('a Turkish browser gets the Turkish card, every other one the English card'
   assert.match(await turkish.card.innerText(), /^Neden 20\?\nKaynak\nusers tablosu, id = u1, coins sütunu \(güçlü eşleşme\)\n[^]*AI için kopyala$/);
   assert.match(await german.card.innerText(), /^Why 20\?\nSource\nusers table, id = u1, coins column \(strong match\)\n[^]*Copy for AI$/);
   assert.deepEqual([turkish, german].map(({ server }) => server.bodies('card')[0].lang), ['tr', 'en']);
+  const buttons = ({ card }) => card.getByRole('button').evaluateAll((all) => all.map((button) => button.ariaLabel ?? button.textContent));
+  assert.deepEqual(await buttons(turkish), ['Kapat', 'AI\'a gidecek metin', 'AI için kopyala']);
+  assert.deepEqual(await buttons(german), ['Close', 'The text for your AI', 'Copy for AI']);
+  await turkish.card.getByRole('button', { name: 'AI için kopyala' }).click();
+  await turkish.card.getByRole('button', { name: 'Kopyalandı' }).waitFor();
 });
 
 test('a dialog that listens on the document first stays open, with its text and focus', async (t) => {

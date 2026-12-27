@@ -167,7 +167,7 @@ export class Box {
       show.ariaExpanded = 'false';
       card.append(make('footer', '', show, copied, button('copy', 'copy', words.copy)));
     }
-    card.role = 'dialog';
+    card.role = 'dialog';                                    // without taking the focus: a `blur` can save or close something in the app
     card.ariaLabel = view.title;
     if (this.card) card.style.animation = 'none';            // it changes in place
     this.card?.remove();
