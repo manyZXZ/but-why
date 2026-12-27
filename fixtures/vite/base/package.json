@@ -1,0 +1,1 @@
+{ "name": "coin-shop-web", "private": true, "type": "module", "scripts": { "dev": "vite" } }
