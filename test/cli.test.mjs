@@ -208,10 +208,13 @@ describe('but-why', { concurrency: 4 }, () => {
 
   test('NODE_OPTIONS of the user stay', async (t) => {
     const app = await project(t);
-    const terminal = app.run(['node', '-e', 'console.log("options " + process.env.NODE_OPTIONS); console.log("limit " + v8.getHeapStatistics().heap_size_limit / 2 ** 20)'],
-      { env: { NODE_OPTIONS: '--max-old-space-size=512' } });
+    const NODE_OPTIONS = '--max-old-space-size=512';
+    const command = ['node', '-e', 'console.log("options " + process.env.NODE_OPTIONS); console.log("limit " + v8.getHeapStatistics().heap_size_limit)'];
+    const terminal = app.run(command, { env: { NODE_OPTIONS } });
     assert.match(await terminal.said('options'), /^--require="[^"\\]+\/dist\/preload\/register\.cjs" --max-old-space-size=512$/);
-    assert.ok(Number(await terminal.said('limit')) < 700);
+    // Every Node makes another limit of the same number.
+    const { stdout } = await promisify(execFile)(command[0], command.slice(1), { env: { ...process.env, NODE_OPTIONS } });
+    assert.equal(`limit ${await terminal.said('limit')}`, stdout.trim().split(/\r?\n/).at(-1));
   });
 
   test('every process gets the address of the collector, the root and an id of this run', async (t) => {

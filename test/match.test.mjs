@@ -164,6 +164,33 @@ test('a nearer object holds the value and does not confirm the cell: weak, or ca
   for (const more of [{ asProp: true }, { passed: true }]) is('strong users.coins[u1]', show(20, [object('value', { label: 'Coins', value: 20 }, more), coins('u1', { distance: 2 })]), two);
 });
 
+/** `props`: what the component of the text got, one of them the 20 on screen. The page around it holds the signed-in user, who has 20 coins. */
+function handed(key, props, rowHints, { reads = u1, also = [], ...more } = {}) {
+  const evidence = [object(key, props, { asProp: true }), coins('u1', { distance: 2, ...more }), json('coins', { id: 'u1', name: 'Ali', coins: 20 }), ...also];
+  const source = ask(show(20, evidence, { rowHints }), reads, { page: ['page', 'pay'] });
+  return [say(source), source.confirmed].join();
+}
+test('single fields of another thing as props: weak, if its id or the key above the text is no known row', () => {
+  const pack = { id: 'small', title: 'Small pack', price: 20 }, { id: _, ...withoutId } = pack, amount = { id: 'price_1Q', currency: 'usd', amount: 20 };
+  assert.equal(handed('price', pack, ['small']), 'weak users.coins[u1],true');             // <Pack key={pack.id} {...pack} />, or field by field
+  assert.equal(handed('price', withoutId, ['small']), 'weak users.coins[u1],true');        // <Pack key={pack.id} title={pack.title} price={pack.price} />
+  assert.equal(handed('price', pack, []), 'weak users.coins[u1],true');
+  assert.equal(handed('amount', amount, ['price_1Q'], { distance: 3, also: [json('amount', amount, { requestId: 'pay' })] }), 'weak users.coins[u1],true');      // from a payment service
+  assert.equal(handed('price', pack, ['small'], { reads: two }), 'candidates users.coins[u1] users.coins[u2],');
+});
+
+test('single fields as props with nothing that speaks for another thing: strong', () => {
+  const strong = 'strong users.coins[u1],true';
+  assert.equal(handed('amount', { amount: 20 }, []), strong);                              // <Price amount={20} />
+  assert.equal(handed('value', { value: 20 }, ['u1']), strong);                            // <Coins key={user.id} value={user.coins} />
+  assert.equal(handed('value', { id: 7, value: 20 }, ['7'], { reads: [...u1, ...row('orders', 7, { user_id: 'u1' })] }), strong);      // the coins of the user of order 7
+  assert.equal(handed('coins', { name: 'Ali', coins: 20 }, ['row-1']), strong);            // the same name as the column
+  // these keys are no ids: of the router of Next.js around every page and layout, of React.Children, and of a column or a figure
+  for (const keys of [['c-page', 'c', '__PAGE__', '__PAGE__', 'c', 'layout'], ['c', 'layout'], ['__PAGE__'], ['.0'], ['.1:0', 'c-page'], ['coins', 'u1'], ['Coins']]) {
+    assert.equal(handed('value', { label: 'Coins', value: 20 }, keys), strong, keys.join());
+  }
+});
+
 test('a JSON answer shows only that the page once received the value: found, but not confirmed', () => {
   // the order was "pending" and is "shipped" now; "pending" is also the text of a button
   const order = (status) => ({ id: 12, status, customer: 'Ali' }), answer = (status, requestId, more) => json('status', order(status), { requestId, ...more });
