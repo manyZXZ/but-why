@@ -13,7 +13,7 @@ export interface CellRead extends Seen { cell: Cell;
   no?: number }                                              // sequence number in the history; the page picks a candidate by it
 export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
-export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known
+export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known, for columns also that the row may be gone
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
   key: RowKey | null;                                        // the primary key when WHERE gives exactly that
   how: 'insert' | 'delete' | 'change' }                     // insert: only added rows; delete: only took rows away; change: anything else, or not known
