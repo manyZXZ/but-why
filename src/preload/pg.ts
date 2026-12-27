@@ -170,10 +170,11 @@ function ask([config, second]: unknown[]): Asked | null {
   return { text, params: list.map((value) => stored(value, 0, parseInputDatesAsUTC)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
 }
 
-/** What reaches the client while the pool hands it `given`: that query, or a statement that the client sends for it. */
+/** What reaches the client while the pool hands it `given`: that query, perhaps with a comment of the client, or a statement that the client sends for it. */
 function askInPool(given: Asked, args: unknown[]): Asked | null {
   const [config] = args;
-  if ((typeof config === 'string' ? config : (config as Config | null)?.text) === given.text) return given;
+  const text = typeof config === 'string' ? config : (config as Config | null)?.text;
+  if (typeof text === 'string' && text.includes(given.text)) return { ...given, text };
   const own = ask(args);
   return own && { ...own, call: { requestId: given.call.requestId, site: given.call.site } };
 }
@@ -351,17 +352,19 @@ function stored(value: unknown, type = 0, utc = false): Stored {
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return String(value);
-  if (isDate(value) && !Number.isNaN(value.getTime())) return utc ? value.toISOString().replace('Z', '+00:00') : localTime(value);
+  if (isDate(value) && !Number.isNaN(value.getTime())) return dateText(value, utc);
   const { toFixed } = value as { toFixed?: unknown };        // a decimal number of some library
   return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
 }
 
-/** A date as `pg` sends it to Postgres, unless the app has set `parseInputDatesAsUTC`. */
-function localTime(date: Date): string {
+/** A date as `pg` sends it to Postgres: in local time, or in UTC for an app that has set `parseInputDatesAsUTC`. */
+function dateText(date: Date, utc: boolean): string {
+  const get = (unit: 'FullYear' | 'Month' | 'Date' | 'Hours' | 'Minutes' | 'Seconds' | 'Milliseconds'): number =>
+    (utc ? date[`getUTC${unit}` as const]() : date[`get${unit}` as const]());
   const pad = (number: number, length = 2): string => String(Math.abs(Math.trunc(number))).padStart(length, '0');
-  const year = date.getFullYear();
-  const offset = -date.getTimezoneOffset();
-  return `${pad(year < 1 ? year - 1 : year, 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-    + `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+  const year = get('FullYear');
+  const offset = utc ? 0 : -date.getTimezoneOffset();
+  return `${pad(year < 1 ? year - 1 : year, 4)}-${pad(get('Month') + 1)}-${pad(get('Date'))}`
+    + `T${pad(get('Hours'))}:${pad(get('Minutes'))}:${pad(get('Seconds'))}.${pad(get('Milliseconds'), 3)}`
     + `${offset < 0 ? '-' : '+'}${pad(offset / 60)}:${pad(offset % 60)}${year < 1 ? ' BC' : ''}`;
 }

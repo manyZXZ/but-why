@@ -32,12 +32,15 @@ const schema = { users, orders, notes, usersRelations, ordersRelations };
 let logged;
 const db = drizzle(pool, { schema, casing: 'snake_case', logger: { logQuery: () => { logged = new Error('logged'); } } });
 const other = drizzle(pool, { schema: { people: pgTable('users', { key: text('user_id').primaryKey() }) } });
-// An app can bring its own kind of client and count what it makes.
+// An app can bring its own kind of client. This one counts what it makes and signs what it sends.
 class OwnClient extends pg.Client {
   static made = 0;
   constructor(...args) {
     super(...args);
     OwnClient.made++;
+  }
+  query(config, ...rest) {
+    return super.query(typeof config === 'string' ? `${config} /* own */` : { ...config, text: `${config.text} /* own */` }, ...rest);
   }
 }
 const own = drizzle(new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, Client: OwnClient }), { schema, casing: 'snake_case' });
@@ -120,6 +123,7 @@ const routes = {
     const user = await own.query.users.findFirst({ where: eq(users.id, id) });
     return { id: user.id, made: OwnClient.made };
   },
+  signed: (id) => own.select({ who: users.id, balance: users.coins }).from(users).where(eq(users.id, id)), // signed
   nested: (id) => db.select({ customer: users.name, order: { number: orders.id, total: orders.total }, twice: sql`${orders.total} * 2` })
     .from(orders).innerJoin(users, eq(orders.userId, users.id)).where(eq(users.id, id)),
   joined: (id) => db.select().from(orders).innerJoin(users, eq(orders.userId, users.id)).where(eq(users.id, id)),

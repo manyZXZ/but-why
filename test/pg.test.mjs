@@ -183,12 +183,19 @@ test('every kind of value', async () => {
   assert.deepEqual(given.params, [moment, '1152921504606846976', omitted, omitted, omitted, null, '2.50', omitted, 'Infinity']);
 });
 
-for (const [TZ, offset, moment] of [['Europe/Istanbul', '+03:00', '23:30'], ['America/New_York', '-04:00', '23:30']]) test(`dates in ${TZ}: the text is what the column holds, however the app reads and sends them`, async () => {
+for (const [TZ, offset, moment] of [['Europe/Istanbul', '+03:00', '23:30'], ['America/New_York', '-04:00', '23:30'], ['UTC', '+00:00', '23:30']]) test(`dates in ${TZ}: the text is what the column holds, however the app reads and sends them`, async () => {
   const events = [];
-  const { held, calls } = await runScript('pg-dates.mjs', { watch: true, env: { ...env, TZ, PGOPTIONS: `-c TimeZone=${TZ}` }, events });
+  const { held, calls, same } = await runScript('pg-dates.mjs', { watch: true, env: { ...env, TZ, PGOPTIONS: `-c TimeZone=${TZ}` }, events });
   const rowOf = (how) => events.find(({ text }) => text?.endsWith(`-- ${how}`)).rows[0];
   const own = (time, zone) => `2026-07-27T${time}:00.000${zone}`;
   assert.deepEqual(rowOf('as pg does'), [own('23:30', offset), own('00:00', offset), own(moment, offset)]);
+  assert.deepEqual(same, { past: true, future: true });
+  const far = events.filter(({ text }) => /-- far, (?:read|sent)$/.test(text)).map(({ params, rows }) => (params.length ? params : rows[0]));
+  assert.equal(far.length, 2);
+  for (const [past, future] of far) {
+    assert.match(past, /^0044-03-15T12:00:00\.000[+-]\d\d:\d\d BC$/);
+    assert.equal(future, `12026-07-27T12:00:00.000${offset}`);
+  }
   for (const how of ['in UTC', 'in UTC again']) assert.deepEqual(rowOf(how), [own('23:30', '+00:00'), own('00:00', '+00:00'), own(moment, offset)]);
   assert.equal(calls, 2 + 2, 'the parser of the app is asked once');
   assert.deepEqual(rowOf('types of the query').slice(0, 2), [own('23:30', '+00:00'), '2026-07-27']);
@@ -198,7 +205,7 @@ for (const [TZ, offset, moment] of [['Europe/Istanbul', '+03:00', '23:30'], ['Am
 
   const sent = events.filter(({ text }) => text?.endsWith('-- sent')).map(({ params: [date] }) => date);
   assert.equal(held.length, 2);
-  assert.notEqual(held[0].at, held[1].at);
+  assert.equal(held[0].at === held[1].at, TZ === 'UTC');
   assert.deepEqual(sent.map((date) => ({ at: date.slice(0, 19).replace('T', ' '), day: date.slice(0, 10) })), held);
 });
 
@@ -212,12 +219,14 @@ test('two columns with one name: an object keeps the last, a row in order keeps 
 test('a claimed query goes to its owner, a hidden one only shows in the transaction', async () => {
   const events = [];
   const { asked, pools } = await runScript('pg-claims.mjs', { watch: true, env, events });
-  assert.deepEqual(asked.map(([text, values]) => [text, values]), [['begin', []], ['select 1 as hidden', []], ['select $1::int as claimed', [5]], ['commit', []], ['select 2 as own', []]]);
+  assert.deepEqual(asked.map(([text, values]) => [text, values]), [['begin', []], ['select 1 as hidden', []], ['select $1::int as claimed', [5]], ['commit', []], ['select 2 as own', []],
+    ['select $1::int as claimed', [6]], ['select 3 as hidden', []]]);
   assert.ok(asked.every(([, , line]) => typeof line === 'number'), 'the frames begin where the app calls `pg`');
-  const [claimed, commit, own, ...more] = events.filter(({ t }) => t === 'sql' || t === 'tx');
+  const [claimed, commit, own, signed, ...more] = events.filter(({ t }) => t === 'sql' || t === 'tx');
   assert.deepEqual([claimed.requestId, claimed.site, claimed.db, claimed.params], ['theirs', { file: 'their.ts', line: 7 }, 'their database', [5]]);
   assert.deepEqual([commit.t, commit.state, commit.tx], ['tx', 'commit', claimed.tx]);
   assert.deepEqual([own.text, own.requestId, own.tx, own.site.file, more], ['select 2 as own', null, null, 'test/fixtures/pg-claims.mjs', []]);
+  assert.deepEqual([signed.text, signed.requestId, signed.site, signed.params], ['select $1::int as claimed /* signed */', 'theirs', { file: 'their.ts', line: 7 }, [6]]);
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
   assert.deepEqual(pools, [null, own.db, own.db], 'the database of a pool is known after its first connection');
 });

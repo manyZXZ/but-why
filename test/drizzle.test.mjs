@@ -74,6 +74,14 @@ test('the names of the code come with the columns', async () => {
   assert.deepEqual(namesOf(await visit('raw')), [null]);
 });
 
+test('a client class of the app that signs each query: the text as it was sent, and the names', async () => {
+  const signed = await visit('signed');
+  const [{ text, params, via, site }, ...others] = signed.sql;
+  assert.deepEqual(others, []);
+  assert.match(text, /^select .* \/\* own \*\/$/);
+  assert.deepEqual([params, via, site, namesOf(signed)], [['u3'], 'drizzle', { file, line: app.lineOf('signed') }, ['who', 'balance']]);
+});
+
 test('a relational query: its rows, the rows inside them, and the tables they belong to', async () => {
   const { sql, objects, requestId, answer } = await visit('relational', 'u4');
   const [{ at, ...event }] = objects;
