@@ -1,6 +1,6 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import type { Models, Stored } from '../shared/protocol.js';
-import { current, isOpen, runWithCall, takeCall, tick, type Call } from './context.js';
+import { current, isOpen, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
@@ -126,7 +126,6 @@ const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ?
 
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
 function sendObjects(query: RelationalQuery, rows: unknown, ownPath: boolean): void {
-  const { requestId, site } = callOf(query)!;
   const { client } = query.session;
   const db = 'connectionParameters' in client ? dbOf(client) : dbOfPool(client);
   if (!db) return;                                           // not of `pg`, but an object of the app that only has `query`
@@ -134,7 +133,7 @@ function sendObjects(query: RelationalQuery, rows: unknown, ownPath: boolean): v
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
   send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: query.mode === 'first' ? 'findFirst' : 'findMany', args: {}, result,
-    truncated: kept.truncated, error: null, requestId, site, at: tick(), ...(ownPath && { ownPath }) });
+    truncated: kept.truncated, error: null, ...originOf(callOf(query)!), at: tick(), ...(ownPath && { ownPath }) });
 }
 
 // Per database what was sent last, and which schemas it holds just as they are.

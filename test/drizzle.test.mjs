@@ -1,5 +1,6 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { HistoryStore } from '../dist/collector/store.js';
 import { runScript, startApp, until, watchedEnv } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
 
@@ -58,6 +59,19 @@ for (const name of ['awaited', 'returned', 'executed', 'selected', 'shared', 'pr
   });
 }
 
+test('a class for all tables: its queries belong to the lines that called it, every other one to its own', async () => {
+  const routes = ['findUser', 'findNote', 'firstUser', 'firstNote', 'awaited', 'returned', 'executed', 'selected', 'raw', 'signed', 'relational', 'wrapped'], ids = {};
+  for (const route of routes) ids[route] = (await visit(route)).requestId;
+  const store = new HistoryStore();
+  await store.add(app.events, 'run');
+  await store.settled();
+  for (const route of routes) {
+    const site = { file, line: app.lineOf(route) };
+    assert.deepEqual(store.request(ids[route]).queries, [site], route);
+    for (const read of store.reads([ids[route]])) assert.deepEqual(read.site, site, route);
+  }
+});
+
 test('a shared query that a job runs after the answer belongs to no request', async () => {
   await visit('leave', 'u6');
   await visit('work');
@@ -86,7 +100,7 @@ test('a client class of the app that signs each query: the text as it was sent, 
 
 test('a relational query: its rows, the rows inside them, and the tables they belong to', async () => {
   const { sql, objects, requestId, answer } = await visit('relational', 'u4');
-  const [{ at, ...event }] = objects;
+  const [{ at, stack, ...event }] = objects;
   assert.ok(at > sql[0].at);
   const order = { userId: 'u4', total: '10.5', placedAt: '2026-12-27T09:00:00.000Z', customer: { coins: answer[0].coins } };
   assert.deepEqual(event, {
@@ -96,6 +110,7 @@ test('a relational query: its rows, the rows inside them, and the tables they be
       bio: answer[0].bio, pause: { omitted: true }, orders: answer[0].orders.map(({ id }) => ({ id, ...order })) }],
   });
   assert.equal(objects.length, 1);
+  assert.equal(stack[0].line, app.lineOf('relational'));
   assert.equal(event.result[0].orders.length, 10);
 
   const column = (name, column, type, kind = 'scalar') => ({ name, column, kind, type, labels: null });

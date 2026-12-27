@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
 import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
-import { bindContext, current, runInRequest, takeCall, tick, type Call } from './context.js';
+import { bindContext, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { hearGreeting, prismaReached, readWithPg, tryAgain, wayOf } from './reader.js';
@@ -259,7 +259,7 @@ function report({ text, params, call, via }: Asked, db: string, tx: string | nul
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
   if (ownPath && result?.rows) astray.add(result.rows);
   send({
-    t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
+    t: 'sql', ...originOf(call), at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
     rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
   });
 }

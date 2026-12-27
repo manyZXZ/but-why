@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
@@ -73,7 +74,7 @@ class Owner {
   readonly reads = new Set<KeptRead>();                      // the oldest first
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
-  readonly wrote: (RequestInfo['wrote'][number] & { line: string; at: number })[] = [];                      // line: names the table and the place. It stays when the cells are forgotten
+  readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
@@ -120,6 +121,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
+  private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
   private held = new Set<Owner>();                           // who has read something that still waits
@@ -197,7 +199,7 @@ export class HistoryStore implements History {
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
         ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
-      wrote: wrote.filter(({ line }, i) => wrote.findIndex((one) => one.line === line) === i).map(({ table, site }) => ({ table, site })),
+      wrote: wrote.filter(({ id, site }, i) => wrote.findIndex((one) => one.id === id && isSameLine(one.site, site)) === i).map(({ table, site }) => ({ table, site })),
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
       truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
@@ -279,6 +281,7 @@ export class HistoryStore implements History {
   // ---- What comes in
 
   private async take(event: AppEvent, run: string, from: string): Promise<void> {
+    if (event.t === 'sql' || event.t === 'objects') event = await this.lines.place(event);
     this.changed();
     switch (event.t) {
       case 'request': {
@@ -546,8 +549,9 @@ export class HistoryStore implements History {
       tables.set(write.table ? `${write.table.schema}.${write.table.table}` : '', write.table);
     }
     for (const table of tables.values()) {
-      const line = JSON.stringify([table && tableIdOf(table), site?.file, site?.line]);
-      if (!owner.wrote.some((one) => one.line === line)) owner.wrote.push({ line, table, site, at });
+      const id = table && tableIdOf(table);
+      // Not by what the line is now: `Lines` may still change it.
+      if (!owner.wrote.some((one) => one.id === id && one.site === site)) owner.wrote.push({ id, table, site, at });
     }
     for (const read of reads) this.keepRead(read, owner, database);
   }
