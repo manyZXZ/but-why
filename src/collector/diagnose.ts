@@ -1,17 +1,20 @@
-import type { Cell, CellRead, CellWrite, Scalar, Site } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Scalar, Site, TableWrite } from '../shared/protocol.js';
 import { isNotFound, onlyReads } from '../shared/rules.js';
 import { sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
 
 export type Diagnosis =
-  | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' }
+  | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back';
+    partly: boolean }                                        // another request of the same click has saved something
   | { kind: 'stale'; now: Now | null; writer: CellWrite | null }
   | { kind: 'lost-update'; winner: CellWrite; readBefore: CellRead; overwritten: CellWrite };
 
 /** The page that asks. */
 export interface Page { store: History; requestIds: string[]; requests: RequestInfo[];
   incomplete: boolean;                                       // something that its requests read is not here
+  lacksSince: (requestId: string) => boolean;                // the same, but what it asked for before this request may be forgotten
+  late: boolean;                                             // events are still on their way
   older: boolean;                                            // than the history: the tool was started after the page was opened
   readsOf(cell: Cell): CellRead[];                           // by the requests of this page
   asksFor(requestId: string): boolean }                      // whether this page sent a request to the same address as that one, or as the one that led to it
@@ -35,9 +38,10 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
   // An app tells of a request before it answers it. So one that never came here was answered by somebody else, or before the tool was started.
   const older = !late && requestIds.length > 0 && store.heardOf(requestIds[0]!) === false;
   let readsOf: Page['readsOf'] | undefined;
-  return { store, requestIds, requests, older,
-    incomplete: store.forgot(requestIds) || requestIds.some((id) => !store.heardOf(id))
-      || requests.some(({ incomplete, status }) => incomplete || (late && status === null)),
+  const lacks = (ids: string[]): boolean => store.forgot(ids) || ids.some((id) => !store.heardOf(id))
+    || requests.some(({ incomplete, status }) => incomplete || (late && status === null));
+  return { store, requestIds, requests, older, late, incomplete: lacks(requestIds),
+    lacksSince: (id) => lacks(requestIds.slice(Math.max(0, requestIds.indexOf(id)))),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);
@@ -48,21 +52,36 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
 /** "It is already there" is an ordinary answer. */
 export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || isNotFound(code);
 
-function whyNotSaved(request: RequestInfo): 'error' | 'rejected' | 'zero-rows' | null {
+function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-saved' }>['reason'] | null {
   if (request.status! >= 400) return 'error';
   if (request.errors.some(({ write, code }) => write && !ordinaryFailure(code))) return 'rejected';
   if (request.tableWrites.some(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine)) return 'zero-rows';
-  return null;
+  return request.rolledBack ? 'rolled-back' : null;
 }
 
-/** `later`: what the tab sent after this click, without requests that only read. */
-export function diagnoseAction(sameClick: RequestInfo[], later: RequestInfo[]): Diagnosis | null {
+/** It may have saved something: a part of what it did was dropped. */
+export const mayHaveSaved = ({ incomplete, writes, status }: RequestInfo): boolean => incomplete && !writes && status !== null;
+
+/** Nobody knows yet, or at all, what it saved. */
+const isOpen = (request: RequestInfo): boolean => request.status === null || request.unanswered || mayHaveSaved(request);
+
+const hasTried = ({ tableWrites, rolledBack, errors }: RequestInfo): boolean => tableWrites.length > 0 || rolledBack !== null || errors.some(({ write, code }) => write && !ordinaryFailure(code));
+
+const failure = (request: RequestInfo): ReturnType<typeof whyNotSaved> => (isOpen(request) || request.writes > 0 ? null : whyNotSaved(request));
+export const hasFailed = (request: RequestInfo): boolean => (request.status ?? 0) >= 400 || failure(request) !== null;
+
+/** A click is saved when all its requests did what they had to. `later`: what the tab sent after this click, without requests that only read. */
+export function diagnoseAction(sameClick: RequestInfo[], later: RequestInfo[]): Extract<Diagnosis, { kind: 'not-saved' }> | null {
   const sent = sameClick.filter(({ method }) => !onlyReads(method));
-  if (sent.some(({ clickId, status, unanswered, writes }) => clickId === null || status === null || unanswered || writes > 0)) return null;
+  if (sent.some(({ clickId }) => clickId === null)) return null;
   for (const request of sent) {
-    const reason = whyNotSaved(request);
-    const saved = later.some(({ method, path, writes }) => writes > 0 && method === request.method && path === request.path);
-    if (reason && !saved) return { kind: 'not-saved', request, reason };
+    const reason = failure(request);
+    const again = [...sent.slice(sent.indexOf(request) + 1), ...later].filter(({ method, path }) => method === request.method && path === request.path);
+    if (!reason || again.some(({ writes, incomplete }) => writes > 0 || incomplete)) continue;
+    // Only what tried to write has surely failed to. Else it may be the other request that saves, and this one counts the click.
+    const others = sent.filter((one) => one !== request), partly = others.some(({ writes }) => writes > 0);
+    if ((partly || others.some(isOpen)) && !(reason !== 'zero-rows' && hasTried(request))) continue;
+    return { kind: 'not-saved', request, reason, partly };
   }
   return null;
 }
@@ -108,6 +127,13 @@ function ranAgain({ store, requests }: Page, { origin }: Shown, read: CellRead, 
   });
 }
 
+/** Whether it is open that the text shows this cell at all. Then nothing that happened to the cell is a cause: the text may stand in the code, or show something else with the same value. A strong match can only have one of the last doubts. */
+function isAccident(page: Page, shown: Shown, { kind, read, confirmed }: Found): boolean {
+  const { text, evidence, origin, literal, rival } = shown, isDigit = isNumber(read.value) && text.match(/\p{Nd}/gu)?.length === 1;
+  return literal || rival || (isNumber(read.value) && evidence.length > 0 && evidence.every(({ row }) => row === 'loose'))
+    || (!confirmed && (origin === null || isDigit || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
+}
+
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
@@ -134,19 +160,22 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   // Nothing on the page is this row, so the text may be the name of a filter that the row has left.
   if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
 
+  // One DELETE took many rows, as paying empties a cart. What stands on the page afterwards may be the receipt.
+  const isMany = ({ how, key, rows, at }: TableWrite): boolean => how === 'delete' && key === null && at > read.at && (rows === null || rows > 1);
+  if (now && 'gone' in now && !writer && store.tableWrites(read.cell).some(isMany)) return null;
+
   // A list should have lost the row. A record by itself may be named on purpose: "Deleted Old mug".
   if (shown.single && (now === null || 'error' in now ? newest!.how === 'deleted' : 'gone' in now)) return null;
 
-  if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
-    const digits = shown.text.match(/\p{Nd}/gu)?.length;
-    if (shown.origin === null || shown.literal || /^(true|false)$/i.test(shown.text.trim()) || (digits === 1 && isNumber(read.value))) return null;
+  if (!source.confirmed) {                                   // the text may only look like the old value
+    if (isAccident(page, shown, source)) return null;
     const askedBy = (id: string): RequestInfo | undefined => store.request(store.outermost(id)), reader = askedBy(read.requestId!);
     // A server action answers with the page itself. It reads the value again for that, what its own write gave back does not count.
     const cameAgain = page.readsOf(read.cell).some(({ at, stored, requestId, fromWrite }) => {
       const by = at > read.at && stored !== read.stored && requestId !== null ? askedBy(requestId) : undefined;
       return by !== undefined && (by.method === 'GET' || (shown.origin === 'server' && !fromWrite && by.path === reader?.path));
     });
-    if (cameAgain || (source.kind === 'cache' && !page.asksFor(read.requestId!))) return null;
+    if (cameAgain) return null;
   }
   return { kind: 'stale', now, writer };
 }
@@ -187,12 +216,22 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
   return wroteItBack || (isNumber(winner.value) && isNumber(readBefore.value)) ? { kind: 'lost-update', winner, readBefore, overwritten } : null;
 }
 
-/**
- * What went wrong with the value on screen, as far as the history shows it. Empty: nothing that was seen explains it.
- * The card and the X-ray both ask here. `now` null: the database was not asked.
- */
-export function diagnoseValue(page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] {
+/** Every cause that fits what was seen, also if the history lacks something. */
+function causesOf(page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] {
   if (!('read' in source) || source.read.cell.key === null || source.read.requestId === null) return [];
+  if (source.kind !== 'strong' && isAccident(page, shown, source)) return [];
   const writes = page.store.writes(source.read.cell);
   return [staleScreen(page, shown, source, writes, now), lostUpdate(page, source, writes)].filter((diagnosis) => diagnosis !== null);
 }
+
+/** A busy app drops rows. Then the page may have read the new value, and a request the one that it seems to have overwritten. */
+const hasGaps = (page: Page, source: Source, cause: Diagnosis): boolean => (cause.kind === 'lost-update'
+  ? page.store.request(cause.winner.requestId!)?.incomplete === true : page.lacksSince(page.store.outermost((source as Found).read.requestId!)));
+
+/**
+ * What went wrong with the value on screen, as far as the history shows it. Empty: nothing that was seen explains it, or not enough was seen.
+ * The card and the X-ray both ask here. `now` null: the database was not asked.
+ */
+export const diagnoseValue = (page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] => causesOf(page, shown, source, now).filter((cause) => !hasGaps(page, source, cause));
+/** Whether a cause was left out because the history lacks something. */
+export const isHeldBack = (page: Page, shown: Shown, source: Source, now: Now | null): boolean => causesOf(page, shown, source, now).some((cause) => hasGaps(page, source, cause));
