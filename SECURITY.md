@@ -1,0 +1,17 @@
+# Security policy
+
+## Report a vulnerability
+
+Use GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue for a security problem.
+
+Say which version you used, what an attacker needs, and what they get. A small example that shows it helps the most. Leave real data and real credentials out.
+
+## Supported versions
+
+Fixes go into the latest version.
+
+## What the tool is for
+
+But Why is a development tool. Do not run it on a production system. When `NODE_ENV` is `production`, it watches nothing.
+
+It runs inside your app's Node processes and sees the queries, parameters and results that pass through them. It keeps them in memory on your computer and listens on `127.0.0.1` only. Problems that break these limits are in scope, for example another machine or another website reaching the history.
