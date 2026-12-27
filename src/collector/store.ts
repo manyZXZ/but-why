@@ -1,9 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
-import { isSqlWrite, sqlCells, tablesOf, type Table } from './cells.js';
-import { objectCells } from './objects.js';
-import { isWrite, readSql } from './sql.js';
+import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
   tab: string | null; clickId: string | null; label: string | null;                            // of a child request: taken from the outermost parent
@@ -74,7 +73,6 @@ const MOST_IDLE = 300;                                       // requests that do
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
-const FIRST_OWN_TABLE = 16_384;                              // smaller numbers are tables of Postgres itself
 
 /** What the app did, in memory. */
 export class HistoryStore implements History {
@@ -242,7 +240,7 @@ export class HistoryStore implements History {
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event.text) : !/^(find|aggregate|count|groupBy|queryRaw)/.test(event.action) });
+        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event.text) : isObjectWrite(event) });
       }
     }
   }
@@ -324,7 +322,7 @@ export class HistoryStore implements History {
     const { event, database, owner } = item, { catalog, models } = database;
     if (!catalog || (item.asked && database.answer) || (event.t === 'objects' && event.model !== null && !models)) return false;
     try {
-      if (!item.asked && await isNewer(event, catalog, models ?? {})) {
+      if (!item.asked && !(event.t === 'sql' ? await sqlIsKnown(event, catalog) : objectsAreKnown(event, models ?? {}, catalog))) {
         item.asked = true;
         if (this.refresh(database)) return false;
       }
@@ -591,23 +589,4 @@ function ownValues(writes: CellWrite[], reads: CellRead[], { names }: Database):
     requestId, site, at, cell, value, stored, fromWrite: true, codeName: nameOf(cell, cell.column),
     keyNames: Object.fromEntries(Object.keys(cell.key ?? {}).map((column) => [column, nameOf(cell, column)])),
   }]);
-}
-
-/** Whether the query names a table or a column that this catalog does not have. */
-async function isNewer(event: Query, catalog: Catalog, models: Models): Promise<boolean> {
-  const tables = tablesOf(catalog);
-  const lacks = (table: Table | null, columns: string[]): boolean => !table || columns.some((name) => !table.columns.some(({ column }) => column === name));
-  if (event.t === 'objects') {
-    const model = event.model === null ? undefined : models[event.model];
-    const related = model?.fields.flatMap(({ kind, type }) => (kind === 'object' && models[type]) || []) ?? [];
-    return [...(model ? [model] : []), ...related].some(({ schema, table, fields }) =>
-      lacks(tables.find({ schema, table }), fields.filter(({ kind }) => kind !== 'object').map(({ column }) => column)));
-  }
-  if (event.error) return false;
-  if (event.fields.some(({ tableId, columnId }) => tableId >= FIRST_OWN_TABLE && columnId > 0
-    && !tables.withId(tableId)?.columns.some((column) => column.columnId === columnId))) return true;
-  // A write names its table and columns only in its text.
-  const query = /\b(insert|update|delete|merge|truncate|copy)\b/i.test(event.text) ? await readSql(event.text, []) : null;
-  return [...query?.statements.filter(isWrite) ?? [], ...query?.inWith ?? []].some(({ target, sets, columns }) =>
-    target !== null && lacks(tables.find(target), [...sets.map(({ column }) => column), ...columns ?? []]));
 }
