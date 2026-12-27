@@ -41,6 +41,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - A row whose primary key changes counts as a new row.
+- If a trigger rewrites the primary key and the query does not return it, the write can be shown for the key in the query.
 - A column with `@updatedAt` is only ever "maybe written by".
 - `money` and `timetz` values through Prisma are not followed.
 - Two `timestamptz` keys less than 1 ms apart count as one row.
@@ -50,11 +51,15 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Which cell a value is
 
-- A strong match can be wrong: a number the page or the server made up can equal a stored one.
+- A strong match can be wrong: a number the page or the server made up can equal a stored one, such as 12 things in the cart and 12 in stock.
 - A row number such as `{i + 1}` in a sorted list can be such a number.
 - In a list whose ids run 1 to n: a list made on the server offers the rows to choose from. One sorted in the browser that shows no name can give a strong match that is wrong.
 - `order.total` shown inside a line whose own `total` is equal can be matched to the line.
 - Server rendered pages often give a weak match.
+- So does a value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`.
+- So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
+- An answer over 2 MB is not read, nor is one that takes more than a second to come in once it has started. Once the answers of a page pass 20 MB together, the oldest are let go. In these cases a match is weak unless a React component holds the whole record.
+- Only the newest 300 requests of a page are kept. What was in the answer to an older one can be matched to an equal value in a newer one.
 - Without the primary key in the result or the condition: table and column only, no history.
 - Only the first 200 rows of a list are looked at.
 - Once the history is full, `/orders?page=2` can stand in for `/orders?page=1`: a value may be matched to a row that only the other page shows.

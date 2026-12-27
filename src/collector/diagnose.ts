@@ -11,6 +11,7 @@ export type Diagnosis =
 /** The page that asks. */
 export interface Page { store: History; requestIds: string[]; requests: RequestInfo[];
   incomplete: boolean;                                       // something that its requests read is not here
+  older: boolean;                                            // than the history: the tool was started after the page was opened
   readsOf(cell: Cell): CellRead[];                           // by the requests of this page
   asksFor(requestId: string): boolean }                      // whether this page sent a request to the same address as that one, or as the one that led to it
 
@@ -30,10 +31,12 @@ function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
 export function pageOf(store: History, requestIds: string[], late = false): Page {
   const addressOf = ({ method, path }: RequestInfo): string => `${method} ${path}`;
   const requests = requestIds.flatMap((id) => store.request(id) ?? []), addresses = new Set(requests.map(addressOf));
-  const answered = requests.filter(({ status }) => status !== null).length;
+  // An app tells of a request before it answers it. So one that never came here was answered by somebody else, or before the tool was started.
+  const older = !late && requestIds.length > 0 && store.heardOf(requestIds[0]!) === false;
   let readsOf: Page['readsOf'] | undefined;
-  return { store, requestIds, requests,
-    incomplete: (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
+  return { store, requestIds, requests, older,
+    incomplete: store.forgot(requestIds) || requestIds.some((id) => !store.heardOf(id))
+      || requests.some(({ incomplete, status }) => incomplete || (late && status === null)),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);
@@ -130,8 +133,11 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
     (value === null || stored === null ? value === stored : sameValue(String(value), stored, shown.locales)));
   if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
 
-  // Nothing on the page is this row, so the text may be the name of a filter that the row has left. Of a number that is not likely, unless the list was loaded again.
-  if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && !isNumber(read.value) && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
+  // Nothing on the page is this row, so the text may be the name of a filter that the row has left.
+  if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
+
+  // A list should have lost the row. A record by itself may be named on purpose: "Deleted Old mug".
+  if (shown.single && (now === null || 'error' in now ? newest!.how === 'deleted' : 'gone' in now)) return null;
 
   if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
     const digits = shown.text.match(/\p{Nd}/gu)?.length;

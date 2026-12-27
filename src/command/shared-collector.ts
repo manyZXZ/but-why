@@ -21,8 +21,7 @@ const SILENT = 10_000;                                       // ms for a collect
  * `heard` gets what the processes of this run report as watched, also what they reported before a change.
  */
 export async function joinCollector(run: string, heard: (event: Watching) => void, failed: (error: unknown) => void): Promise<Shared> {
-  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
-  const file = path.join(os.tmpdir(), `but-why-${userName()}-${version}.json`);
+  const file = path.join(os.tmpdir(), `but-why-${userName()}-${ownVersion()}.json`);
   let own: { collector: Collector; entry: string } | null = null;
   let stream: http.ClientRequest | null = null;
   let left = false;
@@ -94,6 +93,8 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
     },
   };
 }
+
+export const ownVersion = (): string => JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
 function userName(): string {
   try {

@@ -40,6 +40,16 @@ function Badge({ children }) {
 }
 const AsChild = () => <Me.Provider value={me}><Badge>{users[1].coins}</Badge></Me.Provider>;
 
+const Plain = ({ children }) => <b data-t="own">{children}</b>;
+/** A column can have the name of React's own prop. */
+function Rooms() {
+  const [rooms] = useState(window.data), [parts] = useState([{ id: 'p1', children: <i data-t="element">8</i> }, { id: 'p2', children: [9, <i key="mark">!</i>] }]);
+  return <div>
+    <ul>{rooms.map((room) => <li key={room.id}>{room.guest}: <b data-t={room.id}>{room.children}</b></li>)}</ul>
+    <Plain level={7}>{7}</Plain>{parts[0].children}<u data-t="mixed">{parts[1].children}</u>
+  </div>;
+}
+
 function Card({ id, coins }) {
   return <li>order {id}: <b data-t={id}>{coins}</b></li>;
 }
@@ -318,6 +328,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Rooms, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

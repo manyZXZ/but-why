@@ -2,6 +2,7 @@ export type Scalar = string | number | boolean | null;     // dates are ISO text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
+export interface Place extends Site { spot: string }        // spot: which call in the file it is. It stays the same when the file is edited somewhere else
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
@@ -15,8 +16,8 @@ export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
 export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known, for columns also that the row may be gone
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
-  key: RowKey | null;                                        // the primary key when WHERE gives exactly that
-  how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away; change: anything else, or not known
+  key: RowKey | null;                                        // the primary key when the query or its result gives exactly that
+  how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away, or the key they had; change: anything else, or not known
   ranAt?: number }                                           // as in CellWrite, from the COMMIT on
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
@@ -33,18 +34,22 @@ export type Models = Record<string, { schema: string | null; table: string;
 export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; text: string; params: Stored[];
   fields: { name: string; codeName: string | null; tableId: number; columnId: number }[]; rows: Stored[][];
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
+  stack?: Place[];                                           // the calls in the app's own code that led to it: `site`, what called that, and what called that one
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
-  ownPath?: true }                                           // as in SqlEvent: a model without a schema tells nothing
+  stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
 export type AppEvent = SqlEvent | ObjectsEvent
-  | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
+  | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
+      asset?: true }                                           // the browser wants a script, a picture or the like, so no page learns the id
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
+  | { t: 'dropped'; requestId: string | null }                                     // more waited than an app keeps: something that this request read did not come; null: a write did not
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
+  | { t: 'gone'; db: string }                                // a name of Prisma, so of one process: nobody can be asked under it before its next catalog
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
 
 /** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. */
@@ -57,7 +62,8 @@ export interface ButWhyGlobal {                             // globalThis.__BUT_
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
-  prismaBorn(execute: Function): Function;                  // a Prisma query was created in the code; the returned function gives that line back when it runs
+  prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries
+  prismaBorn(execute: Function, made?: Record<string, string>): Function;  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;
   hot(code: string): string;                                // the text of a module that Next.js replaces while it runs
 }

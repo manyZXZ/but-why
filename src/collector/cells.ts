@@ -5,6 +5,8 @@ import { heldText, isPlainCast, isRounded, isText, storedText } from './stored.j
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
+/** Of a write of more rows than this, what it may have changed beside the named columns is one write to the table too: a card carries every one of them. */
+const MOST_NAMED = 20;
 
 export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: number }
 
@@ -201,9 +203,10 @@ class SqlCells {
       }
     });
     if (!updates) return;
+    // The row may be new, then these columns were written too.
     for (const { column } of table.columns) if (!sets.includes(column)) left.add(column);
-    // The row may be new, then these columns were written too. If not, it can have lost its key.
-    if (isMoved ? keys.length : left.size) this.toTable(write, table, null, isMoved ? null : [...left]);
+    if (keys.length === count) this.others(write, table, keys, [...left], isMoved);
+    else if (!isMoved && left.size) this.toTable(write, table, null, [...left], null);
   }
 
   /** What VALUES gives a column of its row `index`. When a conflict left rows out, it is not known which. */
@@ -238,11 +241,19 @@ class SqlCells {
         if (column) this.write({ ...table.name, key, column: name }, column, term, row, write);
       }
     });
-    if (!keys.length) return;
-    // The rows that nobody named are gone under the key they had.
+    if (keys.length < count) return;                         // the write to the table says all of it
     const isLost = this.isMoved(write, table) && !this.rowKey(table, (column) => this.equal(write, table, column));
-    const others = hasTrigger ? table.columns.map(({ column }) => column).filter((name) => !sets.some((set) => set.column === name)) : [];
-    if (isLost || others.length) this.toTable(write, table, null, isLost ? null : others, !isLost && count === 1 ? keys[0] : null);
+    const others = isLost || hasTrigger ? table.columns.map(({ column }) => column).filter((name) => !sets.some((set) => set.column === name)) : [];
+    this.others(write, table, keys, others, isLost);
+  }
+
+  /**
+   * What else may have changed in the rows of a write that names all of them, so that no other row is in doubt.
+   * `isLost`: they are gone under the key they had, which nobody named, and brought these columns along to the new one.
+   */
+  private others(write: Write, table: Table, keys: RowKey[], columns: string[], isLost: boolean): void {
+    if (isLost) this.toTable(write, table, null, null, null, 'delete');
+    if (columns.length) for (const key of keys.length > MOST_NAMED ? [null] : keys) this.toTable(write, table, null, columns, key);
   }
 
   private remove(write: Write, table: Table, count: number): void {
@@ -382,10 +393,11 @@ class SqlCells {
       if (isTriggered(table, 'insert') && isText(column.type)) return undefined;
       const inserted = this.inserted(write, table, column.column, index);
       if (!write.conflict?.update) return this.held(inserted, column);
-      // After a conflict on something else the row in the table may have another key than the one in VALUES, or the same one in other letters.
-      if (!isPrimaryKey(write.conflict, table) || column.type === 'citext') return undefined;
       const term = this.eitherWay(write, table, column, inserted, index);
-      return this.held(term === 'kept' ? inserted : term, column);
+      if (isPrimaryKey(write.conflict, table) && column.type !== 'citext') return this.held(term === 'kept' ? inserted : term, column);
+      // After a conflict on something else the row in the table may have another key than the one in VALUES, or the same one in other letters. Only SET can make it that one.
+      // A trigger before the INSERT can give the new row, and so `excluded`, any other key, also a number.
+      return term === 'kept' || isTriggered(table, 'insert') || isTriggered(table, 'update') && isText(column.type) ? undefined : this.held(term, column);
     }
     const set = write && this.sets(write, table).find((one) => one.column === column.column);
     if (!write || !set || this.isAsked(write, table, column, set.term)) return this.equal(statement, table, column);

@@ -6,7 +6,7 @@ import { watchHttp } from './http.js';
 import { send } from './link.js';
 import { installLoader, type Loaded } from './loader.js';
 import { watchClient, watchPool } from './pg.js';
-import { prismaBorn, watchPrisma } from './prisma.js';
+import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
 import { watchConnection } from './reader.js';
 import { hot, keepSource } from './site.js';
 
@@ -23,10 +23,16 @@ function tell(library: string, known: boolean, file: string): void {
   send({ t: 'watching', name: known ? withVersion(library, file) : library, known });
 }
 
+const parts = new Set<string>();                             // of Drizzle, that this process has loaded
+
 function loaded({ file, libraries, unwatched }: Loaded): void {
   if (unwatched) tell(unwatched, false, file);
+  if (libraries.includes('pg')) tell('pg', true, file);
   // Prisma says so itself, once it knows the database.
-  for (const library of libraries) if (library !== 'Prisma') tell(library, true, file);
+  const drizzle = libraries.filter((library) => library === 'Drizzle' || library === 'Drizzle on pg');
+  for (const part of drizzle) parts.add(part);
+  if (drizzle.length && parts.size === 2) tell('Drizzle', true, file);
+  if (libraries.includes('Drizzle without pg')) tell('Drizzle without pg', false, file);
 }
 
 /** "pg 8.23.1". A library inside a compiled file has no version that could be read. */
@@ -47,7 +53,7 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
       if (Connection) quietly(() => watchConnection(Connection));
     },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
-    born, run, prismaBorn, prisma: watchPrisma,
+    born, run, prismaBorn, prismaMade, prisma: watchPrisma,
     hot: (code) => quietly(() => hot(code)) ?? code,
   };
   watchHttp();

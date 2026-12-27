@@ -14,17 +14,22 @@ const queryRuns = patch(/(then \( onFulfilled , onRejected \) \{ return\s+)(this
   '$1(globalThis.__BUT_WHY__?.run(this, () => this.execute()) ?? $2)');
 const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "PgSelect" ;)/,
   '$1 #butWhy = globalThis.__BUT_WHY__?.born(this);');
+const drizzleSession = patch(/static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(\w+)Session"/, '').find;
 // In a block of its own: the rest of this minified function may use the name `bw` for something else.
 const prismaRuns = patch(/(_request \( ([\w$]+) \) \{)(?= \2 \. otelParentCtx = this \. _tracingHelper \. getActiveContext \( \) ;)/,
   '$1{const bw=globalThis.__BUT_WHY__?.prisma(this,$2);if(bw)return bw;}');
-const prismaCreated = patch(
-  /(return\s+function \( ([\w$]+) (?:, [\w$]+ )?\) \{)(?= let\s+[\w$]+ , [\w$]+ = \( ([\w$]+) = [\w$]+ \) => \{ try \{ return\s+\3 === void\s+0 \|\| \3 \?\. kind === "itx")/,
-  '$1$2=globalThis.__BUT_WHY__?.prismaBorn($2)??$2;');
+const creator =
+  /(return\s+function \( ([\w$]+) (?:, [\w$]+ )?\) \{)(?= let\s+[\w$]+ , [\w$]+ = \( ([\w$]+) = [\w$]+ \) => \{ try \{ return\s+\3 === void\s+0 \|\| \3 \?\. kind === "itx")/;
+const prismaCreated = patch(creator, '$1$2=globalThis.__BUT_WHY__?.prismaBorn($2)??$2;');
+// Around it is a function that every client calls in its constructor. Only 5 and 6 may read their address from a variable.
+const prismaMade = patch(new RegExp(`(?<=\\{ )${creator.source}(?=[^]*inlineDatasources)`),
+  'const butWhy=globalThis.__BUT_WHY__?.prismaMade?.();$1$2=globalThis.__BUT_WHY__?.prismaBorn($2,butWhy)??$2;');
 const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` \) \( require \))/,
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
 const anywhere: [library: string, patch: Patch][] = [
-  ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns], ['Prisma', prismaCreated],
+  ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
+  ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
 ];
 
 const atEnd: [path: string, code: string][] = [
@@ -42,7 +47,10 @@ const known: { file: RegExp; name: string; needs: Patch[] }[] = [
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');
 const slashes = (file: string): string => file.replaceAll('\\', '/');
 
-/** The source with the tool's calls added, and the libraries they watch. The same text when there is nothing to add. */
+/**
+ * The source with the tool's calls added, and the libraries they watch. The same text when there is nothing to add. Also what Drizzle runs
+ * its queries with: 'Drizzle on pg' and 'Drizzle without pg', not for `pg-proxy`, where a function of the app does it.
+ */
 export function patchSource(file: string, source: string): { text: string; libraries: string[] } {
   // Half a patch would miss queries without a word, so a library that cannot be watched stays as it is.
   if (isPatched(source) || unwatched(file, source)) return { text: source, libraries: [] };
@@ -56,6 +64,9 @@ export function patchSource(file: string, source: string): { text: string; libra
   }
   if (path.endsWith('/[turbopack]_runtime.js')) text = text.replace(hotUpdate.find, hotUpdate.put);
   const end = atEnd.find(([name]) => path.endsWith(name));
+  for (const [, driver = ''] of source.matchAll(drizzleSession)) {
+    if (!/^(?:Pg|MySql|SQLite|SingleStore|Gel|PgRemote)$/.test(driver)) libraries.add(driver === 'NodePg' ? 'Drizzle on pg' : 'Drizzle without pg');
+  }
   // An ES module at such a path is not the library, and has no `module`.
   if (end && /\bmodule\s*\.\s*exports\b/.test(source)) {
     const endsInComment = /\/\/.*$/.test(text);      // compilers leave one there, with a source map

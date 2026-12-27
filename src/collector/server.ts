@@ -19,6 +19,8 @@ export interface Collector { url: string; token: string; store: HistoryStore; re
 
 const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
 const ARRIVAL = 2_000;                                       // ms for events that are on their way
+const FEW = 3;                                               // names of one database that a card asks: every one costs a connection
+const PATIENCE = 1_000;                                      // ms until the next name is asked too: a process may stand at a breakpoint
 
 /** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token it tells who it is, and nothing else. */
 export async function startCollector(): Promise<Collector> {
@@ -28,12 +30,13 @@ export async function startCollector(): Promise<Collector> {
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
   const questions = new Map<string, (answer: Answer | null) => void>();
   const common = new Map<string, Set<string>>();             // by root: what every command there hears
+  let anyLibrary = false;                                    // some command has loaded one
   const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
   const batches = new Map<string, { no: number; taken: Promise<void> }>();       // the last one of every process
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
-  const ask = (run: string, question: Question): Promise<Answer | null> | null => {
+  const ask = (run: string, question: Question, limit = ANSWER): Promise<Answer | null> | null => {
     const asked = [...processes].filter(([, its]) => its.run === run);
     if (!asked.length) return null;
     const id = randomUUID();
@@ -43,16 +46,16 @@ export async function startCollector(): Promise<Collector> {
         questions.delete(id);
         resolve(answer);
       };
-      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), ANSWER).unref();
+      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), limit).unref();
       questions.set(id, done);
       for (const [stream] of asked) stream.write(lineOf({ id, ...question }));
     });
   };
   store.askCatalog = (run, db) => ask(run, { do: 'catalog', db });
 
-  const readFrom = async (database: Database, cell: Cell): Promise<Now> => {
+  const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
     const { run, db, catalog } = database;
-    const answer = await ask(run, { do: 'read', db, cell });
+    const answer = await ask(run, { do: 'read', db, cell }, limit);
     if (!answer) throw new Error('not connected');
     if ('gone' in answer) return { gone: true };
     if ('value' in answer) {
@@ -65,8 +68,16 @@ export async function startCollector(): Promise<Collector> {
     throw new Error(message);
   };
 
-  const readNow = (cell: Cell): Promise<Now> => Promise.any(store.known(cell.db).map((database) => readFrom(database, cell)))
-    .catch(({ errors: [first] }: AggregateError) => ({ error: (first as Error | undefined)?.message ?? 'not connected' }));
+  /** An app can have many names for one database. They are asked one after the other, the newest first, and a card waits as long as for one. */
+  const readNow = async (cell: Cell): Promise<Now> => {
+    const end = Date.now() + ANSWER, answers: Promise<Now>[] = [];
+    for (const database of store.known(cell.db).reverse().slice(0, FEW)) {
+      answers.push(readFrom(database, cell, end - Date.now()));
+      const first = await Promise.race([Promise.any(answers).catch(() => null), sleep(PATIENCE, null, { ref: false })]);
+      if (first) return first;
+    }
+    return Promise.any(answers).catch(({ errors: [first] }: AggregateError) => ({ error: (first as Error | undefined)?.message ?? 'not connected' }));
+  };
 
   const watchedBy = (run: string) => {
     const its = watched.get(run) ?? { events: new Map<string, Watching>(), listeners: new Set<(event: Watching) => void>() };
@@ -78,25 +89,43 @@ export async function startCollector(): Promise<Collector> {
     const { events, listeners } = watchedBy(run);
     events.forEach(listener);
     listeners.add(listener);
+    const commands = [...watched].filter(([, its]) => its.listeners.size);
+    if (commands.length > 1) for (const [one] of commands) hear(one, 'other command');
     return () => { listeners.delete(listener); };
   };
-  const hear = (run: string, { name, known }: Watching): void => {
+  const hear = (run: string, name: string, known = true): void => {
     const { events, listeners } = watchedBy(run), id = JSON.stringify([name, known]);
     if (events.has(id)) return;                              // every process of a command reports the same libraries
     events.set(id, { name, known });
     for (const listener of listeners) listener({ name, known });
   };
 
-  /** The first request of a command and the first answer. For every command in the same project: a library was loaded, and the first query of Drizzle and Prisma. */
+  /**
+   * What the lines in the terminal need. For the command itself: its first answer, and the first of a local server without the tool ('elsewhere').
+   * For every command in the same project: a library was loaded, there or where its servers ask; the first query of Drizzle, of Prisma and of
+   * neither in a request. For every command: a library was loaded in some project.
+   */
   const notice = (run: string, root: string, events: AppEvent[]): void => {
-    for (const name of ['request', 'response']) if (events.some(({ t }) => t === name)) hear(run, { name, known: true });
     const names = common.get(root) ?? new Set<string>();
     common.set(root, names);
     for (const event of events) {
+      if (event.t === 'response') hear(run, 'response');
+      if (event.t === 'child' && event.unwatched) hear(run, 'elsewhere');
+      if (event.t === 'child' && event.id && !names.has('library')) {
+        const { run: asked = '' } = store.request(event.id) ?? {};
+        if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
+      }
+      if (event.t === 'watching' && event.known && /^(?:pg|Drizzle|Prisma)\b/.test(event.name)) {
+        names.add('library');
+        anyLibrary = true;
+      }
       if ('via' in event && event.via) names.add(event.via === 'prisma' ? 'Prisma query' : 'Drizzle query');
-      if (event.t === 'watching' && !/^(?:http|Node )/.test(event.name)) names.add('library');
+      else if (event.t === 'sql' && event.requestId) names.add('query');
     }
-    for (const [other, its] of roots) if (its === root) for (const name of names) hear(other, { name, known: true });
+    for (const [other, its] of roots) {
+      if (its === root) for (const name of names) hear(other, name);
+      if (anyLibrary) hear(other, 'other library');
+    }
   };
 
   /** An app whose call timed out, as at a breakpoint, sends the same batch again. Until its body is complete a batch does not count. */
@@ -118,7 +147,7 @@ export async function startCollector(): Promise<Collector> {
     const events = JSON.parse(text) as AppEvent[], root = decodeURIComponent(rootHeader);
     if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
     if (root) roots.set(run, root);
-    for (const event of events) if (event.t === 'watching') hear(run, event);
+    for (const event of events) if (event.t === 'watching') hear(run, event.name, event.known);
     notice(run, root, events);
     await store.add(events.filter(({ t }) => t !== 'watching'), run, from);
   };

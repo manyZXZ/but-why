@@ -176,12 +176,19 @@ class ObjectCells {
     if (written.length) this.others(place, args, key, this.changedWith(place, [], row)?.filter((name) => !written.includes(name)) ?? []);
   }
 
-  /** The columns beside the ones that an update names. If it gave rows another key, they are gone under the one they had, and only `where` can say which that was. */
+  /** The columns beside the ones that an update names. */
   private others(place: Place, args: Row, key: RowKey | null, columns: string[] | null): void {
     const isMoved = this.isMoved(place, args);
     if (isMoved && !key) return;                                                                 // the write to the table says so already
-    const isLost = isMoved && !this.key(place, null, { where: args.where });
-    if (isLost || columns?.length !== 0) this.toTable(place, 'change', null, isLost ? null : columns, {}, isLost ? null : key);
+    if (isMoved && !this.key(place, null, { where: args.where })) this.moved(place, args, key!, isRow(args.data) ? this.written(place, args.data) : []);
+    else if (columns?.length !== 0) this.toTable(place, 'change', null, columns, {}, key);
+  }
+
+  /** An update gave a row another key: it is gone under the one it had, which only `where` can tell, and brought the columns that were not `written` along to this one. */
+  private moved(place: Place, { where }: Row, key: RowKey, written: string[]): void {
+    this.toTable(place, 'delete', null, null, {}, this.key(place, null, { where }));
+    const columns = this.allColumns(place)?.filter((name) => !written.includes(name));
+    if (columns?.length !== 0) this.toTable(place, 'change', null, columns ?? null, {}, key);
   }
 
   /** The times of a row that Prisma may have set by itself: one of them can be the `@updatedAt` field, which the models do not mark. */
@@ -223,7 +230,9 @@ class ObjectCells {
         const each = name === 'set' || !wheres.length ? [...wheres, undefined] : wheres;
         if (name === 'update' || name === 'updateMany') for (const one of rows) {
           const changes = changesOf(one, related), args = { where: one.where, data: changes }, columns = changes ? this.columnsOf(related, args) : this.allColumns(related);
-          if (columns?.length !== 0) this.toTable(related, 'change', null, columns && this.changedWith(related, columns), args);
+          const newKey = this.isMoved(related, args) ? this.key(related, null, args) : null;
+          if (newKey) this.moved(related, args, newKey, []);
+          else if (columns?.length !== 0) this.toTable(related, 'change', null, columns && this.changedWith(related, columns), args);
           for (const inner of changes ? [changes] : [one, one.data]) if (isRow(inner)) this.nested(related, inner, null, false, ran);
         } else if (name === 'upsert' || name === 'connectOrCreate') {
           this.toTable(related, name === 'upsert' ? 'change' : 'insert', null, this.allColumns(related), {});
