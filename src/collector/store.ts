@@ -317,6 +317,14 @@ export class HistoryStore implements History {
         learnNames(database);
         return;
       }
+      case 'dropped': {
+        if (event.requestId === null) this.forgotWrites = true;
+        const owner = event.requestId === null ? undefined : this.requests.get(event.requestId);
+        if (!owner) return;
+        owner.incomplete = true;
+        this.keep(owner);
+        return;
+      }
       case 'tx':
         this.waiting.push({ event, owner: null, asked: false, size: 0, lines: [event.tx] });
         return;

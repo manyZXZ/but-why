@@ -55,8 +55,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Server rendered pages often give a weak match.
 - So does a value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`.
 - So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
-- An answer over 2 MB, or one that takes longer than a second, is not read. Then a match is weak unless a React component holds the whole record.
-- A page keeps its newest 300 answers, and at most 20 MB of them. What was in an older one can be matched to an equal value in a newer one.
+- An answer over 2 MB is not read, nor is one that takes more than a second to come in once it has started. Once the answers of a page pass 20 MB together, the oldest are let go. In these cases a match is weak unless a React component holds the whole record.
+- Only the newest 300 requests of a page are kept. What was in the answer to an older one can be matched to an equal value in a newer one.
 - Without the primary key in the result or the condition: table and column only, no history.
 - Only the first 200 rows of a list are looked at.
 - Once the history is full, `/orders?page=2` can stand in for `/orders?page=1`: a value may be matched to a row that only the other page shows.
