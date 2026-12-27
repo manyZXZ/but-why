@@ -505,6 +505,60 @@ test('a column of keys is not taken for the names of settings, and "true" is no 
   assert.equal((await w.card(shownAs('theme', { evidence: [inReact('key', { key: 'theme', value: 'dark' })] }), ['list'])).text, 'theme');
 });
 
+/** The page asks what is switched on, then "Pay" changes an order. */
+const checkout = (table, columns, rows) => world({ [table]: columns, orders: { id: 'int4!', total: 'int4' } })
+  .request('start', 'GET /api/start').sql('start', 'lib/start.ts:3', `SELECT * FROM ${table}`, [], { table, rows }).response('start')
+  .request('pay', 'POST /api/cart', { click: 'Pay' }).sql('pay', 'app/checkout/actions.ts:31', 'UPDATE orders SET total = $1 WHERE id = $2', [40, 12], { rowCount: 1 }).response('pay')
+  .request('open', 'GET /api/orders/12').sql('open', 'app/dashboard/page.tsx:6', 'SELECT id, total FROM orders WHERE id = $1', [12], { table: 'orders', rows: [{ id: 12, total: 40 }] }).response('open');
+const total = (w, more) => w.card(shownAs('40', { evidence: [inReact('total', { id: 12, total: 40 })] }), ['start', 'pay', 'open'], 40, more);
+const failed = (w, requestId = 'bad') => w.request(requestId, 'POST /api/cart', { click: 'Pay' })
+  .sql(requestId, 'app/checkout/actions.ts:44', 'INSERT INTO orders (total) VALUES ($1)', [null], { error: { code: '23502', message: 'null value in column "total"' } }).response(requestId, 500);
+
+test('words in a column called key name a feature, a page or a right, and are shown', async () => {
+  const words = ['checkout', 'dashboard', 'cart', 'new_invoice', 'orders:read', 'beta.search-box', 'app/checkout'];
+  for (const [table, columns, row] of [
+    ['feature_flags', { key: 'text!', enabled: 'bool' }, (key) => ({ key, enabled: true })],
+    ['permissions', { id: 'int4!', key: 'text' }, (key, id) => ({ id, key })],
+    ['menu_items', { key: 'text!', label: 'text' }, (key) => ({ key, label: key.toUpperCase() })],
+    ['ozellikler', { anahtar: 'text!', acik: 'bool' }, (anahtar) => ({ anahtar, acik: true })],
+  ]) {
+    const w = checkout(table, columns, words.map(row)), card = await total(w, { page: '/dashboard', label: 'dashboard' });
+    assert.deepEqual([card.page, card.label, card.requests.pay.path, card.writes[0].site], ['/dashboard', 'dashboard', '/api/cart', { file: 'app/checkout/actions.ts', line: 31 }], table);
+    const last = await failed(w).last(['start', 'pay', 'open', 'bad'], '/dashboard');
+    assert.ok(last.prompt.includes('app/checkout/actions.ts:44') && last.line.includes('POST /api/cart'), last.prompt);
+    const name = 'key' in columns ? 'key' : 'anahtar';
+    for (const [i, word] of words.entries()) {
+      const one = await w.card(shownAs(word, { evidence: [inAnswer('start', name, row(word, i))] }), ['start'], word);
+      assert.deepEqual([one.source.kind, one.text, one.now], ['strong', word, { stored: word }], `${table}: ${word}`);
+    }
+    hides([card, last], '•••');
+  }
+  const elsewhere = await checkout('permissions', { id: 'int4!', key: 'text' }, []).card(shownAs('checkout', { evidence: [inReact('key', { key: 'checkout', on: true })] }), ['start']);
+  assert.equal(elsewhere.text, 'checkout', 'it came from no database');
+});
+
+test('everything else in a column called key is hidden', async () => {
+  const flags = { key: 'text!', enabled: 'bool' };
+  for (const key of ['K7P2QX', 'sk_live_51Hq8ZbXyz', 'checkout2', 'Checkout', 'abcd efgh ijkl mnop', 'reset_password', 'abcdefghijklmnopqrstuvwxyz', 'cart-']) {
+    const w = checkout('feature_flags', flags, [{ key, enabled: true }]);
+    const card = await w.card(shownAs(key, { evidence: [inAnswer('start', 'key', { key, enabled: true })] }), ['start'], key, { page: `/features/${encodeURIComponent(key)}` });
+    assert.deepEqual([card.source.kind, card.text, card.now, card.page], ['strong', '•••', { stored: '•••' }, '/features/•••'], key);
+    hides(card, key);
+  }
+  for (const [column, as] of [['api_key', {}], ['key', { key: 'secretKey' }]]) {
+    const w = world({ apps: { id: 'int4!', [column]: 'text' } }).request('list', 'GET /api/apps').sql('list', 'app/api/apps/route.ts:4', `SELECT id, ${column} FROM apps`, [], { table: 'apps', rows: [{ id: 1, [column]: 'checkout' }], as }).response('list');
+    assert.equal((await w.card(shownAs('checkout', { evidence: [inAnswer('list', as.key ?? column, { id: 1 })] }), ['list'], 'checkout')).text, '•••', as.key ?? column);
+  }
+});
+
+test('a file and its line are never hidden, although a password is called like the folder', async () => {
+  const w = checkout('users', { id: 'int4!', password: 'text' }, [{ id: 1, password: 'checkout' }]), card = await total(w, { page: '/checkout', label: 'Your checkout' });
+  assert.deepEqual([card.page, card.label, card.writes[0].site], ['/•••', 'Your •••', { file: 'app/checkout/actions.ts', line: 31 }]);
+  assert.ok(card.prompt.includes('app/checkout/actions.ts:31'), card.prompt);
+  const last = await failed(w).last(['start', 'pay', 'open', 'bad'], '/checkout');
+  assert.match(last.prompt, /\(page \/•••\)[^]*app\/checkout\/actions\.ts:44/);
+});
+
 test('of other rows only numbers and generated ids go to the AI as a key', async () => {
   const rowsOf = async (column, values, table = 'things') => {
     const w = world({ [table]: { [column]: 'text!', points: 'int4' } }).request('list', 'GET /api/list')

@@ -43,6 +43,9 @@ const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Se
 const lastWord = (column: string): string => column.replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
 const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
 const isWords = (name: Scalar): boolean => typeof name === 'string' && name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
+/** What stands in a column called just `key` often names a feature, a page or a right. A real key has digits, large letters or one very long word. */
+const isPlainName = (columns: string[], value: Scalar): boolean => columns.every((column) => /^(?:key|anahtar)$/i.test(column))
+  && typeof value === 'string' && /^\p{Ll}{1,20}(?:[_.:/-]\p{Ll}{1,20})*$/u.test(value) && !isSecret(value);
 /** Without a value beside it only a name as code writes it counts: "Sea salt" is a product. */
 const namesSecret = (name: Scalar, besideValue: boolean): boolean =>
   typeof name === 'string' && name.length <= 80 && isSecret(name) && (besideValue || /^\S*(?:[\p{L}\d][_.:-]\p{L}|\p{Ll}\p{Lu})\S*$/u.test(name));
@@ -105,7 +108,7 @@ class Mask {
 
   /** `names`: what the database and the code call the column. The name of a setting stands in a column called `key`, and is no key itself. */
   private isSecretValue(table: TableName, names: string[], value: Scalar): boolean {
-    return names.some((name) => this.isSecretColumn(name)) && !(names.every((name) => SETTING.test(name)) && this.settings.has(tableOf(table)) && isWords(value));
+    return names.some((name) => this.isSecretColumn(name)) && !isPlainName(names, value) && !(names.every((name) => SETTING.test(name)) && this.settings.has(tableOf(table)) && isWords(value));
   }
 
   private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
@@ -195,18 +198,19 @@ class Mask {
   /** The value on screen. Without a single source it is a secret if it has the name or the value of one. */
   text({ text, locales, evidence }: Shown, source: Source): string {
     if ('read' in source) return this.isHidden(source.read, source.read.value) ? HIDDEN : text;
-    const isNamed = evidence.some((object) => (isSecret(object.key) && !(SETTING.test(object.key) && isWords(text) && Object.keys(object.siblings).some(isValueColumn))) || this.isBesideSecret(object));
-    return isNamed || ('key' in source && isSecret(source.key)) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
+    const isNamed = (name: string, besideValue: boolean): boolean => isSecret(name) && !isPlainName([name], text) && !(besideValue && SETTING.test(name) && isWords(text));
+    return evidence.some((object) => isNamed(object.key, Object.keys(object.siblings).some(isValueColumn)) || this.isBesideSecret(object)) || ('key' in source && isNamed(source.key, false)) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
   }
 
-  /** A secret may also stand inside an error or another text. Short ones are left: they are parts of ordinary words and numbers. */
+  /** A secret may also stand inside an error or another text. Short ones are left: they are parts of ordinary words and numbers. A file keeps its name, whatever that is. */
   everywhere<T>(value: T): T {
     const whole = JSON.stringify(value);
     const inside = this.long.filter((secret) => whole.includes(JSON.stringify(secret).slice(1, -1)));
     const walk = (part: unknown): unknown => {
       if (typeof part === 'string') return inside.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
       if (Array.isArray(part)) return part.map(walk);
-      return part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, walk(inner)])) : part;
+      if (!part || typeof part !== 'object' || ('file' in part && 'line' in part)) return part;
+      return Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, key === 'changedFiles' ? inner : walk(inner)]));
     };
     return inside.length ? walk(value) as T : value;
   }

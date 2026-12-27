@@ -534,6 +534,8 @@ test('a file that was saved again is marked, in the project of the request', asy
   assert.match(prompt, /app\/api\/daily\/route\.ts:18$/m);
   assert.match(lineOf(viewOf(await card(folder, 'en')), 'Written'), /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)$/);
   assert.deepEqual([...runs], ['run']);
+  store.read('again', user('api_token'), 'route.ts');
+  assert.match((await card(folder, 'en')).prompt, /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)/, 'a secret that is called like a file');
   for (const nowhere of [null, path.join(folder, 'missing')]) assert.doesNotMatch((await card(nowhere, 'en')).prompt, /has changed/);
 });
 
