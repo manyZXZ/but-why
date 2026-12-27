@@ -8,6 +8,7 @@ export interface RequestInfo { id: string; run: string; method: string; path: st
   tab: string | null; clickId: string | null; label: string | null;                            // of a child request: taken from the outermost parent
   writes: number;                                            // confirmed write queries, also those whose row is not known, without those that changed 0 rows
   tableWrites: TableWrite[]; rolledBack: Site | null;        // rolledBack: the line of the last write that was rolled back
+  wrote: { table: TableName | null; site: Site | null }[];   // every table and line of its confirmed writes, once
   queries: (Site | null)[];                                  // the line of every database query, also of those without cells
   errors: (Failure & { site: Site | null; write: boolean })[];
   truncated: boolean; incomplete: boolean;                   // truncated: not everything it read is here. incomplete: because it was forgotten or its catalog is missing, not because of its many rows
@@ -70,6 +71,7 @@ class Owner {
   readonly reads = new Set<KeptRead>();                      // the oldest first
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
+  readonly wrote: (RequestInfo['wrote'][number] & { line: string; at: number })[] = [];                      // line: names the table and the place. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
@@ -184,13 +186,14 @@ export class HistoryStore implements History {
     const all = [...this.withChildren([id])];
     let { click } = owner;
     for (let { parent } = owner; parent; parent = parent.parent) click = parent.click ?? click;
-    const incomplete = all.some((one) => one.incomplete || this.held.has(one));
+    const incomplete = all.some((one) => one.incomplete || this.held.has(one)), wrote = inOrder(all.flatMap((one) => one.wrote));
     const info: RequestInfo = {
       id, run: owner.run, ...owner.request, status: owner.status, tab: click?.tab ?? null, clickId: click?.clickId ?? null, label: click?.label ?? null,
       writes: all.reduce((sum, { saved }) => sum + saved, 0), incomplete,
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
         ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
+      wrote: wrote.filter(({ line }, i) => wrote.findIndex((one) => one.line === line) === i).map(({ table, site }) => ({ table, site })),
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
       truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
@@ -485,7 +488,8 @@ export class HistoryStore implements History {
     }
   }
 
-  private save({ owner, database, writes, tableWrites, reads }: Unsaved, at: number): void {
+  private save({ owner, database, site, writes, tableWrites, reads }: Unsaved, at: number): void {
+    const tables = new Map<string, TableName | null>();
     owner.saved++;
     this.readers.delete(owner);
     this.writers.add(owner);
@@ -496,6 +500,7 @@ export class HistoryStore implements History {
       place.uses++;
       insert(place.writes, write);
       owner.writes.push({ write, place });
+      tables.set(`${write.cell.schema}.${write.cell.table}`, place.row.table);
       if (write.value !== undefined) {
         place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
         if (at >= (place.last?.at ?? 0)) place.last = { value: write.value, at };
@@ -509,6 +514,11 @@ export class HistoryStore implements History {
       this.tables.set(id, list);
       insert(list, write);
       owner.writes.push({ write, list });
+      tables.set(write.table ? `${write.table.schema}.${write.table.table}` : '', write.table);
+    }
+    for (const table of tables.values()) {
+      const line = JSON.stringify([table && tableIdOf(table), site?.file, site?.line]);
+      if (!owner.wrote.some((one) => one.line === line)) owner.wrote.push({ line, table, site, at });
     }
     for (const read of reads) this.keepRead(read, owner, database);
   }

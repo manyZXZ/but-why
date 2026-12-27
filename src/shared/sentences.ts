@@ -48,6 +48,10 @@ function placeText({ requestId, site }: Pick<Seen, 'requestId' | 'site'>, change
   return changedFiles.includes(fileOfRequest(requestId, site.file)) ? `${place} ${t.fileChanged}` : place;
 }
 
+/** The request that read these, and its lines of code. */
+const readText = (card: Card, { requestId }: CellRead, sites: Seen['site'][], t: Texts): string =>
+  [requestText(card, requestId, t), ...sites.flatMap((site) => placeText({ requestId, site }, card.changedFiles, t) ?? [])].join(', ');
+
 function agoText(at: number, now: number, t: Texts): string {
   const seconds = Math.round((now - at) / 1000);
   if (seconds < 1) return t.justNow;
@@ -194,7 +198,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
   if ('read' in source) {
     const { cell } = source.read;
     line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column)} (${t[source.kind]})`);
-    if (card.read) line(t.read, agoText(card.read.at, now, t), requestText(card, card.read.requestId, t));
+    if (card.read) line(t.read, agoText(card.read.at, now, t), readText(card, card.read, card.readAt, t));
     if (cell.key) {
       const writer = card.writerSeen ? card.writes[0] : undefined, before = card.writes[writer ? 1 : 0];
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
@@ -251,6 +255,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
   if ('read' in source) {
     const { cell } = source.read;
     lines.push(`${t.source}: ${tableText(cell)}.${cell.column}, ${keyText(cell.key, t)} (${t[source.kind]})`);
+    if (card.read) lines.push(`${t.read}: ${readText(card, card.read, card.readAt, t)}`);
     if (cell.key) {
       if (card.writes.length || card.later.length) lines.push(t.history, ...historyText(card, source.read, t));
       else lines.push(card.forgotWrites ? t.forgotWrites : t.noHistory);
@@ -263,7 +268,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     if (source.kind === 'computed') {
       const request = card.requests[source.requestId], place = request && placeText(newestQuery(request), card.changedFiles, t);
       lines.push(`${t.request}: ${requestText(card, source.requestId, t)}${place ? `, ${place}` : ''}`);
-    }
+    } else lines.push(...new Set(card.readRows.map((read) => `${t.read}: ${readText(card, read, [read.site], t)}`)));
     const rows = source.kind === 'candidates' ? source.reads.map(({ cell }) => `${tableText(cell)}.${cell.column}, ${keyText(cell.key, t, onlyIds)}`)
       : rowTexts(card.readRows, t, onlyIds, withoutTexts);
     if (rows.length) lines.push(`${t.rowsRead}:`, ...rows.map((row) => `  ${row}`));
@@ -329,10 +334,14 @@ function errorText({ request, changedFiles }: Action, t: Texts): string | null {
   return error ? t.databaseError(error.message, placeText({ requestId: request.id, site: error.site }, changedFiles, t)) : null;
 }
 
+/** Every table that the action wrote, with the line that did. */
+const wroteTexts = ({ request, changedFiles }: Action, t: Texts): string[] => request.wrote.map(({ table, site }) =>
+  [table ? t.tableNamed(tableText(table)) : t.tableUnknown, placeText({ requestId: request.id, site }, changedFiles, t)].filter((part) => part !== null).join(', '));
+
 /** The last action in the form of the card. */
 export function actionView(action: ActionCard, lang: Lang): CardView {
   const t = texts[lang].card, error = errorText(action, t);
-  const view: CardView = { title: action.line, lines: [], list: null, notes: [], causes: [] };
+  const view: CardView = { title: action.line, lines: wroteTexts(action, t).map((text) => ({ name: t.wroteTo, text })), list: null, notes: [], causes: [] };
   if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: error ? [error] : [] });
   else if (error) view.notes.push(error);
   if (isElsewhere(action.request)) view.notes.push(`${t.wentOn} ${t.startToo}`);
@@ -344,6 +353,7 @@ export function actionPrompt(action: Action, page: string, lang: Lang): string {
   const error = errorText(action, t);
   return [t.lastAction(`${actionName(request)}, ${request.status ?? t.running}`, page),
     diagnosis ? notSavedText(action, t) : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),
+    ...wroteTexts(action, t).map((text) => `${t.wroteTo}: ${text}`),
     ...(error ? [error] : []),
     diagnosis ? t.confirmCause : t.findCause].join('\n');
 }
