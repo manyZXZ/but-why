@@ -81,7 +81,7 @@ export function startUi(): void {
   function heed(event: MouseEvent): void {
     if (!event.isTrusted) return;
     if (mode === 'held' && !event.altKey) leave();
-    if (event.type === 'pointerdown' && event.altKey && !['Control', 'Shift', 'Meta', 'AltGraph'].some((key) => event.getModifierState(key))) enter('held');
+    if (event.type === 'pointerdown' && event.altKey && !draws(event) && !['Control', 'Shift', 'Meta', 'AltGraph'].some((key) => event.getModifierState(key))) enter('held');
   }
 
   /** Something else happened: this is not one of two taps on Alt. */
@@ -113,7 +113,7 @@ export function startUi(): void {
     if (type === 'click' && !mine && !gesture && (event as PointerEvent).pointerType === '') return;
     busy();
     heed(event);
-    if (type === 'pointerdown') gesture = mine || mode !== 'off' ? 'ours' : 'page';
+    if (type === 'pointerdown') gesture = mine || (mode !== 'off' && !draws(event)) ? 'ours' : 'page';
     const ours = gesture ? gesture === 'ours' : mine || mode !== 'off';
     if (type === 'pointerup') later(0, () => { gesture = null; });       // the click belongs to it and comes in the same task
     if (!ours) {
@@ -125,6 +125,11 @@ export function startUi(): void {
     if (!mine && type === 'pointerdown' && event.button === 0) pick(event);
   });
   listen('pointercancel', () => { gesture = null; });
+
+  /** Alt on a canvas is the app's: drawing apps drag with it, and no value can be there. Anywhere else a press beside a value could buy or delete something. */
+  function draws(event: MouseEvent): boolean {
+    return event.altKey && event.composedPath()[0] instanceof HTMLCanvasElement;
+  }
 
   /** A click inside the box. */
   function press(event: Event): void {

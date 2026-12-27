@@ -55,6 +55,9 @@ async function altClick(page, selector) {
   await page.keyboard.up('Alt');
 }
 const clicks = (page) => page.evaluate(() => window.clicks);
+/** What the app has heard of the pointer since the last time. */
+const heard = async (page) => [...new Set(await page.evaluate(() => window.clicks.splice(0)))];
+const whole = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
 const gone = (locator) => locator.waitFor({ state: 'detached' });
 const nothingOpens = async ({ page, card, box }) => {
   await gone(box);
@@ -140,7 +143,7 @@ test('Alt+click on a value in a link, a button or a disabled button opens the ca
 });
 
 test('Alt+click works on a page that never saw Alt go down, because the keyboard was in another window', async (t) => {
-  const { page, box, card, lines } = await open(t, `${recorder}<a id="in-link" href="/file" download>41</a> <b id="coins">20</b>`);
+  const { page, box, card, lines } = await open(t, `${recorder}<a id="in-link" href="/file" download>41</a> <b id="coins">20</b> <canvas id="board" width="60" height="40"></canvas>`);
   const start = page.url(), downloads = [];
   page.on('download', (download) => downloads.push(download));
   // Playwright's own mouse would press the key too.
@@ -153,7 +156,6 @@ test('Alt+click works on a page that never saw Alt go down, because the keyboard
   const click = async (selector, modifiers) => {
     for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, ...await at(selector), modifiers, button: 'left', clickCount: 1 });
   };
-  const heard = async () => [...new Set(await page.evaluate(() => window.clicks.splice(0)))];
 
   await move('#in-link', ALT);                               // back in the browser with Alt+Tab
   assert.equal(await box.count(), 0);
@@ -174,18 +176,35 @@ test('Alt+click works on a page that never saw Alt go down, because the keyboard
   await move('#coins', 0);                                   // Alt went up without a word
   await gone(page.locator('but-why .marks .strong'));
   assert.equal(await card.isVisible(), true);
-  assert.deepEqual(await heard(), []);
+  assert.deepEqual(await heard(page), []);
   assert.deepEqual([page.url(), downloads.length], [start, 0]);
 
-  const whole = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
   await click('#coins', 0);
   await gone(box);
-  assert.deepEqual(await heard(), whole);
-  for (const other of [CTRL, META, SHIFT]) {                 // AltGr is Ctrl+Alt on Windows
-    await click('#coins', ALT + other);
-    assert.deepEqual(await heard(), whole);
+  assert.deepEqual(await heard(page), whole);
+  // AltGr is Ctrl+Alt on Windows. On a canvas Alt alone is the app's too.
+  for (const [selector, modifiers] of [['#coins', ALT + CTRL], ['#coins', ALT + META], ['#coins', ALT + SHIFT], ['#board', ALT]]) {
+    await click(selector, modifiers);
+    assert.deepEqual(await heard(page), whole);
     assert.equal(await box.count(), 0);
   }
+});
+
+test('a press on a canvas with Alt held is the app\'s, with the drag and the click that follow; a press beside it is not', async (t) => {
+  const { page, lines } = await open(t, `${recorder}<canvas id="board" width="200" height="100"></canvas> <button id="buy">Buy</button> <b id="coins">20</b>`);
+  const drag = async (from, to) => {
+    await page.hover(from);
+    await page.mouse.down();
+    await page.hover(to, { position: { x: 5, y: 5 } });
+    await page.mouse.up();
+    return heard(page);
+  };
+  await page.keyboard.down('Alt');
+  await lines.first().waitFor();
+  assert.deepEqual(await drag('#board', '#board'), whole);
+  assert.deepEqual(await drag('#board', '#buy'), whole);
+  assert.deepEqual(await drag('#buy', '#buy'), []);
+  assert.deepEqual(await drag('#buy', '#board'), []);
 });
 
 test('a click with Alt or on the card is no click in the app: no request gets its name', async (t) => {
