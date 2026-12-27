@@ -78,7 +78,8 @@ describe('the reader', { concurrency: 4 }, () => {
     const [{ oid }] = await db.sql(`select 'shop.items'::regclass::oid::int as oid`);
     const cents = (10 << 16) + 2 + 4;
     assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true, -1], ['a', 'uuid', true, -1], ['kind', 'enum', false, -1], ['price', 'numeric', false, cents],
-      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, ['b']], ['label', 'text', false, -1, ['b', 'price']], ['one', 'int4', false, -1, []]].map(([column, type, primaryKey, modifier, generated = null], i) =>
+      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, ['b']], ['label', 'text', false, -1, ['b', 'price']], ['one', 'int4', false, -1, []]]
+        .map(([column, type, primaryKey, modifier, generated = null], i) =>
       ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey, modifier, generated, view: false, triggered: true })));
     const tables = new Map(columns.map(({ schema, table, view, triggered }) => [`${schema}.${table}`, { view, triggered }]));
     const [view, triggered] = [{ view: true, triggered: false }, { view: false, triggered: true }], plain = { view: false, triggered: false };
