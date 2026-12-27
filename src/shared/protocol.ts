@@ -46,7 +46,7 @@ export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id:
 export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
 
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
-  pgClient(Client: Function): void;
+  pgClient(Client: Function, defaults: object): void;       // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T;               // a Drizzle query runs

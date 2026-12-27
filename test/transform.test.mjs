@@ -56,7 +56,7 @@ const runtime = '/p/.next/dev/server/chunks/[turbopack]_runtime.js';
 const table = [
   ['the end of pg\'s client', '/p/node_modules/pg/lib/client.js',
     'module.exports = Client\n',
-    'module.exports = Client\n;globalThis.__BUT_WHY__?.pgClient(module.exports);'],
+    'module.exports = Client\n;globalThis.__BUT_WHY__?.pgClient(module.exports,typeof defaults==="object"?defaults:{});'],
   ['the end of pg-pool', '/p/node_modules/pg-pool/index.js',
     'module.exports = Pool\n',
     'module.exports = Pool\n;globalThis.__BUT_WHY__?.pgPool(module.exports);'],
@@ -121,7 +121,7 @@ test('two copies in one file both get the text', () => {
 test('code at the end does not become part of a comment there', () => {
   // Compilers leave such an end behind. Only here a line is added, below all others.
   const compiled = 'module.exports = Client\n//# sourceMappingURL=data:application/json;base64,e30=';
-  const patched = `${compiled}\n;globalThis.__BUT_WHY__?.pgClient(module.exports);`;
+  const patched = `${compiled}\n;globalThis.__BUT_WHY__?.pgClient(module.exports,typeof defaults==="object"?defaults:{});`;
   assert.equal(transformSource('/p/node_modules/pg/lib/client.js', compiled), patched);
   assert.equal(transformSource('/p/node_modules/pg/lib/client.js', `${compiled}\n`), patched);
 });

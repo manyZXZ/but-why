@@ -21,7 +21,8 @@ interface Target { host?: string; port?: number; database?: string; user?: strin
 interface Client extends EventEmitter { connectionParameters: Target }
 interface Config { text?: unknown; values?: unknown; callback?: unknown; submit?: unknown }
 interface Field { name: string; tableID?: number; columnID?: number; dataTypeID?: number }
-interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[] }
+type Parser = (text: string) => unknown;
+interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[]; _parsers?: Parser[] }
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 
 /** What is known when the app calls `pg`, before Postgres has answered. */
@@ -32,6 +33,7 @@ const MAX_ROWS = 200;
 const MAX_TEXT = 2_000;
 
 let claimer: Claimer | null = null;
+let settings: { parseInputDatesAsUTC?: boolean } = {};
 const connections = new WeakMap<object, Connection>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
 const introduced = new Map<string, string>();                // by database: the options of the client whose settings the catalog comes from
@@ -94,7 +96,8 @@ function reached(pool: object, asked: Asked | null, error: unknown, client: Clie
   else if (databases.has(pool)) report(asked, databases.get(pool)!, null, error, []);
 }
 
-export function watchClient(Client: Function): void {
+export function watchClient(Client: Function, defaults: object = {}): void {
+  settings = defaults;
   const prototype = Client.prototype as { query: Method; connect: Method };
   const { query, connect } = prototype;
 
@@ -157,7 +160,8 @@ function ask([config, second]: unknown[]): Asked | null {
   const claim = claimer?.(text, list, frames) ?? null;
   if (claim === 'hidden') return { text, params: [], call: { requestId, site: null }, via: null, claim };
   const call = claim?.call ?? known ?? takeCall(frames);
-  return { text, params: list.map((value) => stored(value)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
+  const { parseInputDatesAsUTC = false } = settings;
+  return { text, params: list.map((value) => stored(value, 0, parseInputDatesAsUTC)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
 }
 
 /** What reaches the client while the pool hands it `given`: that query, or a statement that the client sends for it. */
@@ -243,7 +247,7 @@ function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEven
   return {
     fields: columns.map(({ name, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? null, tableId: tableID, columnId: columnID })),
     rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ name, i, dataTypeID }) =>
-      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID))),
+      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID, readsUtc(dataTypeID, result?._parsers?.[i])))),
     truncated: rows.length > MAX_ROWS,
   };
 }
@@ -309,19 +313,42 @@ const failureOf = (error: unknown): Failure => {
 const LEFT_OUT = new Set([17, 114, 143, 199, 629, 651, 719, 775, 791, 1115, 1182, 1183, 1185, 1186, 1187, 1231, 1270, 1561, 1563, 2951, 3802, 3807]);
 const isLeftOut = (type: number): boolean => LEFT_OUT.has(type) || (type >= 1000 && type <= 1041 && type !== 1033);
 
-function stored(value: unknown, type = 0): Stored {
+// `pg` reads `date` and `timestamp` as local time, and apps often change that. In many places one of these two days has no offset.
+const KNOWN: Record<number, { inUtc: Record<string, number>; answers: WeakMap<Parser, boolean> }> = {
+  1082: { inUtc: { '2026-01-15': Date.UTC(2026, 0, 15), '2026-07-15': Date.UTC(2026, 6, 15) }, answers: new WeakMap() },
+  1114: { inUtc: { '2026-01-15 12:34:56': Date.UTC(2026, 0, 15, 12, 34, 56), '2026-07-15 12:34:56': Date.UTC(2026, 6, 15, 12, 34, 56) }, answers: new WeakMap() },
+};
+
+/** Whether this function, perhaps the app's own, reads such a text as UTC. */
+function readsUtc(type = 0, parser?: Parser): boolean {
+  const known = KNOWN[type];
+  if (!known || !parser) return false;
+  let answer = known.answers.get(parser);
+  if (answer === undefined) {
+    try {
+      answer = Object.entries(known.inUtc).every(([text, moment]) => Number(parser(text)) === moment);
+    } catch {
+      answer = false;                                        // it is made for other texts
+    }
+    known.answers.set(parser, answer);
+  }
+  return answer;
+}
+
+/** `utc`: the text of a date is in UTC, not in local time. */
+function stored(value: unknown, type = 0, utc = false): Stored {
   if (value === null || value === undefined) return null;
   if (isLeftOut(type)) return { omitted: true };
   if (typeof value === 'string') return value.length > MAX_TEXT ? { omitted: true } : value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return String(value);
-  if (isDate(value) && !Number.isNaN(value.getTime())) return localTime(value);
+  if (isDate(value) && !Number.isNaN(value.getTime())) return utc ? value.toISOString().replace('Z', '+00:00') : localTime(value);
   const { toFixed } = value as { toFixed?: unknown };        // a decimal number of some library
   return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
 }
 
-/** A date as `pg` sends it to Postgres. */
+/** A date as `pg` sends it to Postgres, unless the app has set `parseInputDatesAsUTC`. */
 function localTime(date: Date): string {
   const pad = (number: number, length = 2): string => String(Math.abs(Math.trunc(number))).padStart(length, '0');
   const year = date.getFullYear();

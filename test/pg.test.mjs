@@ -180,6 +180,25 @@ test('every kind of value', async () => {
   assert.deepEqual(given.params, [moment, '1152921504606846976', omitted, omitted, omitted, null, '2.50', omitted, 'Infinity']);
 });
 
+for (const [TZ, offset, moment] of [['Europe/Istanbul', '+03:00', '23:30'], ['America/New_York', '-04:00', '23:30']]) test(`dates in ${TZ}: the text is what the column holds, however the app reads and sends them`, async () => {
+  const events = [];
+  const { held, calls } = await runScript('pg-dates.mjs', { watch: true, env: { ...env, TZ, PGOPTIONS: `-c TimeZone=${TZ}` }, events });
+  const rowOf = (how) => events.find(({ text }) => text?.endsWith(`-- ${how}`)).rows[0];
+  const own = (time, zone) => `2026-07-27T${time}:00.000${zone}`;
+  assert.deepEqual(rowOf('as pg does'), [own('23:30', offset), own('00:00', offset), own(moment, offset)]);
+  for (const how of ['in UTC', 'in UTC again']) assert.deepEqual(rowOf(how), [own('23:30', '+00:00'), own('00:00', '+00:00'), own(moment, offset)]);
+  assert.equal(calls, 2 + 2, 'the parser of the app is asked once');
+  assert.deepEqual(rowOf('types of the query').slice(0, 2), [own('23:30', '+00:00'), '2026-07-27']);
+  assert.deepEqual(rowOf('strict'), [own('23:30', offset), own('00:00', '+00:00'), own(moment, offset)], 'a parser that throws on another text');
+
+  assert.deepEqual(rowOf('plain'), [own('23:30', offset), own('00:00', '+00:00'), own(moment, offset)]);
+
+  const sent = events.filter(({ text }) => text?.endsWith('-- sent')).map(({ params: [date] }) => date);
+  assert.equal(held.length, 2);
+  assert.notEqual(held[0].at, held[1].at);
+  assert.deepEqual(sent.map((date) => ({ at: date.slice(0, 19).replace('T', ' '), day: date.slice(0, 10) })), held);
+});
+
 test('two columns with one name: an object keeps the last, a row in order keeps both', async () => {
   const { sql: [object] } = await visit('/same-names');
   assert.deepEqual([object.fields.map(({ name }) => name), object.rows], [['name', 'id'], [['a', 2]]]);
