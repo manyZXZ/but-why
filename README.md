@@ -2,6 +2,8 @@
 
 Alt+click a wrong value in your running app. See which database cell it came from, which line of code wrote it and the likely cause.
 
+A development tool for Next.js and Vite apps with Postgres. It runs on your machine and gives you the evidence as text for your AI.
+
 ```sh
 npx but-why npm run dev
 ```
@@ -37,6 +39,7 @@ This is the text copied from the card in the picture:
 ```text
 Value on screen: 20 (page /client, next to "Coins")
 Source: users.coins, id = u1 (strong match)
+Read: GET /api/me, app/api/me/route.ts:7
 History, newest first:
   20   POST /api/buy    app/api/buy/route.ts:17   (had read 50: route.ts:10)
   150  POST /api/daily  app/api/daily/route.ts:9
@@ -70,9 +73,9 @@ It never says it is certain. A strong match can still be wrong: a constant in yo
 
 ## How it works
 
-The command loads a small module into the Node processes of your app. The module hooks into `pg`, Drizzle and Prisma while they load, and sends what it sees to a collector on `127.0.0.1`. The collector runs inside the `but-why` command. It reads the SQL with Postgres's own parser, keeps the history in memory and finds the source of the value you click. A script added to your page catches the click and draws the card.
+The command loads a small module into your app's Node processes. It watches the queries of `pg`, Drizzle and Prisma, keeps their history in memory and adds a script to your page that catches the click and draws the card.
 
-The tool does not change your SQL and does not call your queries a second time. To show the current value of a cell, it opens its own connection to your database and only reads. If the tool fails, it switches itself off and your app goes on.
+It does not change your SQL or run your queries a second time. To show the current value of a cell it opens its own connection to your database and only reads. If the tool fails, it switches itself off and your app goes on.
 
 ## What it works with
 
@@ -87,29 +90,27 @@ The tool does not change your SQL and does not call your queries a second time. 
 
 ## What was tested and measured
 
-All of it on Windows 11, on a Ryzen 7 9700X.
+On Windows 11 with a Ryzen 7 9700X.
 
-- **Next.js 16.5.3.** A value on the screen was followed to the line that read it and the line that wrote it, with Drizzle 0.45.4, Prisma 7.10.1 and Prisma 6.19.3, on Node 22.15.0, 22.24.0, 24.24.0 and 26.15.1. Details in [docs/gate.md](docs/gate.md).
-- **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. The missed one is a single digit on a server rendered page. No healthy page got a cause. All 88 strong matches were right. The pages written with Prisma gave the same result on Prisma 5, 6 and 7.
-- **Vite 8.4.6.** Card and copied text were checked with Express, Fastify and Hono.
+- **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. No healthy page got a cause.
+- **Matching.** On 348 texts chosen to be hard, 141 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
+- **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono.
 - **First card.** 5.5 and 5.8 seconds in two runs from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
 - **Package.** 360 KB packed.
-- **Matching.** On 348 texts chosen to be hard, 141 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
 - **Cost.** 1,000 `pg` queries took 225 ms longer on Node 26.15.1 and 341 ms longer on Node 22.15.0.
-
 
 ## Known limits
 
 macOS and Linux have not been tried yet.
 
+- Only Postgres is watched, through `pg`, Prisma and Drizzle on `pg`. MongoDB, MySQL, SQLite, `pg.native`, `prisma dev` and Supabase from the browser are not.
+- It works on your own machine only, on a page opened as `localhost`. Not behind a tunnel or in Codespaces.
 - Form fields are not looked at. A computed value, such as a total, gets no history and no cause.
 - On server rendered pages the match is often weak, and a single digit there gets no cause.
 - Writes from before the tool started, or from outside your app, are not in the history.
-- Only Postgres is watched, through `pg`, Prisma and Drizzle on `pg`. `pg.native`, other databases and Supabase from the browser are not.
-- It works on your own machine only, on a page opened as `localhost` or `127.0.0.1`. It does not work behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
-- A page whose Content-Security-Policy blocks the script gets none. The terminal says so.
-- Next.js 15 runs `next dev` with webpack, which does not work: use `next dev --turbopack`.
+- Next.js 15 runs `next dev` with webpack, where it may miss queries: use `next dev --turbopack`.
 - The Edge runtime, Vite with HTTPS and servers that are not Node do not work.
+- A page whose Content-Security-Policy blocks the script gets none. The terminal says so.
 - Fast repeated clicks on a plus and minus control can be reported as a lost write.
 - You need a mouse. The card does not take the keyboard focus.
 - Turborepo passes only listed variables: add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv` (from its documentation, not tried).
