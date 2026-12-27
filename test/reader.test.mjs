@@ -55,13 +55,17 @@ describe('the reader', { concurrency: 4 }, () => {
 
   test('tells the catalog, again when asked', async (t) => {
     const db = await database(t, `create type kind as enum ('a'); create domain cents as numeric(10,2); create schema shop;
-      create table shop.items (b int, a uuid, kind kind not null, price cents, seen timestamp(0), twice int generated always as (b * 2) stored, primary key (a, b));
+      create table shop.items (b int, a uuid, kind kind not null, price cents, seen timestamp(0), twice int generated always as (b * 2) stored,
+        label text generated always as (b || ' ' || (price * b)) stored, one int generated always as (1) stored, primary key (a, b));
       create view shop.dear as select price from shop.items; create materialized view shop.cheap as select price from shop.items;
       create function same() returns trigger language plpgsql as $$ begin return new; end $$;
       create trigger t before update on shop.items for each row execute function same();
       create table quiet (id text primary key references users); create trigger t1 after insert on quiet for each row execute function same();
-      create trigger t2 before insert on quiet for each statement execute function same(); create trigger t3 before delete on quiet for each row execute function same();
-      create trigger t4 before insert on quiet for each row execute function same(); alter table quiet disable trigger t4`);
+      create trigger t2 before insert on quiet for each statement execute function same();
+      create trigger t3 before insert on quiet for each row execute function same(); alter table quiet disable trigger t3;
+      create table kept (id int); create trigger t before delete on kept for each row execute function same();
+      create table days (day int) partition by range (day); create table day1 partition of days for values from (1) to (2); create table day2 partition of days for values from (2) to (3);
+      create trigger t before insert on day2 for each row execute function same()`);
     const app = await start(t, `${db.url}?options=-c%20search_path%3Dshop%2Cpublic`);
     await app.get('/coins');
     const { columns, ...catalog } = await app.catalog();
@@ -71,11 +75,12 @@ describe('the reader', { concurrency: 4 }, () => {
     const [{ oid }] = await db.sql(`select 'shop.items'::regclass::oid::int as oid`);
     const cents = (10 << 16) + 2 + 4;
     assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true, -1], ['a', 'uuid', true, -1], ['kind', 'enum', false, -1], ['price', 'numeric', false, cents],
-      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, true]].map(([column, type, primaryKey, modifier, generated = false], i) =>
+      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, ['b']], ['label', 'text', false, -1, ['b', 'price']], ['one', 'int4', false, -1, []]].map(([column, type, primaryKey, modifier, generated = null], i) =>
       ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey, modifier, generated, view: false, triggered: true })));
     const tables = new Map(columns.map(({ schema, table, view, triggered }) => [`${schema}.${table}`, { view, triggered }]));
     const [view, triggered] = [{ view: true, triggered: false }, { view: false, triggered: true }], plain = { view: false, triggered: false };
-    assert.deepEqual(Object.fromEntries(tables), { 'public.users': plain, 'public.quiet': plain, 'shop.items': triggered, 'shop.dear': view, 'shop.cheap': view });
+    assert.deepEqual(Object.fromEntries(tables), { 'public.users': plain, 'public.quiet': plain, 'public.kept': triggered, 'public.days': triggered, 'public.day1': plain, 'public.day2': triggered,
+      'shop.items': triggered, 'shop.dear': view, 'shop.cheap': view });
 
     await db.sql('alter table users add column nick text');
     assert.deepEqual(await app.collector.ask({ do: 'catalog', db: catalog.db }), { done: true });
