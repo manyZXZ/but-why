@@ -6,7 +6,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - macOS and Linux have not been tried. Neither have Firefox and Safari, or pnpm, Yarn and Bun.
 - Node 22.15 or later, without `--no-experimental-require-module`. On an older Node your app runs unwatched.
-- Pages opened on your own machine only, as `localhost` or `127.0.0.1`. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
+- Pages opened on your own machine only, as `localhost` or `127.0.0.1`. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
 - No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.
 - No answers on a page with such a policy in a `<meta>` tag. The card says so.
 - No answers on a page opened through another server that changes the `Host` header. The card names the address that works.
