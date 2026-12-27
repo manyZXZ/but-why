@@ -636,7 +636,7 @@ test('a plain word in a column called key is hidden too if the table is one of k
 
 test('a row that was not read has no table, which may be one of keys: only the name of a setting beside its value is shown, and only if the page read no table of keys', async () => {
   for (const [table, siblings, key, isShown] of [['coupons', { on: true }, 'quiet-river-lamp'], ['coupons', { value: 40 }, 'quiet-river-lamp'], ['settings', { on: true }, 'quiet-river-lamp'],
-    ['settings', { value: 40 }, 'abcdefghijklmnop'], ['settings', { value: 40 }, 'siteName'], ['settings', { value: 40 }, 'quiet-river-lamp', true]]) {
+    ['settings', { value: 40 }, 'K7P2QX'], ['settings', { value: 40 }, 'siteName', true], ['settings', { value: 40 }, 'quiet-river-lamp', true]]) {
     const w = world({ [table]: { key: 'text!', value: 'int4' } }).request('list', 'GET /api/list').sql('list', 'app/api/list/route.ts:4', `SELECT * FROM ${table}`, [], { table, rows: [{ key: 'theme', value: 1 }], truncated: true }).response('list');
     const card = await w.card(shownAs(key, { evidence: [inAnswer('list', 'key', { key, ...siblings })] }), ['list']);
     assert.deepEqual([card.source.kind, card.text], ['missing', isShown ? key : '•••'], `${table}: ${key}`);
@@ -646,9 +646,9 @@ test('a row that was not read has no table, which may be one of keys: only the n
   assert.equal(elsewhere.text, '•••');
 });
 
-test('a value beside it does not make a key a name: the same words are shown in a table of settings as in any other', async () => {
-  for (const [key, isShown] of [['theme', true], ['hero.title.size', true], ['stripe_secret_key', true], ['a.b.c.d', false], ['siteName', false], ['SMTP_HOST', false], ['abCdEfGhIjKl', false],
-    ['abcdefghijklmnop', false], ['correct-horse-battery-staple', false], ['ABCDE-FGHIJ-KLMNO', false], ['K7P2QX', false]]) for (const as of [{}, { key: 'setting_key' }]) {
+test('with its value beside it a key of words is the name of a setting, however it is written', async () => {
+  for (const [key, isShown] of [['theme', true], ['hero.title.size', true], ['siteName', true], ['SMTP_HOST', true], ['mail.smtp.auth.user.name', true], ['stripe_secret_key', true], ['stripeSecretKey', true],
+    ['K7P2QX', false], ['sk_live_51Hq8ZbXyz', false], ['wJalrXUtnFEMI7MDENG', false]]) for (const as of [{}, { key: 'setting_key' }]) {
     const w = world({ settings: { key: 'text!', value: 'text' } }).request('list', 'GET /api/settings').sql('list', 'app/api/settings/route.ts:4', 'SELECT * FROM settings', [], { table: 'settings', rows: [{ key, value: 'dark' }], as }).response('list');
     const name = as.key ?? 'key', card = await w.card(shownAs(key, { evidence: [inAnswer('list', name, { [name]: key, value: 'dark' })] }), ['list'], key);
     assert.deepEqual([card.source.kind, card.text, card.now], ['strong', isShown ? key : '•••', { stored: isShown ? key : '•••' }], `${name}: ${key}`);
