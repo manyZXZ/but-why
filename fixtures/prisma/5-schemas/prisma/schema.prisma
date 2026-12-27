@@ -1,0 +1,25 @@
+generator client {
+  provider        = "prisma-client-js"
+  output          = "../generated/prisma"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["public", "shop"]
+}
+
+// @@schema("wrong")
+model Order {
+  id   Int    @id
+  note String @default("} @@schema(\"wrong\")")
+
+  @@schema("shop")
+}
+
+model Item {
+  id Int @id
+
+  @@schema("public")
+}
