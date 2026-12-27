@@ -273,7 +273,7 @@ function Big() {
   const [rows] = useState(window.data.rows);
   return <table><tbody>{rows.slice(-300).map((row, i) => <tr key={window.data.keys === 'index' ? i : row.id}><td>{row.name}</td><td data-t={i}>{row.coins}</td></tr>)}</tbody></table>;
 }
-const BigGroup = () => <section key="1"><Big /></section>;
+const BigGroup = () => <section key="7"><Big /></section>;
 function BigRow({ row, at }) {
   return <li>{row.name} <b data-t={at}>{row.coins}</b></li>;
 }
