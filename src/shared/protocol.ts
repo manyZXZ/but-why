@@ -26,7 +26,8 @@ export type Models = Record<string, { schema: string | null; table: string;
 
 export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; text: string; params: Stored[];
   fields: { name: string; codeName: string | null; tableId: number; columnId: number }[]; rows: Stored[][];
-  truncated: boolean; rowCount: number | null; error: Failure | null }             // truncated: only when rows were dropped
+  truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
+  ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null }
 export type AppEvent = SqlEvent | ObjectsEvent
