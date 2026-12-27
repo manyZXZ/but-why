@@ -363,15 +363,14 @@ const special = (text: string) => /nan/i.test(text) ? 'NaN' : text.includes('-')
 function float(text: string, single: boolean): string | undefined {
   if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
   if (!/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
-  const number = Number(text);
-  if (!single) return String(number);
-  // float4 holds fewer digits: the shortest number that is still the same one.
-  const held = Math.fround(number);
-  for (let digits = 1; digits < 9; digits++) {
-    const short = Number(held.toPrecision(digits));
-    if (Math.fround(short) === held) return String(short);
-  }
-  return String(Number(held.toPrecision(9)));
+  // Prisma 5 and 6 keep only so many digits, when they read and when they write.
+  return String(single ? rounded(Math.fround(Number(text)), 7) : rounded(Number(text), 16));
+}
+
+/** Rounds as they do: what lies exactly in the middle goes to the even digit. JavaScript would take it up. */
+function rounded(value: number, digits: number): number {
+  const [, start, exponent] = new RegExp(`^(-?\\d\\.\\d{${digits - 2}}[02468])50*(e.*)$`).exec(value.toExponential(100)) ?? [];
+  return Number(start ? start + exponent : value.toExponential(digits - 1));
 }
 
 function uuid(text: string): string | undefined {
