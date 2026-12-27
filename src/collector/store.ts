@@ -91,6 +91,9 @@ class Owner {
   constructor(readonly id: string | null, public run: string) {}
 }
 
+/** What is left of a request that was forgotten. `site`: the line of its last query, which may still change in place. */
+interface Gone { address: string; site: Site | null | undefined; hadRead: boolean }
+
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
 const MOST_GONE = 10;                                        // times the limit: ids of forgotten requests. A page sends the one of its first load for as long as it is open
@@ -114,7 +117,7 @@ export class HistoryStore implements History {
   private readonly requests = new Map<string, Owner>();
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
-  private readonly gone = new Map<string, { kind: string; hadRead: boolean }>();           // the forgotten ones that a page may still name
+  private readonly gone = new Map<string, Gone>();           // the forgotten ones that a page may still name
   private isUnsure = false;                                  // there were too many of those
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
@@ -214,8 +217,8 @@ export class HistoryStore implements History {
   forgot(requestIds: string[]): boolean {
     const last = new Map<string, string>();
     for (const id of requestIds) {
-      const owner = this.requests.get(id), kind = owner ? kindOf(owner) : this.gone.get(id)?.kind;
-      if (kind !== undefined) last.set(kind, id);
+      const one = this.requests.get(id) ?? this.gone.get(id);
+      if (one) last.set(kindOf(one), id);
     }
     return [...last.values()].some((id) => this.gone.get(id)?.hadRead);
   }
@@ -656,13 +659,13 @@ export class HistoryStore implements History {
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
     const most = requests * MOST_GONE, ids = this.gone.size > most ? [...this.gone] : [];
     if (ids.length) this.isUnsure = true;
-    for (const [id] of [...new Set([...repeated(ids, ([, { kind }]) => kind), ...ids])].slice(0, ids.length - Math.floor(most * 0.9))) this.gone.delete(id);
+    for (const [id] of [...new Set([...repeated(ids, ([, one]) => kindOf(one)), ...ids])].slice(0, ids.length - Math.floor(most * 0.9))) this.gone.delete(id);
   }
 
   private forgetRequest(owner: Owner): void {
     this.changed();
     const hadRead = hasRead(owner);
-    if (!owner.asset && (owner.request || hadRead)) this.gone.set(owner.id!, { kind: kindOf(owner), hadRead });
+    if (!owner.asset && (owner.request || hadRead)) this.gone.set(owner.id!, { address: addressOf(owner), site: owner.queries.at(-1)?.site, hadRead });
     if (hadRead && owner.parent) owner.parent.incomplete = true;
     this.requests.delete(owner.id!);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
@@ -776,7 +779,7 @@ const timeOf = ({ request }: Owner): number => request?.at ?? 0;
 const addressOf = ({ id, run, click, request, parent }: Owner): string =>
   JSON.stringify([run, click?.tab, request ? [request.method, request.path] : id, parent && addressOf(parent)]);
 /** Requests to one address that end with the same query. With GraphQL everything has one address. */
-const kindOf = (owner: Owner): string => addressOf(owner) + JSON.stringify(owner.queries.at(-1)?.site);
+const kindOf = (one: Owner | Gone): string => ('address' in one ? one.address + JSON.stringify(one.site) : addressOf(one) + JSON.stringify(one.queries.at(-1)?.site));
 /** Whether it, or a request it led to, asked a database for something. */
 const hasRead = ({ queries, incomplete, children }: Owner): boolean => queries.length > 0 || incomplete || children.some(hasRead);
 /** By time. The writes of one transaction got their time together, at its end. */

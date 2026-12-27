@@ -504,6 +504,17 @@ test('whether a request ever came here: the forgotten ones too, until there were
   assert.equal(pageOf(store, ['never']).incomplete, true);
 });
 
+test('one function sends every query, and that shows only after the first request was forgotten: the same request again still replaces it', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  const asks = (id, path, table, line) => [request(id, { path }), { ...select([{ id: 'u1', coins: 20 }], { table, requestId: id }),
+    stack: [{ file: 'lib/db.ts', line: 3, spot: 'query' }, { file: `app${path}/route.ts`, line, spot: path }] }, response(id)];
+  await store.add([catalogOf(), ...asks('page', '/api/me', 'users', 5), ...others(0, 40)], 'run1');
+  assert.deepEqual([store.request('page'), store.forgot(['page'])], [undefined, true]);
+  await store.add([...asks('orders', '/api/orders', 'orders', 7), ...asks('again', '/api/me', 'users', 5)], 'run1');
+  assert.deepEqual(store.request('again').queries, [{ file: 'app/api/me/route.ts', line: 5 }]);
+  assert.equal(store.forgot(['page', 'again']), false);
+});
+
 test('a request that led to a forgotten one says that something is missing', async () => {
   store = new HistoryStore({ requests: 20, cells: 100_000 });
   const inner = (i) => [...load(`inner${i}`, '/api/me', 2 + i), { t: 'child', parent: 'outer', id: `inner${i}`, at: 2 + i }];
