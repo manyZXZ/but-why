@@ -4,7 +4,10 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
 import { until } from '../support/app.mjs';
-import { ended, idsReadBy, startNext, trace } from '../support/trace.mjs';
+import { prepareExample } from '../support/example.mjs';
+import { visit } from '../support/person.mjs';
+import { startPostgres } from '../support/postgres.mjs';
+import { ended, idsReadBy, nextDev, SETS, startNext, trace } from '../support/trace.mjs';
 
 const range = (count) => Array.from({ length: count }, (_, n) => n);
 
@@ -77,4 +80,42 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
       stillOn(app);
     });
   }
+});
+
+/** The cell and the line that a card names for its value. */
+const namedBy = ({ read }) => read && `${read.cell.table}.${read.cell.column} of ${read.cell.key?.id}, read at ${read.site?.file}:${read.site?.line}`;
+
+// Next.js writes an error to the console when somebody looks into the `params` that it hands to a component in the browser.
+describe('Alt on a page that uses params in next dev', { concurrency: 3 }, () => {
+  let postgres;
+  before(async () => { postgres = await startPostgres(); });
+  after(() => postgres?.stop());
+
+  for (const [orm, set] of Object.entries(SETS)) test(`Alt, ${orm}, Node 26.15.1`, { timeout: 240_000 }, async (t) => {
+    const example = await prepareExample(`next/${orm}`, set, postgres);
+    t.after(example.stop);
+    const app = await example.start(await nextDev(example.folder, '26.15.1'));
+    // The app has no icon, and the browser asks for one when it likes. Next.js must not build its answer while the page is open.
+    await fetch(`${app.url}/favicon.ico`);
+
+    const messages = [];
+    let beforeAlt;
+    const { cards } = await visit(browser, app, {
+      path: '/players/2?size=5',
+      use: async () => {
+        await until(() => messages.includes('log: [HMR] connected'), 'the last message of Next.js');
+        beforeAlt = [...messages];
+      },
+      values: [['50'], ['50']], // All players have 50 coins. These are the first two rows.
+    }, (page) => {
+      page.on('pageerror', (error) => messages.push(`uncaught: ${error.message}`));
+      page.on('console', (message) => {
+        if (!message.location().url.endsWith('/favicon.ico')) messages.push(`${message.type()}: ${message.text()}`);
+      });
+    });
+
+    assert.deepEqual(messages, beforeAlt, 'nothing new in the console during the X-ray and after the clicks');
+    const site = example.site('app/players/[page]/page.tsx', 'READ:players');
+    assert.deepEqual(cards.map(({ card }) => namedBy(card)), ['u14', 'u15'].map((id) => `users.coins of ${id}, read at ${site}`));
+  });
 });
