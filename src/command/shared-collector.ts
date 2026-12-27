@@ -16,10 +16,12 @@ const patience = 2_000;                                      // for a collector 
 
 /**
  * Uses the collector of another terminal, or starts one here. When the other terminal closes, one is started here.
+ * Only commands of the same version share one: an older collector may misread what the app reports.
  * `heard` gets what the processes of this run report as watched, also what they reported before a change.
  */
 export async function joinCollector(run: string, heard: (event: Watching) => void, failed: (error: unknown) => void): Promise<Shared> {
-  const file = path.join(os.tmpdir(), `but-why-${userName()}.json`);
+  const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+  const file = path.join(os.tmpdir(), `but-why-${userName()}-${version}.json`);
   let own: { collector: Collector; entry: string } | null = null;
   let stream: http.ClientRequest | null = null;
   let left = false;

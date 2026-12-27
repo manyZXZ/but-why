@@ -10,12 +10,14 @@ import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { currentCollector, delivered, isCollector, nextCollector, send, type Target } from './link.js';
+import { mayAsk, mayRun } from '../shared/policy.js';
 import { askForProof } from '../shared/proof.js';
 import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
 const ID = 'x-but-why-request';
+const MARK = 'x-but-why';                                    // on the tool's own answers: by the time a page asks, the app may run without it
 const EXPOSE = 'access-control-expose-headers';
 const OWN = '/__but-why/';
 const SCRIPT = new URL('../overlay.js', import.meta.url);
@@ -216,31 +218,17 @@ function scriptFor(id: string, request: IncomingMessage, response: ServerRespons
     held = null;
     if (begun || !isPage(response)) return;
     const policy = String(response.getHeader('content-security-policy') ?? '');
-    if (!letsIn(policy, request.headers.host!.toLowerCase())) {
+    const host = request.headers.host!.toLowerCase(), origin = `${'encrypted' in request.socket ? 'https' : 'http'}://${host}`;
+    if (!mayRun(policy, origin) || !mayAsk(policy, origin)) {
       if (status < 400) sayStopped(pathOf(request));         // nobody looks for the tool on an error page
       return;
     }
     held = Buffer.alloc(0);
     const nonce = (/script-src(?:-elem)?\s[^;]*?'nonce-([\w+/=-]+)'/i.exec(policy) ?? /'nonce-([\w+/=-]+)'/i.exec(policy))?.[1];
-    tag = `<script src="${OWN}overlay.js" data-request="${id}"${nonce ? ` nonce="${nonce}"` : ''}></script>`;
+    tag = `<script src="${OWN}overlay.js" data-request="${id}" data-host="${host}"${nonce ? ` nonce="${nonce}"` : ''}></script>`;
     for (const name of ['content-length', 'etag', 'last-modified']) response.removeHeader(name);
     response.setHeader('cache-control', 'no-store');
   };
-}
-
-/** Whether the policies of a page let the script run and talk to its server `host`. One that they stop only adds errors to the console, and reports. */
-function letsIn(policies: string, host: string): boolean {
-  const [, name, port] = /^(.*?)(?::(\d+))?$/.exec(host)!;
-  const isOwn = (source: string): boolean => {
-    const [, server, itsPort = '*'] = /^(?:https?:\/\/)?(.*?)(?::(\d+|\*))?\/?$/.exec(source)!;
-    return /^(?:'self'|https?:)$/.test(source) || ((server === '*' || server === name) && (itsPort === '*' || itsPort === port));
-  };
-  return policies.toLowerCase().split(',').every((policy) => {
-    const rules = new Map(policy.split(';').map((rule) => rule.trim().split(/\s+/)).map(([rule, ...sources]) => [rule, sources]));
-    const scripts = rules.get('script-src-elem') ?? rules.get('script-src') ?? rules.get('default-src') ?? ['*'];
-    const calls = rules.get('connect-src') ?? rules.get('default-src') ?? ['*'];
-    return (scripts.some((source) => source.startsWith("'nonce-")) || (scripts.some(isOwn) && !scripts.includes("'strict-dynamic'"))) && calls.some(isOwn);
-  });
 }
 
 let saidStopped = false;
@@ -278,6 +266,7 @@ function placeIn(start: string, complete: boolean): number | null {
 /** Answers what the page asks the tool. Always true: the app never hears of it. */
 function answerOwn(request: IncomingMessage, response: ServerResponse): true {
   const path = pathOf(request);
+  response.setHeader(MARK, '1');
   if (!isLocal(request) || isForeign(request)) response.writeHead(403).end();
   else if (path === `${OWN}overlay.js`) {
     const script = readFileSync(SCRIPT);
@@ -297,7 +286,7 @@ export function relay(request: IncomingMessage, response: ServerResponse): void 
       const next = first ? await nextCollector(target) : null;
       if (next) return put(next, false);
       // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-      response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
+      response.writeHead(200, head()).end(JSON.stringify({ error: String(error), why: 'gone' }));
     };
     // What the page hears of a dead collector, also when another program has its port.
     const nobody = `Error: connect ECONNREFUSED ${target.url.slice('http://'.length)}`;

@@ -5,7 +5,7 @@ import { texts, type Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
 import { Box, noteToggle, type Look, type Mark } from './box.js';
 import { beginSearch, evidenceFor, labelFor } from './evidence.js';
-import { ask, listen, onRemove, quietly, settled, type PageRequest } from './net.js';
+import { ask, listen, onRemove, quietly, settled, type NoAnswer, type PageRequest } from './net.js';
 import { areasOf, piecesAt, piecesOf, textAt, visibleTexts, type Area, type Clips, type Piece } from './pick.js';
 import { whenReady } from './ready.js';
 
@@ -17,7 +17,6 @@ const POINTER = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'a
 const MOST = 300;                                            // texts asked at once
 const TWICE = 400;                                           // ms from letting Alt go to pressing it again: that locks the mode
 const RANK: Kind[] = ['missing', 'computed', 'candidates', 'cache', 'weak', 'strong'];
-const NOBODY = /fetch|Load failed|^SyntaxError|ECONN|socket hang up/;   // errors of a page or an app that did not reach the collector
 const LINES: Partial<Record<Kind, Mark['look']>> = { strong: 'strong', weak: 'weak', cache: 'weak' };
 
 /** Alt, the lines under the values, the last action in the corner and the card. Its listeners must be the first ones on the page. */
@@ -212,7 +211,7 @@ export function startUi(): void {
     pieces.length = Math.min(MOST, pieces.length);
     beginSearch();
     const items = pieces.map((piece) => shownFor(piece, locales));
-    const answers: Answer[] = items.length ? await question('xray', { items }) : [];
+    const answers: Answer[] | NoAnswer = items.length ? await question('xray', { items }) : [];
     if (mine !== look || !Array.isArray(answers)) return;
     const marks: Mark[] = [];
     let whole: Text | null = null;                           // has a line of its own, so the numbers in it need none
@@ -228,17 +227,17 @@ export function startUi(): void {
   async function lastAction(): Promise<void> {
     clearTimeout(soon);
     const open = unanswered();
-    const answer: ActionCard | { error: string } | null = open ? null : await question('last', { tab: window.__BUT_WHY_PAGE__.tab, page: location.pathname, lang });
+    const answer: ActionCard | NoAnswer | null = open ? null : await question('last', { tab: window.__BUT_WHY_PAGE__.tab, page: location.pathname, lang });
     action = answer && !('error' in answer) ? answer : null;
     if (mode === 'off') return;
-    corner(open && openLine(open, lang));
+    corner(open && openLine(open, lang), answer && 'error' in answer && answer.why ? sorry(answer).join(' ') : words.hint);
     if (open?.running) soon = later(250, lastAction);        // its answer may leave the page as it is
   }
 
-  /** `line`: a last action that only the page knows about. */
-  function corner(line: string | null): void {
+  /** `line`: a last action that only the page knows about. `hint`: what stands there without one. */
+  function corner(line: string | null, hint: string): void {
     line ??= action?.line ?? null;
-    box!.setCorner({ line, dot: !!action?.diagnosis, opens: !!action, hint: mode === 'locked' ? words.locked : line === null ? words.hint : null });
+    box!.setCorner({ line, dot: !!action?.diagnosis, opens: !!action, hint: mode === 'locked' ? words.locked : line === null ? hint : null });
   }
 
   /** The newest click led to a request that has no answer, or none yet. The collector cannot connect the two. */
@@ -275,15 +274,15 @@ export function startUi(): void {
     void quietly(async () => {
       let best = questions[0]!;
       if (questions[1]) {
-        const answers: Answer[] | { error: string } = await question('xray', { items: questions.map(({ shown }) => shown) });
+        const answers: Answer[] | NoAnswer = await question('xray', { items: questions.map(({ shown }) => shown) });
         const [whole, part] = Array.isArray(answers) ? answers.map(({ kind }) => RANK.indexOf(kind)) : [];
         if ((part ?? 0) > (whole ?? 0) || !whole) best = questions[1];
       }
-      const card: Card | { error: string } = await question('card', { shown: best.shown, label: best.label, page: location.pathname, lang, choice });
+      const card: Card | NoAnswer = await question('card', { shown: best.shown, label: best.label, page: location.pathname, lang, choice });
       clearTimeout(slow);
       if (mine !== turn) return;
       asked = best;
-      if ('error' in card) show(only(NOBODY.test(card.error) ? words.silent : words.failed(card.error)), plain, best.anchor);
+      if ('error' in card) show(only(...sorry(card)), plain, best.anchor);
       else {
         const t = texts[lang].card, { kind } = card.source;
         show(cardView(card, lang), { names: namesIn(card), match: kind === 'strong' || kind === 'weak' || kind === 'cache' ? { text: t[kind], kind } : null,
@@ -291,6 +290,11 @@ export function startUi(): void {
       }
       frameValue();
     });
+  }
+
+  /** Why there is no answer: a title and what stands below it. */
+  function sorry({ error, why }: NoAnswer): string[] {
+    return why === 'address' ? words.address(location.host, error) : why ? words[why] : words.failed(error);
   }
 
   function show(view: CardView, how: Look, anchor: Area | null, room = 0): void {
@@ -348,7 +352,7 @@ export function startUi(): void {
 }
 
 const plain: Look = { names: [], match: null, stale: false, prompt: null };
-const only = (title: string): CardView => ({ title, lines: [], list: null, notes: [], causes: [] });
+const only = (title = '', ...notes: string[]): CardView => ({ title, lines: [], list: null, notes, causes: [] });
 
 /** The words of a card that are names or values and not prose: tables, columns, keys, requests, lines of code. */
 function namesIn(part: unknown, names: string[] = []): string[] {

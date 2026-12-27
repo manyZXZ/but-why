@@ -10,7 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { Lines } from '../dist/command/lines.js';
 import { commandLine } from '../dist/command/run.js';
+import { texts } from '../dist/shared/text.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
@@ -19,10 +21,12 @@ const windows = process.platform === 'win32';
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const cli = path.join(dist, 'cli.js');
 const pgModule = import.meta.resolve('pg');
+const manifestIn = (folder) => JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8'));
+const repo = path.join(dist, '..'), manifest = manifestIn(repo);
 
-/** Runs inside the command: the tool's timers of 30 seconds wait until the test says that the time has passed. */
+/** Runs inside the command: the tool's timers of 30 and of 4 seconds wait until the test says that the time has passed. */
 const HOLD = `const held = [], real = setTimeout;
-globalThis.setTimeout = (step, ms, ...rest) => (ms === 30_000 ? held.push(step) : real(step, ms, ...rest));
+globalThis.setTimeout = (step, ms, ...rest) => (ms === 30_000 || ms === 4_000 ? held.push(step) : real(step, ms, ...rest));
 process.on('message', async (count) => {
   while (held.length < count) await new Promise((resolve) => real(resolve, 10));
   for (const step of held.splice(0)) step();
@@ -59,20 +63,20 @@ async function project(t, files = {}, name = 'app') {
       if (!found && terminal.code !== null) throw new Error(`Ended with ${terminal.code}:\n${terminal.out}${terminal.err}`);
       return found?.[1].trim();
     }, word);
-    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things: 1 a server, 2 also a query since the first page. */
+    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things: 1 a server, 2 also a query since the first page, 3 also a library since its answer. */
     terminal.later = (count = 1) => {
       child.send(count);
       return until(() => terminal.err.includes('30 seconds later'), 'the 30 seconds');
     };
     return terminal;
   };
-  const entry = path.join(temp, `but-why-${os.userInfo().username}.json`);
+  const entryOf = (version) => path.join(temp, `but-why-${os.userInfo().username}-${version}.json`);
   return {
-    folder, temp, entry,
-    /** What the shared file says. Null while no command has written it. */
-    collector() {
+    folder, temp, entry: entryOf(manifest.version),
+    /** What the file says that the commands of this version share. Null while none of them has written it. */
+    collector(version = manifest.version) {
       try {
-        return JSON.parse(readFileSync(entry, 'utf8'));
+        return JSON.parse(readFileSync(entryOf(version), 'utf8'));
       } catch {
         return null;
       }
@@ -86,6 +90,16 @@ import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(
     },
     type: (line) => follow(startInTerminal(line, { cwd: folder, env: environment({}) })),
   };
+}
+
+/** The tool with all it needs in the node_modules of this folder, as npm puts it there. Gives the file of its command. */
+async function install(folder, version = manifest.version) {
+  const home = path.join(folder, 'node_modules/but-why');
+  await cp(dist, path.join(home, 'dist'), { recursive: true });
+  writeFileSync(path.join(home, 'package.json'), JSON.stringify({ ...manifest, version }));
+  const needed = ({ dependencies = {} }) => Object.keys(dependencies).flatMap((name) => [name, ...needed(manifestIn(path.join(repo, 'node_modules', name)))]);
+  for (const name of needed(manifest)) await cp(path.join(repo, 'node_modules', name), path.join(folder, 'node_modules', name), { recursive: true });
+  return path.join(home, 'dist/cli.js');
 }
 
 /** What only the collector with this token can answer to the question that comes with a request. */
@@ -144,6 +158,40 @@ async function deadPid() {
   await new Promise((resolve) => child.on('exit', resolve));
   return child.pid;
 }
+
+test('a project without pg, Drizzle and Prisma: one line soon after the first page, unless another line has said enough', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** What stands in the terminal after these steps: a name that the command hears, or seconds that pass. */
+  const after = (steps, { packages = [], lang = 'en' } = {}) => {
+    const said = [], lines = new Lines(texts[lang].command, (line) => said.push(line));
+    lines.start(packages, ['mongodb', 'postgres']);
+    for (const step of steps) {
+      if (typeof step === 'number') t.mock.timers.tick(step * 1_000);
+      else lines.heard({ name: step.replace(' (not watched)', ''), known: !step.endsWith(' (not watched)') });
+    }
+    lines.stop();
+    return said;
+  };
+  const opened = ['http', 'request', 'response'];
+  const nothing = 'I have not seen pg, Drizzle or Prisma in your app yet; I can only show where values from Postgres come from';
+  assert.deepEqual(after([...opened, 5]), [nothing]);
+  assert.deepEqual(after([...opened, 5], { lang: 'tr' }), ["uygulamanda henüz pg, Drizzle ya da Prisma görmedim; yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim"]);
+  assert.deepEqual(after([...opened, 5, ...opened, 40]), [nothing], 'once');
+  assert.deepEqual(after([31, ...opened, 5]), ['I did not see the server; package.json may be setting NODE_OPTIONS again', nothing], 'the app was built first');
+
+  assert.deepEqual(after([...opened, 3]), [], 'the page may be asking for its data');
+  assert.deepEqual(after(['http', 'request', 20]), [], 'Next.js may be compiling the page');
+  assert.deepEqual(after(['library', ...opened, 40]), [], 'another terminal of the project has one');
+  assert.deepEqual(after([...opened, 2, 'pg 8.23.1', 40]), ['pg 8.23.1 is watched']);
+  assert.deepEqual(after([...opened, 40], { packages: ['pg'] }), ['will watch: pg']);
+  for (const name of ['mongodb', 'postgres']) {
+    assert.deepEqual(after([...opened, 40], { packages: [name] }), [`${name} is not watched`]);
+    assert.deepEqual(after([`${name} (not watched)`, ...opened, 40]), [`${name} is not watched`]);
+  }
+  // It may well be in there.
+  assert.deepEqual(after(['http2 (not watched)', ...opened, 40]), ['the HTTPS (HTTP/2) server is not watched']);
+  assert.deepEqual(after(['Node 20.19.4 (not watched)', ...opened, 40]), ['Node 20.19.4 is not watched; I need 22.15 or newer, without --no-experimental-require-module']);
+});
 
 describe('but-why', { concurrency: 4 }, () => {
   let postgres;
@@ -216,6 +264,10 @@ describe('but-why', { concurrency: 4 }, () => {
     // Every Node makes another limit of the same number.
     const { stdout } = await promisify(execFile)(command[0], command.slice(1), { env: { ...process.env, NODE_OPTIONS } });
     assert.equal(`limit ${await terminal.said('limit')}`, stdout.trim().split(/\r?\n/).at(-1));
+
+    // A command of another install around this one has put its tool there too. Both would report every query to this one's collector.
+    const inside = app.run(['node', cli, ...command], { env: { NODE_OPTIONS }, command: await install(app.folder, '99.0.0') });
+    assert.equal(await inside.said('options'), await terminal.said('options'));
   });
 
   test('every process gets the address of the collector, the root and an id of this run', async (t) => {
@@ -344,6 +396,27 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.equal(existsSync(app.entry), false);
   });
 
+  test('two versions of the tool at the same time: one collector for the commands of each, and none disturbs the other', async (t) => {
+    const app = await project(t, { 'until.cjs': "console.log('collector ' + process.env.BUT_WHY_URL); setInterval(() => { if (require('fs').existsSync('stop')) process.exit(); }, 20);" });
+    const other = '99.0.0', command = await install(app.folder, other);
+    const urlsOf = (terminals) => Promise.all(terminals.map((terminal) => terminal.said('collector')));
+    const first = [app.run(['node', 'until.cjs']), app.run(stay, { command })], urls = await urlsOf(first);
+    assert.notEqual(urls[0], urls[1]);
+    const second = [app.run(stay), app.run(stay, { command })];
+    assert.deepEqual(await urlsOf(second), urls);
+    const [mine, theirs] = [app.collector(), app.collector(other)];
+    assert.deepEqual([mine, theirs].map(({ url, pid }) => [url, pid]), urls.map((url, at) => [url, first[at].child.pid]));
+
+    writeFileSync(path.join(app.folder, 'stop'), '');        // the first command ends by itself
+    await first[0].ended;
+    const next = await until(() => app.collector()?.pid === second[0].child.pid && app.collector(), 'a new collector of this version');
+    assert.deepEqual(app.collector(other), theirs);
+    await stopTree(first[1].child);                          // and one of the other version is stopped
+    await until(() => app.collector(other)?.pid === second[1].child.pid, 'a new collector of the other version');
+    assert.deepEqual(app.collector(), next);
+    assert.equal((await fetch(`${next.url}/health`, { headers: { 'x-but-why-question': 'who?' } })).headers.get('x-but-why-proof'), proofOf(next.token, 'who?'));
+  });
+
   const wait = ['node', '-e', 'setInterval(() => {}, 1000)'];
 
   test('says what is watched and what is not, every line once, in the language of the terminal', async (t) => {
@@ -433,9 +506,9 @@ setInterval(() => {}, 1000);` };
 
   test('the tool cannot start: one line, and the command runs as without it', async (t) => {
     const app = await project(t);
-    await cp(dist, path.join(app.temp, 'dist'), { recursive: true, filter: (file) => path.basename(file) !== 'collector' });
-    writeFileSync(path.join(app.temp, 'package.json'), '{ "type": "module" }');
-    const terminal = app.run(['node', '-e', 'console.log("options " + JSON.stringify(process.env.NODE_OPTIONS)); process.exit(3)'], { command: path.join(app.temp, 'dist/cli.js') });
+    const command = await install(app.folder);
+    await rm(path.join(path.dirname(command), 'collector'), { recursive: true });
+    const terminal = app.run(['node', '-e', 'console.log("options " + JSON.stringify(process.env.NODE_OPTIONS)); process.exit(3)'], { command });
     assert.equal(await terminal.ended, 3);
     assert.equal(await terminal.said('options'), '""');
     assert.equal(terminal.lines().length, 1);
@@ -534,8 +607,8 @@ setInterval(() => {}, 1000);` };
     const [seen, unseen] = [app.run(['npm', 'run', 'dev'], { inside: HOLD }), app.run(['npm', 'run', 'set'], { inside: HOLD })];
     assert.match(await (await get(await seen.said('listening'))).text(), /overlay\.js/);
     assert.doesNotMatch(await (await get(await unseen.said('listening'))).text(), /overlay\.js/);
-    await Promise.all([seen.later(2), unseen.later()]);
-    assert.deepEqual(seen.lines(), []);
+    await Promise.all([seen.later(3), unseen.later()]);
+    assert.deepEqual(seen.lines(), ['I have not seen pg, Drizzle or Prisma in your app yet; I can only show where values from Postgres come from']);
     assert.deepEqual(unseen.lines(), ['I did not see the server; package.json may be setting NODE_OPTIONS again']);
   });
 
@@ -571,11 +644,9 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
   test('a folder with a space and Turkish letters, the tool in its node_modules: right line, right arguments', async (t) => {
     const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs' } } }, 'Çağrı My App');
     writeFileSync(path.join(app.folder, 'server.mjs'), `console.log('args ' + JSON.stringify(process.argv.slice(2)));\n${api()}`);
-    const home = path.join(app.folder, 'node_modules/but-why');
-    await cp(dist, path.join(home, 'dist'), { recursive: true });
-    writeFileSync(path.join(home, 'package.json'), '{ "type": "module" }');
+    const command = await install(app.folder);
     const { events } = await otherTerminal(t, app);
-    const terminal = app.run(['npm', 'run', 'dev', '--', 'two words', 'say "hi"'], { command: path.join(home, 'dist/cli.js') });
+    const terminal = app.run(['npm', 'run', 'dev', '--', 'two words', 'say "hi"'], { command });
     assert.deepEqual(JSON.parse(await terminal.said('args')), ['two words', 'say "hi"']);
     assert.equal((await get(await terminal.said('listening'), '/api/me')).status, 200);
     const sql = await until(() => events.find((event) => event.t === 'sql' && event.text.startsWith('SELECT id')), 'the query');
@@ -624,7 +695,7 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     assert.deepEqual([card.writes[0].value, card.writes[0].site], [20, write]);
     assert.equal(card.requests[card.writes[0].requestId].path, '/api/set/20');
 
-    await Promise.all([pages.later(2), apis.later(2)]);
+    await Promise.all([pages.later(3), apis.later(3)]);
     assert.deepEqual(pages.lines(), ['will watch: pg']);
     assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
 

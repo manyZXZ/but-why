@@ -27,6 +27,7 @@ export interface History {
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
+  queried(requestIds: string[], root: (run: string) => string | null): boolean;         // whether the projects of these requests have used a database; any project, if none of them is known
 }
 
 type Query = SqlEvent | ObjectsEvent;
@@ -99,6 +100,7 @@ export class HistoryStore implements History {
   askCatalog: (run: string, db: string) => Promise<unknown> | null = () => null;
 
   private readonly databases = new Map<string, Database>();
+  private readonly querying = new Set<string>();             // runs that used a database. An app tells its catalog and its models only then
   private readonly ended = new Map<string, number>();        // processes, with the time of their end
   private readonly requests = new Map<string, Owner>();
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
@@ -211,6 +213,11 @@ export class HistoryStore implements History {
     const changing = sent.filter(({ method }) => !/^(get|head|options)$/i.test(method));
     const last = changing.filter(({ clickId }) => clickId !== null).at(-1) ?? changing.at(-1);
     return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
+  }
+
+  queried(requestIds: string[], root: (run: string) => string | null): boolean {
+    const roots = new Set([...this.family(requestIds).runs].filter(Boolean).map(root));
+    return [...this.querying].some((run) => !roots.size || roots.has(root(run)));
   }
 
   /** Every name under which the app's processes know this database. */
@@ -335,6 +342,7 @@ export class HistoryStore implements History {
   }
 
   private databaseOf(run: string, db: string, from: string): Database {
+    this.querying.add(run);
     const id = JSON.stringify([run, db]);
     let database = this.databases.get(id);
     if (!database) {
