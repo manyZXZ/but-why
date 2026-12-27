@@ -1,4 +1,5 @@
 // Packs the tool and uses the tarball on a fresh Next.js and Drizzle app, as a user would: node scripts/package-smoke.mjs
+// With `--offline`, npm takes every package from its own cache and asks the registry nothing.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { sets } from './fixture.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const windows = process.platform === 'win32';
+const offline = process.argv.includes('--offline') ? '--offline ' : '';
 // One command line, so that npm.cmd starts on Windows too.
 const shell = (line, cwd) => promisify(execFile)(line, { cwd, shell: true, maxBuffer: 1 << 26 });
 const run = promisify(execFile);
@@ -61,7 +63,7 @@ try {
   const manifest = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
   const { prisma, '@prisma/client': client, '@prisma/adapter-pg': adapter, ...dependencies } = sets.next7;
   await writeFile(path.join(app, 'package.json'), JSON.stringify({ ...manifest, dependencies }, null, 2));
-  await shell('npm install --no-audit --no-fund', app);
+  await shell(`npm install ${offline}--no-audit --no-fund`, app);
   postgres = await startPostgres();
   await postgres.sql(await readFile(path.join(app, 'schema.sql'), 'utf8'));
 
@@ -78,10 +80,10 @@ try {
   browser = await chromium.launch({ channel: 'chrome' });
   const page = await (await browser.newContext({ locale: 'en-US' })).newPage();
 
-  // A temp folder and an npm cache of its own: no collector of another run is found, and the install is a first one.
+  // A temp folder of its own, so no collector of another run is found. Online, also an npm cache of its own: the install is a first one.
   const began = performance.now();
-  const url = await start(`npx -y -p "${tarball}" but-why npm run dev`,
-    { TEMP: temp, TMP: temp, TMPDIR: temp, npm_config_cache: path.join(work, 'npm'), LC_ALL: 'en_US.UTF-8' });
+  const url = await start(`npx ${offline}-y -p "${tarball}" but-why npm run dev`,
+    { TEMP: temp, TMP: temp, TMPDIR: temp, ...(offline ? {} : { npm_config_cache: path.join(work, 'npm') }), LC_ALL: 'en_US.UTF-8' });
   await page.goto(`${url}/client`);
   const coins = page.getByTestId('coins');
   await coins.waitFor();
