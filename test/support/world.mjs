@@ -52,10 +52,10 @@ export function world(tables, models = {}, limits = undefined) {
     beyond: (id, { answered = true } = {}) => tell({ t: 'child', parent: id, id: null, ...(answered && { unwatched: true }) }),
     wait: (ms) => { at += ms; return steps; },
     tx: (tx, state) => tell({ t: 'tx', tx, state, savepoint: null }),
-    /** `rows`: what came back, all of it from `table`. `as`: the names in the code of columns that have another one. */
+    /** `rows`: what came back, all of it from `table`. `rowCount` null: the driver did not say it. `as`: the names in the code of columns that have another one. */
     sql(requestId, place, text, params = [], { table, rows = [], as = {}, rowCount, tx = null, error = null, truncated = false, at: given } = {}) {
       const columns = Object.keys(rows[0] ?? {});
-      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount ?? rows.length, error, requestId, ...placeOf(place),
+      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount === undefined ? rows.length : rowCount, error, requestId, ...placeOf(place),
         fields: columns.map((column) => ({ name: as[column] ?? column, codeName: null, tableId: tableId(table), columnId: columnId(table, column) })), rows: rows.map((row) => Object.values(row)), ...(given ? { at: given } : {}) });
     },
     prisma: (requestId, place, model, action, args, result, { tx = null, error = null } = {}) =>

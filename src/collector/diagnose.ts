@@ -1,4 +1,4 @@
-import type { Cell, CellRead, CellWrite, Scalar, Site } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Scalar, Site, TableWrite } from '../shared/protocol.js';
 import { isNotFound, onlyReads } from '../shared/rules.js';
 import { sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
@@ -140,6 +140,10 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
 
   // Nothing on the page is this row, so the text may be the name of a filter that the row has left.
   if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
+
+  // One DELETE took many rows, as paying empties a cart. What stands on the page afterwards may be the receipt.
+  const isMany = ({ how, key, rows, at }: TableWrite): boolean => how === 'delete' && key === null && at > read.at && (rows === null || rows > 1);
+  if (now && 'gone' in now && !writer && store.tableWrites(read.cell).some(isMany)) return null;
 
   // A list should have lost the row. A record by itself may be named on purpose: "Deleted Old mug".
   if (shown.single && (now === null || 'error' in now ? newest!.how === 'deleted' : 'gone' in now)) return null;

@@ -499,6 +499,24 @@ test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UP
   for (const text of ["INSERT INTO cart_items (product, qty) VALUES ('Cup', 1), ('Jug', 1)", "UPDATE cart_items SET qty = 1 WHERE product = 'Cup'"]) assert.deepEqual(await gone(text), ['yes', 'This row no longer exists. I did not see this change.'], text);
 });
 
+test('one DELETE took many rows, and the page still names one: it may be the receipt. Any other way to lose the row, or another value in it, is stale', async () => {
+  const PAY = 'app/api/pay/route.ts:12', bought = mugs(2), many = ['DELETE FROM cart_items WHERE product <> $1', ['none']];
+  const says = async (steps, now = 'gone') => {
+    const w = steps(showCart(cart(), 'list', [bought]).request('pay', 'POST /api/pay', { click: 'Pay' })).response('pay');
+    return w.cause('Mug', ['list', 'pay'], now, { origin: 'state', evidence: [inReact('product', bought, { row: 'bound' })], rowHints: ['5'] });
+  };
+  const removes = (rowCount) => (w) => w.sql('pay', PAY, ...many, { rowCount });
+  assert.equal(await says(removes(3)), 'no');
+  assert.equal(await says(removes(null)), 'no', 'nobody said how many');
+  assert.equal(await says(removes(1)), 'stale: unseen', 'it took a single row');
+  assert.equal(await says((w) => w.sql('pay', PAY, "UPDATE cart_items SET qty = 0 WHERE product <> 'none'", [], { rowCount: 3 })), 'stale: unseen', 'no DELETE');
+  assert.equal(await says((w) => removes(3)(w.sql('pay', 'app/api/pay/route.ts:9', 'DELETE FROM cart_items WHERE id = $1', [5], { rowCount: 1 }))), 'stale: app/api/pay/route.ts:9', 'another DELETE named the row');
+  assert.equal(await says((w) => w.sql('pay', PAY, 'DELETE FROM cart_items WHERE id = $1', [9], { rowCount: null })), 'stale: unseen', 'a DELETE of another row, and nobody said how many');
+  assert.equal(await says(removes(3), 'Cup'), 'stale: unseen', 'the row is still there and holds something else');
+  const older = showCart(cart().request('pay', 'POST /api/pay', { click: 'Pay' }).sql('pay', PAY, ...many, { rowCount: 3 }).response('pay'), 'list', [bought]);
+  assert.equal(await older.cause('Mug', ['pay', 'list'], 'gone', { origin: 'state', evidence: [inReact('product', bought, { row: 'bound' })], rowHints: ['5'] }), 'stale: unseen', 'the page read the row after it');
+});
+
 test('the history had no room for all that the page read: the card says so, and not that the list was too long', async () => {
   const rows = (from) => Array.from({ length: 20 }, (_, i) => ({ id: from + i, name: `Player ${from + i}` }));
   const read = (w, id, from, options) => w.request(id, `GET /api/${id}`).sql(id, 'app/api/players/route.ts:4', 'SELECT id, name FROM players', [], { table: 'players', rows: rows(from), ...options }).response(id);
