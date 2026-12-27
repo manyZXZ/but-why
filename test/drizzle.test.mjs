@@ -1,0 +1,142 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { startApp, until } from './support/app.mjs';
+import { startPostgres } from './support/postgres.mjs';
+
+const file = 'test/fixtures/drizzle-app.mjs';
+const range = (n) => [...Array(n).keys()];
+
+let postgres, app;
+
+before(async () => {
+  postgres = await startPostgres();
+  await postgres.sql(`
+    create type role as enum ('member', 'admin');
+    create table users (user_id text primary key, name text, coin_balance integer not null, role role not null default 'member',
+      joined_at timestamptz, settings jsonb, bio text);
+    create schema shop;
+    create table shop.orders (id integer primary key, user_id text not null, total numeric(10, 2) not null, placed_at timestamp);
+    create table notes (id text primary key, body text);
+    insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}' from generate_series(0, 24) n;
+    insert into shop.orders select n, 'u' || n % 25, 10.50, '2026-12-27 09:00:00' from generate_series(0, 249) n;`);
+  app = await startApp([process.execPath, file], { env: { DATABASE_URL: postgres.url } });
+});
+
+after(async () => {
+  await app?.stop();
+  await postgres?.stop();
+});
+
+/** Opens a route and returns what the tool sent for it. */
+async function visit(route, id = 'u3') {
+  const { requestId, status, body } = await app.get(`/${route}?id=${id}`);
+  await until(() => app.events.some((e) => e.t === 'response' && e.id === requestId), `the events of /${route}`);
+  const events = app.events.filter((e) => e.requestId === requestId);
+  return { status, answer: JSON.parse(body), requestId, sql: events.filter((e) => e.t === 'sql'), objects: events.filter((e) => e.t === 'objects') };
+}
+
+const namesOf = ({ sql }) => sql[0].fields.map((field) => field.codeName);
+
+for (const name of ['awaited', 'returned', 'executed', 'selected', 'shared', 'prepared', 'raw', 'later']) {
+  test(`${name}: 20 parallel requests keep their line and request`, async () => {
+    const hits = await Promise.all(range(20).map((n) => app.get(`/${name}?id=u${n}`)));
+    for (const { id, requestId, status } of hits) {
+      assert.equal(status, 200);
+      await until(() => app.events.some((e) => e.t === 'response' && e.id === requestId), 'the answer');
+      const [e, ...others] = app.events.filter((e) => e.t === 'sql' && e.requestId === requestId);
+      assert.deepEqual(others, []);
+      if (name !== 'shared') assert.ok(e.params.includes(id));
+      assert.equal(e.via, 'drizzle');
+      assert.deepEqual(e.site, { file, line: app.lineOf(name) });
+    }
+  });
+}
+
+test('the names of the code come with the columns', async () => {
+  assert.deepEqual(namesOf(await visit('executed')), ['customer']);
+  assert.deepEqual(namesOf(await visit('prepared')), ['who', 'balance']);
+  assert.deepEqual(namesOf(await visit('nested')), ['customer', 'number', 'total', 'twice']);
+  assert.deepEqual(namesOf(await visit('returning')), ['now', 'who']);
+  assert.deepEqual(namesOf(await visit('joined')),
+    ['id', 'userId', 'total', 'placedAt', 'id', 'name', 'coins', 'role', 'joinedAt', 'settings', 'bio']);
+  assert.deepEqual(namesOf(await visit('first')), ['coins', 'twice']);
+  assert.deepEqual(namesOf(await visit('raw')), [null]);
+});
+
+test('a relational query: its rows, the rows inside them, and the tables they belong to', async () => {
+  const { sql, objects, requestId, answer } = await visit('relational', 'u4');
+  const [{ at, ...event }] = objects;
+  assert.ok(at > sql[0].at);
+  const order = { userId: 'u4', total: '10.5', placedAt: '2026-12-27T09:00:00.000Z', customer: { coins: answer[0].coins } };
+  assert.deepEqual(event, {
+    t: 'objects', via: 'drizzle', db: sql[0].db, tx: null, model: 'users', action: 'findMany', args: {}, truncated: false, error: null,
+    requestId, site: { file, line: app.lineOf('relational') },
+    result: [{ id: 'u4', name: 'Name 4', coins: answer[0].coins, role: 'admin', joinedAt: '2026-12-27T09:00:00.000Z', settings: { omitted: true },
+      bio: answer[0].bio, orders: answer[0].orders.map(({ id }) => ({ id, ...order })) }],
+  });
+  assert.equal(objects.length, 1);
+  assert.equal(event.result[0].orders.length, 10);
+
+  const column = (name, column, type, kind = 'scalar') => ({ name, column, kind, type, labels: null });
+  const relation = (name, type) => ({ name, column: name, kind: 'object', type, labels: null });
+  const [models, ...others] = app.events.filter((e) => e.t === 'models');
+  assert.deepEqual(others, []);
+  assert.ok(app.events.indexOf(models) < app.events.findIndex((e) => e.t === 'objects'));
+  assert.deepEqual(models, { t: 'models', db: sql[0].db, models: {
+    users: { schema: null, table: 'users', fields: [column('id', 'user_id', 'text'), column('name', 'name', 'text'), column('coins', 'coin_balance', 'integer'),
+      column('role', 'role', 'role', 'enum'), column('joinedAt', 'joined_at', 'timestamp with time zone'), column('settings', 'settings', 'jsonb'),
+      column('bio', 'bio', 'text'), relation('orders', 'orders')] },
+    orders: { schema: 'shop', table: 'orders', fields: [column('id', 'id', 'integer'), column('userId', 'user_id', 'text'),
+      column('total', 'total', 'numeric(10, 2)'), column('placedAt', 'placed_at', 'timestamp'), relation('customer', 'users')] },
+    notes: { schema: null, table: 'notes', fields: [column('id', 'id', 'text'), column('body', 'body', 'text')] },
+  } });
+});
+
+test('findFirst: one row, or none', async () => {
+  const [{ action, result }] = (await visit('first')).objects;
+  assert.deepEqual([action, Object.keys(result)], ['findFirst', ['coins', 'twice']]);
+  const [nobody] = (await visit('nobody')).objects;
+  assert.deepEqual([nobody.action, nobody.result], ['findFirst', null]);
+});
+
+test('a relational query in a transaction names the same database', async () => {
+  const { sql, objects: [{ db, model, result }] } = await visit('inTransaction', 'u7');
+  assert.deepEqual([db, model, result.userId], [sql[0].db, 'orders', 'u7']);
+});
+
+test('200 objects are kept, counted with the rows inside', async () => {
+  const { answer, objects: [{ result, truncated }] } = await visit('everything');
+  assert.equal(answer.length, 25);
+  assert.equal(truncated, true);
+  assert.equal(result.reduce((sum, user) => sum + 1 + user.orders.length, 0), 200);
+});
+
+test('a text of 5,000 characters is omitted', async () => {
+  await postgres.sql(`update users set bio = repeat('x', 5000) where user_id = 'u24'`);
+  const { objects: [{ result, truncated }] } = await visit('relational', 'u24');
+  assert.deepEqual([result[0].bio, truncated], [{ omitted: true }, false]);
+});
+
+test('a relational query that fails: the app gets its error, no objects are sent', async () => {
+  const { status, answer, sql, objects } = await visit('broken');
+  assert.deepEqual([status, answer.type, answer.cause.code], [500, 'DrizzleQueryError', '42703']);
+  assert.deepEqual([sql.length, sql[0].error.code, objects], [1, '42703', []]);
+});
+
+test('the app sees the same with and without the tool', async () => {
+  const watched = await visit('behaviour');
+  const alone = await startApp([process.execPath, file], { env: { DATABASE_URL: postgres.url, NODE_OPTIONS: '', BUT_WHY_URL: '' } });
+  try {
+    const { status, body } = await alone.get('/behaviour');
+    assert.equal(status, 200);
+    assert.equal(alone.events.length, 0);
+    // Of the line the tool adds to, only the column differs.
+    const [withTool, withoutTool] = [JSON.stringify(watched.answer), body].map((text) => JSON.parse(text.replace(/(query-promise\.js:\d+):\d+/g, '$1')));
+    assert.deepEqual(withTool, withoutTool);
+  } finally {
+    await alone.stop();
+  }
+  assert.deepEqual(watched.answer.insert, { value: 1, notes: 1 });
+  assert.equal(watched.answer['tx.rollback()'].error.type, 'TransactionRollbackError');
+  assert.equal(watched.answer.unhandled.length, 2);
+});
