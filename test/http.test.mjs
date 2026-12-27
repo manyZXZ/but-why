@@ -203,6 +203,12 @@ test('20 requests at once that each call their own API with fetch and http.get: 
   }
 });
 
+test('an answer over HTTP/2: the child has its id, and the tool stays on', async () => {
+  const answer = await send(`${app.url}/fetch-http2?id=inner-1`);
+  await allEvents();
+  assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), ['inner-1']);
+});
+
 test('a server behind the app that dies before it answers, or runs without the tool: the child is null', async () => {
   const dies = http.createServer((request) => { request.resume().on('end', () => request.socket.destroy()); }).listen(0);
   await new Promise((resolve) => dies.once('listening', resolve));

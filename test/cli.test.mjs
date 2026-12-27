@@ -252,6 +252,20 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.equal(answer.status, 200);
   });
 
+  test('the command with the collector ends while another one listens to it: it returns at once, and the other one goes on', async (t) => {
+    const app = await project(t, { 'until.cjs': "console.log('collector ' + process.env.BUT_WHY_URL); setInterval(() => { if (require('fs').existsSync('stop')) process.exit(5); }, 20);" });
+    const first = app.run(['node', 'until.cjs']);
+    await first.said('collector');
+    const second = app.run(stay);
+    await second.said('collector');
+    writeFileSync(path.join(app.folder, 'stop'), '');
+    const asked = Date.now();
+    assert.equal(await first.ended, 5);
+    assert.ok(Date.now() - asked < 1_500, `${Date.now() - asked} ms`);
+    await until(() => existsSync(app.entry) && app.collector().pid === second.child.pid, 'a new collector', 2_000);
+    assert.deepEqual([...first.lines(), ...second.lines()], []);
+  });
+
   test('Ctrl+C ends every process of the app, and the terminal does not have to answer anything', async (t) => {
     const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs' } },
       'server.mjs': server('response.end();', 'import { fork } from "node:child_process"; import { writeFileSync } from "node:fs";\nif (process.argv[2]) { setInterval(() => {}, 1000); } else console.log("pids " + process.pid + " " + fork("server.mjs", ["child"]).pid);') });
