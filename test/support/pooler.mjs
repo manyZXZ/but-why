@@ -45,5 +45,5 @@ export async function waitsUntil(app, last) {
   const { db } = app.collector.events.find(({ t }) => t === 'sql' || t === 'objects');
   const { error } = await app.collector.ask({ do: 'catalog', db });          // the tool asks one after the other, so this one comes after the attempt
   assert.ok(error);
-  return found('waits');
+  return found('waits').filter((ms) => ms <= 60_000);                       // the two minutes are no wait between attempts
 }

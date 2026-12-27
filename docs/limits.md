@@ -44,9 +44,11 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - With Prisma 5 and 6 a finished script can stay up to 2 s (first query unanswered) or 5 s (server silent at login).
 - With many databases, an app that has finished can end up to a second later.
 - Prisma 5 and 6: nothing is shown of a client when `DATABASE_URL` changes between `new PrismaClient()` and its first query. The terminal says so.
-- Prisma 5 and 6: if the variable is back at its old value before that query, nobody notices, and values can be shown from the wrong database.
+- Prisma 5 and 6: if the variable points elsewhere right after `new PrismaClient()` or after `$disconnect` and is back before the next query, nobody notices, and values can be shown from the wrong database.
 - Nothing is shown of a database on PGlite, such as the one `prisma dev` starts: a second connection can make queries of your app fail there. The terminal says so.
 - A database that does not answer the tool is asked five times, then not again until your app has a new connection to it.
+- The tool has at most three connections of its own in a process, plus those a silent database never answers: Prisma 5 and 6 cannot close them.
+- With Prisma 5 and 6, a database that let the tool in and left five questions unanswered is asked at most once every two minutes. Until then its cards say that it did not answer.
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - With Prisma, a many-to-many relation with a name of its own says "maybe" for both rows. Connecting a one-to-one from the child's side does not name the child that loses its parent. A relation that points at a unique column other than the key can name the wrong foreign key as "maybe".
