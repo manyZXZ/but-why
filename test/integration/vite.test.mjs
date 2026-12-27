@@ -16,7 +16,7 @@ import { freePort, startPostgres } from '../support/postgres.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const sets = { express: 'vite18', fastify: 'vite19', hono: 'vite19' };
-const watching = ['pg 8.23.1 is watched'];
+const watching = ['watching: pg 8.23.1'], next = ['ready: hold Alt on the page and click a value'];
 
 let postgres, browser;
 before(async () => {
@@ -172,7 +172,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
       const page = await context.newPage();
       await page.goto(shop.page);
       await saveAndReward(shop, page, terminal, await buy(shop, page));
-      assert.deepEqual([terminal.tool(), said], [watching, []]);
+      assert.deepEqual([terminal.tool(), said], [[...watching, ...next], []]);
     });
   }
 
@@ -195,7 +195,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
 
     const terminal = shop.run(command);
     await buy(shop, await open(terminal));
-    assert.deepEqual([terminal.tool(), said], [watching, []]);
+    assert.deepEqual([terminal.tool(), said], [[...watching, ...next], []]);
   });
 
   test('Fastify with tsx watch, the page and the server in two terminals', { timeout: 180_000 }, async (t) => {
@@ -206,7 +206,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
     const page = await context.newPage();
     await page.goto(shop.page);
     await saveAndReward(shop, page, server, await buy(shop, page));
-    assert.deepEqual([server.tool(), vite.tool(), said], [watching, [], []]);
+    assert.deepEqual([server.tool(), vite.tool(), said], [watching, next, []]);
   });
 
   test('ts-node on Node 22.24.0 prints the same with and without the tool', { timeout: 180_000 }, async (t) => {
@@ -215,6 +215,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
       const terminal = shop.run(shop.node('ts-node/dist/bin.js', 'app.ts'), { watched });
       await terminal.says('API is ready');
       const user = await (await fetch(`${shop.api}/api/me`)).json();
+      if (watched) await until(() => terminal.tool().length, 'the line of the tool');
       await terminal.stop();
       return { out: terminal.out, errors: terminal.errors(), user, tool: terminal.tool() };
     };
