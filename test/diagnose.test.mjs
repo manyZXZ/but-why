@@ -1,0 +1,230 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { diagnoseAction, diagnoseValue } from '../dist/collector/diagnose.js';
+import { cellOf, shownAs, story } from './support/history.mjs';
+
+const coins = cellOf('users', { id: 'u1' }, 'coins');
+const price = cellOf('items', { id: '1' }, 'price');
+const itemName = cellOf('items', { id: '1' }, 'name');
+const missingName = 'null value in column "name" of relation "items" violates not-null constraint';
+
+// ---- The last action. Each case: the requests of the click, then what the tab sent later.
+
+const save = (options) => story().send('save', 'POST /api/items', { click: 'c1', label: 'Save', ...options });
+const verdict = (store, click = ['save'], later = []) => {
+  const found = diagnoseAction(store.requests(...click), store.requests(...later));
+  return found && `${found.request.id}: ${found.reason}`;
+};
+
+const actions = [
+  ['500, no write', () => verdict(save({ status: 500 })), 'save: error'],
+  ['500 because the database refused the write', () => verdict(save({ status: 500 }).fail('save', '23502', missingName)), 'save: error'],
+  ['200, UPDATE of 0 rows', () => verdict(save().change('save', 'items', 0)), 'save: zero-rows'],
+  ['200, updateMany with a wrong field: 0 rows', () => verdict(save().change('save', 'users', 0, { columns: ['name'] })), 'save: zero-rows'],
+  ['a status guard that matched no row', () => verdict(save().change('save', 'orders', 0, { columns: ['status'] })), 'save: zero-rows'],
+  ['200, the write failed with 23502', () => verdict(save().fail('save', '23502', missingName)), 'save: rejected'],
+  ['200, a Prisma call refused without a code', () => verdict(save().fail('save', null, 'Argument `name` is missing.')), 'save: rejected'],
+  ['200, the name was taken: 23505', () => verdict(save().fail('save', '23505', 'duplicate key value')), null],
+  ['200, the name was taken: P2002', () => verdict(save().fail('save', 'P2002', 'Unique constraint failed')), null],
+  ['200, a query that reads failed', () => verdict(save().fail('save', '42P01', 'relation "x" does not exist', { write: false })), null],
+  ['rolled back, 400', () => verdict(save({ status: 400 }).rollBack('save', 'app/api/buy/route.ts:9')), 'save: error'],
+  ['500, and a GET of the same click writes a view log', () => verdict(save({ status: 500 }).send('list', 'GET /api/items', { click: 'c1' }).change('list', 'stats', 1), ['save', 'list']), 'save: error'],
+  ['the same with HEAD and OPTIONS', () => verdict(save({ status: 500 }).send('head', 'HEAD /api/items', { click: 'c1' }).change('head', 'stats', 1)
+    .send('ask', 'OPTIONS /api/items', { click: 'c1' }).change('ask', 'stats', 1), ['save', 'head', 'ask']), 'save: error'],
+  ['500 although a write was confirmed', () => verdict(save({ status: 500 }).write('save', itemName, 'Cup')), null],
+  ['a write inside WITH, its count is not known', () => verdict(save({ status: 500 }).change('save', 'stats', null)), null],
+  ['save wrote, statistics answered 500', () => verdict(save().write('save', itemName, 'Cup').send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), ['save', 'stats']), null],
+  ['save still running, statistics answered 500', () => verdict(save({ status: null }).send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), ['save', 'stats']), null],
+  ['the first try answered 500, a retry saved', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items').write('retry', itemName, 'Cup'), ['save'], ['retry']), null],
+  ['the retry failed too', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items', { status: 500 }), ['save'], ['retry']), 'save: error'],
+  ['a later request to another address saved', () => verdict(save({ status: 500 }).send('other', 'POST /api/news').write('other', itemName, 'x'), ['save'], ['other']), 'save: error'],
+  ['a later request with another method saved', () => verdict(save({ status: 500 }).send('other', 'PUT /api/items').write('other', itemName, 'x'), ['save'], ['other']), 'save: error'],
+  ['statistics failed and were sent again, save failed for good', () => verdict(story().send('stats', 'POST /api/stats', { click: 'c1', status: 500 })
+    .send('save', 'POST /api/items', { click: 'c1', status: 500 }).send('again', 'POST /api/stats').change('again', 'stats', 1), ['stats', 'save'], ['again']), 'save: error'],
+  ['sent without a click, 500', () => verdict(story().send('save', 'POST /api/heartbeat', { status: 500 })), null],
+  ['a like for the second time, ON CONFLICT DO NOTHING', () => verdict(save().change('save', 'likes', 0, { zeroIsFine: true })), null],
+  ['clearing an empty list', () => verdict(save().change('save', 'likes', 0, { zeroIsFine: true })), null],
+  ['marking as read with nothing unread', () => verdict(save().change('save', 'notes', 0, { zeroIsFine: true, columns: ['read_at'] })), null],
+  ['Delete pressed twice', () => verdict(save().change('save', 'items', 0, { zeroIsFine: true, key: { id: '1' } })), null],
+  ['Delete with an undefined id', () => verdict(save().change('save', 'items', 0, { key: { id: 'null' } })), 'save: zero-rows'],
+  ['Delete whose second condition names a wrong column', () => verdict(save().change('save', 'items', 0, { key: { id: '1' } })), 'save: zero-rows'],
+  ['a caught P2025, 200', () => verdict(save().fail('save', 'P2025', 'No record was found for a delete.').change('save', 'items', 0, { key: { id: '99' } })), 'save: zero-rows'],
+  ['a caught P2025 of a row that was seen deleted', () => verdict(save().fail('save', 'P2025', 'No record was found for a delete.').change('save', 'items', 0, { zeroIsFine: true })), null],
+  ['a child request gave no answer', () => verdict(save({ status: 502, unanswered: true })), null],
+  ['nothing was sent', () => verdict(story(), [], []), null],
+];
+for (const [name, run, expected] of actions) test(`last action: ${name}: ${expected ?? 'no diagnosis'}`, () => assert.equal(run(), expected));
+
+// ---- A value on screen
+
+const nowOf = (now) => (now === null ? null : now === 'gone' ? { gone: true } : now === 'unreadable' ? { error: 'timeout' } : { stored: now });
+
+/** The diagnoses for the value that `by` read last. */
+function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, literal = false }) {
+  const ofCell = (reads) => reads.filter((read) => read.cell === cell);
+  const read = ofCell(store.reads([by])).at(-1), writes = store.writes(cell);
+  return diagnoseValue({ shown: shownAs(text ?? String(read.value), { literal }), source: { kind, read, confirmed }, read, writes,
+    writerReads: writes[0]?.requestId ? ofCell(store.reads([writes[0].requestId])) : [], pageReads: ofCell(store.reads(page)),
+    pageRequests: store.requests(...page), now: nowOf(now), request: store.request });
+}
+const kinds = (diagnoses) => diagnoses.map(({ kind }) => kind).join(' + ') || 'none';
+
+const page = (cell, value, options) => story().send('open', 'GET /items/1').read('open', cell, value, options);
+const later = (store, cell, value, options) => store.send('save', 'POST /api/items/1', { click: 'c1', label: 'Save' }).write('save', cell, value, options);
+
+/** `now`: what the database holds. Every flow is judged with it and without it, from the last known write, as X-ray does. */
+const screens = [
+  ['read 50, then 150 was written', () => later(page(coins, 50), coins, 150), { by: 'open', now: '150' }, 'stale'],
+  ['150 was written, then 50 again', () => later(page(coins, 50), coins, 150).send('back', 'POST /api/back').write('back', coins, 50), { by: 'open', now: '50' }, 'none'],
+  ['the page reads a counter and adds 1 in the same GET', () => page(coins, 12).write('open', coins, 13), { by: 'open', now: '13' }, 'none'],
+  ['every request touches last_seen after reading it', () => page(coins, '2026-12-27T09:00:00.000Z').write('open', coins, '2026-12-27T09:00:05.000Z'),
+    { by: 'open', text: 'Dec 27, 2026, 9:00', now: '2026-12-27T09:00:05.000Z' }, 'none'],
+  ['a PUT answers with the row it read before its update', () => page(price, 30).send('put', 'PUT /api/items/1', { click: 'c1' }).read('put', price, 30).write('put', price, 35),
+    { by: 'put', cell: price, page: ['open', 'put'], now: '35' }, 'stale'],
+  ['the row was deleted, the list still shows it', () => page(itemName, 'Old mug').send('remove', 'DELETE /api/items/1').write('remove', itemName, undefined, { how: 'deleted' }),
+    { by: 'open', cell: itemName, now: 'gone' }, 'stale'],
+  ['another tab bought something', () => page(coins, 50).send('there', 'POST /api/buy', { tab: 'other' }).write('there', coins, 20), { by: 'open', now: '20' }, 'stale'],
+  ['a timestamptz moved by three hours', () => later(page(coins, '2026-12-27T09:00:00.000Z'), coins, '2026-12-27T12:00:00.000Z'), { by: 'open', now: '2026-12-27T12:00:00.000Z' }, 'stale'],
+  ['weak, the page did not ask again', () => later(page(itemName, 'Old mug'), itemName, 'New mug'), { by: 'open', cell: itemName, kind: 'weak', now: 'New mug' }, 'stale'],
+  ['fetched again, 30 became 45; a fixed "30" on the page', () => later(page(price, 30), price, 45).send('again', 'GET /items/1').read('again', price, 45),
+    { by: 'open', cell: price, page: ['open', 'save', 'again'], kind: 'weak', now: '45' }, 'none'],
+  ['the same, but an object on the page still holds 30', () => later(page(price, 30), price, 45).send('again', 'GET /items/1').read('again', price, 45),
+    { by: 'open', cell: price, page: ['open', 'save', 'again'], now: '45' }, 'stale'],
+  ['a later POST of the page read the new value, no GET did', () => later(page(price, 30), price, 45).read('save', price, 45),
+    { by: 'open', cell: price, page: ['open', 'save'], kind: 'weak', now: '45' }, 'stale'],
+  ['weak, a single digit', () => later(page(price, 5), price, 7), { by: 'open', cell: price, text: '$5', kind: 'weak', now: '7' }, 'none'],
+  ['weak, a single digit inside a text', () => later(page(itemName, 'Room 5'), itemName, 'Room 7'), { by: 'open', cell: itemName, kind: 'weak', now: 'Room 7' }, 'stale'],
+  ['weak, true', () => later(page(price, true), price, false), { by: 'open', cell: price, kind: 'weak', now: 'false' }, 'none'],
+  ['weak, a number written in the code', () => later(page(price, 45), price, 48), { by: 'open', cell: price, kind: 'weak', literal: true, now: '48' }, 'none'],
+  ['strong, a single digit', () => later(page(price, 5), price, 7), { by: 'open', cell: price, now: '7' }, 'stale'],
+  ['from a cache that another address filled, not confirmed: a fixed "45 min"', () => later(story().send('admin', 'GET /admin').read('admin', price, 45), price, 48).send('here', 'GET /profile'),
+    { by: 'admin', cell: price, page: ['here'], kind: 'cache', now: '48' }, 'none'],
+  ['from a cache that the same address filled', () => later(page(price, 30), price, 35).send('here', 'GET /items/1'), { by: 'open', cell: price, page: ['here'], kind: 'cache', now: '35' }, 'stale'],
+  ['from a cache that another address filled, confirmed', () => later(story().send('admin', 'GET /admin').read('admin', price, 45), price, 48).send('here', 'GET /profile'),
+    { by: 'admin', cell: price, page: ['here'], kind: 'cache', confirmed: true, now: '48' }, 'stale'],
+  ['the change does not show in what is on screen', () => later(page(price, '2026-12-27T09:00:00.000Z'), price, '2026-12-27T10:00:00.000Z'),
+    { by: 'open', cell: price, text: '2026-12-27T10:00:00.000Z', now: '2026-12-27T10:00:00.000Z' }, 'none'],
+];
+for (const [name, build, options, expected] of screens) test(`${name}: ${expected}`, () => {
+  assert.equal(kinds(look(build(), options)), expected);
+  assert.equal(kinds(look(build(), { ...options, now: null })), expected, 'without the current value');
+  assert.equal(kinds(look(build(), { ...options, now: 'unreadable' })), expected, 'the current value could not be read');
+});
+
+test('changed without a write that was seen: stale with the current value, without a writer', () => {
+  const [stale] = look(page(coins, 50), { by: 'open', now: '7' });
+  assert.deepEqual(stale, { kind: 'stale', now: { stored: '7' }, writer: null });
+  assert.equal(kinds(look(page(coins, 50), { by: 'open', now: 'unreadable' })), 'none');
+});
+
+test('stale names the write that came after the read', () => {
+  const store = later(page(coins, 50), coins, 150);
+  assert.equal(look(store, { by: 'open', now: '150' })[0].writer, store.writes(coins)[0]);
+  assert.equal(look(store, { by: 'open', now: null })[0].writer, store.writes(coins)[0]);
+});
+
+test('a later write that put the same value back is not named as the writer', () => {
+  const [stale] = look(later(page(coins, 50), coins, 50), { by: 'open', now: '90' });
+  assert.deepEqual(stale, { kind: 'stale', now: { stored: '90' }, writer: null });
+});
+
+test('the last write has an unknown value: stale only if the current value says so', () => {
+  const store = later(page(coins, 50), coins, undefined, { how: 'computed' });
+  assert.equal(kinds(look(store, { by: 'open', now: null })), 'none');
+  assert.equal(kinds(look(store, { by: 'open', now: '80' })), 'stale');
+  assert.equal(kinds(look(store, { by: 'open', now: '50' })), 'none');
+});
+
+test('a number that the column rounds is no change', () => {
+  const store = page(price, '26.99').send('sale', 'POST /api/sale').write('sale', price, 26.991);
+  assert.equal(kinds(look(store, { by: 'open', cell: price, now: '26.99' })), 'none');
+  assert.equal(kinds(look(store, { by: 'open', cell: price, now: null })), 'none');
+  assert.equal(kinds(look(page(price, '26.99').send('sale', 'POST /api/sale').write('sale', price, 26.98), { by: 'open', cell: price, now: null })), 'stale');
+});
+
+// ---- Lost writes. `steps` runs between the winner's read and its write.
+
+/** Buy reads 50 and writes 20. The page then reads the result. */
+function race(between, { read = 50, value = 20, how = 'literal', cell = coins, buyReads = {}, returned = false } = {}) {
+  const store = story().send('me', 'GET /api/me').read('me', cell, read).send('buy', 'POST /api/buy', { click: 'c1' }).send('daily', 'POST /api/daily', { click: 'c2' });
+  store.read('buy', cell, read, buyReads).read('daily', cell, read);
+  between(store);
+  store.write('buy', cell, value, { how });
+  if (returned) store.read('buy', cell, value, { fromWrite: true });
+  return store.send('again', 'GET /api/me').read('again', cell, value);
+}
+const daily = (value, options) => (store) => store.write('daily', coins, value, options);
+const lost = (store, options = {}) => look(store, { by: 'again', now: String(store.reads(['again'])[0].value), ...options });
+
+test('read 50, another request writes 150, write 20: lost-update', () => {
+  const store = race(daily(150));
+  assert.deepEqual(lost(store), [{ kind: 'lost-update', winner: store.writes(coins)[0], readBefore: store.reads(['buy'])[0], overwritten: store.writes(coins)[1] }]);
+});
+
+test('150 ran at 2 and was committed at 4, 50 was read at 3: lost-update', () => {
+  const store = story().send('daily', 'POST /api/daily', { at: 1 }).send('buy', 'POST /api/buy', { at: 1.5 })
+    .read('buy', coins, 50, { at: 3 }).write('daily', coins, 150, { ranAt: 2, at: 4 }).write('buy', coins, 20, { at: 5 }).send('again', 'GET /api/me', { at: 6 }).read('again', coins, 20, { at: 7 });
+  assert.equal(kinds(lost(store)), 'lost-update');
+});
+
+test('the value stands only in the answer of the POST, or came back through RETURNING: lost-update', () => {
+  const store = race(daily(150), { returned: true });
+  const [found] = look(store, { by: 'buy', now: '20', page: ['me', 'buy'] });
+  assert.equal(found?.kind, 'lost-update');
+  assert.equal(found.readBefore.value, 50, 'what came back from its own write is not what it had read');
+});
+
+const races = [
+  ['the atomic write in between has an unknown value', () => race(daily(undefined, { how: 'computed' })), 'lost-update'],
+  ['the write in between has a value that was not kept', () => race(daily(undefined)), 'none'],
+  ['decimals arrive as text', () => race(daily('150.00', { stored: '150' }), { read: '50.00', value: '20.00' }), 'lost-update'],
+  ['the last write is computed', () => race(daily(150), { how: 'computed' }), 'none'],
+  ['the row was read again under a lock', () => race((store) => store.write('daily', coins, 150).read('buy', coins, 150), { value: 120 }), 'none'],
+  ['the request reads twice, the second time it is fresh', () => race((store) => store.write('daily', coins, 150).read('buy', coins, 150), { value: 120 }), 'none'],
+  ['the write in between was rolled back', () => race((store) => store.rollBack('daily', 'app/api/daily/route.ts:18')), 'none'],
+  ['a double click on Save, both write 70', () => race(daily(70), { value: 70 }), 'none'],
+  ['auto-saves of a text overlap', () => race(daily('Ali Ba'), { read: 'Ali', value: 'Ali Bay' }), 'none'],
+  ['every request sets last_seen', () => race(daily('2026-12-27T09:00:01.000Z'), { read: '2026-12-27T08:00:00.000Z', value: '2026-12-27T09:00:02.000Z' }), 'none'],
+  ['the whole record is written back while the balance changes', () => race(daily(150), { value: 50 }), 'lost-update'],
+  ['a whole record with a text is written back', () => race(daily('New mug'), { read: 'Old mug', value: 'Old mug' }), 'lost-update'],
+  ['in between the value was set and set back', () => race((store) => store.write('daily', coins, 150).write('daily', coins, 50)), 'none'],
+  ['one after the other', () => story().send('buy', 'POST /api/buy').read('buy', coins, 50).write('buy', coins, 20)
+    .send('daily', 'POST /api/daily').read('daily', coins, 20).write('daily', coins, 120).send('again', 'GET /api/me').read('again', coins, 120), 'none'],
+  ['the other write came before the read', () => story().send('daily', 'POST /api/daily').write('daily', coins, 150).send('buy', 'POST /api/buy').read('buy', coins, 150)
+    .write('buy', coins, 120).send('again', 'GET /api/me').read('again', coins, 120), 'none'],
+  ['a retry loop reads again after a conflict', () => race((store) => store.write('daily', coins, 150).read('buy', coins, 150), { value: 120 }), 'none'],
+  ['nobody knows who wrote in between', () => race((store) => store.write(null, coins, 150)), 'none'],
+  ['a job without a request wrote after the other request', () => race((store) => store.write('daily', coins, 150).write(null, coins, 70)), 'none'],
+];
+for (const [name, build, expected] of races) test(`lost write: ${name}: ${expected}`, () => assert.equal(kinds(lost(build())), expected));
+
+test('the request never read the value, only an earlier write of its own returned it: none', () => {
+  const store = story().send('buy', 'POST /api/buy').send('daily', 'POST /api/daily').write('buy', coins, 40).read('buy', coins, 40, { fromWrite: true })
+    .write('daily', coins, 150).write('buy', coins, 20).send('again', 'GET /api/me').read('again', coins, 20);
+  assert.equal(kinds(lost(store)), 'none');
+});
+
+test('nobody knows which request wrote last: none', () => {
+  const store = story().send('buy', 'POST /api/buy').read(null, coins, 50).send('daily', 'POST /api/daily').write('daily', coins, 150).write(null, coins, 20).send('again', 'GET /api/me').read('again', coins, 20);
+  assert.equal(kinds(lost(store)), 'none');
+});
+
+test('the screen no longer shows what the last write wrote: stale, not a lost write', () => {
+  const store = race(daily(150));
+  assert.equal(kinds(look(store, { by: 'me', now: '20' })), 'stale');
+});
+
+test('a cell whose row is not known: none', () => {
+  const cell = { ...price, key: null };
+  assert.equal(kinds(look(later(page(cell, 30), cell, 45), { by: 'open', cell, now: '45' })), 'none');
+});
+
+test('candidates, computed, missing and a read without a request: none', () => {
+  const store = race(daily(150)), read = store.reads(['again'])[0];
+  const common = { shown: shownAs('20'), read, writes: store.writes(coins), writerReads: store.reads(['buy']), pageReads: [read], pageRequests: store.requests('again'), now: { stored: '999' }, request: store.request };
+  for (const source of [{ kind: 'candidates', reads: [read] }, { kind: 'computed', requestId: 'again', key: 'coins' }, { kind: 'missing' }]) {
+    assert.deepEqual(diagnoseValue({ ...common, source }), [], source.kind);
+  }
+  const unknown = { ...read, requestId: null };
+  assert.deepEqual(diagnoseValue({ ...common, read: unknown, source: { kind: 'strong', read: unknown, confirmed: true } }), []);
+});
