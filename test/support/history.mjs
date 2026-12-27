@@ -7,6 +7,11 @@ const siteOf = (place) => {
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const newestFirst = (list) => [...list].sort((a, b) => b.at - a.at);
+/** As the real history: every table and line that a request wrote, once. */
+const noteWrite = (request, table, site) => {
+  const one = { table: table && { db: table.db, schema: table.schema, table: table.table }, site };
+  if (!request.wrote.some((other) => same(other, one))) request.wrote.push(one);
+};
 const onlyReads = (method) => ['GET', 'HEAD', 'OPTIONS'].includes(method);
 
 /** A history from plain data. Every step happens one millisecond after the one before, unless it says `at`. */
@@ -19,7 +24,7 @@ export function story() {
     send(id, line, { status = 200, click = null, label = click, tab = 'tab', at: given, ...rest } = {}) {
       const [method, path] = line.split(' ');
       requests.set(id, { id, run: 'run', method, path, status, at: when(given), tab, clickId: click, label, writes: 0, tableWrites: [], rolledBack: null,
-        queries: [], errors: [], truncated: false, unanswered: false, ...rest });
+        queries: [], errors: [], wrote: [], truncated: false, unanswered: false, unwatched: false, ...rest });
       return steps;
     },
     read(requestId, cell, value, { site, at: given, stored = value === null ? null : String(value), fromWrite = false, codeName = cell.column, keyNames = {} } = {}) {
@@ -31,7 +36,10 @@ export function story() {
       const time = when(given);
       writes.push({ requestId, site: siteOf(site), at: time, ranAt: ranAt ?? time, cell, value, stored, how });
       const request = requests.get(requestId);
-      if (request) request.writes++;
+      if (request) {
+        request.writes++;
+        noteWrite(request, cell, siteOf(site));
+      }
       return steps;
     },
     /** A write whose row is not known, or one that changed nothing. */
@@ -41,7 +49,10 @@ export function story() {
       request?.tableWrites.push(write);
       if (rows === 0) return steps;
       tableWrites.push(write);
-      if (request) request.writes++;
+      if (request) {
+        request.writes++;
+        noteWrite(request, write.table, write.site);
+      }
       return steps;
     },
     fail(requestId, code, message, { site, write = true } = {}) {

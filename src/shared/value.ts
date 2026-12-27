@@ -9,7 +9,8 @@ export interface Evidence { from: 'json' | 'react'; requestId: string | null;
   asProp: boolean;                                           // the props themselves of a component that got the value alone
   /**
    * Only with `asProp`: the React key that tells this component from its neighbours. Its own, or the nearest one above it that the same component wrote,
-   * as in `<li key={pack.id}><Price amount={pack.price} /></li>`. Null: there is none, it only counts the places, or nobody knows who wrote it.
+   * as in `<li key={pack.id}><Price amount={pack.price} /></li>`, or that a kit took from what the same component gave it. Null: there is none, it only
+   * counts the places, it is the address of a page, or nobody knows who wrote it.
    */
   itemKey: string | null }
 export interface Shown { text: string; locales: string[]; evidence: Evidence[]; rowHints: string[];   // rowHints: the React keys above, from the inside out

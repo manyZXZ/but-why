@@ -39,7 +39,8 @@ class Match {
       const name = plain(evidence.key);
       const fields = new Map(Object.entries(evidence.siblings).map(([field, value]) => [plain(field), value]));
       fields.delete(name);
-      return { ...evidence, name, fields, id: name === 'id' ? shown.text.trim() : fields.has('id') ? String(fields.get('id')) : null, counts: !evidence.passed };
+      const id = name === 'id' ? shown.text.trim() : fields.get('id') ?? null;
+      return { ...evidence, name, fields, id: id === null ? null : String(id), counts: !evidence.passed };
     });
   }
 
@@ -178,14 +179,15 @@ class Match {
   }
 
   /**
-   * The component of the text got the value alone and under another name, and the `id` beside it or the key of the component is no known row:
-   * <Pack key="small" title="Small pack" price={20} /> on a page that also holds a user with 20 coins.
+   * The component of the text got the value alone, and the `id` beside it or the key of the component is no known row:
+   * <Pack key="small" title="Small pack" price={20} /> on a page that also holds a user with 20 coins. Under the name of the column only the `id` counts,
+   * and one with the name of the column says which field it is: <Input id="coins" value={user.coins} />.
    */
   private isOfAnother(picked: Fit, near: number): boolean {
     const isColumn = (name: string): boolean => isNamed(picked, new Set([name]));
-    const props = this.holders.filter((h) => h.asProp && h.distance < near && !isColumn(h.name));
-    const ids = props.flatMap(({ id, itemKey }) => (itemKey && !isColumn(plain(itemKey)) ? [id, itemKey] : [id]));
-    return ids.some((id) => id !== null && !this.rows(id).length);
+    const props = this.holders.filter((h) => h.asProp && h.distance < near);
+    const ids = props.flatMap(({ name, id, itemKey }) => (isColumn(name) ? [name === 'id' ? null : id] : [id, itemKey]));
+    return ids.some((id) => id && !this.rows(id).length && !isColumn(plain(id)));
   }
 
   /** No evidence confirms a cell the page read: what is left after everything that speaks against one. */

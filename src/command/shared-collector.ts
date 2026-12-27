@@ -12,7 +12,8 @@ export interface Watching { name: string; known: boolean }
 interface Place { url: string; token: string; pid: number }
 export interface Shared extends Place { file: string; leave(): Promise<void> }
 
-const patience = 2_000;                                      // for a collector whose process lives but does not answer
+const UNCLEAR = 2_000;                                       // ms for an entry that is half written, or where something else answers
+const SILENT = 10_000;                                       // ms for a collector that says nothing: on a busy machine it may take that long
 
 /**
  * Uses the collector of another terminal, or starts one here. When the other terminal closes, one is started here.
@@ -27,7 +28,7 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
   let left = false;
 
   const join = async (): Promise<Place> => {
-    const end = Date.now() + 5_000;
+    let end = 0;
     for (;;) {
       const other = await findRunning(file);
       if (other) {
@@ -46,6 +47,8 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
         own.collector.onWatching(run, heard);
         return JSON.parse(own.entry) as Place;
       } catch (error) {
+        // Not from the start: on a busy machine it alone takes seconds to start a collector, and the faster one may be slow to answer.
+        end ||= Date.now() + SILENT + 5_000;
         if (!isBusy(error) || Date.now() > end) throw error;
         await sleep(20);
       }
@@ -102,14 +105,14 @@ function userName(): string {
 
 /** The collector that the file names, if it answers. An entry whose collector is gone is removed. */
 async function findRunning(file: string): Promise<Place | null> {
-  const end = Date.now() + patience;
+  const end = Date.now() + UNCLEAR;
   for (;;) {
     const entry = read(file);
     if (entry === null) return null;
     const place = parse(entry);                              // null: another command is writing it right now
-    const dead = place && !isAlive(place.pid);
-    if (place && !dead && await answers(place)) return place;
-    if (dead || Date.now() > end) {
+    const gone = place && !isAlive(place.pid), answer = place && !gone ? await answerOf(place) : 'unclear';
+    if (answer === 'yes') return place;
+    if (gone || answer === 'silent' || Date.now() > end) {
       discard(file, entry);
       return null;
     }
@@ -166,12 +169,12 @@ function isAlive(pid: number): boolean {
 }
 
 /** Whether the collector itself answers: by now its port may belong to a program that says yes to everything. That one does not get the token. */
-function answers({ url, token }: Place): Promise<boolean> {
-  const { headers, isIn } = askForProof(token);
+function answerOf({ url, token }: Place): Promise<'yes' | 'unclear' | 'silent'> {
+  const { headers, isIn } = askForProof(token), signal = AbortSignal.timeout(SILENT);
   return new Promise((resolve) => {
-    http.get(`${url}/health`, { agent: false, headers, signal: AbortSignal.timeout(300) }, (response) => {
+    http.get(`${url}/health`, { agent: false, headers, signal }, (response) => {
       response.on('error', () => {}).resume();
-      resolve(isIn(response));
-    }).on('error', () => resolve(false));
+      resolve(isIn(response) ? 'yes' : 'unclear');
+    }).on('error', () => resolve(signal.aborted ? 'silent' : 'unclear'));
   });
 }
