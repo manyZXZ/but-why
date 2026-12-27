@@ -2,7 +2,8 @@
 import http from 'node:http';
 import { eq, inArray, relations, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { integer, jsonb, numeric, pgEnum, pgSchema, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { integer, interval, jsonb, numeric, pgEnum, pgSchema, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { drizzle as drizzleProxy } from 'drizzle-orm/pg-proxy';
 import pg from 'pg';
 
 const role = pgEnum('role', ['member', 'admin']);
@@ -14,6 +15,7 @@ const users = pgTable('users', {
   joinedAt: timestamp({ withTimezone: true }),
   settings: jsonb(),
   bio: text(),
+  pause: interval(),
 });
 const orders = pgSchema('shop').table('orders', {
   id: integer().primaryKey(),
@@ -27,6 +29,8 @@ const ordersRelations = relations(orders, ({ one }) => ({ customer: one(users, {
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
 const db = drizzle(pool, { schema: { users, orders, notes, usersRelations, ordersRelations }, casing: 'snake_case' });
+const other = drizzle(pool, { schema: { people: pgTable('users', { key: text('user_id').primaryKey() }) } });
+const proxy = drizzleProxy(async (text, values, method) => pool.query({ text, values, rowMode: method === 'all' ? 'array' : undefined }));
 
 const everyone = db.select({ id: users.id }).from(users).limit(3); // shared
 const byId = db.select({ who: users.id, balance: users.coins }).from(users).where(eq(users.id, sql.placeholder('id'))).prepare('by_id'); // prepared
@@ -73,6 +77,16 @@ const routes = {
     const { rows } = await db.execute(sql`select user_id from users where user_id = ${id}`); // raw
     return rows;
   },
+  async recovered(id) {
+    try {
+      await db.select({ id: users.id }).from(notes);         // Drizzle refuses to build this
+    } catch {}
+    const { rows } = await db.execute(sql`select user_id from users where user_id = ${id}`); // recovered
+    return rows;
+  },
+  async proxied(id) {
+    return await proxy.select({ customer: users.name }).from(users).where(eq(users.id, id)); // proxied
+  },
   later(id) {
     const query = db.select({ customer: users.name }).from(users).where(eq(users.id, id)); // later
     return new Promise((done) => {
@@ -94,6 +108,7 @@ const routes = {
   nobody: () => db.query.users.findFirst({ where: eq(users.id, 'nobody') }),
   inTransaction: (id) => db.transaction((tx) => tx.query.orders.findFirst({ where: eq(orders.userId, id) })),
   everything: () => db.query.users.findMany({ with: { orders: true } }),
+  other: () => other.query.people.findFirst(),
   broken: () => db.query.users.findMany({ where: sql`nope = 1` }),
   behaviour,
 };
@@ -128,6 +143,12 @@ async function behaviour() {
   await step('raw', async () => (await db.execute(sql`select body from notes where id = ${'a'}`)).rows);
   await step('count', () => db.$count(notes));
   await step('toSQL', async () => [db.select().from(notes).toSQL(), db.query.notes.findMany().toSQL()]);
+  await step('a method of its own', () => {
+    const query = db.select({ key: notes.id }).from(notes).where(eq(notes.id, 'a'));
+    const prepare = query._prepare;
+    query._prepare = function (...args) { return prepare.apply(this, args); };
+    return query;
+  });
   await step('update', () => db.update(notes).set({ body: 'new' }).where(eq(notes.id, 'a')).returning());
   await step('delete', () => db.delete(notes).where(eq(notes.id, 'e')).returning({ key: notes.id }));
   await step('findMany', () => db.query.users.findMany({ where: inArray(users.id, ['u0', 'u1']), with: { orders: true }, orderBy: users.id }));

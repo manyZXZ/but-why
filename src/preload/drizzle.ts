@@ -35,19 +35,26 @@ export function born(query: object): undefined {
     watched.add(prototype);
     const prepare = prototype._prepare;
     // A getter, not a wrapper: an error while Drizzle builds the SQL has no frame of the tool in its stack.
-    Object.defineProperty(prototype, '_prepare', { configurable: true, get(this: { session?: Session }) {
-      quietly(() => {
-        preparing = this;
-        if (this.session) watchSession(this.session);
-      });
-      return prepare;
-    } });
+    Object.defineProperty(prototype, '_prepare', {
+      configurable: true,
+      get(this: { session?: Session }) {
+        quietly(() => {
+          preparing = this;
+          if (this.session) watchSession(this.session);
+        });
+        return prepare;
+      },
+      set(value) {
+        Object.defineProperty(this, '_prepare', { value, configurable: true, enumerable: true, writable: true });
+      },
+    });
   });
 }
 
 /** A Drizzle query runs. Undefined: Drizzle goes on by itself, `watchPrepared` sees the query further in. */
 export function run<T>(query: object, execute: () => T): T {
-  return watched.has(Object.getPrototypeOf(query)) ? undefined as T : runAs(query, execute);
+  const { session } = query as { session?: Session };
+  return quietly(() => session && watchSession(session)) ? undefined as T : runAs(query, execute);
 }
 
 /** The line is where the query was created, the request is the one that runs it: a query at module level serves many. */
@@ -61,10 +68,11 @@ function runAs<T>(query: object, fn: () => T): T {
   return call ? runWithCall(call, 'drizzle', fn) : fn();
 }
 
-/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. */
-function watchSession(session: Session): void {
+/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. False: a session of another driver. */
+function watchSession(session: Session): boolean {
+  if (kindOf(session) !== 'NodePgSession') return false;
   const prototype = Object.getPrototypeOf(session) as Session;
-  if (watched.has(prototype) || kindOf(session) !== 'NodePgSession') return;
+  if (watched.has(prototype)) return true;
   watched.add(prototype);
   const { prepareQuery } = prototype;
   prototype.prepareQuery = function (this: Session, ...args) {
@@ -77,6 +85,7 @@ function watchSession(session: Session): void {
     });
     return prepared;
   };
+  return true;
 }
 
 function watchPrepared(query: object, prepared: Prepared): void {
@@ -164,16 +173,21 @@ function plain(rows: unknown, model: string, models: Models, kept: { left: numbe
   }
   if (!kept.left) return void (kept.truncated = true);
   kept.left--;
-  const relations = models[model]!.fields.filter(({ kind }) => kind === 'object');
+  const { fields } = models[model]!;
   return Object.fromEntries(Object.entries(rows).map(([name, value]) => {
-    const relation = relations.find((field) => field.name === name);
-    return [name, relation ? plain(value, relation.type, models, kept) : stored(value)];
+    const field = fields.find((field) => field.name === name);
+    return [name, field?.kind === 'object' ? plain(value, field.type, models, kept) : stored(value, field?.type)];
   }));
 }
 
-function stored(value: unknown): Stored {
-  if (types.isDate(value) && !Number.isNaN(value.getTime())) return value.toISOString();
+function stored(value: unknown, type = ''): Stored {
+  if (value === null) return null;
+  if (/^(?:interval|json)/i.test(type)) return { omitted: true };   // both can be a text here
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') return value.length > 2_000 ? { omitted: true } : value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'bigint') return String(value);
-  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
-  return typeof value === 'string' && value.length <= 2000 ? value : { omitted: true };
+  if (types.isDate(value) && !Number.isNaN(value.getTime())) return value.toISOString();
+  const { toFixed } = Object(value) as { toFixed?: unknown };       // a decimal number of some library
+  return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
 }
