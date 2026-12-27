@@ -128,6 +128,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - On Windows, a command with a line break in an argument is refused.
 - Ctrl+C has not been tried by hand in a visible terminal window.
 - A loader that rewrites your code without a source map gives no line.
-- Code that still runs after its file was edited shows no line. `.cts`, `.mts`, `.ts` files whose types Node removes and ES modules under `tsx` may show a wrong one.
+- Code that still runs after its file was edited gets the line where it stands now, but only if nothing before it in the same function, class or object has changed. Otherwise it shows no line.
+- If the output of `tsc` is older than its source when the app starts, a line can be wrong. Compile again, or set `inlineSources`.
+- Server code that Vite runs in development has a line only if Node runs with `--enable-source-maps`. Code that runs through `node:vm`, as `vite-node` does it, has none.
 - With `next dev --no-server-fast-refresh`, after an edit an object kept in `globalThis`, such as a database client, loses its line. So can a request that is still running while its code loads again.
 - An error's stack can have one extra line: from the tool while a CommonJS file loads or inside a `pg` callback, and from Node 22 in socket callbacks.
