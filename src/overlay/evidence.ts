@@ -1,7 +1,7 @@
 import type { Scalar } from '../shared/protocol.js';
 import { isShortened, ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import { askedOf, isDropped, type PageRequest } from './net.js';
+import { askedOf, hasForgotten, isDropped, type PageRequest } from './net.js';
 import { CHOICE, Written } from './written.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
@@ -208,10 +208,15 @@ class Search {
     return box;
   }
 
-  /** Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19): most likely both were written by the same component. */
+  /**
+   * Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19), but the element itself knows it. It is
+   * among the children that what is around it was given, unless that made it itself.
+   */
   private writerOf(item: Fiber): Maker | null {
     const writer = item._debugOwner ?? null, around = item.tag === FRAGMENT ? this.parent(item) : null;
     if (!around || (writer && !isSame(writer, around))) return writer;
+    const { memoizedProps: props } = around, children = around.tag === FRAGMENT ? props : props?.children, element = Array.isArray(children) ? children[item.index] : children;
+    if (element?._owner && element.key === item.key) return element._owner;
     return MAKERS.has(around.tag) ? around : this.writerOf(around);
   }
 
@@ -395,6 +400,7 @@ class Search {
       answers.push({ requestId: id, walks: this.walk(json, 1), like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
       perPath.set(path, { count: count + 1, objects: objects + left - this.left });
     }
+    if (hasForgotten(asked)) this.leftOut = true;
     return answers;
   }
 

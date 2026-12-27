@@ -42,8 +42,8 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     const request = route.request(), { pathname, search } = new URL(request.url());
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
-    const { id, json, slow } = answer(`${pathname}${search}`, request.postDataJSON());
-    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...(slow && { 'x-slow': 'yes' }) } });
+    const { id, json, slow, late } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...((slow || late) && { 'x-slow': slow ? 'dropped' : 'gone' }) } });
   });
   await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
   if (!answer) await page.setContent(html);
@@ -54,9 +54,10 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     window.fetch = async (...args) => {
       const answer = await fetch(...args);
       if (!answer.headers.has('x-slow')) return answer;
-      const body = new Uint8Array(await answer.arrayBuffer());
+      const body = new Uint8Array(await answer.arrayBuffer()), { pathname } = new URL(answer.url), { requests } = window.__BUT_WHY_PAGE__;
+      const isOver = () => (answer.headers.get('x-slow') === 'gone' ? requests.every(({ path }) => path !== pathname) : requests.some(collector.isDropped));
       return new Response(new ReadableStream({ async pull(control) {
-        while (!window.__BUT_WHY_PAGE__.requests.some(collector.isDropped)) await new Promise(requestAnimationFrame);
+        while (!isOver()) await new Promise(requestAnimationFrame);
         control.enqueue(body);
         control.close();
       } }), answer);
@@ -332,6 +333,7 @@ for (const [what, json, evidence, cut, kind] of [
     await page.close();
   }
 });
+const PINGS = [Array(300).fill('/api/ping?user=0')], small = (user, sent) => ({ json: user ? { coins: sent === 1 ? 500 : 600 } : { ok: true } });
 const HUGE = { coins: 500, log: 'x'.repeat(2_000_000) }, POLLS = Array(11).fill('/api/log?part=2');
 const withLogs = (user, sent) => ({ json: user === 2 ? { log: HUGE.log.slice(100_000) } : { coins: sent === 1 ? 500 : 600 } });
 /** User 1 has 500 coins and product 9 costs 500. The page keeps only the numbers, and the answer about the product was read. `newer`: what the page asks for before that. */
@@ -344,19 +346,25 @@ for (const [what, addresses, balance, cut, kind, newer = []] of [
   ['too big, but from a server without the tool', [['/api/balance?user=1']], () => ({ id: null, json: HUGE }), false, 'strong'],
   ['let go for 20 MB of newer ones', [['/api/balance?user=1']], withLogs, true, 'weak', POLLS],
   ['let go for 20 MB of newer ones, but asked for again', [['/api/balance?user=1']], withLogs, false, 'strong', [...POLLS, '/api/balance?user=1']],
+  ['older than 300 others', [['/api/balance?user=1']], small, true, 'weak', PINGS],
+  ['older than 300 others, but asked for again', [['/api/balance?user=1']], small, false, 'strong', [...PINGS, '/api/balance?user=1']],
+  ['older than 300 others, but from a server without the tool', [['/api/balance?user=1']], (user, sent) => ({ ...small(user, sent), ...(user && { id: null }) }), false, 'strong', PINGS],
+  ['older than 300 others that came in before it', [['/api/balance?user=1']], (user, sent) => ({ ...small(user, sent), late: user === 1 }), true, 'weak', PINGS],
 ]) test(`answers: the one with the shown value is not there, ${what}: ${kind}`, async () => {
   let sent = 0;
   const bag = { id: 9, price: 500, coins: 3 }, key = { id: '9' };
   const { ids, store } = await historyOf({ reads: Object.entries(bag).map(([column, value]) => ({ requestId: 'GET /api/bag', table: 'products', key, column, value })), data: {} });
-  const page = await open('19', 'cases', 'AskedTwice', { data: addresses, texts: addresses.map((_, i) => `ask ${i}`),
+  const isLate = what.endsWith('came in before it');
+  const page = await open('19', 'cases', 'AskedTwice', { data: addresses, texts: isLate ? [] : addresses.map((_, i) => `ask ${i}`),
     answer: (address) => (address === '/api/bag' ? { id: 'GET /api/bag', json: bag } : { id: `GET ${address}`, ...balance(Number(address.split('=')[1]), ++sent) }) });
   try {
-    // One after the other, so that their age is certain. The tool gives each a second to come in, here a minute: the machine may be busy.
+    // One after the other, so that their age is certain; those in a list at once. The tool gives each a second to come in, here a minute: the machine may be busy.
     await page.evaluate(async (all) => {
       const { setTimeout } = window;
       window.setTimeout = (step, ms) => setTimeout(step, ms * 60);
-      for (const address of all) await (await fetch(address)).text();
+      for (const group of all) await Promise.all([group].flat().map(async (address) => (await fetch(address)).text()));
     }, [...newer, '/api/bag']);
+    if (isLate) await page.waitForFunction(() => window.textIn('ask 0')?.data === '500');
     await page.waitForFunction(() => window.__BUT_WHY_PAGE__.requests.at(-1).json);
     const shown = await page.evaluate(() => window.ask('ask 0')), { fed, older } = store.find(shown.text, LOCALES, ids);
     assert.deepEqual([shown.text, shown.evidence.map(({ requestId, key: field }) => `${requestId} ${field}`), shown.cut], ['500', ['GET /api/bag price'], cut]);
@@ -422,13 +430,13 @@ async function onUser(shown) {
 for (const [asked, pages] of Object.entries({ 'Small pack': [
   ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['KitFragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
   ['Grouped', 'starter', 'weak'], ['InBoxes', 'small', 'weak'], ['NewKeys', 'small', 'weak'], ['TwoKits', 'small', 'weak'], ['Numbers', '2', 'weak'], ['KitNumbers', '2', 'weak'],
-  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
+  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['FragmentInBox', 'small', 'weak'], ['FragmentInKit', 'small', 'weak'], ['FragmentWaiting', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
   ['Items', 'small', 'weak'], ['ItemNumbers', '4', 'weak'], ['Names', 'small', 'weak'],
   ['Places', null, 'strong'], ['ItemPlaces', null, 'strong'], ['Unnamed', null, 'strong'],
 ], stat: [
   // The right cell, but a key like this could be the name of a thing just as well.
   ['Panel', 'wallet', 'weak'], ['Beside', 'wallet', 'weak'], ['Panels', 'wallet', 'weak'],
-  ['Alone', null, 'strong'], ['Transition', null, 'strong'], ['Question', null, 'strong'], ['Cells', null, 'strong'], ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'],
+  ['Alone', null, 'strong'], ['KeyOfKit', null, 'strong'], ['Transition', null, 'strong'], ['Question', null, 'strong'], ['Cells', null, 'strong'], ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'],
   ['Lines', null, 'strong'], ['NewPlaces', null, 'strong'], ['BoxTransition', null, 'strong'], ['Record', undefined, 'strong'],
 ] })) for (const [name, itemKey, kind] of pages) test(`itemKey: ${name}, ${kind} on the coins of the user`, async () => {
   await Promise.all(Object.keys(REACTS).map(async (version) => {

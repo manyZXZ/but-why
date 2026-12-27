@@ -32,6 +32,8 @@ const Collapse = ({ items }) => <div>{items.map(({ key, label, children }) => <s
 const Steps = ({ names, children }) => <div>{names.map((name, i) => <section key={name}>{children[i]}</section>)}</div>;
 /** Starts anew for every key, as a page transition does. */
 const Fade = ({ children }) => <section>{children}</section>;
+const Through = ({ children }) => children;
+const Keyed = ({ children }) => <Fragment key="content">{children}</Fragment>;
 const Home = ({ me }) => <Stat label="Balance" value={me.coins} />;
 const [CHOSEN] = PACKS;
 const parts = (keyOf) => PACKS.map((pack, i) => ({ key: keyOf(pack, i), label: pack.title, children: <Pack {...fields(pack)} /> }));
@@ -59,6 +61,9 @@ show({
   Waiting: withMe(() => <Suspense key={CHOSEN.id} fallback="One moment"><Pack {...fields(CHOSEN)} /></Suspense>),
   LoneFragment: withMe(() => <div><Fragment key={CHOSEN.id}><hr /><Pack {...fields(CHOSEN)} /></Fragment></div>),
   BareFragment: withMe(() => <Fragment key={CHOSEN.id}><hr /><Pack {...fields(CHOSEN)} /></Fragment>),
+  FragmentInBox: withMe(() => <Fade><Fragment key={CHOSEN.id}><hr /><Pack {...fields(CHOSEN)} /></Fragment></Fade>),
+  FragmentInKit: withMe(() => <Through><Fragment key={CHOSEN.id}><hr /><Pack {...fields(CHOSEN)} /></Fragment></Through>),
+  FragmentWaiting: withMe(() => <Suspense fallback="One moment"><Fragment key={CHOSEN.id}><hr /><Pack {...fields(CHOSEN)} /></Fragment></Suspense>),
   GlobalId: withMe(() => <div><Fade key="gid://shop/Pack/small"><Pack {...fields(CHOSEN)} /></Fade></div>),
   Encoded: withMe(() => <div><Fade key="UGFjazpzbWFsbA=="><Pack {...fields(CHOSEN)} /></Fade></div>),
   OneLink: withMe(() => <nav>{['/small'].map((address) => <a key={address} href={address}><Pack {...fields(CHOSEN)} /></a>)}</nav>),
@@ -71,6 +76,7 @@ show({
   Panels: withMe(({ me }) => <div>{me.coins > 0 && <section key="wallet"><Stat label="Balance" value={me.coins} /></section>}{me.coins < 0 && <section key="debt">Debt</section>}</div>),
   // These keys say nothing about the value.
   Alone: withMe(({ me }) => <Stat label="Balance" value={me.coins} />),
+  KeyOfKit: withMe(({ me }) => <Keyed><Stat label="Balance" value={me.coins} /></Keyed>),
   Places: packs((pack, i) => <Pack key={i + 1} {...fields(pack)} />),
   ItemPlaces: withMe(() => <Collapse items={parts((_, i) => i)} />),
   Unnamed: withMe(() => <Counted><Pack {...fields(PACKS[0])} /><Pack {...fields(PACKS[1])} /></Counted>),
