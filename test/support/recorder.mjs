@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 
-/** A collector that keeps the events of the app and the calls of the page. `env` leads an app to it. */
+/** A collector that keeps the events of the app and the calls of the page. `env` leads an app to it, `hold` makes it slow to take events. */
 export async function startRecorder() {
   const token = randomUUID();
   const events = [];
   const calls = [];
-  const recorder = { events, calls, answer: () => ({}) };
+  const recorder = { events, calls, answer: () => ({}), hold: () => {} };
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', async () => {
       const { method, url, headers } = request;
       if (url === '/events') {
+        await recorder.hold();
         events.push(...JSON.parse(body));
         return response.end();
       }
