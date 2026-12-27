@@ -58,7 +58,7 @@ const announced = new Set<string>();
 
 /**
  * Tells the command, once: this process has opened a server ('http2': one that is not watched), has served a page with the tool's script
- * ('other page': one without it), was asked for data by a page or by another server ('call').
+ * ('other page': one without it), was asked for data by a page that another server has brought ('call').
  */
 function announce(name: 'http' | 'http2' | 'page' | 'other page' | 'call', known = true): void {
   if (announced.has(name)) return;
@@ -121,8 +121,8 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   // Under `Referrer-Policy: no-referrer` the server's own forms send `Origin: null`, as those of another website do.
   const ownForm = request.headers.origin === 'null' && request.headers['sec-fetch-site'] === 'same-origin';
   const foreign = !ownForm && isForeign(request);
-  const { accept = '', 'sec-fetch-dest': target, 'sec-fetch-mode': mode } = request.headers;
-  if (mode === 'cors' && (target ?? 'empty') === 'empty') announce('call');       // `fetch` in a browser or in Node, no health check
+  const { accept = '', 'sec-fetch-dest': target } = request.headers;
+  if (isOfOtherPage(request)) announce('call');
   // At a name that is neither HTTPS nor localhost a browser does not say what it wants the answer for.
   const opened = request.method !== 'HEAD' && !foreign && (target === undefined ? accept.includes('text/html') : target === 'document');
   const local = opened && isLocal(request), page = local && target !== undefined;
@@ -147,6 +147,13 @@ function keepRequest(id: string, part: EventEmitter): void {
   part.emit = function (this: EventEmitter, ...args: unknown[]): boolean {
     return runInRequest(id, () => Reflect.apply(emit, this, args) as boolean);
   } as typeof emit;
+}
+
+/** Whether a page asks for data that came from another server: its address has another port. Vite hands on what the browser says about it. */
+function isOfOtherPage({ headers, socket }: IncomingMessage): boolean {
+  const page = URL.parse(headers.referer ?? '');
+  return page !== null && headers['sec-fetch-mode'] === 'cors' && headers['sec-fetch-dest'] === 'empty'
+    && Number(page.port || (page.protocol === 'https:' ? 443 : 80)) !== socket.localPort;
 }
 
 /** The app never sees these headers. A page that the browser has kept would come back as "not modified", without the script. */

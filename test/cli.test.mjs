@@ -737,7 +737,7 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
       const [webPort] = await Promise.all([pages, apis].map((terminal) => terminal.said('listening')));
       await (await get(webPort)).text();
       // As the page does it, through the server that brought it.
-      const read = await get(webPort, '/api/me', { headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' } });
+      const read = await get(webPort, '/api/me', { headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', referer: `http://localhost:${webPort}/` } });
       assert.equal((await read.json()).id, 'u1');
       const [terminal, timers] = watched === 'web.mjs' ? [pages, 3] : [apis, 4];
       if (terminal === apis) await until(() => terminal.lines().length > 1, 'the line about `pg`');

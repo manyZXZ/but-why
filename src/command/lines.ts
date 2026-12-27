@@ -105,7 +105,7 @@ export class Lines {
     else if (!this.seen.has('other library')) this.say(this.text.noLibrary);
   }
 
-  /** A page or its server asked this one, but no page came past. Not when another command runs under the tool: that one may well have it. */
+  /** A page of another server asks this one, and none came past here. Not when another command runs under the tool: that one may well have it. */
   private noPage(): void {
     if (this.seen.has('library') && !['page', 'other page', 'other command'].some((name) => this.seen.has(name))) this.say(this.text.noPage);
   }
