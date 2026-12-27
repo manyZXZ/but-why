@@ -334,6 +334,60 @@ test('an atomic write, then an UPDATE for a whole level: Buy may not be the one 
   assert.deepEqual(await told(after(buy(start()), 70), 70, 500), { ...sure, unseen: 'yes', notes: ['Current value: 500. I did not see this change.'] }, 'the page read what Buy left, so somebody else did it');
 });
 
+const CART = 'app/api/cart/route.ts', PLUS = 'app/api/cart/plus/route.ts:9', PRISMA = { CartItem: ['cart_items', { id: 'Int', product: 'String', qty: 'Int' }] };
+const mugs = (qty) => ({ id: 5, product: 'Mug', qty });
+const showCart = (w, id, rows) => w.request(id, 'GET /api/cart').sql(id, `${CART}:5`, 'SELECT id, product, qty FROM cart_items ORDER BY id', [], { table: 'cart_items', rows }).response(id);
+const plus = (w) => w.sql('plus', PLUS, 'UPDATE cart_items SET qty = qty + 1 WHERE id = $1', [5], { rowCount: 1 });
+const cart = () => world({ cart_items: { id: 'int4!', product: 'text', qty: 'int4' } }, PRISMA);
+/** Who wrote the number in the row of this item, and what the card is not sure about. */
+const inCart = async (w, item, ids, now = item.qty) => {
+  const card = await w.card(shownAs(String(item.qty), { origin: 'state', evidence: [inReact('qty', item, { row: 'bound' })], rowHints: [`item-${item.id}`] }), ids, now), { lines, notes } = cardView(card, 'en');
+  return [lines.find(({ name }) => name === 'Written').text.replace(/^.*(ago|now|0 s), /, ''), card.unseen, ...notes];
+};
+
+test('an atomic write, then something happens to other rows of the table: the write keeps its value', async () => {
+  const OTHER = 'app/api/cart/other/route.ts:12', by = `POST /api/cart/plus, ${PLUS}`;
+  const flow = (step, sameRequest) => {
+    const w = plus(cart().request('plus', 'POST /api/cart/plus'));
+    if (!sameRequest) w.response('plus').request('other', 'POST /api/cart/other');
+    step(w, sameRequest ? 'plus' : 'other');
+    return showCart(w.response(sameRequest ? 'plus' : 'other'), 'list', [mugs(3)]);
+  };
+  const add = 'INSERT INTO cart_items (product, qty) VALUES ($1, 1)';
+  for (const [name, step] of Object.entries({
+    INSERT: (w, id) => w.sql(id, OTHER, add, ['Plate'], { rowCount: 1 }),
+    'INSERT … ON CONFLICT DO NOTHING': (w, id) => w.sql(id, OTHER, `${add} ON CONFLICT DO NOTHING`, ['Plate'], { rowCount: 1 }),
+    DELETE: (w, id) => w.sql(id, OTHER, 'DELETE FROM cart_items WHERE qty <= 0', [], { rowCount: 2 }),
+    createMany: (w, id) => w.prisma(id, OTHER, 'CartItem', 'createMany', { data: [{ product: 'Plate', qty: 1 }, { product: 'Cup', qty: 1 }] }, { count: 2 }),
+    deleteMany: (w, id) => w.prisma(id, OTHER, 'CartItem', 'deleteMany', { where: { qty: { lte: 0 } } }, { count: 2 }),
+  })) for (const sameRequest of [false, true]) assert.deepEqual(await inCart(flow(step, sameRequest), mugs(3), ['list']), [by, 'no'], `${name}, ${sameRequest ? 'the same request' : 'another one'}`);
+  for (const [name, step] of Object.entries({
+    UPDATE: (w, id) => w.sql(id, OTHER, 'UPDATE cart_items SET qty = 9 WHERE product LIKE $1', ['M%'], { rowCount: 3 }),
+    'INSERT … ON CONFLICT DO UPDATE': (w, id) => w.sql(id, OTHER, `${add} ON CONFLICT (product) DO UPDATE SET qty = cart_items.qty + 1`, ['Mug'], { rowCount: 1 }),
+    updateMany: (w, id) => w.prisma(id, OTHER, 'CartItem', 'updateMany', { where: { product: 'Mug' }, data: { qty: 9 } }, { count: 3 }),
+  })) assert.deepEqual(await inCart(flow(step, false), mugs(3), ['list']), ['not seen', 'maybe', `Current value: 3. I saw a write to this table but do not know which row: ${OTHER}`], name);
+});
+
+test('a new row without its id: the INSERT may have written it, but not a row that was there before', async () => {
+  const plate = { id: 6, product: 'Plate', qty: 1 }, ADD = 'app/api/cart/add/route.ts:12', may = ['not seen', 'maybe', `Current value: 1. I saw a write to this table but do not know which row: ${ADD}`];
+  const added = (render) => {
+    const w = showCart(cart(), 'first', [mugs(2)]).request('add', 'POST /api/cart/add', { click: 'Add' }).sql('add', ADD, 'INSERT INTO cart_items (product, qty) VALUES ($1, 1)', ['Plate'], { rowCount: 1 });
+    if (render) w.sql('add', `${CART}:5`, 'SELECT id, product, qty FROM cart_items ORDER BY id', [], { table: 'cart_items', rows: [mugs(2), plate] });
+    return showCart(w.response('add'), 'again', [mugs(2), plate]);
+  };
+  for (const render of [false, true]) for (const [name, ids] of [['the same page', ['first', 'add', 'again']], ['loaded again', ['again']]]) {
+    assert.deepEqual(await inCart(added(render), plate, ids), may, `the new row, ${name}`);
+    assert.deepEqual(await inCart(added(render), mugs(2), ids), ['not seen', 'no'], `the old row, ${name}`);
+    assert.deepEqual(await inCart(added(render), mugs(2), ids, 7), ['not seen', 'yes', 'Current value: 7. I did not see this change.'], `the old row, changed by psql, ${name}`);
+  }
+});
+
+test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UPDATE did not', async () => {
+  const gone = async (text) => (await inCart(showCart(cart(), 'list', [mugs(0)]).request('other', 'POST /api/cart/other').sql('other', 'app/api/cart/other/route.ts:12', text, [], { rowCount: 2 }).response('other'), mugs(0), ['list'], 'gone')).slice(1);
+  assert.deepEqual(await gone('DELETE FROM cart_items WHERE qty <= 0'), ['maybe', 'This row no longer exists. I saw a write to this table but do not know which row: app/api/cart/other/route.ts:12']);
+  for (const text of ["INSERT INTO cart_items (product, qty) VALUES ('Cup', 1), ('Jug', 1)", "UPDATE cart_items SET qty = 1 WHERE product = 'Cup'"]) assert.deepEqual(await gone(text), ['yes', 'This row no longer exists. I did not see this change.'], text);
+});
+
 // ---- Not saved: the write that failed is named, not one that had nothing to change
 
 const ADDRESSES = 'app/api/addresses/route.ts';
