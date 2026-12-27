@@ -113,6 +113,13 @@ export class HistoryStore implements History {
     });
   }
 
+  /** Resolves when all that was added is in the history, also what waits for an answer to `askCatalog`. */
+  async settled(): Promise<void> {
+    await this.add([]);
+    await Promise.all([...this.databases.values()].map(({ answer }) => answer));
+    await this.add([]);
+  }
+
   reads(requestIds: string[]): CellRead[] {
     return [...this.family(requestIds).reads];
   }
