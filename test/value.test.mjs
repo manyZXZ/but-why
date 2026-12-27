@@ -188,7 +188,7 @@ test('a shortened number: every value that is written so after rounding, and non
     // English and Turkish do not agree, and people write a dot and no space in every language.
     ['3B', ['tr']], ['3B', ['en', 'tr']], ['57.3B', ['en', 'tr']], ['1,200K', ['en-US']],
     // Bytes, minutes and the color of a lamp.
-    ['3 B', ['en-US'], 3], ['3m', ['en-US'], 3], ['3000K', ['en-US'], 3000], ['57 kg', ['en-US'], 57],
+    ['3 B', ['en-US'], 3], ['3 B', ['tr'], 3000], ['3m', ['en-US'], 3], ['3000K', ['en-US'], 3000], ['57 kg', ['en-US'], 57],
   ]) assert.deepEqual(all.filter((value) => sameValue(text, value, locales)), values, `"${text}" in ${locales}`);
   assert.ok(sameValue('3B', '3B', ['en', 'tr']), 'the name of a flat');
 });
