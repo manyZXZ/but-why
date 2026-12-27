@@ -251,7 +251,8 @@ test('connect, disconnect and set change a foreign key', () => {
   const created = run('Order.create', { data: { total: 5, user: { connect: { id: 'u1' } } } }, { id: 7, userId: 'u1', total: '5' });
   assert.deepEqual([written(created).map(([name]) => name), created.tableWrites], [ORDER.map((column) => `orders.7.${column}`), []]);
   // Under any other name it can be any column of the two tables.
-  const other = { models: { ...models, Order: { ...models.Order, fields: fieldsOf('id Int, buyer=user_id String, total Decimal, user [User]') } } }, user = ['users', null, null, { id: 'u1' }], order = ['orders', null, null, { id: '7' }];
+  const other = { models: { ...models, Order: { ...models.Order, fields: fieldsOf('id Int, buyer=user_id String, total Decimal, user [User]') } } };
+  const user = ['users', null, null, { id: 'u1' }], order = ['orders', null, null, { id: '7' }];
   assert.deepEqual([ofUser({ connect: { id: 7 } }, other), ofOrder({ connect: { id: 'u1' } }, other)], [[order, user], [user, order]]);
   // A list: the key is not in the row around it.
   assert.deepEqual(ofUser({ connect: [{ id: 7 }] }, other), [order]);
@@ -282,7 +283,8 @@ test('what a write may have done to the rows of its table: only added, only take
   for (const [action, args, result, how, more] of [
     ['create', { data }, data, 'insert'], ['createMany', { data: [data] }, { count: 1 }, 'insert'], ['createMany', { data: [data], skipDuplicates: true }, { count: 0 }, 'insert'],
     ['createManyAndReturn', { data: [data] }, [data], 'insert'], ['createManyAndReturn', { data: [data] }, null, 'insert'],
-    ['update', { where, data }, data, 'change'], ['updateMany', { data }, { count: 2 }, 'change'], ['updateManyAndReturn', { data }, [data], 'change'], ['update', { where, data }, null, 'change', missing],
+    ['update', { where, data }, data, 'change'], ['update', { where, data }, null, 'change', missing],
+    ['updateMany', { data }, { count: 2 }, 'change'], ['updateManyAndReturn', { data }, [data], 'change'],
     ['delete', { where }, data, 'delete'], ['deleteMany', {}, { count: 2 }, 'delete'], ['delete', { where }, null, 'delete', missing], ['archive', {}, data, 'change'],
   ]) {
     assert.deepEqual(kinds(run(`User.${action}`, args, result, more)), [['users', how]], action);
@@ -293,10 +295,12 @@ test('what a write may have done to the rows of its table: only added, only take
   assert.deepEqual(kinds(run('Note.update', { where: { id: 1 }, data: { body: 'x' } }, { id: 1 })), [['notes', 'change']]);
   assert.deepEqual(kinds(run('.executeRaw', ['INSERT …'], 2)), [[null, 'change']]);
   // Of a chained write the arguments are not here, and in them other rows can be changed too. Only a delete has nothing inside.
-  for (const [action, how] of [['create', 'change'], ['update', 'change'], ['upsert', 'change'], ['delete', 'delete']]) assert.deepEqual(kinds(run(`User.${action}`, {}, { id: 'u1' })), [[null, how]], action);
+  for (const [action, how] of [['create', 'change'], ['update', 'change'], ['upsert', 'change'], ['delete', 'delete']])
+    assert.deepEqual(kinds(run(`User.${action}`, {}, { id: 'u1' })), [[null, how]], action);
 });
 test('what a nested write may have done to the rows of its table', () => {
-  const ofUser = (orders) => kinds(run('User.update', { where: { id: 'u1' }, data: { orders } }, { id: 'u1' })), ofOrder = (user) => kinds(run('Order.update', { where: { id: 7 }, data: { user } }, { id: 7 }));
+  const ofUser = (orders) => kinds(run('User.update', { where: { id: 'u1' }, data: { orders } }, { id: 'u1' }));
+  const ofOrder = (user) => kinds(run('Order.update', { where: { id: 7 }, data: { user } }, { id: 7 }));
   for (const orders of [{ create: [{}] }, { createMany: { data: [{}] } }, { createMany: { data: [{}], skipDuplicates: true } }]) assert.deepEqual(ofUser(orders), [['orders', 'insert']]);
   for (const orders of [{ delete: [{ id: 7 }] }, { deleteMany: {} }]) assert.deepEqual(ofUser(orders), [['orders', 'delete']]);
   for (const orders of [{ update: { where: { id: 7 }, data: { total: 5 } } }, { updateMany: { where: {}, data: { total: 5 } } }, { upsert: { where: { id: 7 }, create: {}, update: {} } },
@@ -308,9 +312,11 @@ test('what a nested write may have done to the rows of its table', () => {
   assert.deepEqual([ofOrder({ connect: { id: 'u1' } }), ofOrder({ delete: true })], [[['orders', 'change']], [['users', 'delete'], ['orders', 'change']]]);
 });
 test('a model behind a view: the table that is written is not known, nor what a trigger does instead', () => {
-  const more = { catalog: marked(catalogOf({ ...TABLES, active_users: { id: 'text', name: 'text' } }), 'active_users', 'view'), models: { ...models, Active: { schema: null, table: 'active_users', fields: fieldsOf('id String, name String') } } };
+  const Active = { schema: null, table: 'active_users', fields: fieldsOf('id String, name String') };
+  const more = { catalog: marked(catalogOf({ ...TABLES, active_users: { id: 'text', name: 'text' } }), 'active_users', 'view'), models: { ...models, Active } };
   const where = { id: 'u1' }, data = { name: 'Ada' };
-  for (const [action, args, result] of [['create', { data }, data], ['update', { where, data }, data], ['updateMany', { data }, { count: 2 }], ['delete', { where }, data], ['deleteMany', {}, { count: 2 }]]) {
+  const operations = [['create', { data }, data], ['update', { where, data }, data], ['updateMany', { data }, { count: 2 }], ['delete', { where }, data], ['deleteMany', {}, { count: 2 }]];
+  for (const [action, args, result] of operations) {
     const changes = run(`Active.${action}`, args, result, more);
     assert.deepEqual([changes.writes, changes.tableWrites.map(({ table, columns, key, how }) => [table, columns, key, how])], [[], [[null, null, null, 'change']]], action);
   }

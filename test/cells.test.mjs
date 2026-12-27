@@ -390,7 +390,8 @@ test('what a write may have done to the rows of its table: only added, only take
     ['MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED THEN DELETE', 'change'], ['TRUNCATE items', 'change'], ['COPY items FROM STDIN', 'change'], ['CALL pay()', 'change'],
     ['DELETE FROM items WHERE id = 7 GRIBBLE', 'change'],
   ]) assert.deepEqual(await kinds(sql), expected, sql);
-  assert.deepEqual([await kinds('DELETE FROM items WHERE id = 7', 0), await kinds(`${insert} ON CONFLICT DO NOTHING`, 0), await kinds('UPDATE items SET name = 1 WHERE id = 7', 0)], [['delete'], ['insert'], ['change']]);
+  for (const [sql, how] of [['DELETE FROM items WHERE id = 7', 'delete'], [`${insert} ON CONFLICT DO NOTHING`, 'insert'], ['UPDATE items SET name = 1 WHERE id = 7', 'change']])
+    assert.deepEqual(await kinds(sql, 0), [how], sql);
   // A trigger of the table changes the row that comes in, no other one.
   const triggered = { from: marked(catalog, 'items', 'triggered') };
   assert.deepEqual([await kinds(insert, 2, triggered), await kinds("UPDATE items SET name = 'x' WHERE id = 7", 1, triggered)], [['insert'], ['change']]);
