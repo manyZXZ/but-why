@@ -28,7 +28,7 @@ But Why finds that out from your running app and gives you the evidence as text.
    ![The same page with Alt held: lines under the name and the coins, and the last action in the corner.](docs/assets/xray.png)
 
 3. **Alt+click** a value. The card shows the source, when it was read, which line wrote it and what it was before.
-4. Press **Copy for AI** and paste the text into Claude Code, Cursor or any other assistant. The card shows you the text first, as it is.
+4. Press **Copy for AI** and paste the text into Claude Code, Cursor or any other assistant. **The text for your AI** on the card shows it to you first, as it is.
 
 Press Alt twice to lock the mode, and Esc to close. If the thing you miss is not on the screen at all, click the last action in the corner.
 
@@ -72,7 +72,7 @@ It never says it is certain. A strong match can still be wrong: a constant in yo
 
 The command loads a small module into the Node processes of your app. The module hooks into `pg`, Drizzle and Prisma while they load, and sends what it sees to a collector on `127.0.0.1`. The collector runs inside the `but-why` command. It reads the SQL with Postgres's own parser, keeps the history in memory and finds the source of the value you click. A script added to your page catches the click and draws the card.
 
-The tool does not change your SQL and does not call your queries a second time. To show the current value of a cell, it opens its own connection that can only read. If the tool fails, it switches itself off and your app goes on.
+The tool does not change your SQL and does not call your queries a second time. To show the current value of a cell, it opens its own connection to your database and only reads. If the tool fails, it switches itself off and your app goes on.
 
 ## What it works with
 
@@ -90,39 +90,38 @@ The tool does not change your SQL and does not call your queries a second time. 
 All of it on Windows 11, on a Ryzen 7 9700X.
 
 - **Next.js 16.5.3.** A value on the screen was followed to the line that read it and the line that wrote it, with Drizzle 0.45.4, Prisma 7.10.1 and Prisma 6.19.3, on Node 22.15.0, 22.24.0, 24.24.0 and 26.15.1. Details in [docs/gate.md](docs/gate.md).
+- **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. The missed one is a single digit on a server rendered page. No healthy page got a cause. All 88 strong matches were right. The pages written with Prisma gave the same result on Prisma 5, 6 and 7.
 - **Vite 8.4.6.** Card and copied text were checked with Express, Fastify and Hono.
-- **Prisma 5.22.0** was tested on its own, not inside Next.js.
 - **First card.** 5.5 and 5.8 seconds in two runs from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
 - **Package.** 360 KB packed.
-- **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Every wrong one was a constant or a computed number that equals a stored value.
+- **Matching.** On 348 texts chosen to be hard, 141 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
 - **Cost.** 1,000 `pg` queries took 225 ms longer on Node 26.15.1 and 341 ms longer on Node 22.15.0.
 
-<!-- TODO(scenarios): planted bugs found (x of 12) and healthy pages with a diagnosis (y of 6), with the libraries and versions -->
 
 ## Known limits
 
 macOS and Linux have not been tried yet.
 
-- Form fields are not looked at. The value in an input may not be saved yet.
-- A computed value, such as a total, has no cell behind it, so it gets no history and no diagnosis.
-- On server rendered pages the match is often weak, and equal values can give a list to pick from.
-- If a row's primary key is in neither the query result nor its condition, you get the table and column only.
+- Form fields are not looked at. A computed value, such as a total, gets no history and no cause.
+- On server rendered pages the match is often weak, and a single digit there gets no cause.
 - Writes from before the tool started, or from outside your app, are not in the history.
-- After a server restart, the card cannot read the current value until the new process has run a query.
-- Only Postgres is watched. MongoDB, Redis, MySQL, SQLite and Supabase from the browser are not.
-- Raw SQL in Prisma 5 and 6 (`$queryRaw`) has no known table. You see the request and the line.
-- Of a long list, only the first 200 rows are looked at. The card says so.
+- Only Postgres is watched, through `pg`, Drizzle and Prisma. `pg.native`, other databases and Supabase from the browser are not.
+- It works on your own machine only. It does not work behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
+- A page whose Content-Security-Policy blocks the script gets none. The terminal says so.
+- `next dev --webpack`, the Edge runtime, Vite with HTTPS and servers that are not Node do not work.
 - Fast repeated clicks on a plus and minus control can be reported as a lost write.
-- Text inside iframes and inside your app's own shadow DOM is not found.
-- The Edge runtime, `next dev --webpack`, Vite with HTTPS and servers that are not Node are not supported or not tested.
+
+The full list is in [docs/limits.md](docs/limits.md).
 
 ## Privacy
 
 - Everything stays on your computer. There is no account, no cloud and no telemetry.
 - The history is in memory only. It is gone when the command ends, and the oldest entries drop when it is full.
-- The collector listens on `127.0.0.1`. The page script is not added when the page is opened from another machine, such as a phone on your network.
-- The copied text holds the clicked value and its history, the label next to it, table and column names, the row id, file paths and request paths without query parameters. When it needs other rows too, only their numbers, dates and true or false values go in.
-- Columns named like passwords, keys and tokens are masked. A secret in a column with another name is not, so read the text before you paste it.
+- The collector listens on `127.0.0.1`. The page script is only added to pages opened on the same machine.
+- The copied text holds the clicked value and its history, the label next to it, table and column names, the row id, file paths and request paths without query parameters. When a write failed, the database's error message goes in too.
+- When the text needs other rows, only their numbers, dates, true or false values and generated ids go in. Numbers of ten digits or more stay out.
+- Values are masked by name. This covers columns named like passwords, tokens, API keys, secrets, hashes, one-time and recovery codes, session ids, cookies, card numbers and IBANs. It also covers the value beside such a name in a settings table with key and value columns.
+- A secret under another name is not masked, so read the text before you paste it.
 - With `NODE_ENV=production` it watches nothing.
 
 ## Development

@@ -1,10 +1,11 @@
-import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen } from '../shared/protocol.js';
+import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
 import { isOtherState, tablesOf } from './cells.js';
 import type { Table, Text } from './cells.js';
 import { heldText, isRounded, storedText } from './stored.js';
 
 type Row = Record<string, unknown>;
 type Field = Models[string]['fields'][number];
+type How = TableWrite['how'];
 interface Column { field: Field; column: CatalogColumn }
 /** Where the rows of a model live. `complete`: the catalog has its table and every column. */
 interface Place { model: string; table: Table | null; columns: Column[]; relations: Field[]; names: Set<string>; complete: boolean }
@@ -19,6 +20,8 @@ const isScalar = (value: unknown): value is Scalar => value === null || ['string
 const rowsOf = (value: unknown): Row[] => (Array.isArray(value) ? value : [value]).filter(isRow);
 /** Whether `data` names a field. `Prisma.skip` arrives as an object without anything in it. */
 const names = (data: Row, name: string) => Object.hasOwn(data, name) && data[name] !== undefined && !(isRow(data[name]) && !Object.keys(data[name]).length);
+/** What an operation, also a nested one, does to the rows of its own model. */
+const howOf = (action: string): How => (action.startsWith('create') ? 'insert' : action.startsWith('delete') ? 'delete' : 'change');
 
 /** What an operation of Prisma or a relational query of Drizzle read and wrote, cell by cell. */
 export function objectCells(event: ObjectsEvent, models: Models, catalog: Catalog): CellChanges {
@@ -45,21 +48,21 @@ class ObjectCells {
     this.seen = { requestId, site, at };
     const args = isRow(event.args) ? event.args : {};
     if (model === null) {
-      if (action === 'executeRaw' && !error) this.toUnknownTable(typeof result === 'number' ? result : null);
+      if (action === 'executeRaw' && !error) this.toUnknownTable('change', typeof result === 'number' ? result : null);
       return;
     }
     const place = this.place(model), isWrite = WRITES.test(action);
     // `prisma.order.delete(…).user()` gives a row of another model than the one it writes, and the arguments of the write are not here.
-    const chained = action === 'create' ? !isRow(args.data) : ['update', 'upsert', 'delete'].includes(action) && !isRow(args.where);
+    const chained = action === 'create' ? !isRow(args.data) : ['update', 'upsert', 'delete'].includes(action) && !isRow(args.where), hidden = action === 'delete' ? 'delete' : 'change';
     if (error) {
       if (!isWrite || error.code !== 'P2025') return;
-      if (chained) this.toUnknownTable(0); else this.toTable(place, 0, this.columnsOf(place, args.data, 0), args);
+      if (chained) this.toUnknownTable(hidden, 0); else this.toTable(place, howOf(action), 0, this.columnsOf(place, args.data, 0), args);
     } else if (chained) {
-      this.toUnknownTable(null);
+      this.toUnknownTable(hidden, null);
       this.read(place, result, args, true);
     } else if (isWrite) this.write(place, args);
     else if (action.startsWith('find')) this.read(place, result, args, false);
-    else if (!NO_CELLS.has(action)) this.toTable(place, null, null, args);
+    else if (!NO_CELLS.has(action)) this.toTable(place, 'change', null, null, args);
   }
 
   isComplete(): boolean {
@@ -70,9 +73,9 @@ class ObjectCells {
     const { action, result, truncated } = this.event, row = isRow(result) ? result : null;
     const count = typeof row?.count === 'number' ? row.count : null;
     if (!place.table) {
-      this.toUnknownTable(truncated ? null : count ?? (Array.isArray(result) ? result.length : 1));
+      this.toUnknownTable(howOf(action), truncated ? null : count ?? (Array.isArray(result) ? result.length : 1));
       for (const data of [args.data, args.create, args.update]) for (const one of rowsOf(data)) this.nested(place, one, null, false);
-    } else if (action === 'createMany') this.toTable(place, count, this.allColumns(place), args);
+    } else if (action === 'createMany') this.toTable(place, 'insert', count, this.allColumns(place), args);
     else if (action === 'updateMany' || action === 'deleteMany') {
       if (count !== 1 || !this.key(place, null, args)) this.manyRows(place, count, args);
       else if (action === 'updateMany') this.update(place, args, null);
@@ -81,7 +84,7 @@ class ObjectCells {
     else if (action === 'update') this.update(place, args, row);
     else if (action === 'upsert') this.upsert(place, args, row);
     else if (action === 'delete') this.remove(place, args, row);
-    else if (!Array.isArray(result)) this.toTable(place, null, null, args);
+    else if (!Array.isArray(result)) this.toTable(place, howOf(action), null, null, args);
     else {
       const rows = rowsOf(result), isNew = action.startsWith('create'), known = rows.filter((one) => this.key(place, one, isNew ? {} : args));
       for (const one of known) if (isNew) this.create(place, {}, one); else this.update(place, args, one);
@@ -93,14 +96,14 @@ class ObjectCells {
 
   /** A write to rows that are not known. */
   private manyRows(place: Place, rows: number | null, args: Row): void {
-    const isNew = this.event.action.startsWith('create');
-    this.toTable(place, rows, isNew ? this.allColumns(place) : this.columnsOf(place, args.data, rows), args);
+    const how = howOf(this.event.action), isNew = how === 'insert';
+    this.toTable(place, how, rows, isNew ? this.allColumns(place) : this.columnsOf(place, args.data, rows), args);
     if (!isNew && rows !== 0) this.unnamed(place, args.data, null);
   }
 
   private create(place: Place, data: Row, row: Row | null): void {
     const key = this.key(place, row, { data });
-    if (!key) this.toTable(place, 1, this.allColumns(place), {});
+    if (!key) this.toTable(place, 'insert', 1, this.allColumns(place), {});
     else for (const column of place.table?.columns ?? []) {
       const field = fieldOf(place, column);
       const isKnown = field !== undefined && (isScalar(row?.[field.name]) || names(data, field.name));
@@ -114,7 +117,7 @@ class ObjectCells {
     if (key) {
       for (const { field, column } of sets) this.cell(place, key, column, field, given(data, field).value, row, given(data, field).how);
       this.generated(place, key, sets, row);
-    } else if (sets.length) this.toTable(place, 1, this.columnsOf(place, data), args);
+    } else if (sets.length) this.toTable(place, 'change', 1, this.columnsOf(place, data), args);
     this.unnamed(place, data, key, row);
     this.nested(place, data, row, false, true, key);
   }
@@ -129,11 +132,14 @@ class ObjectCells {
         this.cell(place, key, column, field, other.how === 'literal' && other.value === value ? value : undefined, row, how);
       }
       this.generated(place, key, sets, row);
-    } else if (sets.length) this.toTable(place, 1, written, {});
-    const old = place.table?.triggered ? [] : place.columns.filter(({ field, column }) => field.type === 'DateTime' && !names(create, field.name) && this.isOld(row?.[field.name], column));
+    } else if (sets.length) this.toTable(place, 'change', 1, written, {});
+    // In a new row a time without a value is null.
+    const isOld = ({ field, column }: Column) => field.type === 'DateTime' && !names(create, field.name) && row?.[field.name] !== null && this.isOld(row?.[field.name], column);
+    const old = place.table?.triggered ? [] : place.columns.filter(isOld);
     const others = this.allColumns(place)?.filter((name) => !written?.includes(name) && !old.some(({ column }) => column.column === name)) ?? null;
-    if (others?.length !== 0) this.toTable(place, null, others, {}, key);
-    for (const data of [create, update]) this.nested(place, data, null, false, false, key);
+    if (others?.length !== 0) this.toTable(place, 'change', null, others, {}, key);
+    this.nested(place, create, null, true, false, key);
+    this.nested(place, update, null, false, false, key);
   }
 
   /** The values that name the row of an upsert, if a new row and one that was there have the same key. A new one may get its key from the database. */
@@ -144,7 +150,7 @@ class ObjectCells {
 
   private remove(place: Place, args: Row, row: Row | null): void {
     const key = this.key(place, row, args);
-    if (!key) return this.toTable(place, 1, null, args);
+    if (!key) return this.toTable(place, 'delete', 1, null, args);
     for (const { column } of place.table?.columns ?? []) {
       this.changes.writes.push({ ...this.seen, cell: { ...place.table!.name, key, column }, value: undefined, stored: undefined, how: 'deleted', ranAt: this.event.at });
     }
@@ -159,7 +165,7 @@ class ObjectCells {
   private unnamed(place: Place, data: unknown, key: RowKey | null, row: Row | null = null): void {
     const sets = isRow(data) ? this.sets(place, data) : [];
     const others = (place.table?.triggered ? place.table.columns : this.times(place, row)).filter((column) => !column.generated && !sets.some((set) => set.column === column));
-    if (sets.length && others.length) this.toTable(place, null, others.map(({ column }) => column), {}, key);
+    if (sets.length && others.length) this.toTable(place, 'change', null, others.map(({ column }) => column), {}, key);
   }
 
   /** The times of a row that Prisma may have set by itself: one of them can be the `@updatedAt` field, which the models do not mark. */
@@ -192,25 +198,31 @@ class ObjectCells {
       const back = isNew && !Object.keys(others).length ? rowsOf(row?.[field.name]) : [];
       for (const one of back) this.create(related, {}, one);
       const isCounted = ran && many.skipDuplicates !== true && !this.event.truncated;
-      if (made.length > back.length) this.toTable(related, isCounted ? made.length - back.length : null, this.allColumns(related), {});
+      if (made.length > back.length) this.toTable(related, 'insert', isCounted ? made.length - back.length : null, this.allColumns(related), {});
       for (const one of made) this.nested(related, one, null, true, ran);
       for (const [name, value] of Object.entries(others)) {
         const rows = rowsOf(value), where = rows.length === 1 ? { where: rows[0] } : {};
         if (name === 'update' || name === 'updateMany') for (const one of rows) {
           const changes = isRow(one.data) ? one.data : one, columns = this.columnsOf(related, changes);
-          if (columns?.length !== 0) this.toTable(related, null, this.changedWith(related, columns), { where: one.where });
+          if (columns?.length !== 0) this.toTable(related, 'change', null, this.changedWith(related, columns), { where: one.where });
           this.nested(related, changes, null, false, ran);
         } else if (name === 'upsert' || name === 'connectOrCreate') {
-          this.toTable(related, null, this.allColumns(related), {});
-          for (const one of rows) for (const inner of [one.create, one.update]) if (isRow(inner)) this.nested(related, inner, null, false, false);
+          this.toTable(related, name === 'upsert' ? 'change' : 'insert', null, this.allColumns(related), {});
+          for (const one of rows) for (const [inner, isMade] of [[one.create, true], [one.update, false]] as const) if (isRow(inner)) this.nested(related, inner, null, isMade, false);
         }
-        else if (name.startsWith('delete')) this.toTable(related, null, null, where);
+        else if (name.startsWith('delete')) this.toTable(related, 'delete', null, null, where);
         // `connect`, `disconnect` and `set` only change the foreign key.
-        else if (there?.length !== 0) this.toTable(related, null, this.changedWith(related, there), name === 'set' ? {} : where);
+        if (/connect|^set$/.test(name) && there?.length !== 0) {
+          const [{ where: found } = {}] = rows;
+          this.toTable(related, 'change', null, this.changedWith(related, there), name === 'set' ? {} : name !== 'connectOrCreate' ? where : rows.length === 1 ? { where: found } : {});
+        }
       }
+      // In a relation of one to one the child that was there loses its parent. The models do not say which ones are lists.
+      const isOne = [create, others.connect, others.connectOrCreate].some(isRow) && !Array.isArray(row?.[field.name]);
+      if (isOne && !isNew && there?.length) this.toTable(related, 'change', null, there, {});
       // A list means that the key is in the other table.
       const isMoved = Object.entries(operations).some(([name, value]) => !/^update|Many$/.test(name) && !Array.isArray(value));
-      if (isMoved && !isNew && place.table && here?.length !== 0) this.toTable(place, null, this.changedWith(place, here, row), {}, key);
+      if (isMoved && !isNew && place.table && here?.length !== 0) this.toTable(place, 'change', null, this.changedWith(place, here, row), {}, key);
     }
   }
 
@@ -284,12 +296,14 @@ class ObjectCells {
     return inForm(at === null ? value : new Date(at).toISOString(), type, timeZone);
   }
 
-  private toTable(place: Place, rows: number | null, columns: string[] | null, args: Row, key = this.key(place, null, { where: args.where })): void {
-    this.changes.tableWrites.push({ ...this.seen, table: place.table?.name ?? null, columns: place.table && columns, rows, zeroIsFine: this.zeroIsFine(place, args), key });
+  private toTable(place: Place, how: How, rows: number | null, columns: string[] | null, args: Row, key = this.key(place, null, { where: args.where })): void {
+    // Behind a view is another table, and a trigger can do anything instead.
+    const isView = place.table?.view === true, table = isView ? null : place.table;
+    this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns: table && columns, rows, zeroIsFine: this.zeroIsFine(place, args), key, how: isView ? 'change' : how });
   }
 
-  private toUnknownTable(rows: number | null): void {
-    this.changes.tableWrites.push({ ...this.seen, table: null, columns: null, rows, zeroIsFine: rows !== 0 || this.event.model === null, key: null });
+  private toUnknownTable(how: How, rows: number | null): void {
+    this.changes.tableWrites.push({ ...this.seen, table: null, columns: null, rows, zeroIsFine: rows !== 0 || this.event.model === null, key: null, how });
   }
 
   private zeroIsFine(place: Place, { where, data, skipDuplicates }: Row): boolean {

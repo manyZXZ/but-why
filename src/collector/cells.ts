@@ -1,4 +1,4 @@
-import type { Catalog, CatalogColumn, Cell, CellChanges, RowKey, Scalar, Seen, SqlEvent, Stored, TableName } from '../shared/protocol.js';
+import type { Catalog, CatalogColumn, Cell, CellChanges, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
 import type { Given, Named, Query, Statement, TableRef, Term, Write } from './sql.js';
 import { heldText, isPlainCast, isRounded, storedText } from './stored.js';
@@ -118,7 +118,7 @@ class SqlCells {
   unreadable(): CellChanges {
     this.read(null);
     if (looksLikeWrite(this.event.text)) {
-      this.changes.tableWrites.push({ ...this.seen, table: null, columns: null, rows: this.event.rowCount, zeroIsFine: true, key: null });
+      this.changes.tableWrites.push({ ...this.seen, table: null, columns: null, rows: this.event.rowCount, zeroIsFine: true, key: null, how: 'change' });
     }
     return this.changes;
   }
@@ -256,7 +256,13 @@ class SqlCells {
   }
 
   private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table, rows), key = this.keyInWhere(write, table, rows)): void {
-    this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns, rows, zeroIsFine: this.zeroIsFine(write, table), key });
+    this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns, rows, zeroIsFine: this.zeroIsFine(write, table), key, how: this.howOf(write) });
+  }
+
+  /** Only a DELETE, and an INSERT that leaves alone the rows it meets, change no row that stays. Instead of a write to a view a trigger can do anything. */
+  private howOf({ verb, target, conflict }: Write): TableWrite['how'] {
+    if (conflict?.update || target && this.find(target)?.view) return 'change';
+    return verb === 'insert' || verb === 'delete' ? verb : 'change';
   }
 
   /** The key of the row that WHERE names, unless the write has given it another one. */
