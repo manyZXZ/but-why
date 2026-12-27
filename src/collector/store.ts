@@ -197,11 +197,16 @@ export class HistoryStore implements History {
 
   looks(cell: Cell): Look[] {
     const place = this.rows.get(rowIdOf(cell))?.places.get(cell.column), looks: Look[] = [];
-    if (place) for (const owner of [...this.readers, ...this.writers]) for (const kept of owner.reads) {
-      const { read, tx } = kept;
-      if (kept.place !== place || read.fromWrite) continue;
-      const from = owner.request ? timeOf(owner) : tx === null ? read.at - SLOW : -Infinity;
-      looks.push({ read, from, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
+    if (place) for (const owner of [...this.readers, ...this.writers]) {
+      const since = owner.request ? timeOf(owner) : -Infinity, answers = new Map<string, number>();
+      for (const kept of owner.reads) {
+        const { read, tx } = kept, line = `${read.site?.file}:${read.site?.line}`;
+        if (kept.place !== place || read.fromWrite) continue;
+        // A request may stay open for an hour. A line that reads the cell again asks after its last answer.
+        const from = owner.request || tx === null ? Math.max(since, read.at - SLOW, owner.request ? answers.get(line) ?? since : since) : since;
+        answers.set(line, read.at);
+        looks.push({ read, since, from, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
+      }
     }
     return looks.sort((a, b) => a.read.at - b.read.at);
   }
@@ -216,7 +221,7 @@ export class HistoryStore implements History {
     const all = [...this.withChildren([id])];
     let { click } = owner;
     for (let { parent } = owner; parent; parent = parent.parent) click = parent.click ?? click;
-    const incomplete = all.some((one) => one.incomplete || this.held.has(one) || !one.request), wrote = inOrder(all.flatMap((one) => one.wrote));
+    const incomplete = all.some((one) => one.incomplete || this.held.has(one) || this.isUntold(one)), wrote = inOrder(all.flatMap((one) => one.wrote));
     const info: RequestInfo = {
       id, run: owner.run, ...owner.request, status: owner.status, tab: click?.tab ?? null, clickId: click?.clickId ?? null, label: click?.label ?? null,
       writes: all.reduce((sum, { saved }) => sum + saved, 0), incomplete,
@@ -230,6 +235,11 @@ export class HistoryStore implements History {
     };
     this.infos.set(id, info);
     return info;
+  }
+
+  /** Only others have named it: what it did is on its way, or was forgotten with what it had read. */
+  private isUntold({ id, request }: Owner): boolean {
+    return !request && this.gone.get(id!)?.hadRead !== false;
   }
 
   forgot(requestIds: string[]): boolean {
