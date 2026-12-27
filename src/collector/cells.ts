@@ -1,7 +1,7 @@
 import type { Catalog, CatalogColumn, Cell, CellChanges, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
 import type { Given, Named, Query, Statement, TableRef, Term, Write } from './sql.js';
-import { heldText, isPlainCast, isRounded, isText, storedText } from './stored.js';
+import { heldText, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
@@ -288,7 +288,7 @@ class SqlCells {
     const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
     const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
     // A row that an INSERT meets may as well be new.
-    const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && write.verb === 'update' && !isTriggered(column, 'update');
+    const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && write.verb === 'update' && !isTriggered(column, 'update') && isExact(term.added, column);
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at, ...(isAdded && { added: term.added }) });
   }
 
