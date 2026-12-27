@@ -1,31 +1,266 @@
 import { randomUUID } from 'node:crypto';
-import http from 'node:http';
+import { subscribe } from 'node:diagnostics_channel';
+import { readFileSync } from 'node:fs';
+import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
-import { runInRequest, tick } from './context.js';
+import { pipeline } from 'node:stream';
+import { current, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
-/** Gives every request an id and tells the collector when it starts and when it is answered. */
+const ID = 'x-but-why-request';
+const EXPOSE = 'access-control-expose-headers';
+const OWN = '/__but-why/';
+const SCRIPT = new URL('../overlay.js', import.meta.url);
+const START_LIMIT = 100_000;                                 // a page that still has no first tag after this many bytes gets its script there
+
+const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
+
+const ask = http.request;                                    // taken before the app or the tool changes it
+const collector = (): { url: string; token: string } => ({ url: process.env.BUT_WHY_URL ?? '', token: process.env.BUT_WHY_TOKEN ?? '' });
+const watched = new WeakSet<IncomingMessage>();
+
+/** Gives every request an id, tells the collector about it, connects the requests it leads to and puts the script into a page. */
 export function watchHttp(): void {
   for (const { prototype } of [http.Server, https.Server]) {
     const emit = prototype.emit as Emit;
     prototype.emit = function (this: http.Server, event: string | symbol, ...args: unknown[]): boolean {
-      if (event !== 'request' || !isOn()) return emit.call(this, event, ...args);
+      const [request, response] = args as [IncomingMessage, ServerResponse];
+      // An app may hand a request on from one server object to another.
+      if (event !== 'request' || !isOn() || watched.has(request)) return emit.call(this, event, ...args);
       const id = randomUUID();
-      quietly(() => watch(id, args[0] as http.IncomingMessage, args[1] as http.ServerResponse));
-      return runInRequest(id, () => emit.call(this, event, ...args));
+      const answered = quietly(() => {
+        watched.add(request);
+        if (pathOf(request).startsWith(OWN)) return answerOwn(request, response);
+        watch(id, request, response);
+        return false;
+      });
+      return answered || runInRequest(id, () => emit.call(this, event, ...args));
     } as typeof prototype.emit;
+  }
+  watchCalls();
+}
+
+const pathOf = (request: IncomingMessage): string => (request.url ?? '/').split('?')[0]!;
+
+/** Whether a page of another website or of another server sent this request. */
+function isForeign({ headers: { host = '', origin } }: IncomingMessage): boolean {
+  return origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host.toLowerCase());
+}
+
+/** Whether a request was sent on this machine, by a page of this server. Not so: a phone in the same network, another website. */
+function fromOwnPage(request: IncomingMessage): boolean {
+  return /^(?:::1$|(?:::ffff:)?127\.)/.test(request.socket.remoteAddress ?? '') && LOCAL_HOST.test(request.headers.host ?? '') && !isForeign(request);
+}
+
+function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
+  send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick() });
+  response.once('close', () => quietly(() => {
+    if (response.headersSent) send({ t: 'response', id, status: response.statusCode, at: tick() });
+  }));
+
+  const foreign = isForeign(request);
+  const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && fromOwnPage(request);
+  if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
+  const addScript = page ? scriptFor(id, response) : null;
+  onHead(response, () => {
+    // Always the own id, also over one that a proxy has copied from the server behind it.
+    response.setHeader(ID, id);
+    if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
+    addScript?.();
+  });
+}
+
+/** The app never sees these headers. A page that the browser has kept would come back as "not modified", without the script. */
+function forget(request: IncomingMessage, names: string[]): void {
+  // Node builds both objects from `rawHeaders` when they are first read, by the number of headers that came: read them before it gets shorter.
+  const { headers, headersDistinct, rawHeaders } = request;
+  for (const name of names) {
+    delete headers[name];
+    delete headersDistinct[name];
+  }
+  for (let i = rawHeaders.length - 2; i >= 0; i -= 2) if (names.includes(rawHeaders[i]!.toLowerCase())) rawHeaders.splice(i, 2);
+}
+
+/** Runs `change` right before the head of the answer is written: only then is it known what the app passes to `writeHead` itself. */
+function onHead(response: ServerResponse, change: () => void): void {
+  const { writeHead } = response;
+  response.writeHead = function (this: ServerResponse, ...args: unknown[]): ServerResponse {
+    const line = response.headersSent ? undefined : quietly(() => {
+      const [status, message, headers] = typeof args[1] === 'string' ? args : [args[0], undefined, args[2] ?? args[1]];
+      const pairs = validPairs(status, message ?? response.statusMessage, headers);
+      if (!pairs) return undefined;                          // Node refuses it, and has to find the answer as the app left it
+      // As Node does it: what `writeHead` gets replaces what was set before, and one name may come twice.
+      for (const [name] of pairs) response.removeHeader(name);
+      for (const [name, value] of pairs) response.appendHeader(name, value);
+      change();
+      return message === undefined ? [status] : [status, message];
+    });
+    return (writeHead as (...list: unknown[]) => ServerResponse).apply(this, line ?? args);
+  } as typeof response.writeHead;
+}
+
+/** The headers given to `writeHead`, in each of the forms Node takes: an object, a flat list, a list of pairs. Null: Node will refuse this head. */
+function validPairs(status: unknown, message: unknown, headers: unknown): [name: string, value: string][] | null {
+  try {
+    const pairs = !Array.isArray(headers) ? Object.entries(headers ?? {})
+      : Array.isArray(headers[0]) ? headers : headers.flatMap((name, i) => (i % 2 ? [] : [[name, headers[i + 1]]]));
+    for (const [name, value] of pairs) {
+      http.validateHeaderName(name);
+      for (const one of [value].flat()) http.validateHeaderValue(name, one);
+    }
+    http.validateHeaderValue('status-message', String(message ?? ''));
+    return Number(status) >= 100 && Number(status) < 1000 ? pairs : null;
+  } catch {
+    return null;
   }
 }
 
-function watch(id: string, request: http.IncomingMessage, response: http.ServerResponse): void {
-  send({ t: 'request', id, method: request.method ?? 'GET', path: (request.url ?? '/').split('?')[0]!, at: tick() });
-  const { writeHead } = response;
-  response.writeHead = function (this: http.ServerResponse, ...args: unknown[]) {
-    if (!this.headersSent) quietly(() => this.setHeader('x-but-why-request', id));
-    return (writeHead as (...all: unknown[]) => http.ServerResponse).apply(this, args);
-  } as typeof response.writeHead;
-  response.once('close', () => quietly(() => send({ t: 'response', id, status: response.statusCode, at: tick() })));
+/** Puts the page's script into the answer, if it turns out to be a page. What it returns runs when the head is written. */
+function scriptFor(id: string, response: ServerResponse): () => void {
+  const { write, end } = response;
+  let tag = '';
+  let held: Buffer | null = null;                            // the start of the page, until it is clear where the script goes. Null: nothing to add (any more)
+  let begun = false;
+
+  const isBody = (chunk: unknown): chunk is string | Uint8Array => typeof chunk === 'string' || chunk instanceof Uint8Array;
+  // The head of a page goes out before its first piece, so that it is decided what happens to the piece. An answer that is no page keeps
+  // the order that Node gives it, and with it its length. If it turns into a page after that, it is too late for the script.
+  const begin = (chunk: unknown): void => {
+    if (begun || !isBody(chunk)) return;
+    if (!response.headersSent && isOn() && isPage(response)) response.writeHead(response.statusCode);
+    begun = true;
+  };
+  const withScript = (chunk: string | Uint8Array, encoding: unknown, last: boolean): Buffer => {
+    const text = typeof chunk === 'string';
+    const start = Buffer.concat([held!, text ? Buffer.from(chunk, Buffer.isEncoding(encoding as string) ? encoding as BufferEncoding : 'utf8') : chunk]);
+    held = null;
+    if (last && !start.length) return start;                 // for an empty answer the browser shows a page of its own
+    const at = quietly(() => placeIn(start.toString('latin1', 0, START_LIMIT), last || start.length >= START_LIMIT));
+    if (at === undefined) return start;
+    if (at !== null) return Buffer.concat([start.subarray(0, at), Buffer.from(tag), start.subarray(at)]);
+    held = start;
+    return Buffer.alloc(0);
+  };
+
+  response.write = function (this: ServerResponse, ...args: unknown[]): boolean {
+    const [chunk, encoding] = args;
+    begin(chunk);
+    const list = held && isBody(chunk) ? [withScript(chunk, encoding, false), args.find((arg) => typeof arg === 'function')] : args;
+    return (write as (...list: unknown[]) => boolean).apply(this, list);
+  } as typeof response.write;
+  response.end = function (this: ServerResponse, ...args: unknown[]): ServerResponse {
+    const [chunk, encoding] = args;
+    begin(chunk);
+    const list = held ? [withScript(isBody(chunk) ? chunk : '', encoding, true), args.find((arg) => typeof arg === 'function')] : args;
+    return (end as (...list: unknown[]) => ServerResponse).apply(this, list);
+  } as typeof response.end;
+
+  return () => {
+    held = null;
+    if (begun || !isPage(response)) return;
+    held = Buffer.alloc(0);
+    const policy = String(response.getHeader('content-security-policy') ?? '');
+    const nonce = (/script-src(?:-elem)?\s[^;]*?'nonce-([\w+/=-]+)'/i.exec(policy) ?? /'nonce-([\w+/=-]+)'/i.exec(policy))?.[1];
+    tag = `<script src="${OWN}overlay.js" data-request="${id}"${nonce ? ` nonce="${nonce}"` : ''}></script>`;
+    for (const name of ['content-length', 'etag', 'last-modified']) response.removeHeader(name);
+    response.setHeader('cache-control', 'no-store');
+  };
+}
+
+function isPage(response: ServerResponse): boolean {
+  const header = (name: string): string => String(response.getHeader(name) ?? '');
+  return /^text\/html\b(?!.*utf-16)/i.test(header('content-type')) && /^(?:identity)?$/i.test(header('content-encoding'))
+    && !/^\s*attachment/i.test(header('content-disposition'));
+}
+
+// What can stand before the first tag: white space, comments, the doctype.
+const FILLER = /(?:\xef\xbb\xbf|[\t\n\f\r ]|<!--[^]*?-->|<(?!!--)[!?][^>]*>)*/y;
+const HTML = /<html(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/iy;
+const HEAD = /<head(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/iy;
+const UNFINISHED = /^(?:\xef\xbb?|<(?:[!?].*|[a-z]{0,4}|(?:html|head)[\s/].*))?$/is;
+
+/** Where the script goes: behind `<head>`, or before the first tag of a page without one. Null: too early to say. In `start` a character is a byte. */
+function placeIn(start: string, complete: boolean): number | null {
+  const skip = (pattern: RegExp, from: number): number => {
+    pattern.lastIndex = from;
+    return pattern.test(start) ? pattern.lastIndex : from;
+  };
+  const first = skip(FILLER, 0);
+  const next = skip(FILLER, skip(HTML, first));
+  const behind = skip(HEAD, next);
+  if (behind > next) return behind;
+  return complete || !UNFINISHED.test(start.slice(next)) ? first : null;
+}
+
+/** Answers what the page asks the tool. Always true: the app never hears of it. */
+function answerOwn(request: IncomingMessage, response: ServerResponse): true {
+  const path = pathOf(request);
+  if (!fromOwnPage(request)) response.writeHead(403).end();
+  else if (path === `${OWN}overlay.js`) {
+    const script = readFileSync(SCRIPT);
+    response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(script);
+  } else if (request.method === 'POST' && /^\/__but-why\/api\/[\w-]+$/.test(path)) relay(request, response);
+  else response.writeHead(404).end();
+  return true;
+}
+
+/** Hands a question of the page on to the collector, with the key that the page never sees. */
+export function relay(request: IncomingMessage, response: ServerResponse): void {
+  const { url, token } = collector();
+  const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
+  const question = ask(`${url}/${pathOf(request).slice(OWN.length)}`, {
+    method: 'POST',
+    agent: false,                                            // the app may have limited the shared one, or put a proxy into it
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+  }, (answer) => quietly(() => {
+    response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
+    pipeline(answer, response, () => {});
+  }));
+  // With status 200, as every error the collector tells: the browser writes any other into the app's console.
+  question.on('error', (error) => quietly(() => {
+    if (!response.headersSent) response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
+  }));
+  response.on('close', () => question.destroy());
+  request.pipe(question);
+}
+
+/** Tells the collector when a request of the app leads to another one, on a server that the tool watches or on this machine. */
+function watchCalls(): void {
+  const calls = new WeakMap<object, { parent: string; local: boolean }>();
+  const on = <T>(name: string, step: (message: T) => void): void => subscribe(name, (message) => void quietly(() => step(message as T)));
+  const begin = (call: object, server: string, address: string): void => {
+    // The parent is what runs now. When the answer comes, a shared connection may belong to another request.
+    const parent = current().requestId;
+    if (parent && address !== new URL(collector().url).host) calls.set(call, { parent, local: LOCAL_SERVER.test(server) });
+  };
+  // Without an id: nobody knows what the server behind this call has written.
+  const finish = (call: object, id: string | null): void => {
+    const { parent, local } = calls.get(call) ?? {};
+    calls.delete(call);
+    if (parent && (id || local)) send({ t: 'child', parent, id, at: tick() });
+  };
+  const failed = ({ request, error }: { request: object; error: NodeJS.ErrnoException }): void => {
+    if (error?.code === 'ECONNREFUSED') calls.delete(request);      // it never got there
+    else finish(request, null);
+  };
+
+  on<{ request: { origin: string | URL } }>('undici:request:create', ({ request }) => {
+    const { hostname, host } = new URL(request.origin);
+    begin(request, hostname, host);
+  });
+  on<{ request: object; response: { headers: (Buffer | string)[] } }>('undici:request:headers', ({ request, response: { headers } }) => {
+    const at = headers.findIndex((name, i) => i % 2 === 0 && String(name).toLowerCase() === ID);
+    finish(request, at < 0 ? null : String(headers[at + 1]));
+  });
+  on('undici:request:error', failed);
+  // Not `http.client.request.start`: Node says that when the whole request is written, for a piped body in the context of another request.
+  on<{ request: ClientRequest }>('http.client.request.created', ({ request }) => begin(request, request.host, String(request.getHeader('host') ?? '')));
+  on<{ request: ClientRequest; response: IncomingMessage }>('http.client.response.finish', ({ request, response }) => {
+    finish(request, String(response.headers[ID] ?? '') || null);
+  });
+  on('http.client.request.error', failed);
 }

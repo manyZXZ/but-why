@@ -1,6 +1,314 @@
+import type { AppEvent } from '../shared/protocol.js';
+
 /** A request of this page. The first one in the list is the page itself. */
 export interface PageRequest { id: string | null; method: string; path: string; status: number | null; clickId: string | null; label: string | null; json: unknown }  // id null: no answer came
 
 declare global {
   interface Window { __BUT_WHY_PAGE__: { tab: string; requests: PageRequest[] } }
+}
+
+/** One click, or one form that was sent. `sure` false: not a button, so it counts only for what starts in its own event. */
+interface Action { id: string; element: Element; label: string | null; at: number; sure: boolean; enter: boolean }
+
+const ID = 'x-but-why-request';
+const TAB = '__but-why-tab';
+const LABEL_LENGTH = 40;
+const GUESS_MS = 1_000;
+const REQUESTS = 300;
+const JSON_BYTES = 2_000_000;
+const ALL_JSON_BYTES = 20_000_000;
+
+const JSON_TYPE = /^application\/(?:[^\s;]+\+)?json\s*(?:;|$)/i;
+// What the development servers ask for themselves. A `basePath` can stand in front.
+const NOT_THE_APP = /^\/(?:__|@)|\/_next\/|\/__nextjs|\/node_modules\//;
+const BUTTONS = 'button, a, summary, label, select, input, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], '
+  + '[role="switch"], [role="checkbox"], [role="radio"]';
+
+const ownFetch = globalThis.fetch;                           // the tool's own requests never go through what it watches
+const undo: (() => void)[] = [];
+let on = true;
+
+/** Runs a step of the tool. Its first error takes the whole script out of the page, without a word: it must not look like an error of the app. */
+export function quietly<T>(step: () => T): T | undefined {
+  if (!on) return undefined;
+  try {
+    const result = step();
+    if (result instanceof Promise) result.catch(remove);
+    return result;
+  } catch {
+    remove();
+    return undefined;
+  }
+}
+
+/** What has to be taken back when the script leaves the page. */
+export function onRemove(step: () => void): void {
+  undo.push(step);
+}
+
+function remove(): void {
+  if (!on) return;
+  on = false;
+  for (const step of undo.reverse()) {
+    try {
+      step();
+    } catch {
+      // the rest still goes
+    }
+  }
+}
+
+/** Listens in the capture phase of the window, where an event comes first. */
+export function listen<K extends keyof WindowEventMap>(type: K, handler: (event: WindowEventMap[K]) => void): void {
+  const guarded = (event: WindowEventMap[K]): void => void quietly(() => handler(event));
+  window.addEventListener(type, guarded, true);
+  onRemove(() => window.removeEventListener(type, guarded, true));
+}
+
+// Not relative to the page: a `<base>` would lead somewhere else.
+const post = (name: string, body: unknown, keepalive = false): Promise<Response> => ownFetch(`${location.origin}/__but-why/api/${name}`, {
+  method: 'POST', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+});
+
+/** Asks the collector. Never rejects: whatever goes wrong becomes `{ error }`, as an error in the collector does. */
+export async function ask(name: string, body: unknown): Promise<any> {
+  try {
+    return await (await post(name, body)).json();
+  } catch (error) {
+    return { error: String(error) };
+  }
+}
+
+const onTheirWay = new Set<Promise<void>>();
+
+/** Every message to the collector about a request of this page has arrived, or never will. */
+export async function settled(): Promise<void> {
+  await Promise.all(onTheirWay);
+}
+
+/** Tells the collector who started this request. At once and with `keepalive`: the app may leave the page right after its answer. */
+function announce({ id, method, clickId, label }: PageRequest): void {
+  if (!id || (method === 'GET' && !clickId)) return;
+  const events: AppEvent[] = [{ t: 'initiator', tab: window.__BUT_WHY_PAGE__.tab, requestId: id, clickId, label }];
+  // The browser refuses `keepalive` once 64 KB of such requests are open.
+  const message = post('page', events, true).catch(() => post('page', events)).then(() => {}, () => {});
+  onTheirWay.add(message);
+  void message.then(() => onTheirWay.delete(message));
+}
+
+let actions: Action[] = [];
+let running: Action | null = null;                           // its event is still being handled
+
+const short = (text: string | null | undefined): string => Array.from((text ?? '').replace(/\s+/g, ' ').trim()).slice(0, LABEL_LENGTH).join('').trim();
+const textOf = (element: Element | null | undefined): string => short((element as HTMLElement | null | undefined)?.innerText);
+
+/** The name a person sees on this button. */
+function nameOf(element: Element): string | null {
+  const { value, labels } = element as HTMLInputElement;
+  const named = element.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => textOf(document.getElementById(id))).join(' ');
+  const button = element.matches('input[type="submit"], input[type="button"], input[type="reset"]');
+  return (element.matches('input, select, textarea') ? short(button ? value : '') || textOf(labels?.[0]) : textOf(element))
+    || short(element.getAttribute('aria-label')) || short(named) || short(element.querySelector('img[alt]')?.getAttribute('alt') ?? element.getAttribute('alt'))
+    || short(element.getAttribute('title')) || null;
+}
+
+/** The name of a form that was sent with Enter: its title, or what its button says. */
+function nameOfForm(form: HTMLFormElement, button: Element | null): string | null {
+  const label = form.getAttribute('aria-labelledby') ?? '';
+  return textOf(form.querySelector('legend, h1, h2, h3, h4, h5, h6')) || textOf(label ? document.getElementById(label) : null)
+    || short(form.getAttribute('aria-label')) || (button && nameOf(button));
+}
+
+function begin(action: Action): void {
+  actions = [...actions.filter((old) => action.at - old.at <= GUESS_MS), action];
+  running = action;
+  // A task of its own runs after every listener of this event, and after the `submit` that a click leads to.
+  setTimeout(() => { if (running === action) running = null; });
+}
+
+function onClick(event: MouseEvent): void {
+  const path = event.composedPath().filter((node) => node instanceof Element);
+  const button = path.find((element) => element.matches(BUTTONS));
+  // A click on a label is followed by one on its field: both are the field.
+  const element = (button instanceof HTMLLabelElement && button.control) || button || path[0];
+  if (!element) return;
+  const text = nameOf(element);
+  const whole = button || ((element as HTMLElement).innerText ?? '').trim().length <= LABEL_LENGTH;
+  begin({ id: crypto.randomUUID(), element, label: whole ? text : null, at: performance.now(), sure: !!button,
+    enter: event.isTrusted && event.detail === 0 && !element.contains(focused()) });
+}
+
+/** What has the focus, also inside a web component. */
+function focused(): Element | null {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element;
+}
+
+function onSubmit(event: SubmitEvent): void {
+  const form = event.composedPath()[0];
+  if (!(form instanceof HTMLFormElement)) return;
+  // Enter in a field makes the browser click the form's button by itself. Nobody clicked it, the form was sent.
+  if (running && !running.enter) return;
+  const label = nameOfForm(form, event.submitter);
+  if (running) Object.assign(running, { element: form, label });
+  else begin({ id: crypto.randomUUID(), element: form, label, at: performance.now(), sure: true, enter: false });
+}
+
+/** The click that started what starts now: the one being handled, or the only button that was pressed in the last second. */
+function starter(): { clickId: string | null; label: string | null } {
+  if (running) return { clickId: running.id, label: running.label };
+  const now = performance.now();
+  const recent = actions.filter((action) => now - action.at <= GUESS_MS);
+  const [first] = recent;
+  if (!first?.sure || recent.some((action) => action.element !== first.element)) return { clickId: null, label: null };
+  return { clickId: recent.at(-1)!.id, label: first.label };   // the first name: a pressed button may say "Saving" by now
+}
+
+/** The path of an address of the app. Null: not to be recorded. An address that is none is the app's own error. */
+function pathOf(address: string): string | null {
+  try {
+    const { protocol, pathname } = new URL(address, document.baseURI);
+    return /^https?:$/.test(protocol) && !NOT_THE_APP.test(pathname) ? pathname : null;
+  } catch {
+    return null;
+  }
+}
+
+function record(method: string, path: string): PageRequest {
+  const { requests } = window.__BUT_WHY_PAGE__;
+  const entry: PageRequest = { id: null, method: method.toUpperCase(), path, status: null, ...starter(), json: null };
+  requests.push(entry);
+  if (requests.length > REQUESTS + 1) requests.splice(1, requests.length - REQUESTS - 1);
+  return entry;
+}
+
+function answered(entry: PageRequest, id: string | null, status: number): void {
+  Object.assign(entry, { id, status });
+  announce(entry);
+}
+
+let kept: { entry: PageRequest; size: number }[] = [];
+
+function keepJson(entry: PageRequest, json: unknown, size: number): void {
+  entry.json = json;
+  kept.push({ entry, size });
+  let all = kept.reduce((sum, one) => sum + one.size, 0);
+  while (all > ALL_JSON_BYTES) {
+    const oldest = kept.shift()!;
+    oldest.entry.json = null;
+    all -= oldest.size;
+  }
+}
+
+/** Reads the tool's copy of an answer. The app has its own, and gets it first. */
+async function readJson(copy: Response, entry: PageRequest): Promise<void> {
+  const reader = copy.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > JSON_BYTES) return void reader.cancel().catch(() => {});      // not awaited: it ends only when the app is done too
+    text += decoder.decode(value, { stream: true });
+  }
+  keepJson(entry, JSON.parse(text + decoder.decode()), size);
+}
+
+function watchFetch(): void {
+  const { fetch } = window;
+  const watched = function (this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
+    const entry = quietly(() => {
+      const [input, init] = args;
+      const request = input instanceof Request ? input : null;
+      const path = pathOf(request ? request.url : String(input));
+      return path === null ? null : record(String(init?.method ?? request?.method ?? 'GET'), path);
+    });
+    const answer = fetch.apply(this as Window, args);
+    if (!entry) return answer;
+    // The app gets this promise and no other: with a second branch beside it an error that nobody handles would no longer show.
+    return answer.then((response) => {
+      quietly(() => {
+        answered(entry, response.headers.get(ID), response.status);
+        // An answer that breaks off or is no JSON says nothing about the tool.
+        if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
+      });
+      return response;
+    });
+  };
+  window.fetch = watched;
+  onRemove(() => { if (window.fetch === watched) window.fetch = fetch; });
+}
+
+function watchXhr(): void {
+  const { prototype } = XMLHttpRequest;
+  const { open, send } = prototype;
+  const calls = new WeakMap<XMLHttpRequest, { method: string; path: string | null; entry: PageRequest | null; size: number }>();
+
+  const changed = (xhr: XMLHttpRequest): void => {
+    const { entry, size } = calls.get(xhr)!;
+    if (!entry || xhr.readyState < 2 || !xhr.status) return;
+    // All headers at once: asking for one that another origin does not show writes to the console.
+    const headers = xhr.getAllResponseHeaders();
+    const header = (name: string): string | null => new RegExp(`^${name}:\\s*(.*?)\\s*$`, 'im').exec(headers)?.[1] ?? null;
+    if (entry.status === null) answered(entry, header(ID), xhr.status);
+    if (xhr.readyState !== 4 || size > JSON_BYTES || !JSON_TYPE.test(header('content-type') ?? '')) return;
+    try {
+      if (xhr.responseType === 'json') keepJson(entry, xhr.response, size);
+      else if (xhr.responseType === '' || xhr.responseType === 'text') keepJson(entry, JSON.parse(xhr.responseText), size);
+    } catch {
+      // the app's answer is no JSON
+    }
+  };
+
+  const watchedOpen = function (this: XMLHttpRequest, ...args: Parameters<typeof open>): void {
+    quietly(() => {
+      // Here and not in `send`: the app must find the id when its own listeners run.
+      if (!calls.has(this)) {
+        this.addEventListener('readystatechange', () => quietly(() => changed(this)));
+        this.addEventListener('progress', ({ loaded }) => quietly(() => { calls.get(this)!.size = loaded; }));
+      }
+      calls.set(this, { method: String(args[0]), path: pathOf(String(args[1])), entry: null, size: 0 });
+    });
+    return open.apply(this, args);
+  };
+  const watchedSend = function (this: XMLHttpRequest, ...args: Parameters<typeof send>): void {
+    quietly(() => {
+      const call = calls.get(this);
+      if (call && call.path !== null) call.entry = record(call.method, call.path);
+    });
+    return send.apply(this, args);
+  };
+  prototype.open = watchedOpen as typeof open;
+  prototype.send = watchedSend;
+  onRemove(() => {
+    if (prototype.open === watchedOpen) prototype.open = open;
+    if (prototype.send === watchedSend) prototype.send = send;
+  });
+}
+
+/** The id of this tab. It survives a page load. */
+function tabId(): string {
+  const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+  // The browser copies the storage into a tab that a page opens.
+  const opened = window.opener && history.length === 1 && navigation?.type === 'navigate';
+  try {
+    const tab = (!opened && sessionStorage.getItem(TAB)) || crypto.randomUUID();
+    sessionStorage.setItem(TAB, tab);
+    return tab;
+  } catch {
+    return crypto.randomUUID();                              // the browser gives this page no storage
+  }
+}
+
+/** Starts to watch the page. `id` is the request that the page itself came with. */
+export function startNet(id: string | null): void {
+  window.__BUT_WHY_PAGE__ = { tab: tabId(), requests: [{ id, method: 'GET', path: location.pathname, status: null, clickId: null, label: null, json: null }] };
+  listen('click', onClick);
+  listen('submit', onSubmit);
+  watchFetch();
+  watchXhr();
 }
