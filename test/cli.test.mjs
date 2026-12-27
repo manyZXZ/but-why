@@ -1,6 +1,6 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { commandLine } from '../dist/command/run.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
@@ -460,6 +461,49 @@ setInterval(() => {}, 1000);` };
     await until(() => terminal.lines().length, 'the line');
     assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (NODE_ENV is production)']);
     assert.deepEqual(events.filter(({ t }) => t !== 'watching'), []);
+  });
+
+  const OLD = '--no-experimental-require-module';             // with it a Node cannot load the tool, like one before 22.12
+  const older = (version) => `Object.defineProperty(process.versions, 'node', { value: '${version}' });`;
+
+  test('the command runs on a Node that is too old: one line, and the app runs as without it', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8', mongodb: '6' } }, 'server.mjs': server(page) });
+    for (const [version, language, line, options] of [
+      [process.versions.node, 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { env: { NODE_OPTIONS: OLD } }],
+      [process.versions.node, 'tr_TR.UTF-8', 'izlenmiyor; bana 22.15 ya da daha yenisi gerek, --no-experimental-require-module olmadan', { env: { NODE_OPTIONS: OLD } }],
+      ['22.14.0', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { inside: older('22.14.0') }],
+      ['20.19.4', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { inside: older('20.19.4') }],
+    ]) {
+      const terminal = app.run(['node', 'server.mjs'], { ...options, env: { LC_ALL: language, ...options.env } });
+      const response = await get(await terminal.said('listening'));
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+      assert.deepEqual(terminal.lines(), [`Node ${version} ${line}`]);
+      assert.equal(app.collector(), null);
+      await stopTree(terminal.child);
+    }
+  });
+
+  test('a script starts another Node that is too old: one line for all its processes, and they run as without the tool', async (t) => {
+    const app = await project(t, { 'server.mjs': server(page, 'import { fork } from "node:child_process";\nif (!process.argv[2]) fork("server.mjs", ["child"]);'),
+      'older.cjs': older('20.19.4'),                         // this one could load the tool, but too much else is missing there
+      'start.cjs': "require('child_process').spawn(process.execPath, ['server.mjs'], { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS: process.argv[2] + ' ' + process.env.NODE_OPTIONS } });" });
+    for (const [option, version] of [[OLD, process.versions.node], ['--require=./older.cjs', '20.19.4']]) {
+      const terminal = app.run(['node', 'start.cjs', option], { inside: HOLD });
+      const response = await get(await terminal.said('listening'));
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+      await until(() => terminal.lines().length, 'the line');
+      await until(() => terminal.out.match(/^listening/gm).length === 2, 'both processes');
+      await terminal.later();                                // it does not guess why it saw no server
+      assert.deepEqual(terminal.lines(), [`Node ${version} is not watched; I need 22.15 or newer, without --no-experimental-require-module`]);
+      await stopTree(terminal.child);
+    }
+  });
+
+  test('a Node as old as 12 can read the file that every process of the app loads', async () => {
+    const code = `require('internal/deps/acorn/acorn/dist/acorn').parse(require('fs').readFileSync(process.argv[1], 'utf8'), { ecmaVersion: 2019 })`;
+    await promisify(execFile)(process.execPath, ['--expose-internals', '-e', code, path.join(dist, 'preload/register.cjs')], { env: { ...process.env, NODE_OPTIONS: '' } });
   });
 
   test('a script in package.json that sets NODE_OPTIONS again: the tool says it did not see the server', async (t) => {
