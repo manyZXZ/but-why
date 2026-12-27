@@ -351,6 +351,22 @@ test('candidates: a click picks one, by its number', async () => {
   assert.equal((await cardOf(shop(), '30', { ids: ['list'], choice: 999 })).source.kind, 'candidates');
 });
 
+test('a single candidate is not called more than one cell, and a click picks it', async () => {
+  const points = cellOf('tasks', { id: '1' }, 'points'), site = 'app/api/board/route.ts:5';
+  const store = story().send('board', 'GET /api/board').read('board', cellOf('tasks', { id: '1' }, 'id'), 1, { site }).read('board', points, 3, { site }).read('board', cellOf('users', { id: '3' }, 'id'), 3, { site });
+  const loose = (key, siblings) => ({ from: 'react', requestId: null, key, siblings, distance: 1, row: 'loose', passed: false, asProp: false });
+  const asked = { ids: ['board'], evidence: [loose('points', { id: 1 }), loose('id', { name: 'Ada' })] };
+  for (const [lang, source, title, row] of [['en', 'This may be the cell.', 'Click it if it is the right one.', 'tasks table, id = 1, points column'],
+    ['tr', 'Bu hücre olabilir.', 'Doğruysa tıkla.', 'tasks tablosu, id = 1, points sütunu']]) {
+    const card = await cardOf(store, '3', { ...asked, lang }), { lines, list } = viewOf(card, lang);
+    assert.deepEqual([card.source.kind, card.source.reads.length], ['candidates', 1]);
+    assert.deepEqual([lines.map(({ text }) => text), list.title, list.rows.map(({ text }) => text)], [[source], title, [row]]);
+    assert.ok(card.prompt.split('\n')[1].endsWith(`: ${source}`), card.prompt);
+    const picked = await cardOf(store, '3', { ...asked, lang, choice: list.rows[0].choice });
+    assert.deepEqual([picked.source.kind, picked.read.cell.column], ['weak', 'points']);
+  }
+});
+
 test('candidates whose key is secret can be told apart', async () => {
   const session = (token) => cellOf('sessions', { token }, 'visits');
   const store = story().send('list', 'GET /api/sessions').read('list', session('tok-aaaaaaaa'), 30).read('list', session('tok-bbbbbbbb'), 30);
