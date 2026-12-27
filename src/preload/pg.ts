@@ -102,6 +102,9 @@ function reached(pool: object, asked: Asked | null, error: unknown, client: Clie
   else if (databases.has(pool)) report(asked, databases.get(pool)!, null, error, []);
 }
 
+/** What `pg` takes where the settings of a client say nothing. */
+export const defaultsOfPg = (): object => settings;
+
 export function watchClient(Client: Function, defaults: object = {}): void {
   settings = defaults;
   const prototype = Client.prototype as { query: Method; connect: Method };

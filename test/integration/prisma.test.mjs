@@ -2,7 +2,7 @@ import test, { after, before, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import pg from 'pg';
@@ -273,13 +273,13 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     assert.deepEqual(app.output.filter((text) => text.includes('but-why')), []);
   });
 
-  test('every client is announced once, with the names its tables have in the database', async () => {
+  test('all clients are announced as one, with the names their tables have in the database', async () => {
     const { version } = JSON.parse(readFileSync(path.join(folder, '../../node_modules/@prisma/client/package.json'), 'utf8'));
     const watching = app.events.filter((e) => e.t === 'watching' && e.name.startsWith('Prisma'));
     assert.deepEqual(watching, [{ t: 'watching', name: `Prisma ${version}`, known: true }]);
     const announced = app.events.filter((e) => e.t === 'models');
-    assert.equal(new Set(announced.map((e) => e.db)).size, announced.length);
-    assert.deepEqual(app.events.filter((e) => e.t === 'objects' && !announced.some(({ db }) => db === e.db)), []);
+    assert.equal(announced.length, 1);
+    assert.deepEqual(app.events.filter((e) => e.t === 'objects' && e.db !== announced[0].db), []);
     const { User, Order } = announced[0].models;
     assert.deepEqual([User.schema, User.table, Order.schema, Order.table], ['public', 'users', 'public', 'orders']);
     const field = (name) => User.fields.find((f) => f.name === name);
@@ -373,6 +373,17 @@ test('Prisma 7 in Next.js, which packs the adapter into files of its own', async
   const route = 'app/api/raw/route.js';
   assert.deepEqual(sql.map((e) => [e.params, e.rows, e.site]), [[['u1'], [[50]], app.site(route, 'raw')]]);
   assert.deepEqual(objects.map((e) => [e.result, e.db, e.site]), [[{ id: 'u1', coins: 50 }, sql[0].db, app.site(route, 'model')]]);
+
+  // A route that makes a client itself makes a new one after every edit.
+  for (const n of range(4)) {
+    await writeFile(path.join(folder, route), `
+      import { PrismaPg } from '@prisma/adapter-pg';
+      import { PrismaClient } from '../../../generated/prisma/index.js';
+      const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+      export const GET = async () => Response.json([${n}, await prisma.user.findUnique({ where: { id: 'u1' } })]);`);
+    await until(async () => (await app.get('/api/raw')).body === `[${n},{"id":"u1","coins":50}]`, `edit ${n}`);
+  }
+  assert.deepEqual(['models', 'catalog'].map((t) => app.events.filter((e) => e.t === t).length), [1, 1]);
 });
 
 // Prisma's own answer is the proof: the row it finds is in the schema that the tool names.
