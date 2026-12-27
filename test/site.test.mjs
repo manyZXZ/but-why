@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -194,8 +194,9 @@ test('Next.js reads a chunk after the update of a module in it: the new code has
 async function linesAfter(name, text, places, edits) {
   const source = path.join(folder, `src/${name}.ts`), chunk = path.join(folder, `.next/dev/server/chunks/${name}.js`), seen = {};
   keepSource(chunk, `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, places, { sourcesContent: [text] }))}`);
-  for (const [how, now] of Object.entries(edits)) {
+  for (const [i, [how, now]] of Object.entries(edits).entries()) {
     await writeFile(source, now);
+    await utimes(source, i + 1, i + 1);                      // two saves in one tick of the clock count as one
     seen[how] = places.map((_, i) => siteOf(folder, [chunk, 5 + i])?.line ?? null);
   }
   return seen;
@@ -218,7 +219,7 @@ test('code that nothing told is old: the line where its statement stands in the 
     'none yet': [text, line],
     'lines added below': [`${text}// more\n`, line],
     'a line above is another one': [text.replace('value', 'id'), line],
-    'a line above in the same function is another one': [finder('id') + finder('name').replace('[row]', '[first]'), line],
+    'a line above in the same function is another one': [finder('id') + finder('name').replace('[row]', '[first]'), null],
     'other ends of lines, and a mark at the start': [`\uFEFF${text.replaceAll('\n', '\r\n')}`, line],
     'a line added above': [`// more\n${text}`, line + 1],
     'a function of the same shape added above, so that the line is the same by chance': [finder('mail') + text, line + 7],
@@ -298,6 +299,82 @@ export class Orders {
   for (const [name, sourcesContent] of Object.entries(versions)) keepSource(chunk(name), `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, 1, { sourcesContent: [sourcesContent] }))}`);
   await writeFile(source, `// both\n${versions.new}${versions.old}`);
   assert.deepEqual(['old', 'new'].map((name) => siteOf(folder, [chunk(name), 5])?.line), [3, 2]);
+});
+
+test('old code never gets a line in another function, however much they look alike', async () => {
+  const query = (indent) => `${indent}await pool.query(text, [id]);\n`;
+  const method = (name) => `  async ${name}(id) {\n    const text = 'select * from ${name}';\n${query('    ')}  },\n`;
+  const long = (name) => `  async ${name}(\n    id,\n  ) {\n${query('    ')}  },\n`;
+  const route = (name) => `app.get(\n  '/${name}',\n  async (id) => {\n${query('    ')}  },\n);\n`;
+  const flat = (name) => `app.get('/${name}',\nasync (id) => {\n${query('')}});\n`;
+  const sql = (name) => `export async function ${name}(id) {\n  await pool.query(\`\nselect * from ${name}\nwhere id = $1\n\`, [id]);\n  await pool.query(text, [id]);\n}\n`;
+  const inObject = (make) => (...names) => `export const repo = {\n${names.map(make).join('')}};\n`, inFile = (make) => (...names) => names.map(make).join('');
+  const shapes = { 'methods': inObject(method), 'methods with a long head': inObject(long), 'routes': inFile(route), 'code without indentation': inFile(flat), 'SQL at the left edge': inFile(sql) };
+  for (const [shape, make] of Object.entries(shapes)) {
+    const linesOf = (text) => text.split('\n').flatMap((each, i) => (each.includes('query(text') ? i + 1 : [])), text = make('users', 'orders'), places = linesOf(text);
+    /** The lines of these two in the file as it is then, if they are there. */
+    const now = (...names) => ['users', 'orders'].map((name) => linesOf(make(...names))[names.indexOf(name)] ?? null);
+    const seen = await linesAfter(`alike-${shape.replaceAll(' ', '-')}`, text, places, { swapped: make('orders', 'users'), replaced: make('users', 'bills'), both: make('bills', 'coins'), added: `// more\n${text}` });
+    const isObject = shape.includes('methods');              // one block, whose start tells nothing after an edit in there
+    assert.deepEqual(seen, { swapped: isObject ? [null, null] : now('orders', 'users'), replaced: [places[0], null], both: [null, null], added: places.map((line) => line + 1) }, shape);
+  }
+});
+
+test('a map that does not hold the source: its file has told it while the code loaded', async () => {
+  for (const more of [{}, { sourcesContent: [null] }]) await untold(more);                 // as tsc writes it, and tsx
+});
+
+async function untold(more) {
+  const name = (file) => path.join(folder, 'untold', file), js = name('app.js'), ts = name('app.ts'), code = `compiled\n${inline(mapTo('app.ts', 1, [2, 6], more))}`;
+  const text = 'export async function one() {\n  await query(1);\n}\n\nexport async function two() {\n  await query(2);\n}\n';
+  await mkdir(path.dirname(js), { recursive: true });
+  const load = async () => {
+    await writeFile(ts, text);
+    keepSource(js, code);
+  };
+  const lines = () => [1, 2].map((line) => siteOf(folder, [js, line, 1])?.line ?? null);
+  await load();
+  assert.deepEqual(lines(), [2, 6]);
+  const [one, two] = [1, 2].map((line) => stackOf(siteOf(folder, [js, line, 1]))[0]);
+  assert.notEqual(one.block, two.block, 'each function is a block of its own');
+  await writeFile(ts, `// more\n${text.replace('query(2)', 'query(3)')}`);
+  assert.deepEqual(lines(), [3, null]);
+
+  await load();
+  await writeFile(ts, `// more\n${text}`);
+  assert.deepEqual(lines(), [3, 7], 'nobody has asked before the edit');
+  await rm(ts);
+  assert.deepEqual(lines(), [2, 6], 'a package without its sources');
+  keepSource(js, code);
+  await writeFile(ts, text);
+  assert.deepEqual(lines(), [null, null], 'nobody knows what it was compiled from');
+
+  // This one the tool finds only later, so an edit after the compiling can be one after the loading.
+  for (const [i, [saved, seen]] of [[1_000, [2, 6]], [1_001, [null, null]]].entries()) {
+    const found = name(`found${i}${Object.keys(more)}.js`);
+    await writeFile(ts, text);
+    await writeFile(found, code);
+    await utimes(ts, saved, saved);
+    await utimes(found, 1_000, 1_000);
+    assert.deepEqual([1, 2].map((line) => siteOf(folder, [found, line, 1])?.line ?? null), seen, 'read by the tool itself');
+  }
+}
+
+test('a file without a map: old code of it, and the text of a loader', async () => {
+  const file = path.join(folder, 'plain.js'), text = "exports.one = async () => {\n  await query(1);\n};\n\nexports.two = async () => {\n  await query(2);\n};\n";
+  const lines = () => [2, 6].map((line) => siteOf(folder, [file, line, 9])?.line ?? null);
+  await writeFile(file, text);
+  keepSource(file, text);
+  assert.deepEqual(lines(), [2, 6]);
+  await writeFile(file, `// more\n${text.replace('query(2)', 'query(3)')}`);
+  assert.deepEqual(lines(), [3, null]);
+
+  const typed = text.replaceAll('async ()', 'async (): Promise<void>');
+  await writeFile(file, typed);
+  keepSource(file, text);
+  assert.deepEqual(lines(), [2, 6], 'it has as many lines');
+  keepSource(file, `"use strict";\n${text}`);
+  assert.deepEqual(lines(), [null, null], 'its lines are other ones');
 });
 
 test('a loader that adds to the lines and gives no map of its own: the line stays, until the file is another one', async () => {
@@ -409,21 +486,26 @@ test('the map file changed after loading: the line of the map the code was loade
 
 test('code that runs under the name of a file with another text: no line in that file, only the one that Node itself has from its map', async () => {
   const asTheyAre = process.features.typescript ? 2 : 1;      // the ways that run the lines of the file
-  for (const [NODE_OPTIONS, known] of [['', asTheyAre], ['--enable-source-maps', asTheyAre + 3]]) {
+  for (const [NODE_OPTIONS, known] of [['', asTheyAre], ['--enable-source-maps', asTheyAre + 9]]) {
     const seen = Object.entries(await runScript('evaluated.mjs', { env: { BUT_WHY_ROOT: folder, NODE_OPTIONS } }));
-    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (5 + asTheyAre), 2 * known], 'in two folders');
+    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (14 + asTheyAre), 2 * known], 'in two folders');
     for (const [way, { sites, isKnown, file, line }] of seen) assert.deepEqual(sites, isKnown ? [{ file, line }, { file, line }] : [null, null], `${way} ${NODE_OPTIONS}`);
   }
+});
+
+test('a loader that comes after the tool: the text that the tool was told is the one that the person wrote', async () => {
+  assert.deepEqual(await runScript('later-loader.mjs', { watch: true, env: { BUT_WHY_ROOT: folder } }), { loaded: [5, 10], moved: [7, 12], replaced: [5, null] });
 });
 
 test('a file is edited and loaded again: no line for the old code that still runs', async () => {
   // Next.js has the source maps of Node on.
   for (const SOURCE_MAPS of ['', 'on']) {
     const seen = await runScript('edited.mjs', { watch: true, env: { BUT_WHY_ROOT: folder, SOURCE_MAPS } });
-    assert.equal(Object.keys(seen).length, 7);
+    assert.equal(Object.keys(seen).length, process.features.typescript ? 8 : 7);
     for (const [way, { sites, lines: [first, edited], file }] of Object.entries(seen)) {
       assert.notEqual(first, edited);
-      assert.deepEqual(sites, [{ file, line: first }, null, { file, line: edited }, { file, line: first }], `${way} ${SOURCE_MAPS}`);
+      const afterwards = way.includes('types') ? [null, null, null] : [null, { file, line: edited }, { file, line: first }];
+      assert.deepEqual(sites, [{ file, line: first }, ...afterwards], `${way} ${SOURCE_MAPS}`);
     }
   }
 });

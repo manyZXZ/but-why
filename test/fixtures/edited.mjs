@@ -52,6 +52,8 @@ const ways = {
   'imported, without a map': ['e.mjs', (text) => compiled(text, 'esm', false), imported],
   'replaced by Next.js': ['f.js', forNext, replacedByNext],
   'replaced by Next.js, and then its chunk': ['g.js', forNext, replacedAndRead],
+  // V8 gets another text than the tool then, so the versions cannot be told apart.
+  ...(process.features.typescript && { 'required, without the types and without a map': ['h.cts', (text) => text.replace('export class', 'class').replace('export const remove =', 'const remove =') + 'module.exports = { Orders };\n', required] }),
 };
 
 const seen = {};

@@ -3,7 +3,6 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { findSourceMap, SourceMap, type SourceMapPayload } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 import type { Place, Site } from '../shared/protocol.js';
 import { authorOf, readSource, textsAt, unitAround, type Source, type Texts } from './author.js';
 import { receiveTexts } from './loader.js';
@@ -13,9 +12,10 @@ export interface Frame { file: string; line: number; column: number; script?: No
 
 /** What is known of the last text of a file. Its source map is unread until somebody needs it; the sources are relative to `base`, behind `root`. */
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
-  sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if it holds them. Null: a file without a map
+  sources?: Map<string | null, string | null> | undefined;   // by their names in the map: the texts they had, if known. Null: a file without a map
   read: Map<string | null, Source | null>; spots: Map<string, Spot>;                  // of the same texts: what `spotOf` found
   isGuess?: boolean;                                         // nobody told the text that runs. This one is from the disk
+  saved: number;                                             // when its file was saved the last time before that
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
 /** One call in the code: where it is, and the texts that it is made of. */
 interface Spot { block: string; spot: string; texts: Texts }
@@ -88,7 +88,7 @@ function lastAddress(kind: 'sourceMappingURL' | 'sourceURL', source: string): st
 }
 
 /** Remembers the source map of a file while it loads: later, a file beside it may already hold a newer one. `text` is what runs of it. */
-export function keepSource(file: string, source: string, text = source): void {
+export function keepSource(file: string, source: string, text = source, isGuess = false): void {
   if (inPackage(file)) return;
   const address = lastAddress('sourceMappingURL', source);
   const base = urlOf(file).split('?')[0]!;
@@ -103,7 +103,38 @@ export function keepSource(file: string, source: string, text = source): void {
   const now = hash('sha256', text);
   const older = new Set(before && [...before.older, before.hash]);
   older.delete(now);                                         // the same text again, perhaps after an edit was taken back
-  kept.set(name, { base, bytes, ...(!address && { sources: new Map([[null, source]]) }), read: new Map(), spots: new Map(), hash: now, older });
+  const saved = savedAt(chunkOf(file)), sources = holdsTexts(bytes) ? undefined : textsFor(bytes, base, source, isGuess ? saved : Infinity);
+  kept.set(name, { base, bytes, sources, read: new Map(), spots: new Map(), isGuess, saved, hash: now, older });
+}
+
+/** Without parsing it: a map can have megabytes. */
+function holdsTexts(map: Buffer | null): boolean {
+  const at = map?.indexOf('"sourcesContent"') ?? -1;
+  return at >= 0 && map!.toString('latin1', at, at + 30).includes('["');
+}
+
+/** The maps of `tsx` and `tsc` do not hold the texts, but their files still do while the code loads. `source`: for a file without a map. */
+function textsFor(bytes: Buffer | null, base: string, source: string, until: number): Map<string | null, string | null> {
+  const texts = new Map<string | null, string | null>([[null, source]]);
+  try {
+    const payload: SourceMapPayload = JSON.parse(bytes?.toString() ?? '{}');
+    for (const [name, text] of textsIn(payload)) {
+      const file = originalOf(name, { base, root: payload.sourceRoot });
+      const now = text === null && !inPackage(file) ? onDisk(file) : null;                 // a bundle can name thousands of files of packages
+      texts.set(name, now && now.mtimeMs <= until ? now.text : text);
+    }
+  } catch {
+    // a broken map is the app's business
+  }
+  return texts;
+}
+
+function savedAt(file: string): number {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
 }
 
 /** The content of a `data:` address. */
@@ -128,8 +159,8 @@ function keptOf(file: string): Kept | null {
   const name = kept.has(file) ? file : chunkOf(file);
   if (!kept.has(name)) {
     try {
-      keepSource(name, readFileSync(name, 'utf8'));
-      kept.get(name)!.isGuess = true;
+      const source = readFileSync(name, 'utf8');
+      keepSource(name, source, source, true);
     } catch {
       kept.set(name, null);
     }
@@ -154,21 +185,46 @@ function read(own: Kept): void {
 }
 
 /** What is known of the text that runs. Vite and others run code under the name of a file that holds another text. */
-function ownOf({ file, script }: Frame): Kept | null {
-  const own = inPackage(file) ? null : keptOf(file);
-  if (!own || !script || !(own.isGuess || script.isEval())) return own;
+function ownOf(raw: Frame): Kept | null {
+  const { file, script } = raw, own = inPackage(file) ? null : keptOf(file);
+  if (inPackage(file) || !script || (own && !own.isGuess && !script.isEval())) return own;
   const hash = script.getScriptHash();
-  return own.hash === hash || own.older.has(hash) ? own : null;
+  return own && (own.hash === hash || own.older.has(hash)) ? own : unheardOf(raw, hash);
+}
+
+const MOST_UNHEARD = 300;                                    // texts. Each edit in Vite brings a new one
+const unheard = new Map<string, Kept>(), taken = new WeakSet<SourceMap>();
+
+/**
+ * A text that only Node knows. Under each name it keeps nothing but the map of the last text, while older ones can still run. So a map belongs to
+ * the first text that fits: in which the call is as far from the start as in the text of the map.
+ */
+function unheardOf({ file, line, column, script }: Frame, hash: string): Kept | null {
+  const name = `${hash} ${file}`, known = unheard.get(name);
+  if (known) {
+    unheard.delete(name);                                    // behind all others, so that the first one is the one that nobody has used for longest
+    unheard.set(name, known);
+    return known;
+  }
+  const map = findSourceMap(file) as SourceMap & { lineLengths?: number[] } | undefined;
+  const at = map?.lineLengths?.slice(0, line - 1).reduce((sum, length) => sum + length + 1, column - 1);
+  if (!map || taken.has(map) || at !== script!.getPosition()) return null;
+  taken.add(map);
+  // Vite writes a space in the name as "%20", and Node encodes that once more.
+  const { sources = [], ...more } = map.payload, payload = { ...more, sources: sources.map((source) => source?.replaceAll('%2520', '%20') ?? '') };
+  const own: Kept = { base: urlOf(file), bytes: null, root: payload.sourceRoot, map: new SourceMap(payload), read: new Map(), spots: new Map(), saved: 0, hash, older: new Set() };
+  if (unheard.size === MOST_UNHEARD) unheard.delete(unheard.keys().next().value!);
+  unheard.set(name, own);
+  return own;
 }
 
 /** The place as it stands when no source map tells the one in the code. */
 export function mapFrame(raw: Frame): Mapped {
   const { file, line, column } = raw, own = ownOf(raw);
-  const entry = (own?.map ?? (inPackage(file) ? null : findSourceMap(file)))?.findEntry(line - 1, column - 1);
+  const entry = (own && (own.map ?? findSourceMap(file)))?.findEntry(line - 1, column - 1);
   if (entry && 'originalSource' in entry && entry.originalSource) {
     const { originalSource: source, originalLine, originalColumn, generatedColumn } = entry;
-    const address = originalOf(source, own?.map ? own : { base: urlOf(file) });
-    const original = own ? address : address.replaceAll('%20', ' ');                       // as Vite writes a space, but nothing else
+    const original = originalOf(source, own?.map ? own : { base: urlOf(file) });
     // Some maps only know the start of a line. What comes after it is as far from it in both texts.
     if (isAbsolute(original)) return { file: original, line: originalLine + 1, column: originalColumn + column - generatedColumn, source, own };
   }
@@ -179,23 +235,31 @@ function originalOf(source: string, { base, root = '' }: Pick<Kept, 'base' | 'ro
   return isAbsolute(root + source) ? slashes(root + source) : pathOf(addressOf(root + source, base));
 }
 
-/** Next.js writes maps in sections. */
-function sourcesOf(own: Kept): Map<string | null, string | null> {
-  if (own.sources) return own.sources;
-  const { sections = [], ...whole } = (own.map?.payload ?? {}) as Partial<SourceMapPayload> & { sections?: { map: SourceMapPayload }[] };
-  return own.sources = new Map([whole, ...sections.map(({ map }) => map)].flatMap(({ sources = [], sourcesContent }) =>
-    sources.map((source, i) => [source, sourcesContent?.[i] ?? null] as const)));
+/** The sources of a map with the texts that it holds. Next.js writes maps in sections. */
+function textsIn(payload: Partial<SourceMapPayload>): [string, string | null][] {
+  const { sections = [], ...whole } = payload as Partial<SourceMapPayload> & { sections?: { map: SourceMapPayload }[] };
+  return [whole, ...sections.map(({ map }) => map)].flatMap(({ sources = [], sourcesContent }) =>
+    sources.map((source, i): [string, string | null] => [source ?? '', sourcesContent?.[i] ?? null]));
+}
+
+/** The text that this place is from. Null: nobody knows it. */
+function textOf({ file, source }: Mapped, own: Kept): string | null {
+  own.sources ??= new Map<string | null, string | null>(textsIn(own.map?.payload ?? {}));
+  // A loader that comes after the tool: only Node has its map, and the tool was told the text that the person wrote.
+  const isTold = !own.map && file === pathOf(own.base);
+  return own.sources.get(isTold ? null : source) ?? null;
 }
 
 /**
  * Names a call by the code around it that stands at the left edge, the function or statement in there, and its place. After an edit, another call can
  * stand in the line where this one was, and this one in another line.
  */
-function spotOf({ line, column, source, own }: Mapped): Spot {
+function spotOf(place: Mapped): Spot {
+  const { line, column, source, own } = place;
   if (!own) return { block: '', spot: `${line}:${column}`, texts: { own: [], named: [] } };
   const id = `${line}:${column} ${source}`, known = own.spots.get(id);
   if (known) return known;
-  const text = sourcesOf(own).get(source) ?? '', lines = text.split('\n'), isStart = (line = ''): boolean => /^[^\s)}\]]/.test(line);
+  const text = textOf(place, own) ?? '', lines = text.split('\n'), isStart = (line = ''): boolean => /^[^\s)}\]]/.test(line);
   const offsetOf = (index: number): number => lines.slice(0, index).reduce((sum, { length }) => sum + length + 1, 0);
   if (!own.read.has(source)) own.read.set(source, readSource(text));
   const code = own.read.get(source), at = offsetOf(line - 1) + column - 1;
@@ -227,23 +291,27 @@ function onDisk(file: string): OnDisk | null {
 }
 
 /**
- * The line of this place in the file as it is now: code keeps running after its file was edited. Null: it is not there any more. Which
- * text was loaded last does not tell this, a dev server also reads older ones again.
+ * The line of this place in the file as it is now: code keeps running after its file was edited. Null: it is not there any more, or nothing
+ * proves it. Which text was loaded last does not tell this, a dev server also reads older ones again.
  */
 function lineNow({ script }: Frame, place: Mapped): number | null {
   const { file, line, column, source, own } = place;
   if (!own) return script && source === null ? null : line;
-  if (own.older.size && script && own.older.has(script.getScriptHash())) return null;       // the map belongs to a later text
-  const then = (source && sourcesOf(own).get(source)) ?? null;
-  const now = then === null ? null : onDisk(file);
-  if (then === null || now === null || then === now.text) return line;
+  if (own.older.size && script && own.hash !== script.getScriptHash()) return null;         // the map belongs to a later text
+  const now = onDisk(file), then = textOf(place, own);
+  if (then === null && (now || source === null)) return null;
+  if (!now || then === null || then === now.text) return line;
   const key = `${line}:${column} ${own.hash} ${source}`;
   let found = now.lines.get(key);
-  if (found === undefined) now.lines.set(key, found = lineIn(now.text, then, place));
+  if (found === undefined) {
+    // A loader made this text and gave no map. Some of them keep the lines.
+    const isAsLong = !own.map && source === null && now.mtimeMs <= own.saved && then.split('\n').length === now.text.split('\n').length;
+    now.lines.set(key, found = isAsLong ? line : lineIn(now.text, then, place));
+  }
   return found;
 }
 
-/** What begins at the left edge of a file, most often a function. `from`: where in `code` each of its lines begins. */
+/** What begins at the left edge of a file and in no brackets, most often a function. `from`: where in `code` each of its lines begins. */
 interface Block { code: string; lines: { line: number; from: number }[] }
 
 const COMMENT = /(?:^|\s)\/\/.*|\/\*.*?(?:\*\/|$)|^\s*\*.*/g;
@@ -251,14 +319,18 @@ const COMMENT = /(?:^|\s)\/\/.*|\/\*.*?(?:\*\/|$)|^\s*\*.*/g;
 const codeOf = (text: string): string => text.replace(COMMENT, '').replace(/[\s;,]/g, '').replace(/["`]/g, "'");
 
 function blocksOf(text: string): Block[] {
-  const blocks: Block[] = [];
+  const blocks: Block[] = [], bare = readSource(text)?.code;    // without what stands in texts, SQL for example
+  if (bare === undefined) return blocks;
+  let at = 0, depth = 0;
   for (const [i, each] of text.split('\n').entries()) {
-    const code = codeOf(each);
-    if (!code) continue;
-    if (!blocks.length || /^[\w$@]/.test(each)) blocks.push({ code: '', lines: [] });
-    const block = blocks.at(-1)!;
-    block.lines.push({ line: i + 1, from: block.code.length });
-    block.code += code;
+    const code = codeOf(each), end = at + each.length + 1;
+    if (code) {
+      if (!blocks.length || (depth === 0 && /[\w$@]/.test(bare.charAt(at)))) blocks.push({ code: '', lines: [] });
+      const block = blocks.at(-1)!;
+      block.lines.push({ line: i + 1, from: block.code.length });
+      block.code += code;
+    }
+    for (; at < end; at++) depth += '([{'.includes(bare[at] ?? ' ') ? 1 : ')]}'.includes(bare[at] ?? ' ') ? -1 : 0;
   }
   return blocks;
 }
@@ -274,11 +346,9 @@ function lineIn(now: string, then: string, { line, column }: Mapped): number | n
     const place = own.lines[at]!.from + codeOf(then.split('\n')[line - 1]!.slice(0, column - 1)).length;
     return same[0]!.lines.filter(({ from }) => from <= Math.min(place, end - 1)).at(-1)!.line;
   }
-  // Something before it is another one. The line can be the same by chance, so all after it has to be the same too, in a file of the same length.
-  const [before, after] = [then, now].map((text) => text.split('\n').map((each) => each.trim())) as [string[], string[]];
-  if (before.length !== after.length || [own.lines[0]!.line, line].some((each) => before[each - 1] !== after[each - 1])) return null;
   // The text of a loader that gives no map differs without any edit. Those that mark the elements of a page only add to the lines.
-  return isDeepStrictEqual(before.slice(line), after.slice(line)) || before.every((text, i) => holds(text, after[i]!)) ? line : null;
+  const [before, after] = [then, now].map((text) => text.split('\n').map((each) => each.trim())) as [string[], string[]];
+  return before.length === after.length && before[line - 1] === after[line - 1] && before.every((text, i) => holds(text, after[i]!)) ? line : null;
 }
 
 /** Whether `text` is `part` with something added, at any places. */
