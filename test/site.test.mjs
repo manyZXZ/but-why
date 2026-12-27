@@ -107,6 +107,18 @@ test('behind a library a call only counts when it holds the text itself', async 
   assert.deepEqual(wrote(undefined, 7), [2]);
 });
 
+test('a call around the one that wrote the query does not count, although it holds a text that fits too', async () => {
+  const file = path.join(folder, 'calls/around.mjs');
+  const code = ["const FIND = 'select * from people where id = $1';", 'const find = (id) => pool.query(FIND, [id]);', 'const both = () => inTurn(() => Promise.all([',
+    "  pool.query('select * from people'),", '  find(1),', ']));', "const traced = () => traceOf({ text: 'select * from people' }, async () => {", '  await find(1);', '});'];
+  await writeFile(file, code.join('\n'));
+  const at = (line, call) => [file, line, code[line - 1].indexOf(call) + 1];
+  for (const calls of [[at(5, 'find('), at(3, 'inTurn(')], [at(8, 'find('), at(7, 'traceOf(')]]) {
+    const places = stackOf(siteOf(folder, at(2, 'query('), ...calls), 'select * from people where id = $1');
+    assert.deepEqual(places.filter(({ wrote }) => wrote).map(({ line }) => line), [2]);
+  }
+});
+
 test('a call is the same one in every chunk with its module and after an edit beside it, not after an edit in its function', async () => {
   const names = ['db', 'buy', 'page'], source = (name) => path.join(folder, `calls/${name}.ts`);
   const chunk = (name) => path.join(folder, `.next/dev/server/chunks/calls-${name}.js`);
@@ -299,6 +311,21 @@ export class Orders {
   for (const [name, sourcesContent] of Object.entries(versions)) keepSource(chunk(name), `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, 1, { sourcesContent: [sourcesContent] }))}`);
   await writeFile(source, `// both\n${versions.new}${versions.old}`);
   assert.deepEqual(['old', 'new'].map((name) => siteOf(folder, [chunk(name), 5])?.line), [3, 2]);
+});
+
+test('a large file that was saved is read once, and not again for each place in it', async () => {
+  const text = Array.from({ length: 6_000 }, (_, i) => `export const f${i} = async (id) => {\n  await query(${i}, id);\n};\n`).join('');
+  const source = path.join(folder, 'large.ts'), js = path.join(folder, 'large.js'), lines = Array.from({ length: 31 }, (_, i) => i * 300 + 2);
+  await writeFile(source, text);
+  keepSource(js, `compiled\n${inline(mapTo('large.ts', 1, lines, { sourcesContent: [text] }))}`);
+  await writeFile(source, `// more\n${text}`);
+  const times = lines.map((line, i) => {
+    const start = performance.now();
+    assert.equal(siteOf(folder, [js, i + 1, 1]).line, line + 1);
+    return performance.now() - start;
+  });
+  const others = times.slice(1).toSorted((a, b) => a - b);
+  assert.ok(others[15] < times[0] / 4, `the first place took ${times[0].toFixed(1)} ms, half of the others more than ${others[15].toFixed(1)} ms`);
 });
 
 test('old code never gets a line in another function, however much they look alike', async () => {

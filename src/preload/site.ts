@@ -274,8 +274,8 @@ function spotOf(place: Mapped): Spot {
   return spot;
 }
 
-/** The text of a file now, and what `lineIn` found in it. */
-interface OnDisk { mtimeMs: number; size: number; text: string; lines: Map<string, number | null> }
+/** The text of a file now, and what `lineIn` found in it. `blocks`: of this text and of those that it was compared with. */
+interface OnDisk { mtimeMs: number; size: number; text: string; lines: Map<string, number | null>; blocks: Map<string, Block[]> }
 const disk = new Map<string, OnDisk>();
 
 /** Every query asks for this. Opening a file can take a millisecond on Windows, so it is read again only after a change. */
@@ -283,7 +283,7 @@ function onDisk(file: string): OnDisk | null {
   try {
     const { mtimeMs, size } = statSync(file);
     let last = disk.get(file);
-    if (last?.mtimeMs !== mtimeMs || last.size !== size) disk.set(file, last = { mtimeMs, size, text: readFileSync(file, 'utf8'), lines: new Map() });
+    if (last?.mtimeMs !== mtimeMs || last.size !== size) disk.set(file, last = { mtimeMs, size, text: readFileSync(file, 'utf8'), lines: new Map(), blocks: new Map() });
     return last;
   } catch {
     return null;
@@ -306,7 +306,7 @@ function lineNow({ script }: Frame, place: Mapped): number | null {
   if (found === undefined) {
     // A loader made this text and gave no map. Some of them keep the lines.
     const isAsLong = !own.map && source === null && now.mtimeMs <= own.saved && then.split('\n').length === now.text.split('\n').length;
-    now.lines.set(key, found = isAsLong ? line : lineIn(now.text, then, place));
+    now.lines.set(key, found = isAsLong ? line : lineIn(now, then, place));
   }
   return found;
 }
@@ -335,13 +335,14 @@ function blocksOf(text: string): Block[] {
   return blocks;
 }
 
-/** The line in `now` of the call that stood at this place in `then`. */
-function lineIn(now: string, then: string, { line, column }: Mapped): number | null {
-  const blocks = blocksOf(then), own = blocks.find(({ lines }) => lines.some((each) => each.line === line));
+/** The line in the file now of the call that stood at this place in `then`. */
+function lineIn({ text: now, blocks: known }: OnDisk, then: string, { line, column }: Mapped): number | null {
+  for (const text of [then, now]) if (!known.has(text)) known.set(text, blocksOf(text));    // reading a large file takes a tenth of a second
+  const blocks = known.get(then)!, own = blocks.find(({ lines }) => lines.some((each) => each.line === line));
   if (!own) return null;
   // By all the code from the left edge up to it: a save that only moves or formats lines brings no new code, and then a dev server tells nothing.
   const at = own.lines.findIndex((each) => each.line === line), end = own.lines[at + 1]?.from ?? own.code.length, start = own.code.slice(0, end);
-  const [old, same] = [blocks, blocksOf(now)].map((all) => all.filter(({ code }) => code.startsWith(start))) as [Block[], Block[]];
+  const [old, same] = [blocks, known.get(now)!].map((all) => all.filter(({ code }) => code.startsWith(start))) as [Block[], Block[]];
   if (old.length === 1 && same.length === 1) {
     const place = own.lines[at]!.from + codeOf(then.split('\n')[line - 1]!.slice(0, column - 1)).length;
     return same[0]!.lines.filter(({ from }) => from <= Math.min(place, end - 1)).at(-1)!.line;
@@ -374,16 +375,13 @@ const stacks = new WeakMap<Site, { places: Place[]; texts: Texts[]; near: number
 /**
  * The calls that led to this line, itself first. In many apps one function sends every query, and only what called it tells something. Behind a
  * library that can be anything, the `next()` of a middleware for example. So a call there only counts when it holds the text of the query itself.
+ * From the inside: a call around the one that wrote the query can hold a text that fits too.
  */
 export function stackOf(site: Site | null, query?: string): Place[] | undefined {
   const known = site && stacks.get(site);
   if (!known) return undefined;
   const { places, texts, near } = known;
-  let author = -1;
-  if (query !== undefined && places.length > 1) {
-    author = authorOf(texts.map(({ own }) => own), query);
-    if (author < 0) author = authorOf(texts.slice(0, near).map(({ named }) => named), query);
-  }
+  const author = query === undefined || places.length < 2 ? -1 : authorOf(texts.map(({ own, named }, i) => (i < near ? [...own, ...named] : own)), query);
   return places.flatMap((place, i) => (i === author ? { ...place, wrote: true as const } : i < near ? place : []));
 }
 
