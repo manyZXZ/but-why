@@ -747,6 +747,15 @@ test('a file and its line are never hidden, although a password is called like t
   assert.match(last.prompt, /\(page \/•••\)[^]*app\/checkout\/actions\.ts:44/);
 });
 
+test('a row whose key columns are called file and line is no place in the code: a secret in it is hidden', async () => {
+  const w = world({ logs: { file: 'text!', line: 'int4!', api_token: 'text', hits: 'int4' } }), rows = [{ file: `${LIVE}.log`, line: 31, api_token: LIVE, hits: 20 }];
+  w.request('open', 'GET /logs').sql('open', 'app/logs/page.tsx:4', 'SELECT file, line, api_token, hits FROM logs', [], { table: 'logs', rows }).response('open');
+  const picked = await w.card(shownAs('20', { evidence: [inAnswer('open', 'hits', rows[0])] }), ['open'], 20), missing = await w.card(shownAs('77'), ['open']);
+  assert.deepEqual([picked.source.kind, picked.source.read.cell.key, picked.read.site], ['strong', { file: '•••.log', line: '31' }, { file: 'app/logs/page.tsx', line: 4 }]);
+  assert.deepEqual([missing.source.kind, missing.readRows.length], ['missing', 4]);
+  for (const card of [picked, missing]) hides([card, cardView(card, 'en')], LIVE);
+});
+
 test('of other rows only numbers and generated ids go to the AI as a key', async () => {
   const rowsOf = async (column, values, table = 'things') => {
     const w = world({ [table]: { [column]: 'text!', points: 'int4' } }).request('list', 'GET /api/list')

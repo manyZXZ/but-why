@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableName, TableWrite } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite } from '../shared/protocol.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
@@ -67,6 +67,9 @@ const decoded = (part: string): string => {
 const isRandom = (part: string): boolean => part.length >= 16 && (part.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= 3;
 /** How the page shortens the words beside a value. */
 const asLabel = (text: string): string => text.replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})?!.%]+$/gu, '');
+
+/** A place in the code. The columns of a key may have these names too, but a key holds nothing but texts. */
+const isSite = (part: object): part is Site => 'file' in part && 'line' in part && typeof part.line === 'number';
 
 /** What the card is made of, besides the reads: `like` is a read of the cell that `writes` and `now` belong to. */
 interface Met { like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; evidence?: Shown['evidence'] }
@@ -225,7 +228,7 @@ class Mask {
     const walk = (part: unknown): unknown => {
       if (typeof part === 'string') return inside.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
       if (Array.isArray(part)) return part.map(walk);
-      if (!part || typeof part !== 'object' || ('file' in part && 'line' in part)) return part;
+      if (!part || typeof part !== 'object' || isSite(part)) return part;
       return Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, key === 'changedFiles' ? inner : walk(inner)]));
     };
     return inside.length ? walk(value) as T : value;
