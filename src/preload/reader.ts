@@ -186,7 +186,7 @@ export function askPg(app: object): Ask {
 }
 
 interface PrismaError extends Error { meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
-interface PrismaAdapter { constructor: Function; config: { password?: unknown }; options?: { schema?: string } }
+interface PrismaAdapter { constructor: Function; config?: { password?: unknown }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter; overrideDatasources?: object } }
 
 /** Asks the database of this Prisma client, through a second client: Prisma counts them, so there is only this one. */
@@ -212,6 +212,8 @@ function secondClient(app: PrismaClient): object {
   const { adapter, overrideDatasources } = app._engineConfig;
   const Client = classOf(app, '_request');
   if (!adapter) return new Client({ log: [], datasources: overrideDatasources });
+  // A wrapper around an adapter. To use it as it is could close the app's own pool.
+  if (!adapter.config) throw new Error('this Prisma adapter does not show its settings');
   const Adapter = adapter.constructor as new (config: object, options: object) => object;
   return new Client({ log: [], adapter: new Adapter({ ...adapter.config, password: adapter.config.password, max: 1, min: 0, idleTimeoutMillis: IDLE,
     connectionTimeoutMillis: CONNECT, allowExitOnIdle: true, application_name: 'but-why', log: undefined, onConnect: undefined, verify: undefined,
