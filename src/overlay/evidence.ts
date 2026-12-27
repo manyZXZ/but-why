@@ -1,7 +1,7 @@
 import type { Scalar } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import type { PageRequest } from './net.js';
+import { askedOf, type PageRequest } from './net.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
 const DEPTH = 6;                                             // objects in objects
@@ -9,6 +9,7 @@ const OBJECTS = 100_000;                                     // per press of Alt
 const BIG = 50;                                              // elements or fields: such a list is often handed to every row
 const MOST = 40;                                             // objects per text: more of them would be candidates anyway
 const CHECKS = 5_000;                                        // comparisons of rows per text
+const ANSWERS = 20;                                          // per method and path
 const LONG = 2_000;                                          // the history keeps no longer text either
 const ITEMS = 1_000;                                         // single values in one array: a longer one is the data of a chart
 const FROM_JSON = 99;
@@ -238,11 +239,18 @@ class Search {
     return holding;
   }
 
+  /** The newest answer to each question of the page, the newest first. An address with the time in it is a new question every time, so there is a limit. */
   answers(requests: PageRequest[]): Answer[] {
     if (this.newest) return this.newest;
-    const newest = new Map<string, [requestId: string, json: object]>();
-    for (const { id, method, path, json } of requests) if (id !== null && isPlain(json)) newest.set(`${method} ${path}`, [id, json]);
-    return this.newest = Array.from(newest.values(), ([requestId, json]) => ({ requestId, walks: this.walk(json, 1) }));
+    const asked = new Set<string>(), perPath = new Map<string, number>(), answers: Answer[] = this.newest = [];
+    for (let i = requests.length - 1; i >= 0; i--) {
+      const request = requests[i]!, { id, method, path, json } = request, question = askedOf(request), before = perPath.get(`${method} ${path}`) ?? 0;
+      if (id === null || !isPlain(json) || asked.has(question) || before === ANSWERS) continue;
+      asked.add(question);
+      perPath.set(`${method} ${path}`, before + 1);
+      answers.push({ requestId: id, walks: this.walk(json, 1) });
+    }
+    return answers;
   }
 
   /** The values among all that were read so far that this text can stand for. */

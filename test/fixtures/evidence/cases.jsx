@@ -192,6 +192,14 @@ function Deep() {
   return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
 }
 
+/** Two components ask the same address for different users and keep only the number. The list of requests is that of the page script. */
+function Asked({ address, init, name }) {
+  const [coins, setCoins] = useState(null);
+  useEffect(() => { fetch(address, init).then((answer) => answer.json()).then((data) => setCoins((data.data?.user ?? data).coins)); }, []);
+  return <p>Coins <b data-t={name}>{coins}</b></p>;
+}
+const AskedTwice = () => <div>{window.data.map(([address, init], i) => <Asked key={`ask ${i}`} name={`ask ${i}`} address={address} init={init} />)}</div>;
+
 // Where does the value live? The order was pending when the page loaded it. A click on "shipped" changes the state, the old answer stays.
 function useOrder() {
   const [order, setOrder] = useState(null);
@@ -275,6 +283,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

@@ -9,35 +9,48 @@ import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.m
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
-const collector = bundle(place('../dist/overlay/evidence.js'), { globalName: 'collector' });
+const collector = bundle([], { globalName: 'collector',
+  stdin: { contents: 'export * from "./evidence.js"; export { startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
 before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function bundle(entry, options) {
-  const { outputFiles } = await build({ entryPoints: [entry], bundle: true, write: false, format: 'iife', target: 'es2022', logLevel: 'error', ...options });
+async function bundle(entryPoints, options) {
+  const { outputFiles } = await build({ entryPoints, bundle: true, write: false, format: 'iife', target: 'es2022', logLevel: 'error', ...options });
   return outputFiles[0].text;
 }
 /** A page file with this React. */
 function fixture(file, version) {
   const name = `${file} ${version}`, suffix = REACTS[version];
-  if (!files.has(name)) files.set(name, bundle(place(`./fixtures/evidence/${file}.jsx`), { jsx: 'automatic', jsxDev: true, define: { 'process.env.NODE_ENV': '"development"' },
+  if (!files.has(name)) files.set(name, bundle([place(`./fixtures/evidence/${file}.jsx`)], { jsx: 'automatic', jsxDev: true, define: { 'process.env.NODE_ENV': '"development"' },
     alias: { react: place(`../node_modules/react${suffix}`), 'react-dom': place(`../node_modules/react-dom${suffix}`) } }));
   return files.get(name);
 }
 
-/** Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change. */
-async function open(version, file, name, { data = {}, texts = [], tab } = {}) {
+/**
+ * Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change.
+ * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them.
+ */
+async function open(version, file, name, { data = {}, texts = [], tab, answer } = {}) {
   const page = tab ?? await browser.newPage();
   if (!tab) page.errors = [];
   if (!tab) page.on('pageerror', (error) => page.errors.push(error.message)).on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
-  await page.goto('about:blank');
-  await page.setContent('<div id="root"></div>');
+  const html = '<div id="root"></div>';
+  if (answer) await page.route('**/*', (route) => {
+    const request = route.request(), { pathname, search } = new URL(request.url());
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+    if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
+    const { id, json } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { 'x-but-why-request': id } });
+  });
+  await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
+  if (!answer) await page.setContent(html);
   await page.evaluate(([answers, wanted]) => { window.data = answers; window.page = wanted; }, [data, name]);
-  await page.addScriptTag({ content: await fixture(file, version) });
   await page.addScriptTag({ content: await collector });
+  if (answer) await page.evaluate(() => { collector.startNet(null); });
+  await page.addScriptTag({ content: await fixture(file, version) });
   await page.evaluate(() => {
     /** What the page script asks about in this element: its first text that says something. */
     window.textIn = (name) => {
@@ -46,7 +59,7 @@ async function open(version, file, name, { data = {}, texts = [], tab } = {}) {
       while (node && !/[\p{L}\p{N}]/u.test(node.data)) node = walker.nextNode();
       return node;
     };
-    window.ask = (name, part, requests = window.requests) => {
+    window.ask = (name, part, requests = window.__BUT_WHY_PAGE__?.requests ?? window.requests) => {
       const node = window.textIn(name), text = part ?? node.data;
       return { text, locales: ['en-US'], ...collector.evidenceFor(node, text, ['en-US'], requests) };
     };
@@ -203,14 +216,54 @@ test('a long list that every row gets: found once per component, with its row, i
   assert.deepEqual([row.rival, row.cut, brief(length), length.rival], [false, false, ['u0.coins at 1: loose'], true]);
 });
 
-test('answers: the same rule for the row, only the newest one per method and path', async () => {
+test('answers: the same rule for the row, only the newest one to the same question', async () => {
   const answer = (id, method, path, json) => ({ id, method, path, status: 200, clickId: null, label: null, json });
   const list = [{ id: 'u1', coins: 20 }, { id: 'u2', coins: 20 }];
   const requests = [answer('page', 'GET', '/', null), answer('old', 'GET', '/api/users', [{ id: 'u2', coins: 20, old: true }]), answer('new', 'GET', '/api/users', list),
     answer('one', 'POST', '/api/users', { user: { id: 'u2', coins: 20 } }), answer(null, 'GET', '/api/none', [{ id: 'u2', coins: 20 }])];
   const [two] = await askBoth('Inline', [['u2', '20', requests]]);
   assert.deepEqual(two.evidence.filter(({ from }) => from === 'json').map(({ requestId, siblings, distance, row, passed, asProp }) => [requestId, siblings.id, distance, row, passed, asProp]),
-    [['new', 'u2', 99, 'bound', false, false], ['one', 'u2', 99, 'none', false, false], ['new', 'u1', 99, 'loose', false, false]]);
+    [['one', 'u2', 99, 'none', false, false], ['new', 'u2', 99, 'bound', false, false], ['new', 'u1', 99, 'loose', false, false]]);
+});
+const post = (body) => ({ method: 'POST', body: JSON.stringify(body) });
+for (const [how, ask] of [
+  ['another query', (id) => [`/api/coins?id=${id}`]],
+  ['another text', (id) => ['/api/rpc', post({ id })]],
+  ['GraphQL', (id) => ['/graphql', post({ query: 'query Coins { user { id coins } }', variables: { id } })]],
+  ['another path', (id) => [`/api/coins/${id}`]],
+]) test(`answers: two questions to one address, ${how}: both users have 20 coins, so both are offered`, async () => {
+  const user = (address, body) => Number(body?.id ?? body?.variables.id ?? address.at(-1));
+  const answer = (address, body) => ({ id: `request ${user(address, body)}`, json: address === '/graphql' ? { data: { user: { id: user(address, body), coins: 20 } } } : { id: user(address, body), coins: 20 } });
+  const reads = [1, 2].flatMap((id) => [['id', id], ['coins', 20]].map(([column, value]) => ({ requestId: `request ${id}`, table: 'users', key: { id: String(id) }, column, value })));
+  // The reads of a row share their key.
+  for (const [i, one] of reads.entries()) if (i % 2) one.key = reads[i - 1].key;
+  const { ids, store } = await historyOf({ reads, data: {} }), page = await open('19', 'cases', 'AskedTwice', { data: [ask(1), ask(2)], texts: ['ask 0', 'ask 1'], answer });
+  try {
+    for (const name of ['ask 0', 'ask 1']) {
+      const shown = await page.evaluate((text) => window.ask(text), name), { fed, older } = store.find(shown.text, LOCALES, ids), source = findSource(shown, fed, older, ids, store);
+      assert.deepEqual([shown.evidence.map(({ requestId }) => requestId).sort(), source.kind], [['request 1', 'request 2'], 'candidates'], name);
+    }
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+test('answers: of the same question only the newest, of many questions to one path only the 20 newest', async () => {
+  let sent = 0;
+  const answer = () => ({ id: `request ${++sent}`, json: { id: 1, coins: 20 } });
+  const evidenceOf = async (data) => {
+    sent = 0;
+    const page = await open('19', 'cases', 'AskedTwice', { data, texts: data.map((_, i) => `ask ${i}`), answer });
+    try {
+      return (await page.evaluate(() => [window.ask('ask 0').evidence, window.__BUT_WHY_PAGE__.requests.filter(({ json }) => json).map(({ id }) => id)])).map((list) => list.map((one) => one.requestId ?? one));
+    } finally {
+      await page.close();
+    }
+  };
+  const [same, all] = await evidenceOf([['/api/me'], ['/api/me'], ['/api/me']]);
+  assert.deepEqual([same, all.length], [[all.at(-1)], 3]);
+  const [some, every] = await evidenceOf(Array.from({ length: 30 }, (_, i) => [`/api/me?t=${i}`]));
+  assert.deepEqual([some, every.length], [every.slice(-20).reverse(), 30]);
 });
 test('a text that React did not make: only the answers know it', async () => {
   const [plain] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
