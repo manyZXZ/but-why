@@ -11,7 +11,7 @@ type Writable = History & { add?(events: AppEvent[], run?: string): Promise<void
 
 // What each tab sent, oldest first. The history only knows the last action, and a retry that saved after all comes without a click.
 const sentBy = new WeakMap<History, Map<string, string[]>>();
-const MOST_SENT = 500;
+const MOST_SENT = 500, MOST_TABS = 100;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const orNull = (value: unknown): string | null => (isText(value) ? value : null);
@@ -29,7 +29,12 @@ function initiators(body: unknown): Initiator[] {
 async function remember({ store }: Sources, events: Initiator[]): Promise<void> {
   const tabs = sentBy.get(store) ?? new Map<string, string[]>();
   sentBy.set(store, tabs);
-  for (const { tab, requestId } of events) tabs.set(tab, [...(tabs.get(tab) ?? []), requestId].slice(-MOST_SENT));
+  for (const { tab, requestId } of events) {
+    const sent = [...(tabs.get(tab) ?? []), requestId].slice(-MOST_SENT);
+    tabs.delete(tab);                                        // to the end: the tab that was used last is forgotten last
+    tabs.set(tab, sent);
+  }
+  for (const tab of [...tabs.keys()].slice(0, -MOST_TABS)) tabs.delete(tab);
   await (store as Writable).add?.(events);
 }
 

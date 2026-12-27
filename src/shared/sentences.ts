@@ -1,7 +1,7 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Diagnosis } from '../collector/diagnose.js';
 import type { RequestInfo } from '../collector/store.js';
-import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName, TableWrite } from './protocol.js';
+import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
 import { texts, type Lang } from './text.js';
 
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
@@ -31,6 +31,9 @@ export function oneLine(text: string, longest = 200): string {
 export const fileOfRequest = (requestId: string | null, file: string): string => `${requestId} ${file}`;
 
 const valueText = (value: Scalar, longest?: number): string => (value === '' ? '""' : oneLine(String(value), longest));
+/** On the card a long value would push the cause out of sight. */
+const ON_CARD = 60;
+const shortText = (value: Scalar): string => valueText(value, ON_CARD);
 const tableText = ({ schema, table }: TableName): string => (schema === 'public' ? table : `${schema}.${table}`);
 const route = ({ method, path }: RequestInfo): string => `${method} ${path}`;
 
@@ -77,15 +80,15 @@ function whoAndWhere(card: Card, seen: Seen, t: Texts): string {
 function suspectText(card: Card, t: Texts): string {
   const suspect = card.suspect!;
   const place = placeText(suspect, card.changedFiles, t) ?? (suspect.requestId === null ? null : requestText(card, suspect.requestId, t));
-  return (suspect as Partial<TableWrite>).table === null ? t.unknownTable(place) : t.unknownRow(place);
+  return suspect.table === null ? t.unknownTable(place) : t.unknownRow(place);
 }
 
 /** What the current value says about changes that the history does not explain. */
-function unseenText(card: Card, t: Texts): string | null {
+function unseenText(card: Card, t: Texts, longest?: number): string | null {
   const { now, unseen } = card;
   if (now === null) return null;
   if ('error' in now) return t.cannotRead;
-  const state = 'gone' in now ? t.gone : t.current(valueText(now.stored));
+  const state = 'gone' in now ? t.gone : t.current(valueText(now.stored, longest));
   if (unseen === 'no') return 'gone' in now ? state : null;
   return `${state} ${unseen === 'yes' ? t.unseen : suspectText(card, t)}`;
 }
@@ -138,18 +141,18 @@ function twoNames(card: Card, { winner, overwritten }: LostUpdate, forms: ((id: 
   return [name, another(name)];
 }
 
-const knownValue = (write: CellWrite, t: Texts): string | null => (write.value === undefined ? null : writeText(write, t));
+const knownValue = (write: CellWrite, t: Texts, longest?: number): string | null => (write.value === undefined ? null : writeText(write, t, longest));
 
 function staleOnCard({ now, writer }: StaleScreen, t: Texts): string[] {
   const gone = now && 'gone' in now, known = now && 'stored' in now;
   if (gone || (!known && writer?.how === 'deleted')) return [`${t.deletedAfter} ${t.stillOld}`];
-  return [`${t.changedAfter(known ? valueText(now.stored) : writer && knownValue(writer, t))} ${t.stillOld}`];
+  return [`${t.changedAfter(known ? shortText(now.stored) : writer && knownValue(writer, t, ON_CARD))} ${t.stillOld}`];
 }
 
 function lostOnCard(card: Card, lost: LostUpdate, t: Texts): string[] {
   const [winner, other] = twoNames(card, lost, [(id) => whoText(card, id, t), (id) => requestText(card, id, t)], t.another);
-  return [t.readThenOther(winner, valueText(lost.readBefore.value), other, knownValue(lost.overwritten, t)),
-    t.wroteUnseen(winner, writeText(lost.winner, t))];
+  return [t.readThenOther(winner, shortText(lost.readBefore.value), other, knownValue(lost.overwritten, t, ON_CARD)),
+    t.wroteUnseen(winner, writeText(lost.winner, t, ON_CARD))];
 }
 
 function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): string {
@@ -186,16 +189,16 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
 
   if ('read' in source) {
     const { cell } = source.read;
-    line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t), cell.column)} (${t[source.kind]})`);
+    line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column)} (${t[source.kind]})`);
     if (card.read) line(t.read, agoText(card.read.at, now, t), requestText(card, card.read.requestId, t));
     if (cell.key) {
       const writer = card.writerSeen ? card.writes[0] : undefined, before = card.writes[writer ? 1 : 0];
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
       else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
-      if (before) line(t.before, writeText(before, t), whoAndWhere(card, before, t));
-      for (const write of card.later) line(t.then, writeText(write, t), agoText(write.at, now, t), whoAndWhere(card, write, t));
+      if (before) line(t.before, writeText(before, t, ON_CARD), whoAndWhere(card, before, t));
+      for (const write of card.later) line(t.then, writeText(write, t, ON_CARD), agoText(write.at, now, t), whoAndWhere(card, write, t));
     }
-    const unseen = unseenText(card, t);
+    const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
     if (unseen && !said) notes.push(unseen);
   } else {
@@ -205,9 +208,9 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
       line(t.request, requestText(card, source.requestId, t), request ? placeText(newestQuery(request), card.changedFiles, t) : null);
     }
     if (source.kind === 'candidates') {
-      list = { title: t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t), cell.column), choice: no ?? null })) };
+      list = { title: t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column), choice: no ?? null })) };
     } else if (card.readRows.length) {
-      list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, valueText, valueText).map((text) => ({ text, choice: null })) };
+      list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
     if (card.truncated) notes.push(t.truncated);
   }
@@ -215,16 +218,17 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     if (diagnosis.kind === 'stale') causes.push({ title: t.cause(t.stale), text: staleOnCard(diagnosis, t) });
     if (diagnosis.kind === 'lost-update') causes.push({ title: t.cause(t.lostUpdate), text: lostOnCard(card, diagnosis, t) });
   }
-  return { title: t.title(oneLine(card.text, 40)), lines, list, notes, causes };
+  return { title: t.title(oneLine(card.text, ON_CARD)), lines, list, notes, causes };
 }
 
 /** The history as a table: value, request, line of code. */
 function historyText(card: Card, read: CellRead, t: Texts): string[] {
   const { later, writes, writerSeen, diagnoses } = card;
   const lost = diagnoses.find((diagnosis) => diagnosis.kind === 'lost-update');
+  const isWinner = ({ at, ranAt, requestId }: CellWrite): boolean => at === lost?.winner.at && ranAt === lost.winner.ranAt && requestId === lost.winner.requestId;
   const row = (write: CellWrite): string[] => {
     const place = placeText(write, card.changedFiles, t) ?? '';
-    if (write !== writes[0] || !lost) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
+    if (!lost || !isWinner(write)) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
     const { site, value } = lost.readBefore;
     const readAt = site && site.file === write.site?.file ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
