@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import type { Socket } from 'node:net';
 import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { isOn, quietly } from './guard.js';
@@ -22,6 +23,7 @@ const FAREWELL = 500;                                        // ms a process tha
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
 const agent = new http.Agent({ keepAlive: true, timeout: 10_000 });      // not Node's own: the app may have put a proxy there
+const patient = new http.Agent();                            // for the request that stays open
 const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
 
 /** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
@@ -30,7 +32,8 @@ export const outside = AsyncLocalStorage.snapshot();
 let target = targetOf({ url: BUT_WHY_URL, token: BUT_WHY_TOKEN });
 let waiting: (AppEvent | (() => void))[] = [];               // a function is called once everything before it has arrived
 let delivery: Promise<void> | undefined;                     // one request at a time, so that a commit never overtakes its write
-let lost = false;                                            // the last request reached no collector
+let line: Socket | undefined;                                // the connection of the last `POST /events`
+let lost = false;                                            // that request reached no collector
 let wake = (): void => {};
 const lasting = new Map<string, AppEvent>();                 // what a new collector needs before anything else
 let greeted = '';                                            // the token of the collector that has it
@@ -60,19 +63,16 @@ function deliver(): void {
     await new Promise<void>((resolve) => { setImmediate(resolve); });
     while (target && isOn() && (waiting.length || (lasting.size && greeted !== target.token))) {
       const { token } = target;
-      const isNew = greeted !== token;
+      if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
       const part = waiting.splice(0, BATCH);
-      const events = part.filter((item) => typeof item !== 'function' && !(isNew && lastingKey(item)));
-      if (isNew) events.unshift(...lasting.values());
+      const events = part.filter((item) => typeof item !== 'function');
       if (!events.length || await post('/events', events)) {
-        greeted = token;
-        lost = false;
+        if (events.length) [greeted, lost] = [token, false];
         for (const item of part) if (typeof item === 'function') item();
         continue;
       }
       waiting = [...part, ...waiting];
-      greeted = '';                                          // what a new collector needs may be among the forgotten
-      lost = true;
+      [greeted, lost] = ['', true];
       forgetOldest();
       if (leaving) break;
       await new Promise<void>((resolve) => { wake = resolve; setTimeout(resolve, PAUSE).unref(); });
@@ -82,19 +82,32 @@ function deliver(): void {
   }));
 }
 
+const headersOf = (text: string): Record<string, string | number> =>
+  ({ ...headers, authorization: `Bearer ${target!.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
+
 /** False: no collector took it. Any answer but 401 counts, the same batch would only fail again. */
 function post(path: string, body: unknown): Promise<boolean> {
-  const { url, token } = target!;
   const text = JSON.stringify(body);
   return new Promise((resolve) => {
-    const call = request(`${url}${path}`, { method: 'POST', agent,
-      headers: { ...headers, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) },
-    }, (response) => {
+    const call = request(`${target!.url}${path}`, { method: 'POST', agent, headers: headersOf(text) }, (response) => {
       response.on('error', () => {}).on('close', () => resolve(response.statusCode !== 401)).resume();
     });
-    call.on('error', () => resolve(false)).on('timeout', () => call.destroy()).on('socket', (socket) => socket.unref());
+    // The collector may have closed a kept connection a moment ago. Then the next one tells whether it is still there.
+    call.on('error', () => resolve(call.reusedSocket ? post(path, body) : false)).on('timeout', () => call.destroy()).on('socket', (socket) => {
+      socket.unref();
+      if (path === '/events') line = socket;
+    });
     call.end(text);
   });
+}
+
+/** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
+function lastWords(): void {
+  const events = waiting.filter((item) => typeof item !== 'function');
+  if (!events.length || !target || !line?.writable) return;
+  const text = JSON.stringify(events);
+  const head = Object.entries(headersOf(text)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+  line.write(`POST /events HTTP/1.1\r\nhost: 127.0.0.1\r\n${head}\r\n${text}`);       // the same connection, so nothing overtakes the last request
 }
 
 /** Only an address on this computer: what the app reads from its database never leaves it. */
@@ -145,7 +158,7 @@ export function listen(answers: Answers): void {
 function commands(take: (command: Command) => Promise<void>): Promise<void> {
   const { url, token } = target!;
   return new Promise((resolve) => {
-    const call = request(`${url}/commands`, { agent, headers: { ...headers, authorization: `Bearer ${token}` } }, (response) => {
+    const call = request(`${url}/commands`, { agent: patient, headers: { ...headers, authorization: `Bearer ${token}` } }, (response) => {
       if (response.statusCode === 200) deliver();            // a new collector knows nothing of this process yet
       let rest = '';
       response.setEncoding('utf8').on('data', (part: string) => {
@@ -193,8 +206,9 @@ function watchEnd(): void {
   if (watched) return;
   watched = true;
   const { emit } = process;
-  // Not a listener: Node asks again after the wait, and the app's own listeners would run twice.
+  // Not listeners: Node asks again after the wait, and the app's own `beforeExit` listeners would run twice.
   process.emit = function (this: NodeJS.Process, ...args: unknown[]) {
+    if (args[0] === 'exit') quietly(lastWords);
     return args[0] === 'beforeExit' && quietly(stay) ? true : Reflect.apply(emit, this, args);
   } as typeof process.emit;
 }
