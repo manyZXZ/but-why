@@ -21,7 +21,8 @@ export const sets = {
   next5: next('5.22.0'),
   next6: next('6.19.3'),
   next7: next('7.10.1', { '@prisma/adapter-pg': '7.10.1' }),
-  vite18: vite('18.3.1', { express: '5.3.0', typescript: '5.9.3', 'ts-node': '10.9.2' }),
+  vite18: vite('18.3.1', { express: '5.3.0', typescript: '5.9.3', 'ts-node': '10.9.2',
+    '@types/express': '5.0.3', '@types/node': '22.19.0', '@types/pg': '8.15.0' }),
   vite19: vite('19.3.1', { fastify: '5.12.10', hono: '5.0.6', '@hono/node-server': '2.2.0' }),
 };
 
@@ -71,8 +72,8 @@ async function install(folder, dependencies) {
   await rm(folder, { recursive: true, force: true, maxRetries: 5 });
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, 'package.json'), JSON.stringify({ private: true, dependencies }, null, 2));
-  // npm is a .cmd file on Windows and needs a shell there. The arguments are fixed.
-  await run('npm', ['install', '--no-audit', '--no-fund'], { cwd: folder, shell: process.platform === 'win32',
+  // npm is a .cmd file on Windows and needs a shell there.
+  await run('npm install --no-audit --no-fund', [], { cwd: folder, shell: true,
     env: { ...process.env, CHECKPOINT_DISABLE: '1', NEXT_TELEMETRY_DISABLED: '1' } });
   await writeFile(done, wanted);
 }
