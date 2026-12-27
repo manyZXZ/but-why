@@ -98,6 +98,7 @@ function start(client: Client): string | null {
     && !!owner && typeof client._engine.transaction === 'function';
   const db = known ? `prisma:${randomUUID()}` : null;
   names.set(client, db);
+  hasAdapter ||= !!adapter;
 
   const watching = { t: 'watching', name: `Prisma ${client._clientVersion}`, known } as const;
   if (!told.has(JSON.stringify(watching))) send(watching);
@@ -283,8 +284,8 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     else {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
-        args: args.data, result: result.data ?? null, truncated: args.cut || result.cut,
-        error: own ? { code: error?.code ?? null, message: String(error?.message ?? error) } : null,
+        args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
+        error: own ? { code: error?.code ?? null, message: String(error?.message ?? error).slice(-longest) } : null,
         requestId: call.requestId, site: call.site, at: tick() });
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
@@ -376,6 +377,7 @@ function plain(top: unknown, topModel: string | null, models: DataModel['models'
 interface Raw extends Claim { text: string; values: unknown[] }
 
 const waiting = new Set<Raw>();
+let hasAdapter = false;                                      // whether a client with an adapter is known
 
 /** The arguments of `$queryRawUnsafe` are a list. The others give one object; only that of `$queryRawTyped` has no `text`. */
 function sqlOf({ args }: Operation): { text: string; values: unknown[] } {
@@ -394,8 +396,8 @@ function written(value: unknown): string {
 }
 
 const inAdapter = (file: string): boolean => /[\\/]@prisma[\\/]adapter-pg[\\/]/.test(file);
-// Next.js packs the adapter into its own files.
-const fromAdapter = (frame: Frame): boolean => inAdapter(frame.file) || (/[\\/]\.next[\\/]/.test(frame.file) && inAdapter(mapFrame(frame).file));
+/** Next.js packs the adapter into files of its own, and only their source maps tell. */
+const fromAdapter = (frame: Frame): boolean => inAdapter(frame.file) || (hasAdapter && inAdapter(mapFrame(frame).file));
 
 // Prisma sends the work of one moment in the context of its first query. So the stack says whether a query is Prisma's,
 // and text and parameters say which raw call it belongs to.

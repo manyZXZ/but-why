@@ -147,7 +147,7 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     for (const { id, objects } of hits) assert.deepEqual(objects.map((e) => e.args.where.id), [id]);
   });
 
-  for (const name of ['returned', 'rawReturned', 'rawBatch', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'])
+  for (const name of ['returned', 'rawReturned', 'rawBatch', 'typed', 'unsafe', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'])
     test(`${name}: right line`, async () => {
       const { events, status, body } = await ask(app, `/${name}?id=u1`);
       assert.equal(status, 200, body);
@@ -210,6 +210,7 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
   test('200 objects are kept, also when they are nested', async () => {
     const { objects: [many] } = await ask(app, '/many');
     assert.deepEqual([many.result.length, many.result.at(-1).id, many.truncated], [200, 200, true]);
+    assert.deepEqual((await ask(app, '/noArguments')).objects.map((e) => e.args), [{}]);
     const { objects: [nested] } = await ask(app, '/nested');
     assert.deepEqual([nested.result.length, nested.result[0].orders.length, nested.result[1].orders.length, nested.truncated], [2, 150, 48, true]);
     const { objects: [ids] } = await ask(app, '/manyIds');
@@ -310,6 +311,11 @@ describe('Prisma 7, raw SQL and the same database', () => {
     hits.forEach((hit, n) => assert.deepEqual(params(hit), Array(n % 2 ? 2 : 1).fill([`u${n}`])));
   });
 
+  test('the same raw SQL with the same parameter at once, alone and in an array', async () => {
+    const hits = await Promise.all(range(6).map((n) => ask(app, `/same?id=u1&how=${n % 2 ? 'array' : 'outside'}`)));
+    hits.forEach((hit, n) => assert.deepEqual(hit.sql.map((e) => e.tx !== null), [n % 2 === 1]));
+  });
+
   for (const what of ['id', 'date']) test(`12 parallel arrays with the same raw SQL and a different ${what}`, async () => {
     const hits = await Promise.all(range(12).map((n) => ask(app, `/batches?id=${what === 'id' ? `u${n}` : n}&what=${what}`)));
     hits.forEach((hit, n) => {
@@ -319,6 +325,18 @@ describe('Prisma 7, raw SQL and the same database', () => {
       assert.deepEqual(hit.sql[0].params, [expected]);
     });
   });
+});
+
+test('Prisma 7 in Next.js, which packs the adapter into files of its own', async () => {
+  const folder = await example('7-next', 'next7');
+  const { url } = await database('p7_next', folder);
+  const next = path.join(folder, '../../node_modules/next/dist/bin/next');
+  const app = await startApp([process.execPath, next, 'dev'], { cwd: folder, env: { DATABASE_URL: url } });
+  cleanUp.push(() => app.stop());
+  const { sql, objects } = await ask(app, '/api/raw?id=u1');
+  const route = 'app/api/raw/route.js';
+  assert.deepEqual(sql.map((e) => [e.params, e.rows, e.site]), [[['u1'], [[50]], app.site(route, 'raw')]]);
+  assert.deepEqual(objects.map((e) => [e.result, e.db, e.site]), [[{ id: 'u1', coins: 50 }, sql[0].db, app.site(route, 'model')]]);
 });
 
 // Prisma's own answer is the proof: the row it finds is in the schema that the tool names.
