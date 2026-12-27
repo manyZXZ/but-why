@@ -259,7 +259,7 @@ test('a value of 500 characters: at most 60 on the card, more in the text for th
 
   const changed = write(write(write(story(), 'first', 'a'), 'second', 'b').send('open', 'GET /items/1').read('open', itemName, long('b')), 'third', 'c');
   const stale = await cardOf(changed, long('b'), { ids: ['open'], now: long('c') });
-  check(stale, [`Why ${cut('b')}?`, `"Before","text":"${cut('a')}, `, `"Then","text":"${cut('c')}, `, `this value: ${cut('c')}. The screen`]);
+  check(stale, [`Why ${cut('b')}?`, `"Before","text":"${cut('a')}, `, `"Then","text":"${cut('c')}, `, `the record changed to ${cut('c')}. The screen`]);
   assert.ok(stale.prompt.startsWith(`Value on screen: ${'b'.repeat(199)}… (page`));
   assert.ok(stale.prompt.includes(` then wrote: ${'c'.repeat(199)}….`));
   check(await cardOf(changed, long('b'), { ids: ['open'], now: long('d') }), [`Current value: ${cut('d')}. I did not`]);
@@ -533,7 +533,7 @@ Task: First confirm this cause in the code, then fix it. Do not touch unrelated 
 
 const reasons = [
   ['the request returned 500, I saw no write.', 'istek 500 döndü, yazma görmedim.', () => save({ status: 500 })],
-  [`the write at ${PLACE} changed 0 rows.`, `${PLACE} satırındaki yazma 0 satır değiştirdi.`, () => save().change('save', 'items', 0, { site: PLACE })],
+  [`the write at ${PLACE} changed 0 rows.`, `yazma 0 satır değiştirdi (${PLACE}).`, () => save().change('save', 'items', 0, { site: PLACE })],
   [`the request returned 400 and its write was rolled back (${PLACE}).`, `istek 400 döndü, yazma geri alındı (${PLACE}).`, () => save({ status: 400 }).rollBack('save', PLACE)],
   ['the request returned 200 but its write failed.', 'istek 200 döndü ama yazma hata verdi.', () => save().fail('save', '23502', FAILED)],
 ];
@@ -610,7 +610,7 @@ test('a file that was saved again is marked, in the project of the request', asy
     { requestIds: ['again'], shown: shownAs('20', { evidence: COINS.evidence }), label: null, page: '/', lang });
 
   const { prompt } = await card(folder, 'tr');
-  assert.match(prompt, /app\/api\/buy\/route\.ts:31 \(dosya o günden beri değişti\)/);
+  assert.match(prompt, /app\/api\/buy\/route\.ts:31 \(dosya o zamandan beri değişti\)/);
   assert.match(prompt, /app\/api\/daily\/route\.ts:18$/m);
   assert.match(lineOf(viewOf(await card(folder, 'en')), 'Written'), /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)$/);
   assert.deepEqual([...runs], ['run']);
