@@ -2,8 +2,8 @@ import { Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { Cell, Scalar } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
-import { runWithCall } from './context.js';
-import { isOn } from './guard.js';
+import { current, runWithCall } from './context.js';
+import { isOn, quietly } from './guard.js';
 import { beforeEnd, listen, outside, send } from './link.js';
 
 /** `keep`: how many ms the connection stays for the next question. */
@@ -15,6 +15,7 @@ interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Pr
 const LIMIT = 2_000;                                         // ms for one query
 const CONNECT = 5_000;                                       // a database far away needs about ten round trips
 const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
+const NO_WAY = 'no way';                                     // the code of an error that comes again each time: there is no second connection to be had
 const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
@@ -64,13 +65,17 @@ function introduce(db: string, wait = 5_000): void {
   const first = refreshCatalog(db);
   beforeEnd(first);
   first.catch(({ message, code }: Error & { code?: string }) => {
+    if (code === NO_WAY) return sayNothing(message);
     // Silent about a database that is not there: the app has dropped it by now, or finds that out itself.
     if (wait === 5_000 && code !== '3D000' && code !== 'P1003') sayNoReader(message);
     setTimeout(() => introduce(db, Math.min(wait * 2, 60_000)), wait).unref();
   });
 }
 
-const sayNoReader = (reason: string): unknown => process.stderr.write(`but-why: ${systemTexts().tool.noReader(reason)}\n`);
+const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
+const sayNoReader = (reason: string): void => say(systemTexts().tool.noReader(reason));
+const sayNothing = (reason: string): void => say(systemTexts().tool.nothing(reason));
+const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
 
 function readerOf(db: string): Reader {
   const reader = readers.get(db);
@@ -120,9 +125,10 @@ export async function readCell(cell: Cell, db: string): Promise<string | null | 
  * What is needed of that client is taken now, and the client itself is not kept: an app that forgets it must get its connections back.
  */
 export function readWithPg(db: string, client: object): void {
-  const { host, port } = (client as PgClient).connectionParameters;
-  if (goesElsewhere(client as PgClient)) sayNoReader(systemTexts().tool.otherPlace(`${host}:${port}`));
-  else addReader(db, askPg(client));
+  const { connection, connectionParameters: { host, port } } = client as PgClient;
+  const stream = streams.get(connection);
+  if (!stream && goesElsewhere(client as PgClient)) sayNothing(systemTexts().tool.otherPlace(`${host}:${port}`));
+  else addReader(db, askPg(client, stream));
 }
 
 /** The same for a Prisma client. `reasonOf` makes one line of an error of Prisma. It is handed over, because an import would go round in a circle. */
@@ -190,6 +196,73 @@ function classOf(object: object, method: string): new (options: object) => any {
   return own.constructor as new (options: object) => any;
 }
 
+/** What an app can give `pg` as `stream`, as with a connector or an SSH tunnel: `pg` calls it for each connection. */
+type Stream = (this: unknown, ...args: unknown[]) => Socket;
+/** `used`: a client of the app has got a socket from this function. */
+interface Way { used: Promise<void>; use(): void }
+
+const streams = new WeakMap<object, Stream>();               // by connection
+const ways = new WeakMap<Stream, Way>();
+const taken = new WeakSet<object>();                         // every socket that a client of the app got
+
+function wayThrough(stream: Stream): Way {
+  let way = ways.get(stream);
+  if (!way) {
+    let use = (): void => {};
+    const used = new Promise<void>((resolve) => { use = resolve; });
+    ways.set(stream, way = { used, use });
+  }
+  return way;
+}
+
+/**
+ * No trace of `stream` stays in a client. But the constructor of a connection puts the option itself into this property, and
+ * then the socket, so it can be seen on its way. From then on the property is an ordinary one, as without the tool.
+ */
+export function watchConnection(Connection: Function): void {
+  Object.defineProperty(Connection.prototype, 'stream', {
+    configurable: true,
+    set(this: object, option: unknown) {
+      const value = quietly(() => noted(this, option)) ?? option;
+      Object.defineProperty(this, 'stream', { value, configurable: true, enumerable: true, writable: true });
+    },
+  });
+}
+
+function noted(connection: object, option: unknown): unknown {
+  if (current().owner === 'tool') return option;
+  if (typeof option !== 'function') return take(option);
+  const stream = option as Stream;
+  streams.set(connection, stream);
+  return function (this: unknown, ...args: unknown[]) {
+    const socket = stream.apply(this, args);
+    quietly(() => {
+      take(socket);
+      wayThrough(stream).use();
+    });
+    return socket;
+  };
+}
+
+function take(socket: unknown): unknown {
+  if (typeof socket === 'object' && socket) taken.add(socket);
+  return socket;
+}
+
+/**
+ * The function of the app, for a connection of our own. It may have one socket for all, and to touch that would cut off the
+ * app. So the tool leaves alone what a client of the app has got, or what somebody reads from already, and does not ask again.
+ */
+function ownSocketOf(stream: Stream): { open: Stream; refused: Error | null } {
+  const own: ReturnType<typeof ownSocketOf> = { refused: null, open(...args) {
+    if (own.refused) throw own.refused;
+    const socket = stream.apply(this, args);
+    if (!taken.has(socket) && !socket.destroyed && socket.readableFlowing == null) return socket;
+    throw own.refused = noWay(systemTexts().tool.oneSocket);
+  } };
+  return own;
+}
+
 interface PgClient {
   connectionParameters: { host: string; port: number; isDomainSocket?: boolean; password?: unknown };
   connection: { stream: Socket & { _parent?: Socket } };
@@ -207,19 +280,19 @@ function goesElsewhere({ connectionParameters: { host, port, isDomainSocket }, c
   return !samePort || (remoteAddress !== host && !(host === 'localhost' && /^(127\.|::1$|::ffff:127\.)/.test(remoteAddress)));
 }
 
-/** Asks the database of this `pg` client. */
-export function askPg(app: object): Ask {
+/** Asks the database of this `pg` client. `stream`: the way its connections go, if that does not stand in its settings. */
+export function askPg(app: object, stream?: Stream): Ask {
   const { connectionParameters: given, password, enableChannelBinding } = app as PgClient;
   const Client = classOf(app, 'connect');
   // `pg` hides the password from a copy. Text stays text, whatever parsers the app has set.
   const settings = { ...given, password: password ?? given.password, enableChannelBinding, replication: undefined, binary: false,
-    query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT, types: { getTypeParser: () => String } };
+    query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT, types: { getTypeParser: () => String }, stream: stream && ownSocketOf(stream).open };
   return overOneLine(() => {
     const client = new Client(settings);
     let open = true;
     const closed = (): void => { open = false; };
     client.on('error', closed).on('end', closed);            // an error nobody listens to would end the app
-    client.unref();
+    client.connection.stream.unref?.();                      // a tunnel may not have it
     let settled: Promise<unknown> = Promise.resolve();       // one query at a time: `pg` is about to stop queueing them
     return {
       ready: client.connect(),
@@ -242,7 +315,7 @@ export function askPg(app: object): Ask {
 }
 
 interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
-interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | ((options: object) => Socket) }; options?: { schema?: string } }
+interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
 interface PrismaClient {
   _originalClient: PrismaClient;
   _engineConfig: { adapter?: PrismaAdapter; env?: Record<string, string>; overrideDatasources?: Record<string, { url?: string }>;
@@ -258,7 +331,8 @@ const LIMITS = `select set_config('transaction_read_only', 'on', true), set_conf
 function askPrisma(app: object, reasonOf: (error: Error) => string): Ask {
   const twin = twinsOf((app as PrismaClient)._originalClient);
   // What Postgres said, if it said something: Prisma 5 and 6 keep it in one place, 7 in another.
-  const explain = (error: PrismaError): never => {
+  const explain = (error: PrismaError & { code?: string }): never => {
+    if (error.code === NO_WAY) throw error;
     const cause = error.meta?.driverAdapterError?.cause;
     const reason = reasonOf(error).replace(/^Raw query failed\. Code: `N\/A`\. Message: `(.*)`$/, '$1');                          // 7, without an answer of Postgres
     throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reason), { code: cause?.originalCode ?? error.meta?.code ?? error.errorCode });
@@ -292,22 +366,33 @@ function twinsOf(app: PrismaClient): () => Twin {
   }
 
   // A wrapper around an adapter. To use it as it is could close the app's own pool.
-  if (!adapter.config) return () => { throw new Error('this Prisma adapter does not show its settings'); };
+  if (!adapter.config) return () => { throw noWay('this Prisma adapter does not show its settings'); };
   const { stream } = adapter.config, { schema } = adapter.options ?? {};
-  if (typeof stream === 'object') return () => { throw new Error('this Prisma adapter was given a socket, and there is only that one'); };
+  if (stream && typeof stream !== 'function') return () => { throw noWay(systemTexts().tool.oneSocket); };
+  const own = stream && ownSocketOf(stream);
   const Adapter = adapter.constructor as new (config: object, options: object) => object;
   // No limits here: the timers of `pg` would keep the app alive.
   const settings = { ...adapter.config, password: adapter.config.password, max: 1, min: 0, idleTimeoutMillis: 0, connectionTimeoutMillis: 0, query_timeout: 0,
     allowExitOnIdle: false, application_name: 'but-why', log: undefined, onConnect: undefined, verify: undefined };
   return () => {
     let socket: Socket | undefined;
-    const client = new Client({ log: [], adapter: new Adapter({ ...settings, stream: (options: object) => {
-      socket = stream ? stream(options) : new Socket();
-      socket.unref?.();                                      // a tunnel does not have it
+    const client = new Client({ log: [], adapter: new Adapter({ ...settings, stream(...args: unknown[]) {
+      socket = own ? own.open.apply(this, args) : new Socket();
+      socket.unref?.();
       return socket;
     } }, { schema }) });
-    // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
-    return { client, connect: () => client.$queryRawUnsafe('select 1'), cut: () => socket?.destroy() };
+    let over = false;
+    const connect = async (): Promise<unknown> => {
+      // The app's own client goes first: from a function that has one socket for all we would get it before the app.
+      if (stream) await wayThrough(stream).used;
+      // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
+      return over || client.$queryRawUnsafe('select 1').catch((error: Error) => { throw own?.refused ?? error; });
+    };
+    const cut = (): void => {
+      over = true;
+      socket?.destroy();
+    };
+    return { client, connect, cut };
   };
 }
 
