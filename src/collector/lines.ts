@@ -31,7 +31,8 @@ export class Lines {
     const { stack: known, ...query } = event, places = known ?? (query.site ? [{ ...query.site, block: '', spot: `${query.site.line}` }] : []);
     if (!places.length) return query;
     const stack = this.stackOf(places), kind = await this.kindOf(query);
-    if (kind !== null) for (const { kinds, stacks } of [...stack.blocks, ...stack.calls]) {
+    // After a line has waited, V8 only knows who called it when that one waits for it. So the outermost call proves nothing.
+    if (kind !== null) for (const { kinds, stacks } of [...stack.blocks, ...stack.calls.slice(0, -1)]) {
       if (kinds.has(kind) || kinds.size === MOST_KINDS) continue;
       kinds.add(kind);
       for (const each of stacks) choose(each);
