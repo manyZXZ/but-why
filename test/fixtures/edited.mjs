@@ -35,13 +35,22 @@ const replacedByNext = (file, time, text) => {
   return (0, eval)(`(require) => ${code}`)(require)({});
 };
 
+// It takes this way when an edit brings new modules: first the update, then the chunk that holds them all.
+const replacedAndRead = (file, time, text) => {
+  const own = replacedByNext(file, time, text);
+  required(file);
+  return own;
+};
+const forNext = (text) => compiled(text, 'esm').replace(/^export \{[^}]*\};$/m, 'Object.assign(exports, { Orders });');
+
 const ways = {
   required: ['a.cjs', (text) => compiled(text, 'cjs'), required],
   'required, without a map': ['b.cjs', (text) => compiled(text, 'cjs', false), required],
   'required, with a call of the tool': ['c.cjs', patched, required],
   imported: ['d.mjs', (text) => compiled(text, 'esm'), imported],
   'imported, without a map': ['e.mjs', (text) => compiled(text, 'esm', false), imported],
-  'replaced by Next.js': ['f.js', (text) => compiled(text, 'esm').replace(/^export \{[^}]*\};$/m, 'Object.assign(exports, { Orders });'), replacedByNext],
+  'replaced by Next.js': ['f.js', forNext, replacedByNext],
+  'replaced by Next.js, and then its chunk': ['g.js', forNext, replacedAndRead],
 };
 
 const seen = {};
