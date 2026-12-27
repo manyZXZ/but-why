@@ -1,4 +1,9 @@
-import type { CellRead, CellWrite, Cell, Failure, RowKey, Scalar, Site, TableName, TableWrite } from '../shared/protocol.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import { ValueIndex } from '../shared/value.js';
+import { isSqlWrite, sqlCells, tablesOf, type Table } from './cells.js';
+import { objectCells } from './objects.js';
+import { isWrite, readSql } from './sql.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
   tab: string | null; clickId: string | null; label: string | null;                            // of a child request: taken from the outermost parent
@@ -20,4 +25,589 @@ export interface History {
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
+}
+
+type Query = SqlEvent | ObjectsEvent;
+type Change = Extract<AppEvent, { t: 'tx' }>;
+
+/** A database under the name that the events of one command give it. */
+export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
+  names: Map<string, string>;                                // by column: what the code called it last
+  askedAt: number; answer: Promise<void> | null }            // answer: to the question for a new catalog, while it is open
+
+/** An event that cannot be read before its catalog, its models or an earlier event. `owner` null: the end or a mark of a transaction. */
+type Waiting = { asked: boolean; size: number } & ({ event: Query; database: Database; owner: Owner } | { event: Change; owner: null });
+
+interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place> }
+interface Column { id: string; names: Set<string> }
+interface Place { row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null }
+interface KeptRead { read: CellRead; owner: Owner; place: Place }
+type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
+/** What one query wrote, before it counts. */
+interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[] }
+type Step = Unsaved | { mark: string | null };
+interface Transaction { steps: Step[]; cells: number }
+interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[] }
+
+/** A request, or a part of what a command does outside of requests. */
+class Owner {
+  request: { method: string; path: string; at: number } | null = null;            // null: only others have named it so far
+  status: number | null = null;
+  click: { tab: string; clickId: string | null; label: string | null } | null = null;
+  parent: Owner | null = null;
+  readonly children: Owner[] = [];
+  readonly reads: KeptRead[] = [];
+  readonly writes: KeptWrite[] = [];
+  readonly missed: TableWrite[] = [];                        // that changed 0 rows
+  readonly queries: { site: Site | null; at: number }[] = [];
+  readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
+  saved = 0;                                                 // write queries that count
+  rolledBack: { site: Site | null; at: number } | null = null;
+  matters = false;                                           // it, or a request it led to, used the database, or the page started it
+  truncated = false;
+  unanswered = false;
+
+  constructor(readonly id: string | null, public run: string) {}
+}
+
+const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
+const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
+const PART = 500;                                            // cells: a worker without requests is forgotten part by part
+const REFRESH = 5_000;                                       // ms between two questions for a catalog
+const FIRST_OWN_TABLE = 16_384;                              // smaller numbers are tables of Postgres itself
+
+/** What the app did, in memory. */
+export class HistoryStore implements History {
+  forgotWrites = false;
+  /** Asks the app for the catalog of a database again. Resolves when the answer is there or will not come. Null: nobody can be asked. */
+  askCatalog: (run: string, db: string) => Promise<unknown> | null = () => null;
+
+  private readonly databases = new Map<string, Database>();
+  private readonly requests = new Map<string, Owner>();
+  private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
+  private readonly idle = new Set<Owner>();                  // the others
+  private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
+  private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
+  private readonly writers = new Set<Owner>();
+  private readonly rows = new Map<string, Row>();
+  private readonly rowsByKey = new Map<string, Set<Row>>();
+  private readonly columns = new Map<string, Column>();
+  private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
+  private readonly index = new ValueIndex<KeptRead>();
+  private readonly open = new Map<string, Transaction>();
+  private waiting: Waiting[] = [];
+  private queue: Promise<unknown> = Promise.resolve();
+  private cells = 0;
+  private no = 0;
+  private warned = false;
+  // Answers that hold until something is added.
+  private readonly families = new Map<string, Family>();
+  private readonly infos = new Map<string, RequestInfo>();
+
+  constructor(private readonly limits: { requests: number; cells: number } = { requests: 2_000, cells: 100_000 }) {}
+
+  /** Calls are processed one after the other. A query without its catalog waits, the promise does not wait for it. */
+  add(events: AppEvent[], run = ''): Promise<void> {
+    return this.next(async () => {
+      for (const event of events) await this.take(event, run);
+      await this.goOn();
+      this.forgetRequests();
+    });
+  }
+
+  reads(requestIds: string[]): CellRead[] {
+    return [...this.family(requestIds).reads];
+  }
+
+  find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] } {
+    const { owners, runs, places } = this.family(requestIds);
+    const fed: CellRead[] = [], older: CellRead[] = [];
+    for (const { read, owner, place } of this.index.find(text, locales)) {
+      if (owners.has(owner)) fed.push(read);
+      else if (runs.has(owner.run) && (read.cell.key === null || !places.has(place))) older.push(read);
+    }
+    return { fed, older };
+  }
+
+  rowsWithKey(keyValue: string): KnownRow[] {
+    return [...this.rowsByKey.get(keyValue) ?? []].map(({ table, key, places }) => ({ table, key: key!, values: Object.fromEntries(
+      [...places.values()].flatMap(({ column, last }) => last ? [...column.names].map((name) => [name, last.value]) : [])) }));
+  }
+
+  writes(cell: Cell): CellWrite[] {
+    return [...this.rows.get(rowIdOf(cell))?.places.get(cell.column)?.writes ?? []].reverse();
+  }
+
+  tableWrites(table: TableName): TableWrite[] {
+    return inOrder([tableIdOf(table), table.db].flatMap((id) => this.tables.get(id) ?? [])).reverse();
+  }
+
+  request(id: string): RequestInfo | undefined {
+    const known = this.infos.get(id), owner = this.requests.get(id);
+    if (known || !owner?.request) return known;
+    const all = [...this.family([id]).owners];
+    let { click } = owner;
+    for (let { parent } = owner; parent; parent = parent.parent) click = parent.click ?? click;
+    const info: RequestInfo = {
+      id, run: owner.run, ...owner.request, status: owner.status, tab: click?.tab ?? null, clickId: click?.clickId ?? null, label: click?.label ?? null,
+      writes: all.reduce((sum, { saved }) => sum + saved, 0),
+      tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
+        ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
+      rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
+      queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
+      errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
+      truncated: all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered),
+    };
+    this.infos.set(id, info);
+    return info;
+  }
+
+  action(tab: string): RequestInfo[] {
+    const sent = inOrder([...this.requests.values()].flatMap(({ id, request, click }) => request && click?.tab === tab ? [{ ...request, id: id!, clickId: click.clickId }] : []));
+    const changing = sent.filter(({ method }) => !/^(get|head|options)$/i.test(method));
+    const last = changing.filter(({ clickId }) => clickId !== null).at(-1) ?? changing.at(-1);
+    return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
+  }
+
+  /** Every name under which the app's processes know this database. */
+  known(identity: string): Database[] {
+    return [...this.databases.values()].filter(({ catalog }) => catalog?.identity === identity);
+  }
+
+  /** Asks for a new catalog, at most every five seconds. Null: not now. */
+  refresh(database: Database): Promise<void> | null {
+    if (database.answer) return database.answer;
+    if (Date.now() - database.askedAt < REFRESH) return null;
+    const answer = this.askCatalog(database.run, database.db)?.then(() => {}, () => {});
+    if (!answer) return null;
+    database.askedAt = Date.now();
+    database.answer = answer;
+    void answer.then(() => this.next(async () => {
+      if (database.answer === answer) database.answer = null;
+      await this.goOn();
+    }));
+    return answer;
+  }
+
+  private next(step: () => Promise<void>): Promise<void> {
+    const done = this.queue.then(step);
+    this.queue = done.catch(() => {});
+    return done;
+  }
+
+  private changed(): void {
+    this.families.clear();
+    this.infos.clear();
+  }
+
+  // ---- What comes in
+
+  private async take(event: AppEvent, run: string): Promise<void> {
+    this.changed();
+    switch (event.t) {
+      case 'request': {
+        const { id, method, path, at } = event;
+        this.ownerOf(id, run).request = { method, path, at };
+        return;
+      }
+      case 'response':
+        this.ownerOf(event.id, run).status = event.status;
+        return;
+      case 'child':
+        this.connect(this.ownerOf(event.parent, run), event.id === null ? null : this.ownerOf(event.id, ''));
+        return;
+      case 'initiator': {
+        const { tab, clickId, label } = event, owner = this.ownerOf(event.requestId, run);
+        owner.click = { tab, clickId, label };
+        this.keep(owner);
+        return;
+      }
+      case 'catalog': case 'models': {
+        const database = this.databaseOf(run, event.db);
+        if (event.t === 'models') database.models = event.models;
+        else {
+          database.catalog = this.sameCatalog(event) ?? event;
+          database.answer = null;
+        }
+        learnNames(database);
+        return;
+      }
+      case 'tx':
+        this.waiting.push({ event, owner: null, asked: false, size: 0 });
+        return;
+      case 'sql': case 'objects': {
+        const { site, at, error } = event, owner = this.ownerOf(event.requestId, run);
+        this.waiting.push({ event, database: this.databaseOf(run, event.db), owner, asked: false, size: 0 });
+        this.keep(owner);
+        if (event.truncated) owner.truncated = true;
+        if (owner.id === null) return;
+        if (!isSecondHalf(event)) owner.queries.push({ site, at });
+        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event.text) : !/^(find|aggregate|count|groupBy|queryRaw)/.test(event.action) });
+      }
+    }
+  }
+
+  private ownerOf(id: string | null, run: string): Owner {
+    let owner = id === null ? this.outside.get(run) : this.requests.get(id);
+    if (!owner || (id === null && owner.reads.length + owner.writes.length >= PART)) {
+      owner = new Owner(id, run);
+      if (id === null) this.outside.set(run, owner);
+      else {
+        this.requests.set(id, owner);
+        this.idle.add(owner);
+      }
+    }
+    if (run) owner.run = run;                                // the page does not know it
+    return owner;
+  }
+
+  private keep(owner: Owner): void {
+    for (let one: Owner | null = owner; one && one.id !== null && !one.matters; one = one.parent) {
+      one.matters = true;
+      this.idle.delete(one);
+      this.used.add(one);
+    }
+  }
+
+  private connect(parent: Owner, child: Owner | null): void {
+    if (!child) {
+      parent.unanswered = true;
+      return;
+    }
+    for (let one: Owner | null = parent; one; one = one.parent) if (one === child) return;
+    if (child.parent) return;
+    child.parent = parent;
+    parent.children.push(child);
+    if (child.matters) this.keep(parent);
+  }
+
+  private databaseOf(run: string, db: string): Database {
+    const id = JSON.stringify([run, db]);
+    let database = this.databases.get(id);
+    if (!database) this.databases.set(id, database = { run, db, catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer: null });
+    return database;
+  }
+
+  /** Every start of an app with Prisma brings the same catalog under a new name. It is kept once. */
+  private sameCatalog({ identity, searchPath, timeZone, columns }: Catalog): Catalog | undefined {
+    return this.known(identity).map(({ catalog }) => catalog!).find((known) => known.timeZone === timeZone
+      && isDeepStrictEqual(known.searchPath, searchPath) && isDeepStrictEqual(known.columns, columns));
+  }
+
+  /** Reads every event that has what it needs. Those of one request and of one transaction are read in their order. */
+  private async goOn(): Promise<void> {
+    const left: Waiting[] = [], held = new Set<string | Owner>();
+    for (const item of this.waiting) {
+      const order = [item.event.tx, item.owner].filter((one) => one !== null);
+      if (!order.some((one) => held.has(one)) && await this.process(item)) continue;
+      left.push(item);
+      for (const one of order) held.add(one);
+    }
+    this.waiting = left;
+
+    let size = 0;
+    for (const item of left) size += item.size ||= sizeOf(item.event);
+    while (size > this.limits.cells) {
+      const { size: gone, owner } = left.shift()!;
+      size -= gone;
+      this.forgotWrites = true;                              // it may have been one
+      if (owner) owner.truncated = true;
+    }
+  }
+
+  /** False: it has to wait. */
+  private async process(item: Waiting): Promise<boolean> {
+    if (item.owner === null) {
+      this.change(item.event);
+      return true;
+    }
+    const { event, database, owner } = item, { catalog, models } = database;
+    if (!catalog || (item.asked && database.answer) || (event.t === 'objects' && event.model !== null && !models)) return false;
+    try {
+      if (!item.asked && await isNewer(event, catalog, models ?? {})) {
+        item.asked = true;
+        if (this.refresh(database)) return false;
+      }
+      await this.read(event, catalog, database, owner);
+    } catch (error) {                                        // one query must not cost us the ones after it
+      owner.truncated = true;
+      if (!this.warned) process.emitWarning(error as Error);
+      this.warned = true;
+    }
+    return true;
+  }
+
+  private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
+    const changes = event.t === 'sql' ? await sqlCells(event, catalog) : objectCells(event, database.models ?? {}, catalog);
+    this.changed();
+    // A join gives the same cell in many rows.
+    const listed = new Set(isSecondHalf(event) ? owner.reads.filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
+    for (const read of changes.reads) {
+      const id = readIdOf(read);
+      if (!listed.has(id)) this.keepRead(read, owner, database);
+      listed.add(id);
+    }
+    if (owner.id !== null) owner.missed.push(...changes.tableWrites.filter(({ rows }) => rows === 0));            // there is nothing to undo in them
+    const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
+    if (writes.length || tableWrites.length) {
+      const unsaved: Unsaved = { owner, database, site: event.site, at: event.at, writes, tableWrites, reads: owner.id === null ? [] : ownValues(writes, changes.reads, database) };
+      if (event.tx === null) this.save(unsaved, event.at);
+      else this.addStep(event.tx, unsaved);
+    }
+    this.forgetCells();
+  }
+
+  // ---- Transactions
+
+  private addStep(tx: string, step: Step): void {
+    let open = this.open.get(tx);
+    if (!open) {
+      this.open.set(tx, open = { steps: [], cells: 0 });
+      if (this.open.size > MOST_OPEN) this.open.delete(first(this.open.keys())!);
+    }
+    open.steps.push(step);
+    open.cells += cellsIn(step);
+    while (open.cells > this.limits.cells) {
+      open.cells -= cellsIn(open.steps.shift()!);
+      this.forgotWrites = true;
+    }
+  }
+
+  private change({ tx, state, savepoint, at }: Change): void {
+    if (state === 'savepoint') {
+      this.addStep(tx, { mark: savepoint });
+      return;
+    }
+    const open = this.open.get(tx);
+    if (!open) return;
+    this.changed();
+    if (state !== 'rollback-to') this.open.delete(tx);
+    if (state === 'commit') {
+      for (const step of open.steps) if ('owner' in step) this.save(step, at);
+      this.forgetCells();
+      return;
+    }
+    // The last mark of that name counts. It stays: the app can go back to it again.
+    const mark = open.steps.map((step) => 'mark' in step && step.mark === savepoint).lastIndexOf(true);
+    if (state === 'rollback-to' && mark < 0) return;
+    for (const step of open.steps.splice(state === 'rollback' ? 0 : mark + 1)) {
+      open.cells -= cellsIn(step);
+      if ('owner' in step && step.at >= (step.owner.rolledBack?.at ?? -Infinity)) step.owner.rolledBack = { site: step.site, at: step.at };
+    }
+  }
+
+  private save({ owner, database, writes, tableWrites, reads }: Unsaved, at: number): void {
+    owner.saved++;
+    this.readers.delete(owner);
+    this.writers.add(owner);
+    this.cells += writes.length + tableWrites.length;
+    for (const write of writes) {
+      const place = this.placeOf(write.cell);
+      write.at = at;
+      place.uses++;
+      insert(place.writes, write);
+      owner.writes.push({ write, place });
+      if (write.value === undefined) continue;
+      place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
+      see(place, write.value, at);
+    }
+    for (const write of tableWrites) {
+      const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
+      write.at = at;
+      this.tables.set(id, list);
+      insert(list, write);
+      owner.writes.push({ write, list });
+    }
+    for (const read of reads) this.keepRead(read, owner, database);
+  }
+
+  // ---- What is kept
+
+  private keepRead(read: CellRead, owner: Owner, database: Database): void {
+    const place = this.placeOf(read.cell), kept = { read, owner, place };
+    read.cell = place.cell;                                  // one object for all reads of the cell
+    read.no = ++this.no;
+    place.uses++;
+    place.column.names.add(read.codeName);
+    database.names.set(place.column.id, read.codeName);
+    see(place, read.value, read.at);
+    this.cells++;
+    this.index.add(read.value, kept);
+    owner.reads.push(kept);
+    (owner.saved ? this.writers : this.readers).add(owner);
+  }
+
+  private placeOf(cell: Cell): Place {
+    const { db, schema, table, key } = cell, id = rowIdOf(cell);
+    let row = this.rows.get(id);
+    if (!row) {
+      this.rows.set(id, row = { id, table: { db, schema, table }, key, places: new Map() });
+      for (const value of Object.values(key ?? {})) {
+        const same = this.rowsByKey.get(value);
+        if (same) same.add(row);
+        else this.rowsByKey.set(value, new Set([row]));
+      }
+    }
+    let place = row.places.get(cell.column);
+    if (!place) {
+      const columnId = columnIdOf(cell);
+      let column = this.columns.get(columnId);
+      if (!column) this.columns.set(columnId, column = { id: columnId, names: new Set() });
+      row.places.set(cell.column, place = { row, cell, column, uses: 0, writes: [], last: null });
+    }
+    return place;
+  }
+
+  /** The row had already been deleted: a button that was pressed twice. */
+  private wasGone({ table, key, columns, at }: TableWrite): boolean {
+    if (!table || !key || columns !== null) return false;    // a write without columns is a delete
+    return this.writes({ ...table, key, column: Object.keys(key)[0]! }).some(({ how, ranAt }) => how === 'deleted' && ranAt < at);
+  }
+
+  private family(requestIds: string[]): Family {
+    const id = JSON.stringify(requestIds);
+    let family = this.families.get(id);
+    if (!family) {
+      const owners = new Set(requestIds.flatMap((one) => this.requests.get(one) ?? []));
+      for (const { children } of owners) for (const child of children) owners.add(child);      // the loop also reaches what is added here
+      const kept = [...owners].flatMap(({ reads }) => reads);
+      this.families.set(id, family = { owners, runs: new Set([...owners].map(({ run }) => run)), places: new Set(kept.map(({ place }) => place)),
+        reads: kept.map(({ read }) => read).sort((a, b) => a.no! - b.no!) });
+    }
+    return family;
+  }
+
+  // ---- What is forgotten
+
+  private forgetRequests(): void {
+    while (this.used.size > this.limits.requests) this.forgetRequest([...this.used].find(({ saved }) => !saved) ?? first(this.used)!);
+    while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
+  }
+
+  private forgetRequest(owner: Owner): void {
+    this.changed();
+    this.requests.delete(owner.id!);
+    for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
+    this.forgetReads(owner.reads.splice(0));
+    this.forgetWrites(owner.writes.splice(0));
+    owner.parent?.children.splice(owner.parent.children.indexOf(owner), 1);
+    for (const child of owner.children) {
+      child.parent = null;
+      child.click = owner.click ?? child.click;
+    }
+  }
+
+  /** The oldest go first: what requests that never wrote have read, then what the others have read, writes last. */
+  private forgetCells(): void {
+    for (let count = this.cells - this.limits.cells; count > 0; count = this.cells - this.limits.cells) {
+      this.changed();
+      const reader = first(this.readers) ?? [...this.writers].find(({ reads }) => reads.length), owner = reader ?? first(this.writers)!;
+      if (reader) {
+        this.forgetReads(reader.reads.splice(0, count));
+        reader.truncated = true;
+      } else this.forgetWrites(owner.writes.splice(0, count));
+      if (owner.reads.length) continue;
+      this.readers.delete(owner);
+      if (!owner.writes.length) this.writers.delete(owner);
+    }
+  }
+
+  private forgetReads(reads: KeptRead[]): void {
+    this.cells -= reads.length;
+    for (const kept of reads) {
+      this.index.delete(kept.read.value, kept);
+      this.free(kept.place);
+    }
+  }
+
+  private forgetWrites(writes: KeptWrite[]): void {
+    this.cells -= writes.length;
+    if (writes.length) this.forgotWrites = true;
+    for (const kept of writes) {
+      const list: unknown[] = 'list' in kept ? kept.list : kept.place.writes;
+      list.splice(list.indexOf(kept.write), 1);
+      if ('place' in kept) this.free(kept.place);
+    }
+  }
+
+  private free(place: Place): void {
+    const { row, cell } = place;
+    if (--place.uses) return;
+    row.places.delete(cell.column);
+    if (row.places.size) return;
+    this.rows.delete(row.id);
+    for (const value of Object.values(row.key ?? {})) {
+      const same = this.rowsByKey.get(value);
+      if (same?.delete(row) && !same.size) this.rowsByKey.delete(value);
+    }
+  }
+}
+
+const tableIdOf = ({ db, schema, table }: TableName): string => JSON.stringify([db, schema, table]);
+const columnIdOf = ({ db, schema, table, column }: TableName & { column: string }): string => JSON.stringify([db, schema, table, column]);
+const rowIdOf = (cell: Cell): string => tableIdOf(cell) + (cell.key ? JSON.stringify(Object.entries(cell.key).sort()) : '');
+const readIdOf = ({ cell, codeName, stored }: CellRead): string => rowIdOf(cell) + JSON.stringify([cell.column, codeName, stored]);
+const isSameLine = (a: Site | null, b: Site | null): boolean => a?.line === b?.line && a?.file === b?.file;
+const first = <T>(all: Iterable<T>): T | undefined => all[Symbol.iterator]().next().value;
+const inOrder = <T extends { at: number }>(all: T[]): T[] => all.sort((a, b) => a.at - b.at);
+const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length : 0;
+/** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
+const isSecondHalf = (event: Query): boolean => event.t === 'objects' && event.via === 'drizzle';
+
+/** Counts the values in an event. */
+function sizeOf(value: unknown): number {
+  return value && typeof value === 'object' ? Object.values(value).reduce((sum: number, part) => sum + sizeOf(part), 1) : 1;
+}
+
+/** Puts a write into a list that is in the order of time. Most writes come in that order. */
+function insert<T extends { at: number; ranAt?: number }>(list: T[], write: T): void {
+  const { at, ranAt = at } = write;
+  let place = list.length;
+  for (; place > 0; place--) {
+    const before = list[place - 1]!;
+    if (before.at < at || (before.at === at && (before.ranAt ?? at) <= ranAt)) break;
+  }
+  list.splice(place, 0, write);
+}
+
+function see(place: Place, value: Scalar, at: number): void {
+  if (!place.last || at >= place.last.at) place.last = { value, at };
+}
+
+/** What the models call the columns. */
+function learnNames({ catalog, models, names }: Database): void {
+  if (!catalog || !models) return;
+  for (const { schema, table, fields } of Object.values(models)) {
+    const found = tablesOf(catalog).find({ schema, table });
+    if (found) for (const { name, column, kind } of fields) if (kind !== 'object') names.set(columnIdOf({ ...found.name, column }), name);
+  }
+}
+
+/** A request knows what it wrote, also when no query gave it back. */
+function ownValues(writes: CellWrite[], reads: CellRead[], { names }: Database): CellRead[] {
+  const nameOf = (cell: Cell, column: string): string => names.get(columnIdOf({ ...cell, column })) ?? column;
+  const back = new Set(reads.map(({ cell }) => rowIdOf(cell) + cell.column));
+  return writes.flatMap(({ requestId, site, at, cell, value, stored }) => value === undefined || stored === undefined || back.has(rowIdOf(cell) + cell.column) ? [] : [{
+    requestId, site, at, cell, value, stored, fromWrite: true, codeName: nameOf(cell, cell.column),
+    keyNames: Object.fromEntries(Object.keys(cell.key ?? {}).map((column) => [column, nameOf(cell, column)])),
+  }]);
+}
+
+/** Whether the query names a table or a column that this catalog does not have. */
+async function isNewer(event: Query, catalog: Catalog, models: Models): Promise<boolean> {
+  const tables = tablesOf(catalog);
+  const lacks = (table: Table | null, columns: string[]): boolean => !table || columns.some((name) => !table.columns.some(({ column }) => column === name));
+  if (event.t === 'objects') {
+    const model = event.model === null ? undefined : models[event.model];
+    const related = model?.fields.flatMap(({ kind, type }) => (kind === 'object' && models[type]) || []) ?? [];
+    return [...(model ? [model] : []), ...related].some(({ schema, table, fields }) =>
+      lacks(tables.find({ schema, table }), fields.filter(({ kind }) => kind !== 'object').map(({ column }) => column)));
+  }
+  if (event.error) return false;
+  if (event.fields.some(({ tableId, columnId }) => tableId >= FIRST_OWN_TABLE && columnId > 0
+    && !tables.withId(tableId)?.columns.some((column) => column.columnId === columnId))) return true;
+  // A write names its table and columns only in its text.
+  const query = /\b(insert|update|delete|merge|truncate|copy)\b/i.test(event.text) ? await readSql(event.text, []) : null;
+  return [...query?.statements.filter(isWrite) ?? [], ...query?.inWith ?? []].some(({ target, sets, columns }) =>
+    target !== null && lacks(tables.find(target), [...sets.map(({ column }) => column), ...columns ?? []]));
 }
