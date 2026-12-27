@@ -1,0 +1,153 @@
+# But Why: tasarım belgesi
+
+27 Aralık 2026, ikinci hâli: Prisma eklendi. Durum: kullanıcı onayladı. "But Why" çalışma adı; `but-why` npm'de boş.
+
+## Ne yapıyoruz, neden
+
+Kodunu AI'a yazdıran biri ekranda yanlış bir değer görünce AI'ına en fazla "bu yanlış, düzelt" diyebiliyor. AI o değerin hangi kayıttan geldiğini, kimin yazdığını ve son isteğin hata verip vermediğini görmüyor. Tahmin ediyor, aynı hata birkaç tur sürüyor.
+
+But Why ile yanlış değere tıklarsın. Araç değerin kaynağını, onu yazan kod satırını ve görebildiği sebebi gösterir. Tek düğmeyle bu kanıtı AI'ına verirsin.
+
+**Kimin için:** Node ile web uygulaması yapan ve kodunu büyük ölçüde AI'a yazdıran geliştiriciler. SQL bilmeleri gerekmez.
+
+**Öncelik:** Araç gerçekten ilgi çekmeli. Bu yüzden ilk sürümde kurulumun kolaylığı ve ekranda görünen etki, desteklenen teknoloji sayısından önce gelir.
+
+## Kullanıcı ne görür
+
+1. Her zamanki komutun başına ekler: `npx but-why npm run dev`. Kod ve ayar değişmez. Ön yüz ve sunucu ayrı terminallerdeyse ikisinde de aynısını yapar; araç aynı projedekileri tek geçmişte birleştirir.
+2. Sayfada Alt tuşunu basılı tutar. Kaynağı bulunan değerlerin altı çizilir, ekranda eskimiş olanlar sarı yanar. Köşede son işlemin sonucu yazar: `"Kaydet", POST /api/items, 500, yazma görülmedi`. Görünmesi gereken şey ekranda hiç yoksa kullanıcı buraya tıklar.
+3. Alt basılıyken bir değere tıklar ve kart açılır:
+
+```
+Neden 20?
+
+Kaynak    users tablosu, id = u1, coins sütunu (güçlü eşleşme)
+Okundu    5 sn önce, GET /api/me
+Yazan     14 sn önce, "Satın al" düğmesi, app/api/buy/route.ts:31
+Önceki    150, "Günlük ödül" düğmesi, app/api/daily/route.ts:18
+
+Olası sebep: kayıp yazma
+"Satın al" 50 okudu, araya "Günlük ödül" girip 150 yazdı.
+"Satın al" bunu görmeden 20 yazdı.
+
+[ AI için kopyala ]
+```
+
+4. Düğmeye basar. Kart, kopyalanan metni olduğu gibi gösterir; kullanıcı onu Claude Code'a, Cursor'a ya da başka bir AI'a yapıştırır:
+
+```
+Ekrandaki değer: 20 (sayfa /profile, "Paran" yazısının yanında)
+Kaynak: users.coins, id = u1 (güçlü eşleşme)
+Geçmiş, yeniden eskiye:
+  20   POST /api/buy    app/api/buy/route.ts:31    (50 okumuştu: route.ts:24)
+  150  POST /api/daily  app/api/daily/route.ts:18
+Olası sebep: kayıp yazma. /api/buy, /api/daily'nin yazdığı 150'yi görmeden üstüne yazdı.
+Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.
+```
+
+## Kaynağı bulma kuralı
+
+"Hücre", bir tablo satırının tek bir sütunu demek. Araç, sayfayı besleyen isteklerin okuduğu hücrelere bakar: sayfanın kendisi ve açıldığından beri aldığı cevaplar. Karşılaştırmadan önce para, binlik ayırıcı ve tarih biçimi sadeleştirilir.
+
+| Sonuç | Şartı |
+|---|---|
+| **Güçlü eşleşme** | Değer, sütunun adı (ya da koddaki karşılığı, `created_at` için `createdAt` gibi) ve satırın kimliği ekrana aynı JSON nesnesinde ya da aynı React verisinde gelmiş. Aynı değerli hücreleri satırın kimliği ayırır. |
+| **Zayıf eşleşme** | Değer tek bir hücreyle aynı, öbür izler yok. Sunucuda çizilen sayfalarda sık olur. |
+| **Önbellekten** | Sayfanın istekleri bu hücreyi okumamış, ama aynı oturumda daha eski bir istek aynı değeri okumuş. Zayıf eşleşme sayılır, "önbellekten gelmiş olabilir" yazılır. |
+| **Adaylar** | Birden çok hücre uyuyor, ayıracak iz yok. Araç liste gösterir. Kullanıcı birini seçerse zayıf eşleşme sayılır. |
+| **Hesaplanmış** | Okunan hücrelerde yok, bir JSON cevabında var. Araç isteğin adresini, biliniyorsa dosyasını ve o isteğin okuduğu tablo satırlarını gösterir. |
+| **Bulunamadı** | Araç bunu açıkça söyler ve sayfayı besleyen isteklerin okuduğu tablo satırlarını listeler. |
+
+Araç kaynak için hiçbir zaman "kesin" demez: React'e yalnız son değer ulaştığı için tesadüf tamamen elenemez.
+
+Satırın kimliği sorgunun sonucunda ya da koşulunda olur (SQL'de `WHERE id = $1`, Prisma'da `where: { id }`). İkisinde de yoksa araç yalnız tablo ve sütunu gösterir; geçmiş ve teşhis vermez.
+
+## Üç teşhis
+
+| Teşhis | Nerede | Ne zaman söylenir |
+|---|---|---|
+| **Kayıt olmadı** | Son işlemde | Son tıklama ya da form gönderimi GET dışı bir istek başlattı ve araç bu istekte onaylanmış bir yazma görmedi. Üstelik istek hata döndü ya da bir yazma sorgusu 0 satır değiştirdi (Prisma'nın "kayıt bulunamadı" hatası `P2025` de böyle sayılır). Veritabanı sorguyu reddettiyse hata metni ve kod satırı da yazılır. |
+| **Ekran eski** | Değer kartında | Değer okunduktan sonra aynı hücre değişti, ekranda hâlâ eskisi duruyor. |
+| **Kayıp yazma** | Değer kartında | Hücreyi son yazan istek onu önce okumuştu. Arada başka bir istek farklı bir değer yazdı. Son yazma, `coins = coins - 30` ya da Prisma'daki `decrement: 30` gibi bir işlem değil, hazır bir değerdi. |
+
+"Kayıt olmadı" yalnız aracın gördüğünü söyler: "istek 500 döndü, yazma görmedim". Öbür ikisi eşleşmeye dayandığı için hep "olası sebep" diye yazılır ve yanında eşleşmenin gücü görünür. Adaylar, Hesaplanmış ve Bulunamadı sonuçlarında teşhis verilmez. Hiçbir teşhis tutmazsa araç sebep söylemez, yalnız geçmişi gösterir.
+
+Tıklama ile istek arasındaki bağ zamana dayanır. İstek, tıklamadan sonraki 1 saniye içinde başlamadıysa düğme adı yazılmaz, yalnız istek adresi görünür.
+
+## İlk sürümün kapsamı
+
+| | |
+|---|---|
+| **Var** | Node 22.15+ (22, 24 ve 26'da test edilir), Windows, macOS ve Linux. Next.js, ya da Vite ile Node sunucusu (Express, Fastify, Hono). React 18 ve 19. Postgres: `pg` ile düz SQL, Drizzle, Prisma 5, 6 ve 7 (her birinin son sürümü). |
+| **Sonra** | Önce MongoDB. Ardından Redis, AI'ın geçmişi kendisinin sorması (MCP) ve kaynağı deneyle kanıtlama: değeri geçici değiştirip ekranın değişip değişmediğine bakma. |
+| **Yok** | Canlı ortam, kodu kendiliğinden düzeltme, Node dışı sunucular, Next.js'in edge ortamı, tarayıcıdan doğrudan Supabase, hesap, bulut, telemetri. Prisma 5 ve 6'da elle yazılan SQL'in (`$queryRaw`) tablosu bilinemez; orada yalnız istek ve kod satırı görünür. |
+
+## Uyulacak kurallar
+
+- **Uygulama bozulmaz.** Uygulamanın aldığı sonuç, hata ve işlem (transaction) davranışı araçsız haliyle aynı kalır. Araç bunu sağlayamadığı sorguda araya girmez, "yazma gördüm, hangi tablo satırı olduğunu bilmiyorum" der. Kendi sorguları ayrı bağlantıda çalışır ve yalnız okur. Araç hata verirse kendini kapatır, uygulama çalışır.
+- **Tahmin kesin diye sunulmaz.** Onaylanmamış ya da geri alınmış işlemlerin yazmaları sayılmaz. Kart açılınca hücrenin güncel değeri okunur; son bilinen yazmaya uymuyorsa araç "bu değişikliği ben görmedim" der, okuyamazsa bunu yazar. Araç açılmadan önceki yazmalar için de "görmedim" der.
+- **Göremediğini söyler.** Araç başlarken hangi veritabanı kütüphanelerini izlediğini terminale yazar. Projede izleyemediği bir kütüphane ya da kurulum varsa onu da yazar; kullanıcı boşuna tıklamaz.
+- **Kod satırı ve istek çağrı anında yakalanır.** İkisi de sorgu veritabanına giderken değil, kodda çağrıldığı anda alınır. Sonradan bakınca kod satırı kaybolabiliyor, istekler karışabiliyor. Prisma aynı anda gelen benzer okumaları tek sorguda birleştirir; her çağrı yine kendi isteğine ve kendi kod satırına yazılır. Ayrılamayan okuma teşhiste kullanılmaz.
+- **Veri bilgisayardan çıkmaz.** Geçmiş yalnız bellektedir, araç kapanınca silinir, üst sınırı dolunca en eskisi düşer. Karta ve geçmişe yalnız bu bilgisayardan erişilir.
+- **Kopyalanan metin dardır.** İçinde tıklanan değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri olur. Başka tablo satırları da gerekiyorsa (hesaplanmış değer, adaylar) onların yalnız sayı, tarih ve doğru/yanlış değerleri girer, metinleri girmez. Adı parola, anahtar ya da token olan sütunlar her zaman maskelenir.
+- **Yalnız geliştirme.** `NODE_ENV` production ise izleme kapalıdır; sonradan production olursa o anda kapanır. Araç bir uyarı yazar, komut olduğu gibi çalışır.
+
+## Yaklaşımlar
+
+**Araç uygulamaya nasıl bağlanır?**
+
+1. **Komutu saran araç (seçilen).** Node süreçlerine başlangıçta yüklenir; sunucuyu, veritabanı kütüphanesini ve sayfayı birlikte görür. Kod değişmez ve zincirin tamamı görünür. Bedeli: yalnız Node'da çalışır, kütüphanelerin yeni sürümlerini izlemek gerekir.
+2. **Projeye eklenen kütüphane.** Bağlantıyı elle sararsın, Test Autopsy'deki Redis izleyicisi gibi. En basit ve öngörülebilir yol. Bedeli: kod değişir, sarılmayan bağlantı görünmez.
+3. **Uygulama ile veritabanının arasına giren vekil sunucu.** Her dilde çalışır. Bedeli: kod satırını ve isteği göremez, yani asıl vaat kaybolur.
+
+Birinciyi seçtim, çünkü tek komutla kurulum bu aracın çekiciliğinin yarısı. İkincisi yedek yol.
+
+**Prisma nereden izlenir?**
+
+1. **Prisma'nın kendi sorgu fonksiyonundan (seçilen).** 5, 6 ve 7'de bütün model sorguları aynı iç fonksiyondan (`_request`) geçiyor; model, koşul, sonuç ve kodda çağrıldığı yer orada bir arada. Bedeli: resmi bir API değil, yeni sürümde değişebilir. Değişirse araç Prisma'yı izlemez ve bunu söyler.
+2. **`pg` üzerinden, düz SQL gibi.** Daha az kod. Bedeli: Prisma 5 ve 6 varsayılan olarak `pg` kullanmıyor, yani haftalık Prisma indirmelerinin yarısı dışarıda kalır. Birleşen sorgularda istekler de karışır.
+3. **Prisma'nın resmi eklenti yolundan (`$extends`).** Yeni sürümlere daha dayanıklı. Bedeli: `$on` kullanan uygulama bozulur, kod satırı gelmez.
+
+Birinciyi seçtim, çünkü üç sürümü tek yoldan kapsıyor ve kod satırını Prisma'nın kendisi veriyor.
+
+## Bilinenler ve riskler
+
+Doğrulandı:
+- `pg`, düz okunan sütunların tablosunu sonuçla birlikte veriyor. Hesaplanan sütunlarda ve Drizzle'ın ilişkili sorgularında vermiyor; orada Drizzle'ın kendi şema bilgisi gerekir.
+- Next.js'in güncel kaynağı `NODE_OPTIONS` içindeki `--import` seçeneğini sunucu sürecine geçiriyor; `pg` ile `@prisma/client`'ı kendi paketinin dışında tutuyor.
+- Prisma'nın sorgu fonksiyonu 5.22, 6.19 ve 7.10'un yayımlanan paketlerinde duruyor. Kodda çağrıldığı yeri Prisma kendi hata mesajları için zaten çağrı anında tutuyor.
+- Çağrı anında yakalama iki küçük taklit denemede doğru sonuç verdi (Node 26). Sonradan bakınca birinde kod satırı kayboldu, öbüründe üç isteğin okuması da ilk isteğe yazıldı. Gerçek Drizzle ve Prisma ile denenmedi.
+
+Henüz bilinmiyor:
+- Next.js `drizzle-orm`'u kendi paketinin içine alıyor. Prisma'nın eski üreticisi (`prisma-client-js`) istemciyi proje klasörüne ürettiyse çalışma dosyaları da oraya kopyalanıyor ve aynı şey oluyor. Prisma 7'nin yeni üreticisinde bu sorun yok. Araç, ayar dosyasına dokunmadan ikisini de görebilmeli.
+- Yazılan tablo satırı, uygulamanın sonucunu değiştirmeden her zaman öğrenilebilecek mi? Toplu yazmalarda (`updateMany` gibi) zor.
+- Prisma 5 ve 6 projelerinde `pg` kurulu olmayabilir. Kart açılınca güncel değer oralarda nereden okunacak?
+- Sunucuda çizilen sayfalarda eşleştirme ne kadar isabetli olacak?
+
+**İlk iş:** Next.js ve Postgres'li küçük bir örnekte, biri tarayıcıdan veri çeken, biri sunucuda çizilen iki sayfada, tıklanan değerden onu yazan kod satırına ulaşmak. Örnek üç kez kurulur: Drizzle, Prisma 7 ve istemcisi eski üreticiyle proje klasörüne üretilmiş Prisma 6. Node 22, 24 ve 26'da denenir. Drizzle ya da Prisma 7'de olmazsa devam edilmez, seçeneklerle kullanıcıya dönülür. Yalnız sonuncusunda olmazsa o kurulum kapsamdan çıkar; araç ve README bunu açıkça yazar.
+
+## Başarı ölçüsü
+
+- Tek komut, sıfır kod değişikliği, ilk karta iki dakikadan kısa sürede ulaşma.
+- 12 bilerek yerleştirilmiş hata (teşhis başına 4) ve 6 sağlam sayfa. Her teşhis düz SQL, Drizzle ve Prisma ile en az birer kez denenir; Prisma örnekleri 5, 6 ve 7'de ayrı ayrı çalışır ve aynı sonucu verir. İçlerinde iki tuzak var: aynı değerli hücreler ve aynı anda gelen istekler.
+- Hedef: en az 10 doğru teşhis, sağlam sayfalarda sıfır teşhis, yanlış çıkan sıfır güçlü eşleşme.
+- Örnek projelerin kendi testleri araç açıkken de aynı sonucu verir.
+- Aynı 12 hata Claude Code'a bir kez yalnız "bu değer yanlış" diye, bir kez But Why metniyle verilir; kaç turda çözüldüğü ölçülür ve ne çıkarsa README'ye yazılır. Token harcadığı için başlamadan kullanıcıya sorulur.
+
+## Kararlar
+
+**Kullanıcıdan gelen:** Hedef kitle AI ile kod yazanlar. Araç gerçekten çekici olmalı. Demo atlanıp doğrudan ürüne geçilecek. Prisma ilk sürümde olacak.
+
+**Belgeyi yazanın seçtiği, itiraza açık:**
+- Prisma'nın yalnız 7. sürümü değil, 5 ve 6 da var. Haftalık 25 milyon indirmenin %49'u 7, %34'ü 6, %16'sı 5 (npm, Aralık 2026). Bedeli: denenecek kurulum sayısı artar.
+- Önce Postgres, sonra MongoDB. `pg` haftada 117 milyon, `mongodb` 20 milyon kez indiriliyor. Bedeli: kullanıcının profilindeki yığında Postgres yok, ilk sürümü kendi projelerinde deneyemeyebilir.
+- Node alt sınırı 22.12 değil 22.15 (plan yazılırken değişti). Araç, Node'un 22.15'te gelen dosya yükleme kancasını kullanıyor; üç eski ara sürüm için ikinci bir yol yazmaya değmez.
+- AI'a aktarma ilk sürümde kopyala-yapıştır; her AI ile çalışır.
+- Geçmiş diske yazılmaz. Bedeli: araç kapanınca gider.
+- Kart dili İngilizce, tarayıcı Türkçeyse Türkçe.
+- TypeScript, MIT lisansı, İngilizce README ve Türkçe `docs/README.tr.md`; kullanıcının diğer repolarındaki düzen.
+- Testler gerçek Postgres ile, Docker gerektirmeden.
+
+## Yapıcıya bırakılanlar
+
+Geçmişin yapısı ve süreçler arası iletişim. Yazılan tablo satırını öğrenme yöntemi. Next.js'in içine aldığı kütüphaneyi görme yöntemi. Kartın görsel tasarımı. Biçim sadeleştirmenin ayrıntıları. Alt tuşunun çakıştığı yerde yedek kısayol.
