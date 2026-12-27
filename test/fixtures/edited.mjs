@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { transformSync } from 'esbuild';
 import { takeCall } from '../../dist/preload/context.js';
 
+if (process.env.SOURCE_MAPS) process.setSourceMapsEnabled(true);
 globalThis.queryLine = takeCall;
 const folder = process.env.BUT_WHY_ROOT;
 const require = createRequire(import.meta.url);

@@ -15,6 +15,7 @@ export interface Frame { file: string; line: number; column: number; script?: No
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
   sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if it holds them. Null: a file without a map
   read: Map<string | null, Source | null>; spots: Map<string, Spot>;                  // of the same texts: what `spotOf` found
+  isGuess?: boolean;                                         // nobody told the text that runs. This one is from the disk
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
 /** One call in the code: where it is, and the texts that it is made of. */
 interface Spot { block: string; spot: string; texts: Texts }
@@ -128,6 +129,7 @@ function keptOf(file: string): Kept | null {
   if (!kept.has(name)) {
     try {
       keepSource(name, readFileSync(name, 'utf8'));
+      kept.get(name)!.isGuess = true;
     } catch {
       kept.set(name, null);
     }
@@ -151,13 +153,22 @@ function read(own: Kept): void {
   own.bytes = null;
 }
 
-/** The place as it stands when no source map tells the one in the code. */
-export function mapFrame({ file, line, column }: Frame): Mapped {
+/** What is known of the text that runs. Vite and others run code under the name of a file that holds another text. */
+function ownOf({ file, script }: Frame): Kept | null {
   const own = inPackage(file) ? null : keptOf(file);
+  if (!own || !script || !(own.isGuess || script.isEval())) return own;
+  const hash = script.getScriptHash();
+  return own.hash === hash || own.older.has(hash) ? own : null;
+}
+
+/** The place as it stands when no source map tells the one in the code. */
+export function mapFrame(raw: Frame): Mapped {
+  const { file, line, column } = raw, own = ownOf(raw);
   const entry = (own?.map ?? (inPackage(file) ? null : findSourceMap(file)))?.findEntry(line - 1, column - 1);
   if (entry && 'originalSource' in entry && entry.originalSource) {
     const { originalSource: source, originalLine, originalColumn, generatedColumn } = entry;
-    const original = originalOf(source, own?.map ? own : { base: urlOf(file) });
+    const address = originalOf(source, own?.map ? own : { base: urlOf(file) });
+    const original = own ? address : address.replaceAll('%20', ' ');                       // as Vite writes a space, but nothing else
     // Some maps only know the start of a line. What comes after it is as far from it in both texts.
     if (isAbsolute(original)) return { file: original, line: originalLine + 1, column: originalColumn + column - generatedColumn, source, own };
   }
@@ -199,37 +210,75 @@ function spotOf({ line, column, source, own }: Mapped): Spot {
   return spot;
 }
 
-const onDisk = new Map<string, { mtimeMs: number; size: number; text: string }>();
+/** The text of a file now, and what `lineIn` found in it. */
+interface OnDisk { mtimeMs: number; size: number; text: string; lines: Map<string, number | null> }
+const disk = new Map<string, OnDisk>();
 
 /** Every query asks for this. Opening a file can take a millisecond on Windows, so it is read again only after a change. */
-function textOnDisk(file: string): string | null {
+function onDisk(file: string): OnDisk | null {
   try {
     const { mtimeMs, size } = statSync(file);
-    let last = onDisk.get(file);
-    if (last?.mtimeMs !== mtimeMs || last.size !== size) onDisk.set(file, last = { mtimeMs, size, text: readFileSync(file, 'utf8') });
-    return last.text;
+    let last = disk.get(file);
+    if (last?.mtimeMs !== mtimeMs || last.size !== size) disk.set(file, last = { mtimeMs, size, text: readFileSync(file, 'utf8'), lines: new Map() });
+    return last;
   } catch {
     return null;
   }
 }
 
 /**
- * Whether this line is not the same any more in the file on the disk: code keeps running after its file was edited. Which text
- * was loaded last does not tell this, a dev server also reads older ones again.
+ * The line of this place in the file as it is now: code keeps running after its file was edited. Null: it is not there any more. Which
+ * text was loaded last does not tell this, a dev server also reads older ones again.
  */
-function hasMoved({ script }: Frame, { file, line, source, own }: Mapped): boolean {
-  if (!own) return false;
-  if (own.older.size && script && own.older.has(script.getScriptHash())) return true;       // the map belongs to a later text
+function lineNow({ script }: Frame, place: Mapped): number | null {
+  const { file, line, column, source, own } = place;
+  if (!own) return script && source === null ? null : line;
+  if (own.older.size && script && own.older.has(script.getScriptHash())) return null;       // the map belongs to a later text
   const then = (source && sourcesOf(own).get(source)) ?? null;
-  const now = then === null ? null : textOnDisk(file);
-  if (then === null || now === null || then === now) return false;
+  const now = then === null ? null : onDisk(file);
+  if (then === null || now === null || then === now.text) return line;
+  const key = `${line}:${column} ${own.hash} ${source}`;
+  let found = now.lines.get(key);
+  if (found === undefined) now.lines.set(key, found = lineIn(now.text, then, place));
+  return found;
+}
+
+/** What begins at the left edge of a file, most often a function. `from`: where in `code` each of its lines begins. */
+interface Block { code: string; lines: { line: number; from: number }[] }
+
+const COMMENT = /(?:^|\s)\/\/.*|\/\*.*?(?:\*\/|$)|^\s*\*.*/g;
+/** A line without comments and without what a formatter changes. */
+const codeOf = (text: string): string => text.replace(COMMENT, '').replace(/[\s;,]/g, '').replace(/["`]/g, "'");
+
+function blocksOf(text: string): Block[] {
+  const blocks: Block[] = [];
+  for (const [i, each] of text.split('\n').entries()) {
+    const code = codeOf(each);
+    if (!code) continue;
+    if (!blocks.length || /^[\w$@]/.test(each)) blocks.push({ code: '', lines: [] });
+    const block = blocks.at(-1)!;
+    block.lines.push({ line: i + 1, from: block.code.length });
+    block.code += code;
+  }
+  return blocks;
+}
+
+/** The line in `now` of the call that stood at this place in `then`. */
+function lineIn(now: string, then: string, { line, column }: Mapped): number | null {
+  const blocks = blocksOf(then), own = blocks.find(({ lines }) => lines.some((each) => each.line === line));
+  if (!own) return null;
+  // By all the code from the left edge up to it: a save that only moves or formats lines brings no new code, and then a dev server tells nothing.
+  const at = own.lines.findIndex((each) => each.line === line), end = own.lines[at + 1]?.from ?? own.code.length, start = own.code.slice(0, end);
+  const [old, same] = [blocks, blocksOf(now)].map((all) => all.filter(({ code }) => code.startsWith(start))) as [Block[], Block[]];
+  if (old.length === 1 && same.length === 1) {
+    const place = own.lines[at]!.from + codeOf(then.split('\n')[line - 1]!.slice(0, column - 1)).length;
+    return same[0]!.lines.filter(({ from }) => from <= Math.min(place, end - 1)).at(-1)!.line;
+  }
+  // Something before it is another one. The line can be the same by chance, so all after it has to be the same too, in a file of the same length.
   const [before, after] = [then, now].map((text) => text.split('\n').map((each) => each.trim())) as [string[], string[]];
-  const isSame = (from: number, to?: number): boolean => isDeepStrictEqual(before.slice(from, to), after.slice(from, to));
-  // One line alone can be the same by chance. So this asks for all lines up to it, or for all after it in a file of the same length.
-  if (isSame(0, line)) return false;
-  if (before.length !== after.length || !isSame(line - 1, line)) return true;
+  if (before.length !== after.length || [own.lines[0]!.line, line].some((each) => before[each - 1] !== after[each - 1])) return null;
   // The text of a loader that gives no map differs without any edit. Those that mark the elements of a page only add to the lines.
-  return !isSame(line) && !before.every((text, i) => holds(text, after[i]!));
+  return isDeepStrictEqual(before.slice(line), after.slice(line)) || before.every((text, i) => holds(text, after[i]!)) ? line : null;
 }
 
 /** Whether `text` is `part` with something added, at any places. */
@@ -280,10 +329,10 @@ export function siteFromFrames(frames: Frame[], root: string, libraryFirst = fal
       isBehind ||= places.length > 0;
       continue;
     }
-    const { file, line } = place;
-    if (hasMoved(raw, place)) break;                         // the frame after it did not call the one before it
+    const line = lineNow(raw, place);
+    if (line === null) break;                                // the frame after it did not call the one before it
     const { block, spot, texts: its } = spotOf(place);
-    places.push({ file: relative(root, file), line, block, spot });
+    places.push({ file: relative(root, place.file), line, block, spot });
     texts.push(its);
     if (!isBehind) near++;
   }
