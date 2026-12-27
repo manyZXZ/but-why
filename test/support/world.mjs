@@ -36,35 +36,38 @@ export function world(tables, models = {}, limits = undefined) {
   ];
   const tell = (event) => { waiting.push({ at: ++at, ...event }); return steps; };
   const arrive = async () => { const events = waiting; waiting = []; await store.add(events, 'run'); };
-  const sources = (now) => ({ store, root: () => null, readNow: async () => (now === undefined ? { error: 'timeout' } : now === 'gone' ? { gone: true } : { stored: now === null ? null : String(now) }) });
-  const ask = async (name, body, now) => { await arrive(); return json(await answerPage(sources(now), name, json(body))); };
+  const sources = (now) => ({ store, root: () => null, readNow: async () => (now === undefined ? { error: 'timeout' } : now === 'gone' ? { gone: true } : now?.error ? now : { stored: now === null ? null : String(now) }) });
+  const ask = async (name, body, now, late) => { await arrive(); return json(await answerPage(sources(now), name, json(body), late)); };
 
   const steps = {
     store, arrive,
-    /** `parent`: the request that led to this one. `click`: the button that did. `page`: false if the page does not know this request, or belongs to another tab. */
-    request(id, line, { parent, click, page = !parent } = {}) {
+    /** `parent`: the request that led to this one. `click`: the button that did. `sameClick`: with the click before. `page`: false if the page does not know this request, or belongs to another tab. */
+    request(id, line, { parent, click, sameClick = false, page = !parent } = {}) {
       const [method, path] = line.split(' ');
       tell({ t: 'request', id, method, path });
       if (parent) tell({ t: 'child', parent, id });
       // The page keeps quiet about a GET that no click started.
-      if (page && (click || method !== 'GET')) waiting.push({ t: 'initiator', tab: 'tab', requestId: id, clickId: click ? `c${++clicks}` : null, label: click ?? null });
+      if (page && (click || method !== 'GET')) waiting.push({ t: 'initiator', tab: 'tab', requestId: id, clickId: click ? `c${sameClick ? clicks : ++clicks}` : null, label: click ?? null });
       return steps;
     },
     response: (id, status = 200) => tell({ t: 'response', id, status }),
     /** The request went on to a server on this machine that has no tool. `answered` false: the connection broke, and nobody knows what is behind it. */
     beyond: (id, { answered = true } = {}) => tell({ t: 'child', parent: id, id: null, ...(answered && { unwatched: true }) }),
+    /** Under load the app has dropped something that this request did. */
+    dropped: (requestId) => tell({ t: 'dropped', requestId }),
     wait: (ms) => { at += ms; return steps; },
     tx: (tx, state) => tell({ t: 'tx', tx, state, savepoint: null }),
-    /** `rows`: what came back, all of it from `table`. `as`: the names in the code of columns that have another one. */
+    /** `rows`: what came back, all of it from `table`. `rowCount` null: the driver did not say it. `as`: the names in the code of columns that have another one. */
     sql(requestId, place, text, params = [], { table, rows = [], as = {}, rowCount, tx = null, error = null, truncated = false, at: given } = {}) {
       const columns = Object.keys(rows[0] ?? {});
-      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount ?? rows.length, error, requestId, ...placeOf(place),
+      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount === undefined ? rows.length : rowCount, error, requestId, ...placeOf(place),
         fields: columns.map((column) => ({ name: as[column] ?? column, codeName: null, tableId: tableId(table), columnId: columnId(table, column) })), rows: rows.map((row) => Object.values(row)), ...(given ? { at: given } : {}) });
     },
     prisma: (requestId, place, model, action, args, result, { tx = null, error = null } = {}) =>
       tell({ t: 'objects', via: 'prisma', db: 'local', tx, model, action, args, result, truncated: false, error, requestId, ...placeOf(place) }),
 
-    card: (shown, requestIds, now, more) => ask('card', { requestIds, shown, label: null, page: '/', lang: 'en', ...more }, now),
+    /** `late`: the app has not sent everything yet when the page asks. */
+    card: (shown, requestIds, now, { late, ...more } = {}) => ask('card', { requestIds, shown, label: null, page: '/', lang: 'en', ...more }, now, late),
     xray: (items, requestIds) => ask('xray', { requestIds, items }),
     last: (requestIds, page = '/', lang = 'en') => ask('last', { requestIds, tab: 'tab', page, lang }),
     /** The likely cause and the lines it names, or "no". The card, its text for the AI and the X-ray have to agree. */

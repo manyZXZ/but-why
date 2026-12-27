@@ -59,6 +59,6 @@ export function lostWrite(question, names = ['Buy', 'Daily reward']) {
 export function failedSave({ page, lang }) {
   const save = request('save', 'POST', '/api/items', 'Save', { status: 500, writes: 0,
     errors: [{ code: '23502', message: 'null value in column "name" of relation "items" violates not-null constraint', site: { file: 'app/api/items/route.ts', line: 14 }, write: true }] });
-  const action = { request: save, diagnosis: { kind: 'not-saved', request: save, reason: 'error' }, changedFiles: [] };
+  const action = { request: save, others: [], more: 0, diagnosis: { kind: 'not-saved', request: save, reason: 'error', partly: false }, changedFiles: [], noQuery: false, hasGaps: false };
   return { ...action, line: actionLine(save, lang), prompt: actionPrompt(action, page, lang) };
 }

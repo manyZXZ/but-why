@@ -168,6 +168,23 @@ test('the page was rendered again, and its server asked another route for the va
   assert.equal(await w.cause('pending', ['open', 'ship', 'refresh'], 'shipped', { origin: 'server' }), 'no');
 });
 
+test('"Free returns for 30 days" on the page of a product with 30 in stock: no cause on the card, in the text for the AI and in the X-ray, whatever happens to the stock', async () => {
+  const products = () => world({ products: { id: 'int4!', name: 'text', stock: 'int4' } }).request('open', 'GET /api/products/4').sql('open', 'app/api/products/route.ts:6', 'SELECT id, name, stock FROM products WHERE id = $1', [4], { table: 'products', rows: [{ id: 4, name: 'Mug', stock: 30 }] }).response('open');
+  const buy = (w, id, left) => w.request(id, 'POST /api/buy', { page: false }).sql(id, 'app/api/buy/route.ts:9', 'UPDATE products SET stock = $1 WHERE id = $2', [left, 4], { rowCount: 1 }).response(id);
+  const row = { id: 4, name: 'Mug', stock: 30 }, shown = { evidence: [inReact('stock', row), inAnswer('open', 'stock', row)] }, fixed = { evidence: [inReact('stock', row)], literal: true };
+  // Two people buy at the same time: both read 31, one writes 29, the other 30.
+  const lost = products().request('one', 'POST /api/buy', { page: false }).request('two', 'POST /api/buy', { page: false });
+  for (const id of ['one', 'two']) lost.sql(id, 'app/api/buy/route.ts:7', 'SELECT id, stock FROM products WHERE id = $1', [4], { table: 'products', rows: [{ id: 4, stock: 31 }] });
+  buy(buy(lost, 'one', 29), 'two', 30).request('again', 'GET /api/products/4').sql('again', 'app/api/products/route.ts:6', 'SELECT id, name, stock FROM products WHERE id = $1', [4], { table: 'products', rows: [row] }).response('again');
+  for (const [w, ids, now, cause] of [[buy(products(), 'there', 29), ['open'], 29, 'stale'], [lost, ['again'], 30, 'lost-update']]) for (const lang of ['en', 'tr']) {
+    const real = await w.card(shownAs('30', { ...shown, evidence: shown.evidence.map((one) => ({ ...one, requestId: one.requestId && ids[0] })) }), ids, now, { lang });
+    assert.deepEqual([real.source.kind, real.diagnoses.map(({ kind }) => kind)], ['strong', [cause]], cause);
+    const healthy = await w.card(shownAs('30', fixed), ids, now, { lang, label: 'Free returns for' }), [mark] = await w.xray([shownAs('30', fixed)], ids);
+    assert.deepEqual([healthy.source.kind, healthy.diagnoses, mark], ['weak', [], { kind: 'weak', stale: false }], cause);
+    assert.doesNotMatch(healthy.prompt, /Likely cause|Olası neden|Bu nedeni|confirm this cause/);
+  }
+});
+
 // ---- Stale: who changed the value
 
 const POSTS = 'app/api/posts/[id]/route.ts', VIEW = 'app/api/view/route.ts';
@@ -318,6 +335,212 @@ test('one locked read did not see the other write because it came first: the oth
   assert.equal(await left(w, 120), 'no');
 });
 
+// ---- Under load an app drops rows: where the history knows that it lacks something, it names no cause
+const GAP = { en: 'My history has gaps here, so I name no cause.', tr: 'Geçmişimde burada boşluk var, bu yüzden sebep söylemiyorum.' };
+const purse = () => world({ wallets: { id: 'int4!', coins: 'int4' } });
+const readWallet = (w, id, line, value) => w.sql(id, line, 'SELECT id, coins FROM wallets WHERE id = $1', [1], { table: 'wallets', rows: [{ id: 1, coins: value }] });
+const writeWallet = (w, id, line, value) => w.sql(id, line, 'UPDATE wallets SET coins = $1 WHERE id = $2', [value, 1], { rowCount: 1 });
+const walletText = (value, request) => shownAs(String(value), { evidence: [inAnswer(request, 'coins', { id: 1, coins: value })] });
+/** What the card, the text for the AI and the X-ray say about the coins. */
+async function verdictOn(w, value, ids, now, { reader = ids[0], ...more } = {}) {
+  const shown = walletText(value, reader), said = [];
+  for (const lang of ['en', 'tr']) {
+    const card = await w.card(shown, ids, now, { lang, ...more }), { notes, causes } = cardView(card, lang);
+    assert.equal(card.source.kind, 'strong');
+    assert.deepEqual([notes.includes(GAP[lang]), causes.length], [card.prompt.split('\n').includes(GAP[lang]), card.diagnoses.length], card.prompt);
+    said.push([...card.diagnoses.map(({ kind }) => kind), ...(notes.includes(GAP[lang]) ? ['gap'] : [])].join(' + ') || 'nothing');
+  }
+  assert.equal(said[0], said[1]);
+  return said[0];
+}
+
+test('a purchase that read the balance again right before it wrote is no lost write, also if that read was dropped', async () => {
+  // `again`: what became of the second read. `gap`: the request that dropped something.
+  const buy = ({ again = true, gap } = {}) => {
+    const w = purse().request('buy', 'POST /buy', { click: 'Buy' }).request('daily', 'POST /daily', { page: false });
+    writeWallet(readWallet(readWallet(w, 'buy', 'buy.ts:3', 100), 'daily', 'daily.ts:3', 100), 'daily', 'daily.ts:4', 200).response('daily');
+    if (again) readWallet(w, 'buy', 'buy.ts:5', 200);
+    if (gap) w.dropped(gap);
+    writeWallet(w, 'buy', 'buy.ts:6', 170).response('buy').request('me', 'GET /me');
+    return readWallet(w, 'me', 'me.ts:2', 170).response('me');
+  };
+  assert.equal(await verdictOn(buy(), 170, ['me'], 170), 'nothing', 'everything has arrived');
+  assert.equal(await verdictOn(buy({ again: false, gap: 'buy' }), 170, ['me'], 170), 'gap');
+  assert.equal(await verdictOn(buy({ again: false, gap: 'daily' }), 170, ['me'], 170), 'lost-update', 'what the other request read does not matter');
+  assert.equal(await verdictOn(buy({ again: false }), 170, ['me'], 170), 'lost-update', 'it never read the balance again');
+  assert.equal(await verdictOn(buy({ gap: 'buy' }), 170, ['me'], 170), 'nothing', 'no cause was held back');
+});
+
+test('the page has dropped what it read later: its text is not called stale, on the card and in the X-ray', async () => {
+  const page = (gap) => {
+    const w = readWallet(purse().request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one').request('buy', 'POST /buy', { click: 'Buy' });
+    writeWallet(w, 'buy', 'buy.ts:6', 70).response('buy').request('two', 'GET /other');
+    return (gap ? w.dropped('two') : w).response('two');
+  };
+  const ids = ['one', 'buy', 'two'];
+  for (const [gap, said] of [[true, 'gap'], [false, 'stale']]) {
+    assert.equal(await verdictOn(page(gap), 100, ids, 70), said);
+    assert.deepEqual(await page(gap).xray([walletText(100, 'one')], ids), [{ kind: 'strong', stale: !gap }]);
+  }
+  assert.equal(await verdictOn(page(true), 100, ['one', 'buy'], 70), 'stale', 'the request that lacks something belongs to another page');
+});
+
+test('an open stream, a slow request and a page that asks every two seconds keep their causes', async () => {
+  const open = (limits) => readWallet(world({ wallets: { id: 'int4!', coins: 'int4' }, ticks: { id: 'int4!', count: 'int4' } }, {}, limits).request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one');
+  for (const line of ['GET /events', 'POST /slow']) {
+    const w = writeWallet(open().request('open', line).request('buy', 'POST /buy', { click: 'Buy' }), 'buy', 'buy.ts:6', 70).response('buy');
+    assert.equal(await verdictOn(w, 100, ['one', 'open', 'buy'], 70), 'stale', line);
+    assert.equal(await verdictOn(w, 100, ['one', 'open', 'buy'], 70, { late: true }), 'gap', 'the app is so busy that not everything has arrived');
+    assert.equal(await verdictOn(w, 100, ['one', 'open', 'buy'], 70), 'stale', 'and now it has');
+  }
+  const w = open({ requests: 50 }), ids = ['one'];
+  for (let i = 0; i < 400; i++) {
+    ids.push(`tick ${i}`);
+    w.request(`tick ${i}`, 'GET /ticks').sql(`tick ${i}`, 'ticks.ts:3', 'SELECT id, count FROM ticks', [], { table: 'ticks', rows: [{ id: 1, count: 1_000 + i }] }).response(`tick ${i}`);
+    if (i % 20 === 0) await w.arrive();
+  }
+  writeWallet(w.request('buy', 'POST /buy', { click: 'Buy' }), 'buy', 'buy.ts:6', 70).response('buy');
+  assert.equal(await verdictOn(w, 100, [...ids, 'buy'], 70), 'stale', 'after 400 more requests');
+});
+
+test('what a page asked for before it read the value may be forgotten, or be older than the tool: the value keeps its cause', async () => {
+  const w = world({ wallets: { id: 'int4!', coins: 'int4' }, posts: { id: 'int4!', title: 'text' } }, {}, { requests: 50 }), before = [];
+  for (let i = 0; i < 120; i++) {
+    before.push(`post ${i}`);
+    w.request(`post ${i}`, `GET /posts/${i}`).sql(`post ${i}`, 'posts.ts:3', 'SELECT id, title FROM posts WHERE id = $1', [i], { table: 'posts', rows: [{ id: i, title: `Post ${i}` }] }).response(`post ${i}`);
+    if (i % 20 === 0) await w.arrive();
+  }
+  writeWallet(readWallet(w.request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one').request('buy', 'POST /buy', { click: 'Buy' }), 'buy', 'buy.ts:6', 70).response('buy');
+  assert.equal(await verdictOn(w, 100, [...before, 'one', 'buy'], 70, { reader: 'one' }), 'stale');
+  assert.equal(await verdictOn(w, 100, ['never heard of', 'one', 'buy'], 70, { reader: 'one' }), 'stale');
+  assert.equal(await verdictOn(w, 100, ['one', 'buy', 'never heard of'], 70), 'gap', 'another process has answered it');
+  assert.equal(await verdictOn(w, 100, ['one', 'buy', before[3]], 70), 'gap', 'asked for afterwards, and forgotten');
+});
+
+test('an action of which something was dropped is not called unsaved', async () => {
+  const order = (build, status = 200) => build(world({ orders: { id: 'int4!', state: 'text' }, coupons: { id: 'int4!', used: 'bool' } }).request('order', 'POST /order', { click: 'Order' })).response('order', status);
+  const none = (w, tx) => w.sql('order', 'order.ts:4', 'UPDATE coupons SET used = true WHERE id = $1', [9], { rowCount: 0, tx });
+  const saves = (w, tx) => w.sql('order', 'order.ts:3', 'UPDATE orders SET state = $1 WHERE id = $2', ['new', 1], { rowCount: 1, tx });
+  for (const [name, build, status] of [
+    ['0 rows', (w) => none(w), 200], ['rolled back', (w) => saves(w.tx('t', 'begin'), 't').tx('t', 'rollback'), 200],
+    ['a write failed', (w) => w.sql('order', 'order.ts:5', 'UPDATE coupons SET used = $1', [null], { error: { code: '23502', message: 'null value' } }), 200], ['500', (w) => w, 500]]) {
+    const whole = await order(build, status).last(['order']);
+    assert.equal(whole.diagnosis?.kind, 'not-saved', name);
+    for (const lang of ['en', 'tr']) {
+      const last = await order((w) => build(w.dropped('order')), status).last(['order'], '/', lang), { notes, causes } = actionView(last, lang);
+      assert.deepEqual([last.diagnosis, causes, notes.at(-1), last.prompt.split('\n').includes(GAP[lang])], [null, [], GAP[lang], true], name);
+      assert.equal(last.line, `"Order", POST /order, ${status}, ${lang === 'en' ? 'not all of it seen' : 'hepsi görülmedi'}`, name);
+    }
+  }
+  const saved = await order((w) => saves(w.dropped('order'))).last(['order']);
+  assert.deepEqual([saved.line, saved.diagnosis, actionView(saved, 'en').notes], ['"Order", POST /order, 200, 1 write seen', null, []]);
+});
+
+// ---- One click that sends several requests: all of them are the action
+const checks = { code: '23514', message: 'new row for relation "orders" violates check constraint "paid"' };
+const till = () => world({ orders: { id: 'int4!', status: 'text' }, logs: { id: 'int4!', text: 'text' }, stock: { id: 'int4!', left: 'int4' } });
+/** Pay sends the payment and a line for the log, in this order. */
+const pays = (pay, { track = 'POST /api/track', logs = (w) => w.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', ['paid'], { rowCount: 1 }), status = 200, tracked = 200, first = 'pay' } = {}) => {
+  const steps = { pay: (w, more) => { const paying = pay(w.request('pay', 'POST /api/pay', { click: 'Pay', ...more })); return status === null ? paying : paying.response('pay', status); }, track: (w, more) => logs(w.request('track', track, { click: 'Pay', ...more })).response('track', tracked) };
+  return steps[first === 'pay' ? 'track' : 'pay'](steps[first](till()), { sameClick: true });
+};
+const marksPaid = (more) => (w) => w.sql('pay', 'pay.ts:9', 'UPDATE orders SET status = $1 WHERE id = $2', ['paid', 12], { rowCount: 1, ...more });
+const nothing = (w) => w;
+/** The corner, the card and the text for the AI about the last click. */
+const clicked = async (w, lang = 'en') => { const last = await w.last(['pay', 'track'], '/shop', lang); return { ...last, view: actionView(last, lang) }; };
+
+test('Pay writes the order and then a line for the log: both are named, whichever came first', async () => {
+  const last = await clicked(pays(marksPaid()));
+  assert.equal(last.line, '"Pay", POST /api/pay, 200, 1 write seen; POST /api/track, 200, 1 write seen');
+  assert.deepEqual([last.view.title, last.view.lines, last.view.causes], ['"Pay", POST /api/pay, 200, 1 write seen', [{ name: 'Wrote to', text: 'orders table, pay.ts:9' },
+    { name: 'Same click', text: 'POST /api/track, 200, 1 write seen' }, { name: 'Wrote to', text: 'logs table, track.ts:2' }], []]);
+  assert.equal(last.prompt, `Last action: "Pay", POST /api/pay, 200 (page /shop)
+Result: 1 write seen.
+Wrote to: orders table, pay.ts:9
+Same click: POST /api/track, 200, 1 write seen
+Wrote to: logs table, track.ts:2
+Task: Find the cause in the code, then fix it. Do not touch unrelated code.`);
+  assert.equal((await clicked(pays(marksPaid(), { first: 'track' }))).line, '"Pay", POST /api/track, 200, 1 write seen; POST /api/pay, 200, 1 write seen');
+});
+
+test('the database refuses the payment and the log is written: the payment comes first, with its error, and is not called saved', async () => {
+  const says = { en: ['Only part of this click was saved: POST /api/pay returned 500, I saw no write.', 'Same click: POST /api/track, 200, 1 write seen'],
+    tr: ['Bu tıklamanın yalnız bir kısmı kaydedildi: POST /api/pay 500 döndü, yazma görmedim.', 'Aynı tıklama: POST /api/track, 200, 1 yazma görüldü'] };
+  for (const [lang, [cause, other]] of Object.entries(says)) for (const first of ['pay', 'track']) {
+    const last = await clicked(pays(marksPaid({ error: checks }), { status: 500, first }), lang), error = last.view.causes[0].text[0];
+    assert.match(last.line, /^"Pay", POST \/api\/pay, 500, .*; POST \/api\/track, 200, 1 /);
+    assert.ok(error.includes(checks.message) && error.endsWith('(pay.ts:9)'), error);
+    assert.deepEqual([last.view.causes.map(({ title }) => title), last.view.lines.map(({ name, text }) => `${name}: ${text}`)[0]], [[cause], other]);
+    const lines = last.prompt.split('\n');
+    assert.deepEqual([lines[1], lines[2], lines[3]], [cause, error, other]);
+  }
+  const back = (w) => marksPaid({ tx: 't' })(w.tx('t', 'begin')).tx('t', 'rollback');
+  assert.equal((await clicked(pays(back))).view.causes[0].title, 'Only part of this click was saved: POST /api/pay returned 200 and its write was rolled back (pay.ts:9).');
+  assert.equal((await clicked(pays(marksPaid({ rowCount: 0 }), { status: 409 }))).view.causes[0].title, 'Only part of this click was saved: the write at pay.ts:9 changed 0 rows.');
+  assert.equal((await clicked(pays(marksPaid({ error: checks })))).view.causes[0].title, 'Only part of this click was saved: POST /api/pay returned 200 but its write failed.');
+});
+
+test('the statistics fail and the payment is saved: the failure comes first, and the payment does not look unsaved', async () => {
+  const silent = await clicked(pays(marksPaid(), { logs: nothing, tracked: 500 }));
+  assert.equal(silent.line, '"Pay", POST /api/track, 500, no write seen; POST /api/pay, 200, 1 write seen');
+  assert.deepEqual([silent.diagnosis, silent.view.causes], [null, []]);
+  assert.doesNotMatch(silent.prompt, /not saved|only part/i);
+  assert.match(silent.prompt, /^Same click: POST \/api\/pay, 200, 1 write seen\nWrote to: orders table, pay\.ts:9$/m);
+
+  const refused = await clicked(pays(marksPaid(), { logs: (w) => w.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', [null], { error: { code: '23502', message: 'null value in column "text"' } }), tracked: 500 }));
+  assert.equal(refused.view.causes[0].title, 'Only part of this click was saved: POST /api/track returned 500, I saw no write.');
+  assert.match(refused.prompt, /^Same click: POST \/api\/pay, 200, 1 write seen\nWrote to: orders table, pay\.ts:9$/m);
+});
+
+test('the log is written and the payment has no answer yet: the corner says so', async () => {
+  const last = await clicked(pays(nothing, { status: null }));
+  assert.equal(last.line, '"Pay", POST /api/track, 200, 1 write seen; POST /api/pay, still running');
+  assert.deepEqual(last.view.causes, []);
+});
+
+test('two requests of one click fail: each one is named with its own error', async () => {
+  const last = await clicked(pays(marksPaid({ error: checks }), { status: 500, logs: (w) => w.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', [null], { error: { code: '23502', message: 'null value in column "text"' } }), tracked: 503 }));
+  assert.equal(last.view.causes[0].title, 'Not saved: the request returned 500, I saw no write.');
+  assert.ok(last.view.notes.includes('POST /api/track: Database error: null value in column "text" (track.ts:2)'), last.view.notes.join('\n'));
+  assert.match(last.prompt, /^Same click: POST \/api\/track, 503, no write seen\nDatabase error: null value in column "text" \(track\.ts:2\)$/m);
+});
+
+test('of many requests of one click the corner names three that failed or wrote, the card six, and both stay small', async () => {
+  const w = till();
+  for (let i = 0; i < 40; i++) {
+    w.request(`r${i}`, `POST /api/part/${i}`, { click: 'Upload', sameClick: i > 0 });
+    if (i >= 30) w.sql(`r${i}`, 'part.ts:3', 'INSERT INTO logs (text) VALUES ($1)', ['x'], { rowCount: 1 });
+    w.response(`r${i}`, i === 20 ? 500 : 200);
+  }
+  const last = await w.last([]), view = actionView(last, 'en');
+  assert.equal(last.line, '"Upload", POST /api/part/20, 500, no write seen; POST /api/part/30, 200, 1 write seen; POST /api/part/31, 200, 1 write seen');
+  assert.deepEqual(view.lines.filter(({ name }) => name === 'Same click').map(({ text }) => text), [30, 31, 32, 33, 34].map((i) => `POST /api/part/${i}, 200, 1 write seen`).concat('34 more requests'));
+  assert.match(last.prompt, /^Same click: 34 more requests$/m);
+  assert.match((await w.last([], '/', 'tr')).prompt, /^Aynı tıklama: 34 istek daha$/m);
+  assert.ok(JSON.stringify(last).length < 8_000, `${JSON.stringify(last).length} characters`);
+});
+
+test('no request of the click shows a secret: not in its address, its error or its key', async () => {
+  const TOKEN = 'q7Zk2mXv9LpR4tWn8sBd', w = pays(marksPaid({ error: checks }), { status: 500, track: `POST /api/track/${TOKEN}`,
+    logs: (one) => one.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', [TOKEN], { error: { code: '23505', message: `Key (text)=(${TOKEN}) already exists.` } }), tracked: 500 });
+  const last = await w.last(['pay', 'track'], '/shop');
+  assert.ok(!JSON.stringify(last).includes(TOKEN.slice(0, 8)), JSON.stringify(last));
+  assert.match(last.prompt, /^Same click: POST \/api\/track\/•••, 500/m);
+
+  // Only WHERE has seen this one, and only an error of the database that one.
+  const door = await world({ invites: { token: 'text!', used: 'bool' } }).request('pay', 'POST /api/pay', { click: 'Pay' }).sql('pay', 'pay.ts:9', 'SELECT 1', [], { error: { code: 'P0001', message: 'the invite maple-leaf-door was used by 5b1c9d2e7f3a4b6c' } }).response('pay', 500)
+    .request('track', 'POST /api/track', { click: 'Pay', sameClick: true }).sql('track', 'track.ts:2', 'UPDATE invites SET used = true WHERE token = $1', ['maple-leaf-door'], { rowCount: 0 })
+    .sql('track', 'track.ts:3', 'SELECT 1', [], { error: { code: '22P02', message: `invalid input syntax for type uuid: "${TOKEN}"` } }).sql('track', 'track.ts:4', 'SELECT 1', [], { error: { code: 'P0001', message: `no ${TOKEN} here` } }).response('track', 500).last(['pay', 'track']);
+  assert.ok(!JSON.stringify(door).includes('maple-leaf') && !JSON.stringify(door).includes(TOKEN.slice(0, 8)), door.prompt);
+});
+
+test('one request of the click has lost its writes under load: another one that failed without a write is not called unsaved', async () => {
+  const last = await clicked(pays(nothing, { status: 500, logs: (w) => w.dropped('track') }));
+  assert.deepEqual([last.diagnosis, last.view.notes.includes(GAP.en)], [null, true]);
+  const refused = await clicked(pays(marksPaid({ error: checks }), { status: 500, logs: (w) => w.dropped('track') }));
+  assert.equal(refused.view.causes[0]?.title, 'Not saved: the request returned 500, I saw no write.', 'the database refused it, whatever the other one did');
+});
+
 // ---- An app that reads a timestamp without a zone as UTC: `setTypeParser(1114, (text) => new Date(text + 'Z'))`
 
 test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has changed, and the write was seen', async () => {
@@ -349,7 +572,8 @@ const bonus = (w, column = 'coins') => w.request('bonus', 'POST /api/admin/bonus
 const buy = (w, set = 'coins - 30') => w.request('buy', 'POST /api/buy', { click: 'Buy' }).sql('buy', `${BUY}:31`, `UPDATE users SET coins = ${set} WHERE id = $1`, ['u1'], { rowCount: 1 }).response('buy');
 /** What the card and the text for the AI say about the writer of the value and about the current one. */
 async function told(w, coins, now, { ids = ['me', 'buy', 'again'], lang = 'en' } = {}) {
-  const card = await w.card(shownAs(String(coins), { origin: 'state', evidence: [inReact('coins', { id: 'u1', coins })] }), ids, now, { lang });
+  await w.arrive();
+  const card = await w.card(shownAs(String(coins), { origin: 'state', evidence: [inReact('coins', { id: 'u1', coins })] }), ids.filter((id) => w.store.request(id)), now, { lang });
   const { lines, notes } = cardView(card, lang), line = (name) => lines.find((one) => one.name === name)?.text.replace(/^(just now|\d+ .*? ago|0 s), /, '');
   if (notes.length && !card.diagnoses.length) assert.ok(card.prompt.includes(notes[0]), card.prompt);
   return { unseen: card.unseen, written: line('Written'), before: line('Before'), notes };
@@ -482,6 +706,24 @@ test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UP
   for (const text of ["INSERT INTO cart_items (product, qty) VALUES ('Cup', 1), ('Jug', 1)", "UPDATE cart_items SET qty = 1 WHERE product = 'Cup'"]) assert.deepEqual(await gone(text), ['yes', 'This row no longer exists. I did not see this change.'], text);
 });
 
+test('one DELETE took many rows, and the page still names one: it may be the receipt. Any other way to lose the row, or another value in it, is stale', async () => {
+  const PAY = 'app/api/pay/route.ts:12', bought = mugs(2), many = ['DELETE FROM cart_items WHERE product <> $1', ['none']];
+  const says = async (steps, now = 'gone') => {
+    const w = steps(showCart(cart(), 'list', [bought]).request('pay', 'POST /api/pay', { click: 'Pay' })).response('pay');
+    return w.cause('Mug', ['list', 'pay'], now, { origin: 'state', evidence: [inReact('product', bought, { row: 'bound' })], rowHints: ['5'] });
+  };
+  const removes = (rowCount) => (w) => w.sql('pay', PAY, ...many, { rowCount });
+  assert.equal(await says(removes(3)), 'no');
+  assert.equal(await says(removes(null)), 'no', 'nobody said how many');
+  assert.equal(await says(removes(1)), 'stale: unseen', 'it took a single row');
+  assert.equal(await says((w) => w.sql('pay', PAY, "UPDATE cart_items SET qty = 0 WHERE product <> 'none'", [], { rowCount: 3 })), 'stale: unseen', 'no DELETE');
+  assert.equal(await says((w) => removes(3)(w.sql('pay', 'app/api/pay/route.ts:9', 'DELETE FROM cart_items WHERE id = $1', [5], { rowCount: 1 }))), 'stale: app/api/pay/route.ts:9', 'another DELETE named the row');
+  assert.equal(await says((w) => w.sql('pay', PAY, 'DELETE FROM cart_items WHERE id = $1', [9], { rowCount: null })), 'stale: unseen', 'a DELETE of another row, and nobody said how many');
+  assert.equal(await says(removes(3), 'Cup'), 'stale: unseen', 'the row is still there and holds something else');
+  const older = showCart(cart().request('pay', 'POST /api/pay', { click: 'Pay' }).sql('pay', PAY, ...many, { rowCount: 3 }).response('pay'), 'list', [bought]);
+  assert.equal(await older.cause('Mug', ['pay', 'list'], 'gone', { origin: 'state', evidence: [inReact('product', bought, { row: 'bound' })], rowHints: ['5'] }), 'stale: unseen', 'the page read the row after it');
+});
+
 test('the history had no room for all that the page read: the card says so, and not that the list was too long', async () => {
   const rows = (from) => Array.from({ length: 20 }, (_, i) => ({ id: from + i, name: `Player ${from + i}` }));
   const read = (w, id, from, options) => w.request(id, `GET /api/${id}`).sql(id, 'app/api/players/route.ts:4', 'SELECT id, name FROM players', [], { table: 'players', rows: rows(from), ...options }).response(id);
@@ -533,6 +775,23 @@ test('no write failed: the last one that changed 0 rows made the request fail', 
     .prisma('save', `${ADDRESSES}:19`, 'Address', 'update', { where: { id: 99 }, data: { city: 'Bursa' } }, null, { error: { code: 'P2025', message } }).response('save', 500);
   const [line, title] = await lastOf(prisma);
   assert.deepEqual([line, title], ['"Save", POST /api/addresses, 500, 0 rows changed', `Not saved: the write at ${ADDRESSES}:19 changed 0 rows.`]);
+});
+
+test('the app rolls everything back and still answers 200: not saved, with the line of the write', async () => {
+  const buy = () => world({ orders: { id: 'int4!', status: 'text' } }).request('pay', 'POST /api/pay', { click: 'Pay' }).tx('t', 'begin')
+    .sql('pay', 'app/api/pay/route.ts:9', 'UPDATE orders SET status = $1 WHERE id = $2', ['paid', 12], { rowCount: 1, tx: 't' });
+  for (const [lang, line, text, task] of [
+    ['en', '"Pay", POST /api/pay, 200, write rolled back', 'Not saved: the request returned 200 and its write was rolled back (app/api/pay/route.ts:9).', /^Task: First confirm this cause/m],
+    ['tr', '"Pay", POST /api/pay, 200, yazma geri alındı', 'Kayıt olmadı: istek 200 döndü, yazma geri alındı (app/api/pay/route.ts:9).', /^Görev: Önce /m]]) {
+    const last = await buy().tx('t', 'rollback').response('pay').last(['pay'], '/', lang);
+    assert.deepEqual([last.line, last.diagnosis.reason, actionView(last, lang).causes], [line, 'rolled-back', [{ title: text, text: [] }]]);
+    assert.ok(last.prompt.includes(text) && task.test(last.prompt), last.prompt);
+  }
+  // Why it was rolled back says more.
+  const empty = await buy().sql('pay', 'app/api/pay/route.ts:14', 'UPDATE orders SET status = $1 WHERE id = $2', ['sent', 99], { rowCount: 0, tx: 't' }).tx('t', 'rollback').response('pay').last(['pay']);
+  assert.deepEqual(actionView(empty, 'en').causes, [{ title: 'Not saved: the write at app/api/pay/route.ts:14 changed 0 rows.', text: [] }]);
+  const saved = await buy().tx('t', 'commit').response('pay').last(['pay']);
+  assert.deepEqual([saved.line, saved.diagnosis], ['"Pay", POST /api/pay, 200, 1 write seen', null]);
 });
 
 // ---- What the tool cannot see: a database that it does not watch, a server that runs without it
@@ -627,7 +886,7 @@ test('a secret as the label of the value', async () => {
     .sql('list', 'app/api/keys/route.ts:5', 'SELECT id, key, uses FROM api_keys', [], { table: 'api_keys', rows: [{ id: 1, key, uses: 20 }] }).response('list');
   // The page cuts a label after 40 characters.
   for (const [key, label, safe] of [[LIVE, LIVE, '•••'], ['K7P2QX', 'K7P2QX', '•••'], [LONG, LONG.slice(0, 40), '•••'], [LIVE, `Key ${LIVE} (old)`, 'Key ••• (old)'],
-    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', 'K7P2QX-B, second door'],
+    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', '•••, second door'],
     // Nothing but words: only the database says that these are secrets.
     [PHRASE, PHRASE.slice(0, 40), '•••'], [PHRASE, `Production ${PHRASE}`.slice(0, 40), 'Production •••'], [PHRASE, `correct hat? ${PHRASE}`.slice(0, 40), 'correct hat? •••']]) {
     const card = await list(key).card(shownAs('20', { evidence: [inAnswer('list', 'uses', { id: 1, key, uses: 20 })] }), ['list'], 20, { label, page: '/keys' });
@@ -690,6 +949,116 @@ test('what looks like a key is hidden in a label, wherever it comes from', async
   }
 });
 
+const people = (row, columns = 'id, name, pin, visits') => world({ people: { id: 'int4!', name: 'text', pin: 'text', visits: 'int4' } }).request('list', 'GET /api/people')
+  .sql('list', 'app/api/people/route.ts:5', `SELECT ${columns} FROM people`, [], { table: 'people', rows: [{ id: 1, name: 'Ali', visits: 20, ...row }] }).response('list');
+const visits = (w, more, now = 20) => w.card(shownAs('20', { evidence: [inAnswer('list', 'visits', { id: 1, visits: 20 })] }), ['list'], now, more);
+
+test('a secret that a query read is hidden in the words of the page at any length and wherever it stands', async () => {
+  const cut = 'The secret word that opens the door is swordfish'.slice(0, 40);
+  assert.ok(cut.endsWith(' s') && 'The bridges of this town and their names'.length === 40);
+  for (const [secret, text, safe = text] of [
+    ['hunter2', 'Password: hunter2', 'Password: •••'], ['hunter2', 'Copy hunter2', 'Copy •••'], ['hunter2', '(hunter2)', '(•••)'], ['hunter2', 'hunter2, hunter2!', '•••, •••!'],
+    ['4821', 'Ali, PIN 4821', 'Ali, PIN •••'], ['ABC-123', 'Code ABC-123', 'Code •••'], ['7Q', 'Door 7Q', 'Door •••'],
+    // Two elements side by side make one word. What is left of a word would tell the rest.
+    ['hunter2', 'Copyhunter2', '•••'], ['hunter2', 'hunter2hunter', '•••'], ['dragon', 'Copydragon now', '••• now'],
+    // The page writes it in another way.
+    ['abc-123x', 'Code ABC-123X of Ali', 'Code ••• of Ali'], ['4242424242424242', 'Card 4242 4242 4242 4242 of Ali', 'Card ••• of Ali'], ['TR33 0006 1005 1978', 'To TR33000610051978', 'To •••'],
+    ['quiet  river\nlamp', 'Phrase quiet river lamp', 'Phrase •••'], ['ab+c/d', 'https://a.com/?t=ab%2Bc%2Fd', 'https://a.com/?t=•••'], ['a"b\\c9', 'JSON {"pin":"a\\"b\\\\c9"}', 'JSON {"pin":"•••"}'], ['!Tr0ub4dor&3!', 'Password: !Tr0ub4dor&3', 'Password: •••'],
+    // The page cuts a label after 40 letters.
+    ['swordfish', cut, cut.replace(/s$/, '•••')], ['hunter2', 'The password of this account is: hunter2'.slice(0, 40), 'The password of this account is: •••'], ['hunter2', 'The password of the new account: hunter2'.slice(0, 37), 'The password of the new account: hunt'],
+    ['swordfish', 'The bridges of this town and their names'],
+    // Nothing of these is the secret.
+    ['7Q', '7Quarters, room 17Q'], ['hunter2', 'Hunters'], ['4821', 'Room 482, 1 bed'], ['swordfish', 'Fresh swords'], ['', 'Visits'], ['true', 'It is true, 1 of 1'], ['1', 'Visits of floor 1']]) {
+    const w = people({ pin: secret }).request('save', 'POST /api/visits', { click: text }).sql('save', 'app/api/visits/route.ts:9', 'UPDATE people SET visits = 20 WHERE id = $1', [1], { rowCount: 1 }).response('save');
+    const card = await visits(w, { label: text }), last = await w.last(['list', 'save'], '/');
+    assert.deepEqual([card.source.kind, card.label, last.request.label], ['strong', safe, safe], `${secret} in ${text}`);
+    assert.ok(card.prompt.includes(`next to "${safe}"`) && last.prompt.includes(`"${safe}", POST`) && last.line.startsWith(`"${safe}", POST`), card.prompt + last.prompt);
+  }
+});
+
+test('a key or a password that stands beside the value is hidden everywhere, whatever its length', async () => {
+  for (const [name, secret, text, safe] of [['password', 'hunter2', 'Password: hunter2', 'Password: •••'], ['pin', 4821, 'PIN 4821', 'PIN •••'], ['access_code', 'ABC-123', 'Code ABC-123', 'Code •••'], ['pin', 1, 'Floor 1', 'Floor 1']]) {
+    const w = people({ pin: 'v1.aesgcm.9f8e7d6c5b4a' }), siblings = { id: 1, visits: 20, [name]: secret };
+    const card = await w.card(shownAs('20', { evidence: [inAnswer('list', 'visits', siblings)] }), ['list'], { error: `no row for ${text}` }, { label: text, page: `/people/${secret}` });
+    assert.deepEqual([card.label, card.now.error, card.page], [safe, `no row for ${safe}`, secret === 1 ? '/people/1' : '/people/•••'], name);
+  }
+});
+
+test('no text of the card and of the text for the AI holds a secret, wherever it comes from', async () => {
+  for (const secret of ['hunter2', '4821', LIVE]) {
+    const row = { id: 1, name: 'Ali', pin: secret, visits: 20 };
+    /** Every string that the page, the app or the database chooses, one after the other. */
+    const places = {
+      label: (w) => visits(w, { label: `Of ${secret}` }),
+      page: (w) => visits(w, { page: `/people/${secret}` }),
+      'part of the page': (w) => visits(w, { page: `/people/of-${secret}` }),
+      path: (w) => visits(w.request('list', `GET /api/people/${secret}`).sql('list', 'app/api/people/route.ts:5', 'SELECT id, pin, visits FROM people', [], { table: 'people', rows: [{ id: 1, pin: secret, visits: 20 }] }).response('list')),
+      'the error of the reader': (w) => visits(w, {}, { error: `no connection as ${secret}` }),
+      'the text on screen': (w) => w.card(shownAs(`PIN: ${secret}`), ['list']),
+      'a name in an answer': (w) => w.card(shownAs('88', { evidence: [inAnswer('list', secret, { [secret]: 88 })] }), ['list']),
+      'another cell': (w) => w.sql('list', 'app/api/people/route.ts:6', 'SELECT id, name, visits FROM people', [], { table: 'people', rows: [{ id: 2, name: `Ayse ${secret}`, visits: 3 }] }).card(shownAs('77'), ['list']),
+      button: (w) => w.request('save', 'POST /api/visits', { click: `Copy ${secret}` }).response('save').last(['list', 'save'], `/${secret}`),
+      'an error': (w) => w.request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = $1', [secret], { error: { code: '22P02', message: `invalid input syntax for type integer: "${secret}"` } }).response('save', 500).last(['list', 'save']),
+      'an error that is cut after 200 letters': (w) => w.request('save', 'POST /api/visits', { click: 'Save' })
+        .sql('save', 'b.ts:9', 'UPDATE people SET visits = $1', [secret], { error: { code: '22P02', message: `${'x '.repeat(98)}${secret}` } }).response('save', 500).last(['list', 'save']),
+      'a text that is cut after 200 letters': (w) => w.card(shownAs(`${'x '.repeat(98)}${secret}`), ['list']),
+    };
+    for (const [place, ask] of Object.entries(places)) {
+      const answer = await ask(people(row)), all = JSON.stringify([answer, answer.prompt, answer.line ? actionView(answer, 'en') : cardView(answer, 'en')]);
+      for (let length = secret.length; length > 2; length--) assert.ok(!all.includes(secret.slice(0, length)), `${place}: ${secret.slice(0, length)} in ${all}`);
+      assert.ok(all.includes('•••'), `${place}: ${all}`);
+    }
+  }
+});
+
+test('what the database gave from another column stays readable, although it is as short as a secret', async () => {
+  const w = people({ id: 12, pin: '12', visits: 12 }).request('open', 'GET /api/people/3').sql('open', 'app/api/people/route.ts:7', 'SELECT id, visits FROM people WHERE id = 3', [], { table: 'people', rows: [{ id: 3, visits: 12 }] }).response('open');
+  const card = await w.card(shownAs('12', { evidence: [inAnswer('list', 'visits', { id: 12, visits: 12 })] }), ['list'], 12);
+  assert.deepEqual([card.source.kind, card.text, card.source.read.cell.key, card.source.read.value, card.now], ['strong', '12', { id: '12' }, 12, { stored: '12' }]);
+  // Three letters are no accident any more. A number is one too.
+  const longer = await people({ id: 482, pin: '482', visits: 4482 }).card(shownAs('4482', { evidence: [inAnswer('list', 'visits', { id: 482, visits: 4482 })] }), ['list'], 4482);
+  assert.deepEqual([longer.source.read.cell.key, longer.text, longer.source.read.value], [{ id: '•••' }, '4482', 4482]);
+  const same = await people({ pin: '4482', visits: 4482 }).card(shownAs('4,482', { evidence: [inAnswer('list', 'visits', { id: 1, visits: 4482 })] }), ['list'], 4482);
+  assert.deepEqual([same.source.kind, same.source.read.value, same.source.read.stored, same.now], ['strong', '•••', '•••', { stored: '•••' }]);
+  // What the database, the code and the tool call something is no value.
+  const names = await world({ strong: { id: 'int4!', password: 'text', local: 'int4' } }).request('list', 'GET /api/list').sql('list', 'app/api/list/route.ts:5', 'SELECT id, password, local FROM strong', [], { table: 'strong', rows: ['strong', 'local', 'list', 'public', 'GET'].map((password, id) => ({ id, password, local: 20 + id })) }).response('list')
+    .card(shownAs('20', { evidence: [inAnswer('list', 'local', { id: 0, local: 20 })] }), ['list'], 20);
+  assert.deepEqual([names.source.kind, names.source.read.cell.table, names.source.read.cell.column, names.requests.list.method, names.requests.list.path], ['strong', 'strong', 'local', 'GET', '/api/•••']);
+  assert.match(names.prompt, /^Source: strong\.local, id = 0 \(strong match\)$/m);
+});
+
+test('the number of a row is no secret, although its column is called like one', async () => {
+  for (const [column, number, isShown] of [['session_id', 12, true], ['customer_key', 482, true], ['key', 3, true], ['pin', 12, false], ['session_id', 4821, false], ['access_code', 482, false]]) {
+    const row = { id: 7, [column]: number, visits: 20 }, w = world({ bookings: { id: 'int4!', [column]: 'int4', visits: 'int4' } }).request('list', 'GET /api/list');
+    for (const [source, read] of [['strong', w.sql('list', 'app/api/list/route.ts:5', `SELECT id, ${column}, visits FROM bookings`, [], { table: 'bookings', rows: [row] }).response('list')], ['missing', world({ bookings: { id: 'int4!' } }).request('list', 'GET /api/list').response('list')]]) {
+      const card = await read.card(shownAs('20', { evidence: [inAnswer('list', 'visits', row)] }), ['list'], 20, { label: `Room ${number}`, page: `/rooms/${number}` });
+      assert.deepEqual([card.source.kind, card.label, card.page], [source, ...(isShown ? [`Room ${number}`, `/rooms/${number}`] : ['Room •••', '/rooms/•••'])], column);
+    }
+  }
+  // Tables of components want a `key` in every row: often the id again, as a text.
+  const w = world({ users: { id: 'int4!', visits: 'int4' } }).request('list', 'GET /api/users').sql('list', 'app/api/users/route.ts:5', 'SELECT id, visits FROM users', [], { table: 'users', rows: [{ id: 1042, visits: 20 }] }).response('list');
+  const card = await w.card(shownAs('20', { evidence: [inReact('visits', { key: '1042', id: 1042, visits: 20 })] }), ['list'], 20, { label: 'User 1042', page: '/users/1042' });
+  assert.deepEqual([card.label, card.page, card.source.read.cell.key], ['User 1042', '/users/1042', { id: '1042' }]);
+});
+
+test('a key, a token that somebody typed and the password in an address are hidden in every error and label', async () => {
+  for (const [message, safe = message] of [
+    [`invalid input syntax for type integer: "${LIVE}"`, 'invalid input syntax for type integer: "•••"'], ['permission denied for ghp_abcdefghijklmnop1234', 'permission denied for •••'],
+    [`invalid input syntax for type uuid: "${TOKEN}"`, 'invalid input syntax for type uuid: "•••"'], ['cannot reach postgres://app:quiet-river@db.local/shop', 'cannot reach postgres://app:•••@db.local/shop'],
+    ['invalid input syntax for type integer: "twelve"'], ['duplicate key value violates unique constraint "UQ_97672ac88f789774dd47f7c8be3"'], ['null value in column "password" of relation "users" violates not-null constraint'],
+    ['Task-1234567890 and highs_and_lows']]) {
+    const w = people({ pin: 'zz9' }).request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = $1', ['x'], { error: { code: '22P02', message } }).response('save', 500);
+    const last = await w.last(['list', 'save']);
+    assert.equal(last.request.errors[0].message, safe);
+    assert.ok(last.prompt.includes(safe), last.prompt);
+  }
+  // A key that the page has cut, or that stands right behind a word.
+  for (const [text, safe] of [['The key that this server uses is now sk_live_51Hq8ZbXyzAb'.slice(0, 40), 'The key that this server uses is now sk_'], ['This is the key of the shop: sk_live_51Hq8ZbXyzAb'.slice(0, 40), 'This is the key of the shop: •••'],
+    ['To reset the password, open: 8f3b2c1d9e4a7f608f3b'.slice(0, 40), 'To reset the password, open: •••'], ['Copysk-live-4f9a8b7c6d5e', 'Copy•••'], ['iPhone 15 Pro Max 256GB Space Grey 12', 'iPhone 15 Pro Max 256GB Space Grey 12']]) {
+    assert.equal((await visits(people({ pin: 'x9' }, 'id, name, visits'), { label: text })).label, safe);
+  }
+});
+
 test('a value that is written like a key is hidden, whatever its column is called, and also where the database never gave it', async () => {
   const w = world({ integrations: { id: 'int4!', provider: 'text', setup: 'text' } }).request('list', 'GET /api/integrations')
     .sql('list', 'app/api/integrations/route.ts:4', 'SELECT id, provider, setup FROM integrations', [], { table: 'integrations', rows: [{ id: 1, provider: 'stripe', setup: 'sk_live_51Hq8ZbXyz' }] }).response('list');
@@ -718,6 +1087,10 @@ test('a secret in the address of the page and of its requests', async () => {
   assert.deepEqual([card.text, card.page, card.requests.page.path], ['ali@example.com', '/invite/•••', '/api/invites/•••']);
   const encoded = await invited(invites('ab+/cd12==', undefined, 'ab%2B%2Fcd12%3D%3D'), '/invite/ab%2B%2Fcd12%3D%3D');
   assert.deepEqual([encoded.page, encoded.requests.page.path], ['/invite/•••', '/api/invites/•••'], 'written for an address');
+  const mixed = await invited(invites('ab+/cd12==', undefined, 'ab%2b%2Fcd12=='), '/invite/file.ab%2b%2Fcd12==.pdf');
+  assert.deepEqual([mixed.page, mixed.requests.page.path], ['/invite/•••', '/api/invites/•••'], 'written in another way, with something around it');
+  const word = await invited(invites('hunter2', undefined, 'hunter2/mail?again=1'), '/of/a.hunter2/b?pin=hunter2#hunter2');
+  assert.deepEqual([word.page, word.requests.page.path], ['/of/•••/b', '/api/invites/•••/mail'], 'a part of the address goes as a whole');
   const short = await invited(invites('4839'), '/verify/4839');
   assert.deepEqual([short.page, short.requests.page.path], ['/verify/•••', '/api/invites/•••'], 'four digits');
 });

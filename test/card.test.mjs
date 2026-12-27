@@ -354,9 +354,9 @@ test('candidates: a click picks one, by its number', async () => {
 
 test('a single candidate is not called more than one cell, and a click picks it', async () => {
   const points = cellOf('tasks', { id: '1' }, 'points'), site = 'app/api/board/route.ts:5';
-  const store = story().send('board', 'GET /api/board').read('board', cellOf('tasks', { id: '1' }, 'id'), 1, { site }).read('board', points, 3, { site }).read('board', cellOf('users', { id: '3' }, 'id'), 3, { site });
+  const store = story().send('board', 'GET /api/board').read('board', cellOf('tasks', { id: '1' }, 'id'), 1, { site }).read('board', points, 3, { site }).read('board', cellOf('tasks', { id: '4' }, 'assigneeId'), 3, { site });
   const loose = (key, siblings) => ({ from: 'react', requestId: null, key, siblings, distance: 1, row: 'loose', passed: false, asProp: false });
-  const asked = { ids: ['board'], evidence: [loose('points', { id: 1 }), loose('id', { name: 'Ada' })] };
+  const asked = { ids: ['board'], evidence: [loose('points', { id: 1 }), loose('assigneeId', { id: 4 })] };
   for (const [lang, source, title, row] of [['en', 'This may be the cell.', 'Click it if it is the right one.', 'tasks table, id = 1, points column'],
     ['tr', 'Bu hücre olabilir.', 'Doğruysa tıkla.', 'tasks tablosu, id = 1, points sütunu']]) {
     const card = await cardOf(store, '3', { ...asked, lang }), { lines, list } = viewOf(card, lang);
@@ -395,6 +395,32 @@ Request: GET /api/total, app/api/total/route.ts:9
 Rows that were read:
   items, id = 1: name = …, price = 30
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`);
+});
+
+test('a number that is also the id of a row: the card and the text for the AI say so, and do not deny it', async () => {
+  const placed = async (cell, value, { key = 'id', siblings = {}, evidence = [inAnswer('new', key, siblings)], lang = 'en' } = {}) => {
+    const store = story().send('new', 'POST /api/orders').read('new', cell, value);
+    const card = await cardOf(store, String(value), { ids: ['new'], evidence, lang });
+    const [text] = viewOf(card, lang).lines.filter(({ name }) => name === texts[lang].card.source).map((line) => line.text);
+    assert.equal(card.prompt.split('\n')[1], `${texts[lang].card.source}: ${text}`);
+    return [card.source.kind, text];
+  };
+  const order = cellOf('orders', { id: '1042' }, 'id');
+  assert.deepEqual(await placed(order, 1042), ['computed', 'This may be a count, or the id of orders 1042.']);
+  assert.deepEqual(await placed(order, 1042, { lang: 'tr' }), ['computed', 'Bir sayım ya da orders 1042 satırının id değeri olabilir.']);
+  assert.deepEqual(await placed(order, 1042, { evidence: [] }), ['missing', 'This may be a count, or the id of orders 1042.']);
+  assert.deepEqual(await placed(cellOf('tasks', { id: '7' }, 'position'), 4, { key: 'position', siblings: { id: 7 } }), ['computed', 'This may be a count, or the position of tasks 7.']);
+  // A key that is a text stays here, as in every list for the AI. Without a key there is only the table.
+  assert.deepEqual(await placed(cellOf('seats', { email: 'ali@example.com' }, 'position'), 4, { key: 'position' }), ['computed', 'This may be a count, or the position of seats ….']);
+  assert.deepEqual(await placed(cellOf('seats', null, 'position'), 4, { key: 'position' }), ['computed', 'This may be a count, or the position of seats.']);
+});
+
+test('a number that must not be shown is not told by the id with the same number either', async () => {
+  const store = story().send('new', 'POST /api/orders').read('new', cellOf('orders', { id: '1042' }, 'id'), 1042).read('new', cellOf('orders', { id: '1042' }, 'total'), 3);
+  const card = await cardOf(store, '1042', { ids: ['new'], evidence: [inAnswer('new', 'pin')] });
+  assert.equal(card.text, '•••');
+  assert.equal(card.source.place, undefined);
+  assert.deepEqual(viewOf(card).lines.map(({ text }) => text).filter((text) => text.includes('1042')), []);
 });
 
 test('missing: the rows that were read, without their texts in what goes to the AI', async () => {
@@ -688,6 +714,10 @@ test('a file that was saved again is marked, in the project of the request', asy
   assert.match((await card(folder, 'en', nobodyWrote)).prompt, /^ {2}50 {2}read with GET \/api\/me {2}app\/api\/buy\/route\.ts:24 \(the file has changed since then\)$/m, 'the line that had read the value before');
   store.read('again', user('api_token'), 'route.ts');
   assert.match((await card(folder, 'en')).prompt, /app\/api\/buy\/route\.ts:31 \(the file has changed since then\)/, 'a secret that is called like a file');
+  const both = story().send('pay', 'POST /api/pay', { at: 50_000, click: 'c1', label: 'Pay' }).change('pay', 'orders', 1, { site: 'app/api/daily/route.ts:18' })
+    .send('track', 'POST /api/track', { click: 'c1', label: 'Pay' }).change('track', 'logs', 1, { site: 'app/api/buy/route.ts:24' });
+  const last = await ask({ ...sourcesOf(both), root: () => folder }, 'last', { tab: 'tab', page: '/', lang: 'en' });
+  assert.deepEqual(actionView(last, 'en').lines.map(({ text }) => text).filter((text) => text.includes('table')), ['orders table, app/api/daily/route.ts:18', 'logs table, app/api/buy/route.ts:24 (the file has changed since then)'], 'also of the second request of a click');
   for (const nowhere of [null, path.join(folder, 'missing')]) assert.doesNotMatch((await card(nowhere, 'en')).prompt, /has changed/);
 });
 

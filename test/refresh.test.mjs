@@ -17,8 +17,10 @@ before(async () => { browser = await chromium.launch({ channel: 'chrome', headle
 after(async () => { await browser?.close(); });
 
 const TABLES = { orders: { id: 'int4!', status: 'text', customer: 'text' }, products: { id: 'int4!', name: 'text', price: 'float8', stock: 'int4' }, reviews: { id: 'int4!', rating: 'float8' },
-  bookings: { id: 'int4!', day: 'date', room: 'int4' }, carts: { id: 'int4!', total: 'float8' }, items: { id: 'int4!', name: 'text' }, notes: { id: 'int4!', text: 'text' }, accounts: { id: 'int4!', plan: 'text', seats: 'int4' } };
+  bookings: { id: 'int4!', day: 'date', room: 'int4' }, carts: { id: 'int4!', total: 'float8' }, items: { id: 'int4!', name: 'text' }, notes: { id: 'int4!', text: 'text' }, accounts: { id: 'int4!', plan: 'text', seats: 'int4' },
+  cart_items: { id: 'int4!', cart_id: 'int4', product: 'text', qty: 'int4' } };
 const ROWS = {
+  cart_items: [{ id: 31, cart_id: 3, product: 'Mug', qty: 2 }, { id: 32, cart_id: 3, product: 'Plate', qty: 1 }],
   orders: [{ id: 12, status: 'pending', customer: 'Ali' }, { id: 13, status: 'shipped', customer: 'Bora' }, { id: 14, status: 'shipped', customer: 'Can' }],
   products: [{ id: 3, name: 'Mug', price: 20, stock: 2 }, { id: 4, name: 'Plate', price: 35, stock: 10 }], carts: [{ id: 3, total: 40 }], items: [{ id: 1, name: 'Old mug' }, { id: 2, name: 'Plate' }], reviews: [{ id: 7, rating: 3 }], bookings: [{ id: 4, day: '2027-01-05', room: 12 }], notes: [{ id: 5, text: 'call back' }], accounts: [{ id: 1, plan: 'free', seats: 5 }],
 };
@@ -76,14 +78,14 @@ function serverOf(calls, page) {
   const w = world(TABLES);
   for (const { id, address, method, body } of [...(page ? [{ id: 'page', address: page }] : []), ...calls]) {
     const { table, id: one, rows } = rowsAt(address, body), [[column, value] = []] = Object.entries(body ?? {});
-    if (method === 'DELETE') w.request(id, `DELETE ${address}`, { click: 'Delete' }).sql(id, `app/api/${table}/[id]/route.ts:14`, `DELETE FROM ${table} WHERE id = $1`, [one], { rowCount: 1 }).response(id);
+    if (method === 'DELETE') w.request(id, `DELETE ${address}`, { click: 'Delete' }).sql(id, `app/api/${table}/[id]/route.ts:14`, `DELETE FROM ${table} WHERE ${one ? 'id' : 'cart_id'} = $1`, [one ?? 3], { rowCount: one ? 1 : rows.length }).response(id);
     else if (body) w.request(id, `PUT ${address}`, { click: 'Save' }).sql(id, `app/api/${table}/[id]/route.ts:14`, `UPDATE ${table} SET ${column} = $1 WHERE id = $2 RETURNING *`, [value, one], { table, rows }).response(id);
     else w.request(id, `GET ${address}`).sql(id, `app/${table}/data.ts:6`, `SELECT * FROM ${table}${one ? ' WHERE id = $1' : ''}`, one ? [one] : [], { table, rows }).response(id);
   }
   return w;
 }
 
-const NO = 'no', changed = (table) => `stale: app/api/${table}/[id]/route.ts:14`, SHIPPED = changed('orders'), LEFT = changed('products'), GONE = changed('items');
+const NO = 'no', changed = (table) => `stale: app/api/${table}/[id]/route.ts:14`, SHIPPED = changed('orders'), LEFT = changed('products'), GONE = changed('items'), PAID = 'stale';
 const ORDER = '/api/orders/12', ORDERS = '/api/orders', MUG = '/api/products/3', ITEMS = '/api/items';
 // `right` is what a person would say who knows the page. These answers were written down before the rule that gives them.
 // `said`: what the tool says where it is wrong. It keeps quiet about a stale value rather than accuse a healthy page.
@@ -113,6 +115,12 @@ for (const [name, text, old, right, why, { page, said = right, ...act } = {}] of
   ['Deleted', 'gone', 'Old mug', NO, 'the message names what is gone'],
   ['DeletedBelow', 'gone', 'Old mug', NO, 'the message names what is gone, and the server made the list again', { page: ITEMS }],
   ['DeletedOrder', 'gone', 'Ali', NO, 'the page of the order says that it is gone', { page: ORDER }],
+  ['Receipt', 'line', 'Mug', NO, 'what was bought is listed once more, and paying has emptied the cart'],
+  ['Messages', 'gone', 'Old mug', NO, 'the message names what is gone, as an entry in a list of messages'],
+  ['Paged', 'gone', 'Old mug', NO, 'the same, and the page keeps its items in an object'],
+  ['Reviews', 'count', '2', NO, 'two reviews are counted, and by chance two are in stock', { page: MUG }],
+  ['PaidStays', 'line', 'Mug', PAID, 'the paid cart is still on the screen', { said: NO }],
+  ['OwnStore', 'status', 'pending', SHIPPED, 'the store of the app keeps the old status', { said: NO }],
   ['Listed', 'item-1', 'Old mug', GONE, 'the list still has the row'],
   ['ListedByIndex', 'item-1', 'Old mug', GONE, 'the same, and its keys only count the rows'],
   ['ServerRows', 'item-1', 'Old mug', GONE, 'the list still has the row, and only the server knows of the list', { page: ITEMS }],
@@ -131,7 +139,7 @@ for (const [name, text, old, right, why, { page, said = right, ...act } = {}] of
   ['Elsewhere', 'status', 'pending', SHIPPED, 'the answer goes into another state'],
   ['Stock', 'stock', '2', LEFT, 'one is chosen, and by coincidence one is left', { page: MUG }],
   ['Count', 'stock', '2', LEFT, 'the new stock is typed and nowhere else', { page: MUG, type: '9' }],
-]) test(`${name}, ${text}: ${right === NO ? 'healthy' : 'stale'}, ${why}${said === right ? '' : ' (missed: a healthy page writes the new value too)'}`, async () => {
+]) test(`${name}, ${text}: ${right === NO ? 'healthy' : 'stale'}, ${why}${said === right ? '' : ' (missed: a healthy page can look the same)'}`, async () => {
   await Promise.all(Object.keys(REACTS).map(async (version) => {
     const { shown, calls } = await ask(version, name, text, act), w = serverOf(calls, page), now = calls.at(-1).method === 'DELETE' ? 'gone' : Object.values(calls.at(-1).body)[0];
     assert.equal(shown.text, old);

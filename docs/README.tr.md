@@ -2,6 +2,8 @@
 
 Çalışan uygulamanda yanlış duran değere Alt ile tıkla. Veritabanında hangi hücreden geldiğini, onu hangi kod satırının yazdığını ve olası sebebi gör.
 
+Postgres kullanan Next.js ve Vite uygulamaları için bir geliştirme aracı. Kendi bilgisayarında çalışır, kanıtı AI'ına vereceğin metin olarak çıkarır.
+
 ```sh
 npx but-why npm run dev
 ```
@@ -37,6 +39,7 @@ Resimdeki karttan kopyalanan metin:
 ```text
 Ekrandaki değer: 20 (sayfa /client, "Coins" yazısının yanında)
 Kaynak: users.coins, id = u1 (güçlü eşleşme)
+Okundu: GET /api/me, app/api/me/route.ts:7
 Geçmiş, yeniden eskiye:
   20   POST /api/buy    app/api/buy/route.ts:17   (50 okumuştu: route.ts:10)
   150  POST /api/daily  app/api/daily/route.ts:9
@@ -70,9 +73,9 @@ Araç hiçbir zaman "kesin" demez. Güçlü eşleşme de yanılabilir: koda yazd
 
 ## Nasıl çalışır
 
-Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül `pg`, Drizzle ve Prisma yüklenirken araya girer, gördüklerini `127.0.0.1` üzerindeki toplayıcıya gönderir. Toplayıcı `but-why` komutunun içinde çalışır: SQL'i Postgres'in kendi ayrıştırıcısıyla okur, geçmişi bellekte tutar, tıkladığın değerin kaynağını bulur. Sayfaya eklenen bir betik de tıklamayı yakalayıp kartı çizer.
+Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül `pg`, Drizzle ve Prisma sorgularını izler, geçmişlerini bellekte tutar, sayfana da tıklamayı yakalayıp kartı çizen bir betik ekler.
 
-Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
+SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
 
 ## Neyle çalışır
 
@@ -87,28 +90,27 @@ Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin günc
 
 ## Neler denendi, neler ölçüldü
 
-Hepsi Windows 11'de, Ryzen 7 9700X işlemcili bir bilgisayarda.
+Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda.
 
-- **Next.js 16.5.3.** Ekrandaki değerden onu okuyan ve yazan kod satırlarına Drizzle 0.45.4, Prisma 7.10.1 ve Prisma 6.19.3 ile ulaşıldı. Node 22.15.0, 22.24.0, 24.24.0 ve 26.15.1 ile denendi. Ayrıntılar [gate.md](gate.md) dosyasında.
-- **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Kaçan hata, sunucuda çizilen bir sayfadaki tek haneli bir sayıydı. Sağlam sayfaların hiçbirinde sebep yazılmadı. 88 güçlü eşleşmenin 88'i doğruydu. Prisma ile yazılan sayfalar Prisma 5, 6 ve 7'de aynı sonucu verdi.
-- **Vite 8.4.6.** Kart ve kopyalanan metin Express, Fastify ve Hono ile kontrol edildi.
+- **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Sağlam sayfaların hiçbirinde sebep yazılmadı.
+- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 141'i doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
+- **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono.
 - **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta iki ölçümde 5,5 ve 5,8 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
 - **Paket.** Sıkıştırılmış hâli 360 KB.
-- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 141'i doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 225 ms, Node 22.15.0'da 341 ms daha uzun sürdü.
 
 ## Bilinen sınırlar
 
 macOS ve Linux'ta henüz denenmedi.
 
+- Yalnız Postgres izlenir: `pg`, Prisma ve `pg` üzerindeki Drizzle. MongoDB, MySQL, SQLite, `pg.native`, `prisma dev` ve tarayıcıdan doğrudan Supabase izlenmez.
+- Yalnız kendi bilgisayarında, `localhost` ile açılan sayfada çalışır. Tünel arkasında ve Codespaces'te çalışmaz.
 - Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz.
 - Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır, tek haneli bir sayıya da sebep yazılmaz.
 - Araç açılmadan önceki ya da uygulamanın dışından gelen yazmalar geçmişte yoktur.
-- Yalnız Postgres izlenir: `pg`, Prisma ve `pg` üzerindeki Drizzle. `pg.native`, başka veritabanları ve tarayıcıdan doğrudan Supabase izlenmez.
-- Yalnız kendi bilgisayarında, `localhost` ya da `127.0.0.1` ile açılan sayfada çalışır. Tünel arkasında, Codespaces'te ve tarayıcıda açılan VS Code tünelinde çalışmaz.
-- Content-Security-Policy'si betiği engelleyen sayfaya betik eklenmez. Terminale bunu yazar.
-- Next.js 15'te `next dev` webpack ile çalışır, bu desteklenmez: `next dev --turbopack` kullan.
+- Next.js 15 `next dev` komutunu webpack ile çalıştırır, orada sorgular kaçabilir: `next dev --turbopack` kullan.
 - Edge ortamı, HTTPS'li Vite ve Node dışı sunucular çalışmaz.
+- Content-Security-Policy'si betiği engelleyen sayfaya betik eklenmez. Terminale bunu yazar.
 - Artı eksi düğmelerine art arda hızlı basmak kayıp yazma olarak görünebilir.
 - Fare gerekir. Kart klavye odağını almaz.
 - Turborepo yalnız listelenen değişkenleri geçirir: `globalPassThroughEnv` içine `NODE_OPTIONS` ve `BUT_WHY_*` ekle (belgesinden alındı, denenmedi).

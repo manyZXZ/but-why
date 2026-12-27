@@ -14,8 +14,10 @@ const missingName = 'null value in column "name" of relation "items" violates no
 const save = (options) => story().send('save', 'POST /api/items', { click: 'c1', label: 'Save', ...options });
 const verdict = (store, click = ['save'], later = []) => {
   const found = diagnoseAction(store.requests(...click), store.requests(...later));
-  return found && `${found.request.id}: ${found.reason}`;
+  return found && `${found.request.id}: ${found.reason}${found.partly ? ', partly' : ''}`;
 };
+/** One click that also counts itself in the statistics. */
+const paid = (options) => save(options).send('stats', 'POST /api/stats', { click: 'c1' }).change('stats', 'stats', 1), BOTH = ['save', 'stats'];
 
 const actions = [
   ['500, no write', () => verdict(save({ status: 500 })), 'save: error'],
@@ -29,6 +31,12 @@ const actions = [
   ['200, the name was taken: P2002', () => verdict(save().fail('save', 'P2002', 'Unique constraint failed')), null],
   ['200, a query that reads failed', () => verdict(save().fail('save', '42P01', 'relation "x" does not exist', { write: false })), null],
   ['rolled back, 400', () => verdict(save({ status: 400 }).rollBack('save', 'app/api/buy/route.ts:9')), 'save: error'],
+  ['everything was rolled back, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9')), 'save: rolled-back'],
+  ['rolled back because a later write failed, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').fail('save', '23502', missingName)), 'save: rejected'],
+  ['rolled back because a later write changed no row, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').change('save', 'stock', 0)), 'save: zero-rows'],
+  ['rolled back because the name was taken, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').fail('save', '23505', 'duplicate key value')), 'save: rolled-back'],
+  ['one transaction was rolled back, the next one saved, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').write('save', itemName, 'Cup')), null],
+  ['rolled back, then a retry saved', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').send('retry', 'POST /api/items').write('retry', itemName, 'Cup'), ['save'], ['retry']), null],
   ['500, and a GET of the same click writes a view log', () => verdict(save({ status: 500 }).send('list', 'GET /api/items', { click: 'c1' }).change('list', 'stats', 1), ['save', 'list']), 'save: error'],
   ['the same with HEAD and OPTIONS', () => verdict(save({ status: 500 }).send('head', 'HEAD /api/items', { click: 'c1' }).change('head', 'stats', 1)
     .send('ask', 'OPTIONS /api/items', { click: 'c1' }).change('ask', 'stats', 1), ['save', 'head', 'ask']), 'save: error'],
@@ -36,7 +44,21 @@ const actions = [
   ['a write inside WITH, its count is not known', () => verdict(save({ status: 500 }).change('save', 'stats', null)), null],
   ['save wrote, statistics answered 500', () => verdict(save().write('save', itemName, 'Cup').send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), ['save', 'stats']), null],
   ['save still running, statistics answered 500', () => verdict(save({ status: null }).send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), ['save', 'stats']), null],
+  ['the database refused the payment, statistics saved', () => verdict(paid({ status: 500 }).fail('save', '23514', 'violates check constraint'), BOTH), 'save: error, partly'],
+  ['the payment was rolled back and answered 400, statistics saved', () => verdict(paid({ status: 400 }).rollBack('save', 'app/api/buy/route.ts:9'), BOTH), 'save: error, partly'],
+  ['the payment was rolled back and answered 200, statistics saved', () => verdict(paid().rollBack('save', 'app/api/buy/route.ts:9'), BOTH), 'save: rolled-back, partly'],
+  ['the payment was refused and answered 200, statistics saved', () => verdict(paid().fail('save', '23514', 'violates check constraint'), BOTH), 'save: rejected, partly'],
+  ['the payment changed 0 rows and answered 409, statistics saved', () => verdict(paid({ status: 409 }).change('save', 'items', 0), BOTH), 'save: error, partly'],
+  ['the database refused the payment, statistics still running', () => verdict(save({ status: 500 }).fail('save', '23514', 'violates check constraint').send('stats', 'POST /api/stats', { click: 'c1', status: null }), BOTH), 'save: error'],
+  ['the payment answered 500 before it wrote anything, statistics saved: nobody knows whether it wanted to write', () => verdict(paid({ status: 500 }), BOTH), null],
+  ['one of two requests changed 0 rows and answered 200, the other one saved', () => verdict(paid().change('save', 'items', 0), BOTH), null],
+  ['the item was there already: 409, statistics saved', () => verdict(paid({ status: 409 }).fail('save', '23505', 'duplicate key value'), BOTH), null],
+  ['both failed', () => verdict(save({ status: 500 }).send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), BOTH), 'save: error'],
+  ['refused, and the same click sent it again and saved', () => verdict(save({ status: 500 }).fail('save', '40001', 'could not serialize access').send('stats', 'POST /api/items', { click: 'c1' }).change('stats', 'items', 1), BOTH), null],
+  ['the first of two items is saved, the second one refused, at the same address', () => verdict(save().change('save', 'items', 1).send('stats', 'POST /api/items', { click: 'c1', status: 500 }).fail('stats', '23514', 'violates check constraint'), BOTH), 'stats: error, partly'],
   ['the first try answered 500, a retry saved', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items').write('retry', itemName, 'Cup'), ['save'], ['retry']), null],
+  ['the first try answered 500, a part of the retry was dropped', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items', { incomplete: true }), ['save'], ['retry']), null],
+  ['500, a part of it was dropped', () => verdict(save({ status: 500, incomplete: true })), null],
   ['the retry failed too', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items', { status: 500 }), ['save'], ['retry']), 'save: error'],
   ['a later request to another address saved', () => verdict(save({ status: 500 }).send('other', 'POST /api/news').write('other', itemName, 'x'), ['save'], ['other']), 'save: error'],
   ['a later request with another method saved', () => verdict(save({ status: 500 }).send('other', 'PUT /api/items').write('other', itemName, 'x'), ['save'], ['other']), 'save: error'],
@@ -61,9 +83,9 @@ for (const [name, run, expected] of actions) test(`last action: ${name}: ${expec
 const nowOf = (now) => (now === null ? null : now === 'gone' ? { gone: true } : now === 'unreadable' ? { error: 'timeout' } : { stored: now });
 
 /** The diagnoses for the value that `by` read last. */
-function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, literal = false, origin }) {
+function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, origin, ...more }) {
   const read = store.reads([by]).filter((one) => one.cell === cell).at(-1);
-  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { literal, origin }), { kind, read, confirmed }, nowOf(now));
+  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { origin, ...more }), { kind, read, confirmed }, nowOf(now));
 }
 const kinds = (diagnoses) => diagnoses.map(({ kind }) => kind).join(' + ') || 'none';
 
@@ -220,6 +242,37 @@ const races = [
   ['a job without a request wrote after the other request', () => race((store) => store.write('daily', coins, 150).write(null, coins, 70)), 'none'],
 ];
 for (const [name, build, expected] of races) test(`lost write: ${name}: ${expected}`, () => assert.equal(kinds(lost(build())), expected));
+
+// A match that is not strong: where it is open whether the text shows the cell at all, nothing that happened to the cell is its cause.
+const loose = { from: 'react', requestId: null, key: 'price', siblings: { price: 20 }, distance: 1, row: 'loose', passed: false, asProp: false }, sure = { ...loose, row: 'none' };
+const doubts = [
+  ['a text of the code with the same number, "Free returns for 20 days"', { kind: 'weak', confirmed: true, literal: true }, false],
+  ['the same from a cache', { kind: 'cache', confirmed: true, literal: true }, false],
+  ['something else on the page has the same value', { kind: 'weak', confirmed: true, rival: true }, false],
+  ['the same from a cache', { kind: 'cache', confirmed: true, rival: true }, false],
+  ['a number, and only objects of an unknown row have it', { kind: 'weak', confirmed: true, evidence: [loose, loose] }, false],
+  ['the same, and one object whose row is known', { kind: 'weak', confirmed: true, evidence: [loose, sure] }, true],
+  ['a number without any object', { kind: 'weak', confirmed: true }, true],
+  ['nothing on the page holds the text', { kind: 'weak', origin: null }, false],
+  ['the same, but an object shows the cell', { kind: 'weak', origin: null, confirmed: true }, true],
+  ['a cache that another address filled', { kind: 'cache', page: ['here'] }, false],
+  ['the same, but an object shows the cell', { kind: 'cache', page: ['here'], confirmed: true }, true],
+  ['nothing speaks against it', { kind: 'weak' }, true],
+];
+for (const [name, options, isCause] of doubts) test(`not strong: ${name}: ${isCause ? 'its cause' : 'no cause'}`, () => {
+  const changed = later(page(price, 20).send('here', 'GET /profile'), price, 15), written = race(daily(150)).send('here', 'GET /profile');
+  for (const now of ['15', null]) assert.equal(kinds(look(changed, { by: 'open', cell: price, now, ...options })), isCause ? 'stale' : 'none', 'stale');
+  for (const now of ['20', null]) assert.equal(kinds(look(written, { by: 'again', now, ...options })), isCause ? 'lost-update' : 'none', 'lost write');
+});
+
+test('not strong: a word that only objects of an unknown row have, a number that the database writes as text, a single digit', () => {
+  const word = later(page(itemName, 'Old mug'), itemName, 'New mug'), decimal = later(page(price, '20.00', { stored: '20' }), price, '15.00', { stored: '15' });
+  assert.equal(kinds(look(word, { by: 'open', cell: itemName, kind: 'weak', evidence: [loose], now: 'New mug' })), 'stale');
+  assert.equal(kinds(look(decimal, { by: 'open', cell: price, kind: 'weak', confirmed: true, evidence: [loose], now: '15' })), 'none');
+  const changed = later(page(price, 5), price, 7), digit = race(daily(150), { value: 2 });               // "Ships in 2 days"
+  for (const [confirmed, expected] of [[false, 'none'], [true, 'stale']]) assert.equal(kinds(look(changed, { by: 'open', cell: price, now: '7', confirmed })), expected, 'strong');
+  for (const [options, expected] of [[{ kind: 'weak' }, 'none'], [{ kind: 'weak', confirmed: true }, 'lost-update'], [{ kind: 'strong', confirmed: false }, 'lost-update']]) assert.equal(kinds(look(digit, { by: 'again', now: '2', ...options })), expected);
+});
 
 test('the request never read the value, only an earlier write of its own returned it: none', () => {
   const store = story().send('buy', 'POST /api/buy').send('daily', 'POST /api/daily').write('buy', coins, 40).read('buy', coins, 40, { fromWrite: true })

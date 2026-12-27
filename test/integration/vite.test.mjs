@@ -58,13 +58,16 @@ async function project(t, server, node = process.execPath) {
     undo.push(terminal.stop);
     child.stdout.setEncoding('utf8').on('data', (part) => { terminal.out += part; });
     child.stderr.setEncoding('utf8').on('data', (part) => { terminal.err += part; });
+    const withOutput = (error) => { throw new Error(`${error.message}:\n${terminal.out}${terminal.err}`); };
     terminal.says = (text, times = 1) => until(() => {
       if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}`);
       return terminal.out.split(text).length > times;
-    }, `"${text}"`, 60_000).catch((error) => { throw new Error(`${error.message}:\n${terminal.out}${terminal.err}`); });
+    }, `"${text}"`, 60_000).catch(withOutput);
     /** What the tool itself wrote, and what the app did. */
     const lines = (own) => terminal.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ') === own);
     terminal.tool = () => lines(true).map((line) => line.slice('but-why: '.length));
+    /** Waits until the tool has written that many lines. It gathers for a second what the app loads before it names it, and an app may be done by then. */
+    terminal.told = (count) => until(() => terminal.tool().length >= count, `line ${count} of the tool`).catch(withOutput);
     terminal.errors = () => lines(false).join('\n');
     return terminal;
   }
@@ -174,6 +177,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
       const page = await context.newPage();
       await page.goto(shop.page);
       await saveAndReward(shop, page, terminal, await buy(shop, page));
+      await terminal.told(2);
       assert.deepEqual([terminal.tool(), said], [[...watching, ...next], []]);
     });
   }
@@ -197,6 +201,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
 
     const terminal = shop.run(command);
     await buy(shop, await open(terminal));
+    await terminal.told(2);
     assert.deepEqual([terminal.tool(), said], [[...watching, ...next], []]);
   });
 
@@ -208,6 +213,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
     const page = await context.newPage();
     await page.goto(shop.page);
     await saveAndReward(shop, page, server, await buy(shop, page));
+    await Promise.all([server.told(1), vite.told(1)]);
     assert.deepEqual([server.tool(), vite.tool(), said], [watching, next, []]);
   });
 
@@ -217,7 +223,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
       const terminal = shop.run(shop.node('ts-node/dist/bin.js', 'app.ts'), { watched });
       await terminal.says('API is ready');
       const user = await (await fetch(`${shop.api}/api/me`)).json();
-      if (watched) await until(() => terminal.tool().length, 'the line of the tool');
+      if (watched) await terminal.told(1);
       await terminal.stop();
       return { out: terminal.out, errors: terminal.errors(), user, tool: terminal.tool() };
     };
