@@ -62,7 +62,7 @@ function agoText(at: number, now: number, t: Texts): string {
 
 /** What was read before the value on screen, and with which request. */
 const beforeText = (card: Card, before: CellRead, longest: number, t: Texts): (string | null)[] =>
-  [valueText(before.value, longest), t.readWith(requestText(card, before.requestId, t)), placeText(before, card.changedFiles, t)];
+  [valueText(before.value, longest), before.requestId === null ? t.readOutside : t.readWith(requestText(card, before.requestId, t)), placeText(before, card.changedFiles, t)];
 
 /** The method and path of a request. */
 function requestText({ requests }: Card, requestId: string | null, t: Texts): string {
@@ -207,11 +207,10 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column)} (${t[source.kind]})`);
     if (card.read) line(t.read, agoText(card.read.at, now, t), readText(card, card.read, card.readAt, t));
     if (cell.key) {
-      const writer = card.writerSeen ? card.writes[0] : undefined, before = card.writes[writer ? 1 : 0];
+      const writer = card.writerSeen ? card.writes[0] : undefined, { before } = card;
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
       else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
-      if (card.before) line(t.before, ...beforeText(card, card.before, ON_CARD, t));
-      else if (before) line(t.before, writeText(before, t, ON_CARD), whoAndWhere(card, before, t));
+      if (before) line(t.before, ...('how' in before ? [writeText(before, t, ON_CARD), whoAndWhere(card, before, t)] : beforeText(card, before, ON_CARD, t)));
       for (const write of card.later) line(t.then, writeText(write, t, ON_CARD), agoText(write.at, now, t), whoAndWhere(card, write, t));
     }
     const unseen = unseenText(card, t, ON_CARD);
@@ -239,7 +238,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
 
 /** The history as a table: value, request, line of code. */
 function historyText(card: Card, read: CellRead, t: Texts): string[] {
-  const { later, writes, writerSeen, diagnoses } = card;
+  const { later, writes, writerSeen, before, diagnoses } = card;
   const lost = diagnoses.find((diagnosis) => diagnosis.kind === 'lost-update');
   const isWinner = ({ at, ranAt, requestId }: CellWrite): boolean => at === lost?.winner.at && ranAt === lost.winner.ranAt && requestId === lost.winner.requestId;
   const row = (write: CellWrite): string[] => {
@@ -250,7 +249,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
   };
   const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), card.forgotWrites ? t.forgotWrites : t.writerUnseen]]), ...writes.map(row)];
-  if (card.before) rows.splice(later.length + 1, 0, beforeText(card, card.before, 40, t).map((part) => part ?? ''));
+  if (before && !('how' in before)) rows.splice(later.length + 1, 0, beforeText(card, before, 40, t).map((part) => part ?? ''));
   const widths = [0, 1, 2].map((column) => Math.max(...rows.map((cells) => (cells.length > 2 || column === 0 ? cells[column]!.length : 0))));
   return rows.map((cells) => `  ${cells.map((cell, column) => cell.padEnd((widths[column] ?? 0) + 2)).join('')}`.trimEnd());
 }

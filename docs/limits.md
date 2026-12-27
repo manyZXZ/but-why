@@ -36,6 +36,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - Writes from before the tool started, or from outside your app, are not seen.
 - What a trigger or a cascade writes into other rows or tables is not seen.
+- `stock = stock - 1` does not tell what it left. If somebody changes the value from outside before your app reads it again, the card names that query as the writer.
+- When the tool cannot keep up with your app, it drops rows: if a newer write of the same value is among them, the card names the older writer.
+- Reads outside a request are dropped then without a hint.
 - A script that calls `process.exit()` right after its first write never shows that write.
 - With Prisma 5 and 6 a finished script can stay up to 2 s (first query unanswered) or 5 s (server silent at login).
 - An app that changes `DATABASE_URL` between `new PrismaClient()` and its first query is read at the new address.
