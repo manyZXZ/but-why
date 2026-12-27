@@ -436,6 +436,111 @@ test('an action of which something was dropped is not called unsaved', async () 
   assert.deepEqual([saved.line, saved.diagnosis, actionView(saved, 'en').notes], ['"Order", POST /order, 200, 1 write seen', null, []]);
 });
 
+// ---- One click that sends several requests: all of them are the action
+const checks = { code: '23514', message: 'new row for relation "orders" violates check constraint "paid"' };
+const till = () => world({ orders: { id: 'int4!', status: 'text' }, logs: { id: 'int4!', text: 'text' }, stock: { id: 'int4!', left: 'int4' } });
+/** Pay sends the payment and a line for the log, in this order. */
+const pays = (pay, { track = 'POST /api/track', logs = (w) => w.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', ['paid'], { rowCount: 1 }), status = 200, tracked = 200, first = 'pay' } = {}) => {
+  const steps = { pay: (w, more) => { const paying = pay(w.request('pay', 'POST /api/pay', { click: 'Pay', ...more })); return status === null ? paying : paying.response('pay', status); }, track: (w, more) => logs(w.request('track', track, { click: 'Pay', ...more })).response('track', tracked) };
+  return steps[first === 'pay' ? 'track' : 'pay'](steps[first](till()), { sameClick: true });
+};
+const marksPaid = (more) => (w) => w.sql('pay', 'pay.ts:9', 'UPDATE orders SET status = $1 WHERE id = $2', ['paid', 12], { rowCount: 1, ...more });
+const nothing = (w) => w;
+/** The corner, the card and the text for the AI about the last click. */
+const clicked = async (w, lang = 'en') => { const last = await w.last(['pay', 'track'], '/shop', lang); return { ...last, view: actionView(last, lang) }; };
+
+test('Pay writes the order and then a line for the log: both are named, whichever came first', async () => {
+  const last = await clicked(pays(marksPaid()));
+  assert.equal(last.line, '"Pay", POST /api/pay, 200, 1 write seen; POST /api/track, 200, 1 write seen');
+  assert.deepEqual([last.view.title, last.view.lines, last.view.causes], ['"Pay", POST /api/pay, 200, 1 write seen', [{ name: 'Wrote to', text: 'orders table, pay.ts:9' },
+    { name: 'Same click', text: 'POST /api/track, 200, 1 write seen' }, { name: 'Wrote to', text: 'logs table, track.ts:2' }], []]);
+  assert.equal(last.prompt, `Last action: "Pay", POST /api/pay, 200 (page /shop)
+Result: 1 write seen.
+Wrote to: orders table, pay.ts:9
+Same click: POST /api/track, 200, 1 write seen
+Wrote to: logs table, track.ts:2
+Task: Find the cause in the code, then fix it. Do not touch unrelated code.`);
+  assert.equal((await clicked(pays(marksPaid(), { first: 'track' }))).line, '"Pay", POST /api/track, 200, 1 write seen; POST /api/pay, 200, 1 write seen');
+});
+
+test('the database refuses the payment and the log is written: the payment comes first, with its error, and is not called saved', async () => {
+  const says = { en: ['Only part of this click was saved: POST /api/pay returned 500, I saw no write.', 'Same click: POST /api/track, 200, 1 write seen'],
+    tr: ['Bu tıklamanın yalnız bir kısmı kaydedildi: POST /api/pay 500 döndü, yazma görmedim.', 'Aynı tıklama: POST /api/track, 200, 1 yazma görüldü'] };
+  for (const [lang, [cause, other]] of Object.entries(says)) for (const first of ['pay', 'track']) {
+    const last = await clicked(pays(marksPaid({ error: checks }), { status: 500, first }), lang), error = last.view.causes[0].text[0];
+    assert.match(last.line, /^"Pay", POST \/api\/pay, 500, .*; POST \/api\/track, 200, 1 /);
+    assert.ok(error.includes(checks.message) && error.endsWith('(pay.ts:9)'), error);
+    assert.deepEqual([last.view.causes.map(({ title }) => title), last.view.lines.map(({ name, text }) => `${name}: ${text}`)[0]], [[cause], other]);
+    const lines = last.prompt.split('\n');
+    assert.deepEqual([lines[1], lines[2], lines[3]], [cause, error, other]);
+  }
+  const back = (w) => marksPaid({ tx: 't' })(w.tx('t', 'begin')).tx('t', 'rollback');
+  assert.equal((await clicked(pays(back))).view.causes[0].title, 'Only part of this click was saved: POST /api/pay returned 200 and its write was rolled back (pay.ts:9).');
+  assert.equal((await clicked(pays(marksPaid({ rowCount: 0 }), { status: 409 }))).view.causes[0].title, 'Only part of this click was saved: the write at pay.ts:9 changed 0 rows.');
+  assert.equal((await clicked(pays(marksPaid({ error: checks })))).view.causes[0].title, 'Only part of this click was saved: POST /api/pay returned 200 but its write failed.');
+});
+
+test('the statistics fail and the payment is saved: the failure comes first, and the payment does not look unsaved', async () => {
+  const silent = await clicked(pays(marksPaid(), { logs: nothing, tracked: 500 }));
+  assert.equal(silent.line, '"Pay", POST /api/track, 500, no write seen; POST /api/pay, 200, 1 write seen');
+  assert.deepEqual([silent.diagnosis, silent.view.causes], [null, []]);
+  assert.doesNotMatch(silent.prompt, /not saved|only part/i);
+  assert.match(silent.prompt, /^Same click: POST \/api\/pay, 200, 1 write seen\nWrote to: orders table, pay\.ts:9$/m);
+
+  const refused = await clicked(pays(marksPaid(), { logs: (w) => w.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', [null], { error: { code: '23502', message: 'null value in column "text"' } }), tracked: 500 }));
+  assert.equal(refused.view.causes[0].title, 'Only part of this click was saved: POST /api/track returned 500, I saw no write.');
+  assert.match(refused.prompt, /^Same click: POST \/api\/pay, 200, 1 write seen\nWrote to: orders table, pay\.ts:9$/m);
+});
+
+test('the log is written and the payment has no answer yet: the corner says so', async () => {
+  const last = await clicked(pays(nothing, { status: null }));
+  assert.equal(last.line, '"Pay", POST /api/track, 200, 1 write seen; POST /api/pay, still running');
+  assert.deepEqual(last.view.causes, []);
+});
+
+test('two requests of one click fail: each one is named with its own error', async () => {
+  const last = await clicked(pays(marksPaid({ error: checks }), { status: 500, logs: (w) => w.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', [null], { error: { code: '23502', message: 'null value in column "text"' } }), tracked: 503 }));
+  assert.equal(last.view.causes[0].title, 'Not saved: the request returned 500, I saw no write.');
+  assert.ok(last.view.notes.includes('POST /api/track: Database error: null value in column "text" (track.ts:2)'), last.view.notes.join('\n'));
+  assert.match(last.prompt, /^Same click: POST \/api\/track, 503, no write seen\nDatabase error: null value in column "text" \(track\.ts:2\)$/m);
+});
+
+test('of many requests of one click the corner names three that failed or wrote, the card six, and both stay small', async () => {
+  const w = till();
+  for (let i = 0; i < 40; i++) {
+    w.request(`r${i}`, `POST /api/part/${i}`, { click: 'Upload', sameClick: i > 0 });
+    if (i >= 30) w.sql(`r${i}`, 'part.ts:3', 'INSERT INTO logs (text) VALUES ($1)', ['x'], { rowCount: 1 });
+    w.response(`r${i}`, i === 20 ? 500 : 200);
+  }
+  const last = await w.last([]), view = actionView(last, 'en');
+  assert.equal(last.line, '"Upload", POST /api/part/20, 500, no write seen; POST /api/part/30, 200, 1 write seen; POST /api/part/31, 200, 1 write seen');
+  assert.deepEqual(view.lines.filter(({ name }) => name === 'Same click').map(({ text }) => text), [30, 31, 32, 33, 34].map((i) => `POST /api/part/${i}, 200, 1 write seen`).concat('34 more requests'));
+  assert.match(last.prompt, /^Same click: 34 more requests$/m);
+  assert.match((await w.last([], '/', 'tr')).prompt, /^Aynı tıklama: 34 istek daha$/m);
+  assert.ok(JSON.stringify(last).length < 8_000, `${JSON.stringify(last).length} characters`);
+});
+
+test('no request of the click shows a secret: not in its address, its error or its key', async () => {
+  const TOKEN = 'q7Zk2mXv9LpR4tWn8sBd', w = pays(marksPaid({ error: checks }), { status: 500, track: `POST /api/track/${TOKEN}`,
+    logs: (one) => one.sql('track', 'track.ts:2', 'INSERT INTO logs (text) VALUES ($1)', [TOKEN], { error: { code: '23505', message: `Key (text)=(${TOKEN}) already exists.` } }), tracked: 500 });
+  const last = await w.last(['pay', 'track'], '/shop');
+  assert.ok(!JSON.stringify(last).includes(TOKEN.slice(0, 8)), JSON.stringify(last));
+  assert.match(last.prompt, /^Same click: POST \/api\/track\/•••, 500/m);
+
+  // Only WHERE has seen this one, and only an error of the database that one.
+  const door = await world({ invites: { token: 'text!', used: 'bool' } }).request('pay', 'POST /api/pay', { click: 'Pay' }).sql('pay', 'pay.ts:9', 'SELECT 1', [], { error: { code: 'P0001', message: 'the invite maple-leaf-door was used by 5b1c9d2e7f3a4b6c' } }).response('pay', 500)
+    .request('track', 'POST /api/track', { click: 'Pay', sameClick: true }).sql('track', 'track.ts:2', 'UPDATE invites SET used = true WHERE token = $1', ['maple-leaf-door'], { rowCount: 0 })
+    .sql('track', 'track.ts:3', 'SELECT 1', [], { error: { code: '22P02', message: `invalid input syntax for type uuid: "${TOKEN}"` } }).sql('track', 'track.ts:4', 'SELECT 1', [], { error: { code: 'P0001', message: `no ${TOKEN} here` } }).response('track', 500).last(['pay', 'track']);
+  assert.ok(!JSON.stringify(door).includes('maple-leaf') && !JSON.stringify(door).includes(TOKEN.slice(0, 8)), door.prompt);
+});
+
+test('one request of the click has lost its writes under load: another one that failed without a write is not called unsaved', async () => {
+  const last = await clicked(pays(nothing, { status: 500, logs: (w) => w.dropped('track') }));
+  assert.deepEqual([last.diagnosis, last.view.notes.includes(GAP.en)], [null, true]);
+  const refused = await clicked(pays(marksPaid({ error: checks }), { status: 500, logs: (w) => w.dropped('track') }));
+  assert.equal(refused.view.causes[0]?.title, 'Not saved: the request returned 500, I saw no write.', 'the database refused it, whatever the other one did');
+});
+
 // ---- An app that reads a timestamp without a zone as UTC: `setTypeParser(1114, (text) => new Date(text + 'Z'))`
 
 test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has changed, and the write was seen', async () => {

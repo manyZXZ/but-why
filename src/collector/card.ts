@@ -5,7 +5,7 @@ import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { cellId, diagnoseAction, diagnoseValue, holds, isHeldBack, isLater, isSameMoment, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
+import { cellId, diagnoseAction, diagnoseValue, hasFailed, holds, isHeldBack, isLater, isSameMoment, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
@@ -22,12 +22,14 @@ export interface Card { source: Source; page: string; label: string | null; read
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
+  others: RequestInfo[]; more: number;                                                                         // what the same click sent besides `request`, those that failed or wrote first; more: how many are left out
   noQuery: boolean; hasGaps: boolean }                                                                         // the app has not used a database yet; no diagnosis was made because the history lacks something
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
 export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
+const MOST_REQUESTS = 6, IN_CORNER = 3;                      // of one click
 const SHORT = 3, LONG = 8;                                   // letters of a secret: shorter ones are also ordinary numbers; no other text has longer ones by chance
 const CUT = 40;                                              // letters after which the page cuts a label
 
@@ -464,18 +466,27 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
 
 // ---- The card of the last action
 
+/** `first`, then what failed, then what wrote, then what has no answer yet, all in the order they were sent, then the others, the newest first. `told`: how many come before those. */
+function inTurn(sent: RequestInfo[], first: RequestInfo | undefined): { all: RequestInfo[]; told: number } {
+  const turnOf = (request: RequestInfo): number => (request === first ? 0 : hasFailed(request) ? 1 : request.writes > 0 ? 2 : request.status === null ? 3 : 4);
+  const all = [...sent].sort((a, b) => turnOf(a) - turnOf(b) || (turnOf(a) === 4 ? b.at - a.at : a.at - b.at));
+  return { all, told: Math.max(1, all.filter((request) => turnOf(request) < 4).length) };
+}
+
 /** `sameClick` and `later` as in `diagnoseAction`, `requestIds`: what the page has asked for. */
 export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], requestIds: string[], page: string, lang: Lang): Promise<ActionCard | null> {
   const sent = sameClick.filter(({ method }) => !onlyReads(method)).sort((a, b) => a.at - b.at);
   const noQuery = !sources.store.queried([...requestIds, ...sameClick.map(({ id }) => id)], sources.root);
   const found = noQuery ? null : diagnoseAction(sent, later);                   // nobody saw what became of it
-  const hasGaps = !found && sent.some(mayHaveSaved);
-  const shown = found?.kind === 'not-saved' ? found.request : sent.filter(({ writes }) => writes > 0).at(-1) ?? sent.at(-1);
-  if (!shown) return null;
-  const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: shown.tableWrites, addresses: [withoutQuery(page), withoutQuery(shown.path)], texts: [shown.label, ...shown.errors.map(typedIn)] });
-  const request = mask.request(shown);
-  const sites = [shown.rolledBack, ...[...shown.errors, ...shown.tableWrites, ...shown.wrote].map(({ site }) => site)];
-  const changedFiles = await findChanged(sites.map((site) => ({ requestId: shown.id, site, at: shown.at })), sources);
-  const { page: address, ...action } = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles, noQuery, hasGaps, page: withoutQuery(page) });
-  return { ...action, line: actionLine(action.request, lang, noQuery), prompt: actionPrompt(action, address, lang) };
+  const { all, told } = inTurn(sent, found?.request), shown = all.slice(0, MOST_REQUESTS);
+  if (!shown.length) return null;
+  const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: all.flatMap(({ tableWrites }) => tableWrites),
+    addresses: [withoutQuery(page), ...all.map(({ path }) => withoutQuery(path))], texts: all.flatMap(({ label, errors }) => [label, ...errors.map(typedIn)]) });
+  const [request, ...others] = shown.map((one) => mask.request(one)) as [RequestInfo, ...RequestInfo[]];
+  const changedFiles = await findChanged(shown.flatMap(({ id, at, rolledBack, errors, tableWrites, wrote }) =>
+    [rolledBack, ...[...errors, ...tableWrites, ...wrote].map(({ site }) => site)].map((site) => ({ requestId: id, site, at }))), sources);
+  const { page: address, ...action } = mask.everywhere({ request, others, more: all.length - shown.length, diagnosis: found && { ...found, request }, changedFiles, noQuery,
+    hasGaps: !found && sent.some(mayHaveSaved), page: withoutQuery(page) });
+  const line = [action.request, ...action.others].slice(0, Math.min(told, IN_CORNER)).map((one, place) => actionLine(place ? { ...one, label: null } : one, lang, noQuery)).join('; ');
+  return { ...action, line, prompt: actionPrompt(action, address, lang) };
 }

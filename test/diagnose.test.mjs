@@ -14,8 +14,10 @@ const missingName = 'null value in column "name" of relation "items" violates no
 const save = (options) => story().send('save', 'POST /api/items', { click: 'c1', label: 'Save', ...options });
 const verdict = (store, click = ['save'], later = []) => {
   const found = diagnoseAction(store.requests(...click), store.requests(...later));
-  return found && `${found.request.id}: ${found.reason}`;
+  return found && `${found.request.id}: ${found.reason}${found.partly ? ', partly' : ''}`;
 };
+/** One click that also counts itself in the statistics. */
+const paid = (options) => save(options).send('stats', 'POST /api/stats', { click: 'c1' }).change('stats', 'stats', 1), BOTH = ['save', 'stats'];
 
 const actions = [
   ['500, no write', () => verdict(save({ status: 500 })), 'save: error'],
@@ -42,6 +44,18 @@ const actions = [
   ['a write inside WITH, its count is not known', () => verdict(save({ status: 500 }).change('save', 'stats', null)), null],
   ['save wrote, statistics answered 500', () => verdict(save().write('save', itemName, 'Cup').send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), ['save', 'stats']), null],
   ['save still running, statistics answered 500', () => verdict(save({ status: null }).send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), ['save', 'stats']), null],
+  ['the database refused the payment, statistics saved', () => verdict(paid({ status: 500 }).fail('save', '23514', 'violates check constraint'), BOTH), 'save: error, partly'],
+  ['the payment was rolled back and answered 400, statistics saved', () => verdict(paid({ status: 400 }).rollBack('save', 'app/api/buy/route.ts:9'), BOTH), 'save: error, partly'],
+  ['the payment was rolled back and answered 200, statistics saved', () => verdict(paid().rollBack('save', 'app/api/buy/route.ts:9'), BOTH), 'save: rolled-back, partly'],
+  ['the payment was refused and answered 200, statistics saved', () => verdict(paid().fail('save', '23514', 'violates check constraint'), BOTH), 'save: rejected, partly'],
+  ['the payment changed 0 rows and answered 409, statistics saved', () => verdict(paid({ status: 409 }).change('save', 'items', 0), BOTH), 'save: error, partly'],
+  ['the database refused the payment, statistics still running', () => verdict(save({ status: 500 }).fail('save', '23514', 'violates check constraint').send('stats', 'POST /api/stats', { click: 'c1', status: null }), BOTH), 'save: error'],
+  ['the payment answered 500 before it wrote anything, statistics saved: nobody knows whether it wanted to write', () => verdict(paid({ status: 500 }), BOTH), null],
+  ['one of two requests changed 0 rows and answered 200, the other one saved', () => verdict(paid().change('save', 'items', 0), BOTH), null],
+  ['the item was there already: 409, statistics saved', () => verdict(paid({ status: 409 }).fail('save', '23505', 'duplicate key value'), BOTH), null],
+  ['both failed', () => verdict(save({ status: 500 }).send('stats', 'POST /api/stats', { click: 'c1', status: 500 }), BOTH), 'save: error'],
+  ['refused, and the same click sent it again and saved', () => verdict(save({ status: 500 }).fail('save', '40001', 'could not serialize access').send('stats', 'POST /api/items', { click: 'c1' }).change('stats', 'items', 1), BOTH), null],
+  ['the first of two items is saved, the second one refused, at the same address', () => verdict(save().change('save', 'items', 1).send('stats', 'POST /api/items', { click: 'c1', status: 500 }).fail('stats', '23514', 'violates check constraint'), BOTH), 'stats: error, partly'],
   ['the first try answered 500, a retry saved', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items').write('retry', itemName, 'Cup'), ['save'], ['retry']), null],
   ['the first try answered 500, a part of the retry was dropped', () => verdict(save({ status: 500 }).send('retry', 'POST /api/items', { incomplete: true }), ['save'], ['retry']), null],
   ['500, a part of it was dropped', () => verdict(save({ status: 500, incomplete: true })), null],

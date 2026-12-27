@@ -38,13 +38,13 @@ export function world(tables, models = {}, limits = undefined) {
 
   const steps = {
     store, arrive,
-    /** `parent`: the request that led to this one. `click`: the button that did. `page`: false if the page does not know this request, or belongs to another tab. */
-    request(id, line, { parent, click, page = !parent } = {}) {
+    /** `parent`: the request that led to this one. `click`: the button that did. `sameClick`: with the click before. `page`: false if the page does not know this request, or belongs to another tab. */
+    request(id, line, { parent, click, sameClick = false, page = !parent } = {}) {
       const [method, path] = line.split(' ');
       tell({ t: 'request', id, method, path });
       if (parent) tell({ t: 'child', parent, id });
       // The page keeps quiet about a GET that no click started.
-      if (page && (click || method !== 'GET')) waiting.push({ t: 'initiator', tab: 'tab', requestId: id, clickId: click ? `c${++clicks}` : null, label: click ?? null });
+      if (page && (click || method !== 'GET')) waiting.push({ t: 'initiator', tab: 'tab', requestId: id, clickId: click ? `c${sameClick ? clicks : ++clicks}` : null, label: click ?? null });
       return steps;
     },
     response: (id, status = 200) => tell({ t: 'response', id, status }),

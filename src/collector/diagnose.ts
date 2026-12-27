@@ -5,7 +5,8 @@ import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
 
 export type Diagnosis =
-  | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back' }
+  | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back';
+    partly: boolean }                                        // another request of the same click has saved something
   | { kind: 'stale'; now: Now | null; writer: CellWrite | null }
   | { kind: 'lost-update'; winner: CellWrite; readBefore: CellRead; overwritten: CellWrite };
 
@@ -61,14 +62,26 @@ function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-save
 /** It may have saved something: a part of what it did was dropped. */
 export const mayHaveSaved = ({ incomplete, writes, status }: RequestInfo): boolean => incomplete && !writes && status !== null;
 
-/** `later`: what the tab sent after this click, without requests that only read. */
-export function diagnoseAction(sameClick: RequestInfo[], later: RequestInfo[]): Diagnosis | null {
+/** Nobody knows yet, or at all, what it saved. */
+const isOpen = (request: RequestInfo): boolean => request.status === null || request.unanswered || mayHaveSaved(request);
+
+const hasTried = ({ tableWrites, rolledBack, errors }: RequestInfo): boolean => tableWrites.length > 0 || rolledBack !== null || errors.some(({ write, code }) => write && !ordinaryFailure(code));
+
+const failure = (request: RequestInfo): ReturnType<typeof whyNotSaved> => (isOpen(request) || request.writes > 0 ? null : whyNotSaved(request));
+export const hasFailed = (request: RequestInfo): boolean => (request.status ?? 0) >= 400 || failure(request) !== null;
+
+/** A click is saved when all its requests did what they had to. `later`: what the tab sent after this click, without requests that only read. */
+export function diagnoseAction(sameClick: RequestInfo[], later: RequestInfo[]): Extract<Diagnosis, { kind: 'not-saved' }> | null {
   const sent = sameClick.filter(({ method }) => !onlyReads(method));
-  if (sent.some((request) => request.clickId === null || request.status === null || request.unanswered || request.writes > 0 || mayHaveSaved(request))) return null;
+  if (sent.some(({ clickId }) => clickId === null)) return null;
   for (const request of sent) {
-    const reason = whyNotSaved(request);
-    const saved = later.some(({ method, path, writes, incomplete }) => (writes > 0 || incomplete) && method === request.method && path === request.path);
-    if (reason && !saved) return { kind: 'not-saved', request, reason };
+    const reason = failure(request);
+    const again = [...sent.slice(sent.indexOf(request) + 1), ...later].filter(({ method, path }) => method === request.method && path === request.path);
+    if (!reason || again.some(({ writes, incomplete }) => writes > 0 || incomplete)) continue;
+    // Only what tried to write has surely failed to. Else it may be the other request that saves, and this one counts the click.
+    const others = sent.filter((one) => one !== request), partly = others.some(({ writes }) => writes > 0);
+    if ((partly || others.some(isOpen)) && !(reason !== 'zero-rows' && hasTried(request))) continue;
+    return { kind: 'not-saved', request, reason, partly };
   }
   return null;
 }
