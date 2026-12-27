@@ -32,7 +32,8 @@ type Change = Extract<AppEvent, { t: 'tx' }>;
 /** A database under the name that the events of one command give it. */
 export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
   names: Map<string, string>;                                // by column: what the code called it last
-  askedAt: number; answer: Promise<void> | null }            // answer: to the question for a new catalog, while it is open
+  askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
+  arrived: () => void }                                      // ends the wait for the first one
 
 /** An event that cannot be read before its catalog, its models or an earlier event. `owner` null: the end or a mark of a transaction. */
 type Waiting = { asked: boolean; size: number } & ({ event: Query; database: Database; owner: Owner } | { event: Change; owner: null });
@@ -73,6 +74,7 @@ const MOST_IDLE = 300;                                       // requests that do
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
+const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 
 /** What the app did, in memory. */
 export class HistoryStore implements History {
@@ -113,7 +115,7 @@ export class HistoryStore implements History {
     });
   }
 
-  /** Resolves when all that was added is in the history, also what waits for an answer to `askCatalog`. */
+  /** Resolves when all that was added is in the history, also what waits for a catalog that is on its way. */
   async settled(): Promise<void> {
     await this.add([]);
     await Promise.all([...this.databases.values()].map(({ answer }) => answer));
@@ -233,6 +235,7 @@ export class HistoryStore implements History {
         else {
           database.catalog = this.sameCatalog(event) ?? event;
           database.answer = null;
+          database.arrived();
         }
         learnNames(database);
         return;
@@ -289,7 +292,14 @@ export class HistoryStore implements History {
   private databaseOf(run: string, db: string): Database {
     const id = JSON.stringify([run, db]);
     let database = this.databases.get(id);
-    if (!database) this.databases.set(id, database = { run, db, catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer: null });
+    if (!database) {
+      let arrived = (): void => {};
+      const answer = new Promise<void>((resolve) => {
+        arrived = resolve;
+        setTimeout(resolve, FIRST).unref();
+      });
+      this.databases.set(id, database = { run, db, catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer, arrived });
+    }
     return database;
   }
 
