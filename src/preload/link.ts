@@ -126,6 +126,19 @@ function findCollector(): void {
   }
 }
 
+/** The collector this process reports to. */
+export const currentCollector = (): Target | null => target;
+
+/** The one that takes the place of `gone`: when its terminal closes, the command in another terminal starts one within 2 seconds. */
+export async function nextCollector(gone: Target): Promise<Target | null> {
+  for (const end = Date.now() + 2_000; file && Date.now() < end;) {
+    findCollector();
+    if (target && target.token !== gone.token) return target;
+    await new Promise<void>((resolve) => { setTimeout(resolve, 50).unref(); });
+  }
+  return null;
+}
+
 let listening = false;
 
 /** From now on the collector can ask this process. */
