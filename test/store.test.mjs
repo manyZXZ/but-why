@@ -115,7 +115,15 @@ test('two requests write a cell at the same moment: the first read after them te
 
   assert.deepEqual(await after(one, two, read(40, 150), read(20, 900)), ['40', '20'], 'somebody else set it back later');
   assert.deepEqual(await after(one, two, read(7, 150), read(20, 900)), ['40', '20'], 'somebody else wrote in between');
-  assert.deepEqual(await after(one, two, read(20, 120)), ['40', '20'], 'this read may have seen the cell between the two');
+  // As a page does right after a click: this request began when both were written.
+  assert.deepEqual(await after(one, two, request('page', { at: 113 }), read(20, 115)), ['20', '40']);
+  assert.deepEqual(await after(two, request('page', { at: 113 }), read(20, 115), one), ['20', '40']);
+  assert.deepEqual(await after(one, two, request('page', { at: 113 }), read(40, 115), read(20, 900)), ['40', '20']);
+  // Two processes can write down the same millisecond.
+  const sameTime = request('page', { at: 112 });
+  assert.deepEqual(await after(one, two, sameTime, read(20, 113)), ['20', '40']);
+  assert.deepEqual(await after(one, two, sameTime, read(20, 113), read(40, 900)), ['20', '40'], 'somebody else set it back later');
+  assert.deepEqual(await after(one, two, request('page', { at: 105 }), read(20, 115)), ['40', '20'], 'this read may have seen the cell between the two');
   assert.deepEqual(await after(one, { ...two, at: 130 }, read(20, 170)), ['40', '20'], 'the times are far enough apart');
   assert.deepEqual(await after(one, { ...two, requestId: 'one' }, read(20, 150)), ['40', '20'], 'one request knows its own order');
 });
