@@ -178,6 +178,10 @@ const statements = [
   ['delete from members where team_id = $1 and user_id = $2', ['t8', 'u1'], 3, 0],
   ['delete from items where name = $1 returning id, name', ['new'], null, 0],
   ['delete from orders using users where users.id = orders.user_id and users.id = $1 returning orders.id', ['u2'], 3, 0],
+  // Rows that nobody names: they were added, changed or taken away.
+  ['insert into items (name) select name from users', [], 0, 0],
+  ["insert into items (id, name) select id, 'again' from items union all select 999, 'one more' on conflict (id) do update set name = excluded.name", [], 0, 0],
+  ["delete from items where name = 'again'", [], 0, 0],
   // The column rounds what it gets.
   ['update measures set one = $1, whole = $2, hundreds = $3, plain = $4, owned = $5 where id = 1', [4.25, 12.5, 150, '1.0050', '0.05'], 5, 0, 5],
   ['update measures set one = -0.05, whole = 0.4999, hundreds = -50, owned = $1::float8 where id = 1', [0.15], 4, 0, 4],
