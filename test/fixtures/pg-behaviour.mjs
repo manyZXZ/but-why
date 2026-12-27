@@ -20,12 +20,15 @@ const INSERT = 'insert into things values ($1, $2) returning *';
 const shown = (result) => (Array.isArray(result) ? result.map(shown) : result && { ...result, type: result.constructor.name });
 const shownError = (error) => ({ ...error, type: error.constructor.name, message: error.message, stack: error.stack });
 const failed = (promise) => promise.then(() => 'no error', shownError);
+/** The app's own places in a stack. Where the app is called back, and where `pg` throws at once, a line of the tool stands between them. */
+const ownPlaces = ({ stack }) => stack.match(/pg-behaviour\.mjs:\d+:\d+/g);
 
 /** Calls `run` with a callback, and shows what the callback gets and what the call returns. */
 const withCallback = (run) => new Promise((resolve) => {
   const returned = run(function callback(...given) {
     const [error, result] = given;
-    resolve({ returned: typeof returned, self: this?.constructor.name, given: given.length, error: error ? shownError(error) : String(error), result: shown(result) });
+    resolve({ returned: typeof returned, self: this?.constructor.name, given: given.length, error: error ? shownError(error) : String(error), result: shown(result),
+      made: ownPlaces(new Error('made in here')) });
   });
 });
 
@@ -44,6 +47,16 @@ await insert('callback without values', ([number]) => withCallback((callback) =>
 await insert('object', async (values) => shown(await pool.query({ text: INSERT, values })));
 await insert('object and values', async (values) => shown(await client.query({ text: INSERT }, values)));
 await insert('object with a callback', (values) => withCallback((callback) => client.query({ text: INSERT, values, callback })));
+await insert('frozen object with a callback', (values) => withCallback((callback) => client.query(Object.freeze({ text: INSERT, values, callback }))));
+await insert('one object with a callback, twice', ([number]) => new Promise((resolve) => {
+  const got = [];
+  const config = { text: "insert into things values ((select min(id) - 1 from things), 'twice')", callback(error, result) {
+    got.push([this?.constructor.name, error ? shownError(error) : String(error), shown(result)]);
+    if (got.length === 2) resolve({ got, keys: Object.keys(config), number });
+  } };
+  client.query(config);
+  client.query(config);
+}));
 await insert('rows as arrays', async (values) => shown(await pool.query({ text: INSERT, values, rowMode: 'array' })));
 await insert('prepared', async (values) => shown(await client.query({ name: 'one', text: INSERT, values })));
 await insert('prepared again', async (values) => shown(await client.query({ name: 'one', text: INSERT, values })));
@@ -64,7 +77,7 @@ seen['no text'] = [null, undefined].map((config) => {
   try {
     return typeof client.query(config);
   } catch (error) {
-    return `${error.constructor.name}: ${error.message}`;
+    return [error.constructor.name, error.message, ownPlaces(error)];
   }
 });
 
@@ -102,7 +115,7 @@ seen['not handled'] = waiting instanceof Promise && waiting.constructor === Prom
 const single = new pg.Pool({ connectionString, max: 1 });
 seen.contexts = await new Promise((resolve) => {
   const contexts = [];
-  const note = (name) => contexts.push([name, context.getStore() ?? null]);
+  const note = (name) => contexts.push([name, context.getStore() ?? null, ownPlaces(new Error('made in here'))]);
   context.run('first', () => single.connect((error, holder, release) => {
     note('connect');
     context.run('second', () => single.query('select 1', () => {
