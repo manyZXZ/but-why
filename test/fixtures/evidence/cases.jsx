@@ -69,12 +69,17 @@ function Nested() {
   return <div>{orders.map((order) => <ul key={order.id}>{order.lines.map((line) => <li key={line.id}><b data-t={`${order.id}-${line.id}`}>{line.quantity}</b></li>)}</ul>)}</div>;
 }
 
-function Counts() {
-  const [list] = useState([{ id: 'u1', coins: 2 }, { id: 'u2', coins: 2 }, { id: 'u3', coins: 3 }]), [page] = useState(2);
-  return <div><b data-t="length">{list.length}</b><b data-t="page">{page}</b></div>;
+// Each of these numbers is also the coins of some user, and nothing but the one thing in its name makes it a rival.
+function Length() {
+  const [list] = useState([{ id: 'u1', coins: 3 }, { id: 'u2', coins: 50 }, { id: 'u3', coins: 60 }]);
+  return <div><b data-t="length">{list.length}</b><b data-t="other">{list[1].coins}</b></div>;
+}
+function Page() {
+  const [list] = useState([{ id: 'u1', coins: 5 }, { id: 'u2', coins: 50 }]), [page] = useState(5);
+  return <div><b data-t="page">{page}</b><b data-t="other">{list[1].coins}</b></div>;
 }
 function Numbered() {
-  const [list] = useState([{ id: 'u1', coins: 2 }, { id: 'u2', coins: 2 }, { id: 'u3', coins: 2 }, { id: 'u4', coins: 7 }]);
+  const [list] = useState([7, 8, 3, 1, 4].map((coins, i) => ({ id: `u${i + 1}`, coins })));
   return <ol>{list.map((user, i) => <li key={user.id}><i data-t={`from-0-${user.id}`}>{i}</i> <i data-t={`from-1-${user.id}`}>{i + 1}</i> <b data-t={user.id}>{user.coins}</b></li>)}</ol>;
 }
 function Basket() {
@@ -174,6 +179,6 @@ function Big() {
 }
 const BigGroup = () => <section key="1"><Big /></section>;
 
-const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Counts, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep, Big, BigGroup };
 show(Pages);

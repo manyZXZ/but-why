@@ -128,14 +128,17 @@ test('lists in lists: the keys fit in their order', async () => {
   assert.deepEqual(line.rowHints, ['2', '1']);
 });
 
-test('rival: a length, a state, the number of the row, another field or a key is the same number', async () => {
-  for (const { text, rival } of await askBoth('Counts', ['page'])) assert.ok(rival, text);
-  const numbered = await askBoth('Numbered', ['from-1-u2', 'from-0-u3', 'u1', 'u4']);
-  assert.deepEqual(numbered.map(({ text, rival }) => [text, rival]), [['2', true], ['2', true], ['2', true], ['7', false]]);
-  const [same, other] = await askBoth('Basket', ['sum-1', 'sum-2']);
-  assert.deepEqual([same.rival, other.rival], [true, false]);
-  assert.equal((await askBoth('Sizes', ['20']))[0].rival, true);
-  assert.equal((await askBoth('OwnBalance', ['mine']))[0].rival, false);
+for (const [what, page, rivals, others] of [
+  ['the length of a list', 'Length', ['length'], ['other']],
+  ['a state of its own', 'Page', ['page'], ['other']],
+  ['the number of the row, from 0 or from 1', 'Numbered', ['from-1-u3', 'u3', 'from-0-u5', 'u5'], ['u1', 'u4']],
+  ['another field of the row', 'Basket', ['sum-1'], ['sum-2']],
+  ['a key above the text', 'Sizes', ['20'], []],
+  ['nothing else', 'OwnBalance', [], ['mine']],
+]) test(`rival: ${what} is the same number`, async () => {
+  const answers = await askBoth(page, [...rivals, ...others]);
+  assert.deepEqual(answers.map(({ rival }) => rival), [...rivals.map(() => true), ...others.map(() => false)]);
+  assert.ok(answers.every(({ evidence }) => evidence.length), 'a record carries the number too');
 });
 test('literal: React got a string of digits, not a number', async () => {
   const names = [['written', '20'], ['number', '20'], ['string'], ['value'], ['beside', '20'], ['words', '20']];
