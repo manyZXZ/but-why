@@ -39,40 +39,54 @@ function shownOf(value: unknown): Shown {
     rowHints: listOf(rowHints).filter(isText), rival: rival === true, literal: literal === true, cut: cut === true };
 }
 
-function sourceOf(shown: Shown, requestIds: string[], store: History): Source {
-  const { fed, older } = store.find(shown.text, shown.locales, requestIds);
+/** The page that asks. */
+interface Page { store: History; requestIds: string[]; requests: RequestInfo[] }
+type Found = ReturnType<History['find']>;
+
+const lookUp = (shown: Shown, { store, requestIds }: Page): Found => store.find(shown.text, shown.locales, requestIds);
+const addressOf = (request: RequestInfo | undefined): string | undefined => request && `${request.method} ${request.path}`;
+
+function sourceOf(shown: Shown, page: Page, { fed, older }: Found): Source {
+  const { store, requestIds, requests } = page;
   const source = findSource(shown, fed, older, requestIds, store);
   if (source.kind !== 'cache' || source.confirmed) return source;
 
   // Any old request may have read this value. The one that filled the cache went to an address the page asks for too.
-  const pages = new Set(requestIds.map((id) => addressOf(id, store))), cell = cellId(source.read.cell);
-  const read = older.filter((other) => cellId(other.cell) === cell && other.stored === source.read.stored && other.requestId !== null && pages.has(addressOf(other.requestId, store)))
+  const addresses = new Set(requests.map(addressOf)), cell = cellId(source.read.cell);
+  const read = older.filter((other) => cellId(other.cell) === cell && other.stored === source.read.stored && other.requestId !== null && addresses.has(addressOf(store.request(other.requestId))))
     .sort((a, b) => b.at - a.at)[0];
   return read ? { ...source, read } : source;
 }
 
-function addressOf(requestId: string, store: History): string | undefined {
-  const request = store.request(requestId);
-  return request && `${request.method} ${request.path}`;
+/** Answers equal questions once: a long list repeats its texts, and one lookup can take milliseconds. */
+function once<Q, A>(answer: (question: Q) => A, nameOf: (question: Q) => string): (question: Q) => A {
+  const answers = new Map<string, A>();
+  return (question) => {
+    const name = nameOf(question);
+    if (!answers.has(name)) answers.set(name, answer(question));
+    return answers.get(name)!;
+  };
 }
 
 /** What X-ray shows under every text. It does not ask the database. */
-function xray(store: History, requestIds: string[], items: Shown[]): { kind: Source['kind']; stale: boolean }[] {
-  const pageReads = readsByCell(store.reads(requestIds)), pageRequests = requestIds.flatMap((id) => store.request(id) ?? []);
-  return items.map((shown) => {
-    const source = sourceOf(shown, requestIds, store);
+function xray(page: Page, items: Shown[]): { kind: Source['kind']; stale: boolean }[] {
+  const { store, requestIds, requests } = page, pageReads = readsByCell(store.reads(requestIds));
+  const found = once((shown: Shown) => lookUp(shown, page), ({ text, locales }) => JSON.stringify([text, locales]));
+  const mark = once((shown: Shown) => {
+    const source = sourceOf(shown, page, found(shown));
     if (!('read' in source) || !source.read.cell.key) return { kind: source.kind, stale: false };
     const diagnoses = diagnoseValue({ shown, source, read: source.read, writes: store.writes(source.read.cell), writerReads: [],
-      pageReads: pageReads(source.read.cell), pageRequests, now: null, request: (id) => store.request(id) });
+      pageReads: pageReads(source.read.cell), pageRequests: requests, now: null, request: (id) => store.request(id) });
     return { kind: source.kind, stale: diagnoses.some(({ kind }) => kind === 'stale') };
-  });
+  }, (shown) => JSON.stringify(shown));
+  return items.map((shown) => mark(shown));
 }
 
-function card(sources: Sources, requestIds: string[], { shown, label, page, choice }: Record<string, unknown>, lang: Lang): Promise<Card> {
-  const text = shownOf(shown);
-  const source = sourceOf(text, requestIds, sources.store);
+function card(sources: Sources, page: Page, { shown, label, page: address, choice }: Record<string, unknown>, lang: Lang): Promise<Card> {
+  const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
-  return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source, { requestIds, shown: text, label: orNull(label), page: orNull(page) ?? '/', lang });
+  return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
+    { requestIds: page.requestIds, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
 function last(sources: Sources, tab: string, page: string, lang: Lang): ReturnType<typeof actionCardFor> {
@@ -90,9 +104,10 @@ export async function answerPage(collector: Sources, name: string, body: unknown
   if (name === 'page') return remember(collector, initiators(body));
 
   const asked = (body ?? {}) as Record<string, unknown>, lang: Lang = asked.lang === 'tr' ? 'tr' : 'en';
-  const requestIds = listOf(asked.requestIds).filter(isText);
-  if (name === 'xray') return xray(collector.store, requestIds, listOf(asked.items).map(shownOf));
-  if (name === 'card') return card(collector, requestIds, asked, lang);
+  const { store } = collector, requestIds = listOf(asked.requestIds).filter(isText);
+  const page: Page = { store, requestIds, requests: requestIds.flatMap((id) => store.request(id) ?? []) };
+  if (name === 'xray') return xray(page, listOf(asked.items).map(shownOf));
+  if (name === 'card') return card(collector, page, asked, lang);
   if (name === 'last') return last(collector, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);
   throw new Error(`Unknown request: ${name}`);
 }

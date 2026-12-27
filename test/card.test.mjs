@@ -313,6 +313,17 @@ test('xray: the same order, and stale without asking the database', async () => 
     [{ kind: 'missing', stale: false }, { kind: 'weak', stale: true }, { kind: 'computed', stale: false }, { kind: 'strong', stale: false }, { kind: 'weak', stale: false }]);
 });
 
+test('xray: a long list looks up every different text once', async () => {
+  const store = story().send('list', 'GET /api/items');
+  for (let id = 1; id <= 200; id++) store.read('list', item('price', String(id)), id % 2 ? 30 : 45, { at: 10 });
+  const asked = [], { find } = store;
+  store.find = (text, ...rest) => { asked.push(text); return find(text, ...rest); };
+  const items = Array.from({ length: 200 }, (_, i) => shownAs(i % 2 ? '45' : '30', { evidence: i < 2 ? [inAnswer('list', 'price', { id: String(i + 1) })] : [] }));
+  const marks = await ask(sourcesOf(store), 'xray', { requestIds: ['list'], items });
+  assert.deepEqual(asked, ['30', '45']);
+  assert.deepEqual([marks.length, marks.slice(0, 4).map(({ kind }) => kind)], [200, ['strong', 'strong', 'candidates', 'candidates']], 'other evidence, another answer');
+});
+
 // ---- The last action
 
 const FAILED = 'null value in column "name" of relation "items" violates not-null constraint';
