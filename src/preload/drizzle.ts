@@ -51,7 +51,7 @@ export function born(query: object): undefined {
   });
 }
 
-const ROOM = 5;                                              // for the frames between Drizzle's `then` and `execute`
+const ROOM = 4;                                              // the frames that come between Drizzle's `then` and `execute`
 
 /** A Drizzle query runs. Undefined: Drizzle runs it by itself, and `watchPrepared` sees it further in. */
 export function run<T>(query: object, execute: () => T): T | undefined {

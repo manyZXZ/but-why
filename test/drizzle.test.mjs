@@ -164,10 +164,9 @@ test('the app sees the same with and without the tool', async () => {
     // Of the line the tool adds to, only the column differs.
     const [withTool, withoutTool] = [JSON.stringify(watched.answer), body].map((text) => JSON.parse(text.replace(/(query-promise\.js:\d+):\d+/g, '$1')));
     for (const name of ['what a logger sees of raw SQL', 'raw SQL without a value']) {
-      // Raw SQL runs inside the tool: its frames are in these stacks, and none of the others is missing.
-      const [long, whole] = [withTool, withoutTool].map((seen) => seen[name].error.stack.split('\n'));
-      const others = long.filter((line) => !/\/dist\/preload\/|at AsyncLocalStorage\.|at file:.*\/query-promise\.js/.test(line));
-      assert.deepEqual(others.slice(0, whole.length), whole);
+      // Raw SQL runs inside the tool: its frames are in these stacks, and all the others are as without it.
+      const [lines, alone] = [withTool, withoutTool].map((seen) => seen[name].error.stack.split('\n'));
+      assert.deepEqual(lines.filter((line) => !/\/dist\/preload\/|at file:.*\/query-promise\.js/.test(line)), alone);
       withTool[name] = withoutTool[name];
     }
     assert.deepEqual(withTool, withoutTool);
