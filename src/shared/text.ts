@@ -89,6 +89,18 @@ const en = {
   },
   /** What only the page shows. */
   page: {
+    hint: 'Click a value to see where it came from.',
+    locked: 'Clicks open the card until you press Esc.',
+    noAnswer: (name: string | null, request: string) => `${name === null ? '' : `"${name}", `}${request}, no answer`,
+    formField: 'I do not look at form fields: the value here may not be saved yet.',
+    looking: 'Looking for the source.',
+    silent: 'But Why does not answer. Is your app still running with it?',
+    failed: (reason: string) => `But Why could not answer: ${reason}`,
+    showText: 'The text for your AI',
+    copy: 'Copy for AI',
+    copied: 'Copied',
+    notCopied: 'The browser did not allow it',
+    close: 'Close',
   },
 };
 
@@ -176,6 +188,18 @@ const tr: typeof en = {
     databaseError: (message: string, place: string | null) => `Veritabanı hatası: ${message}${place ? ` (${place})` : ''}`,
   },
   page: {
+    hint: 'Nereden geldiğini görmek için bir değere tıkla.',
+    locked: 'Esc\'e basana kadar tıklamalar kartı açar.',
+    noAnswer: (name: string | null, request: string) => `${name === null ? '' : `"${name}", `}${request}, cevap gelmedi`,
+    formField: 'Form alanlarına bakmıyorum: buradaki değer henüz kaydedilmemiş olabilir.',
+    looking: 'Kaynağını arıyorum.',
+    silent: 'But Why cevap vermiyor. Uygulaman hâlâ onunla mı çalışıyor?',
+    failed: (reason: string) => `But Why cevap veremedi: ${reason}`,
+    showText: 'AI\'a gidecek metin',
+    copy: 'AI için kopyala',
+    copied: 'Kopyalandı',
+    notCopied: 'Tarayıcı izin vermedi',
+    close: 'Kapat',
   },
 };
 
