@@ -11,7 +11,8 @@ import type { History, Now, RequestInfo } from './store.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
   readAt: Site[];                                                                                              // every line with which the request of `read` got this value, in order: nobody can tell which of them the page shows
-  requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
+  requests: Record<string, RequestInfo>;                                                                       // with what the texts need: of the table writes only some with 0 rows, of the queries only the newest line
+  readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
@@ -35,6 +36,12 @@ const lastLine = (text: string): string => text.trimEnd().split('\n').at(-1)!;
 function errorLine({ code, message }: Failure): string {
   const text = message.replace(/\x1b\[[\d;]*m/g, '');
   return oneLine(/^P\d{4}$/.test(code ?? '') || /^\s*Invalid `[^`]*` invocation/.test(text) ? lastLine(text) : text);
+}
+
+/** Of the same again and again only the first and the last: the texts name one of these. */
+function ends<T>(all: T[], what: (one: T) => unknown[]): T[] {
+  const names = all.map((one) => JSON.stringify(what(one)));
+  return all.filter((_, i) => names.indexOf(names[i]!) === i || names.lastIndexOf(names[i]!) === i);
 }
 
 const tableOf = ({ db, schema, table }: TableName): string => JSON.stringify([db, schema, table]);
@@ -191,9 +198,12 @@ class Mask {
     return write.table ? { ...write, key: this.key(write.table, write.key) } : write;
   }
 
+  /** Without what no text needs: an import has thousands of queries, and of the writes that changed something their number is enough. */
   request(request: RequestInfo): RequestInfo {
+    const unchanged = request.tableWrites.filter(({ rows }) => rows === 0);
     return { ...request, path: this.address(request.path), label: request.clickId === null ? null : this.label(request.label),
-      tableWrites: request.tableWrites.map((write) => this.tableWrite(write)), errors: request.errors.map((error) => ({ ...error, message: errorLine(error) })) };
+      queries: request.queries.filter((site) => site !== null).slice(-1), tableWrites: ends(unchanged, ({ site, zeroIsFine }) => [site, zeroIsFine]).map((write) => this.tableWrite(write)),
+      errors: ends(request.errors, ({ site, code, write }) => [site, code, write]).map((error) => ({ ...error, message: errorLine(error) })) };
   }
 
   source(source: Source): Source {
