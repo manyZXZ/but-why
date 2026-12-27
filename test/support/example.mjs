@@ -16,7 +16,8 @@ const windows = process.platform === 'win32';
 
 /**
  * The example app fixtures/<name>/ with the packages of this set, in a folder and a database of its own. `start` runs a
- * command in it as a person does, with the tool in front of it unless `tool` is false.
+ * command in it as a person does, with the tool in front of it unless `tool` is false. A program that does not read PORT
+ * gets its command from a function of the port.
  */
 export async function prepareExample(name, set, postgres) {
   const undo = [];
@@ -43,9 +44,10 @@ export async function prepareExample(name, set, postgres) {
 
     const start = async (command, { tool = true, env = {} } = {}) => {
       const port = await freePort(), output = [];
-      const [program, ...args] = tool ? [process.execPath, cli, ...command] : command;
+      const words = typeof command === 'function' ? command(port) : command;
+      const [program, ...args] = tool ? [process.execPath, cli, ...words] : words;
       // npm is a .cmd file on Windows and needs a shell there. The tool brings its own.
-      const child = spawn(program, args, { cwd: folder, detached: !windows, shell: windows && !tool, stdio: ['ignore', 'pipe', 'pipe'],
+      const child = spawn(program, args, { cwd: folder, detached: !windows, shell: windows && program === 'npm', stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8',
           NEXT_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1', DATABASE_URL: url, PORT: String(port), ...env } });
       undo.push(() => stopTree(child));
@@ -54,9 +56,9 @@ export async function prepareExample(name, set, postgres) {
         const socket = net.connect(port, 'localhost').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
       });
       await until(async () => {
-        if (child.exitCode !== null) throw new Error(`${command.join(' ')} ended with ${child.exitCode}:\n${output.join('')}`);
+        if (child.exitCode !== null) throw new Error(`${words.join(' ')} ended with ${child.exitCode}:\n${output.join('')}`);
         return answers();
-      }, command.join(' '), 90_000).catch((error) => { throw new Error(`${error.message}\n${output.join('')}`); });
+      }, words.join(' '), 90_000).catch((error) => { throw new Error(`${error.message}\n${output.join('')}`); });
       // By name, not by number: `next dev` refuses its own socket on 127.0.0.1, and its pages never come alive.
       return { url: `http://localhost:${port}`, output, stop: () => stopTree(child) };
     };

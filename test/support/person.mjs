@@ -28,7 +28,7 @@ const placesOf = (page, texts) => page.evaluate((wanted) => {
   while (walker.nextNode()) nodes.push(walker.currentNode);
   let from = 0;
   const places = wanted.map((text) => {
-    const left = nodes.slice(from), found = left.find(({ data }) => data.trim() === text) ?? left.find(({ data }) => data.includes(text));
+    const ahead = nodes.slice(from), found = ahead.find(({ data }) => data.trim() === text) ?? ahead.find(({ data }) => data.includes(text));
     if (!found) return null;
     from = nodes.indexOf(found) + 1;
     const range = document.createRange(), start = found.data.indexOf(text);

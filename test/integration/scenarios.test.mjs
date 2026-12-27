@@ -50,7 +50,7 @@ function judgeValue({ site }, [text, cell, cause], { card, line, xray, text: onC
     rightCell: named === expected.cell,
     wrongStrong: source.kind === 'strong' && named !== expected.cell,
     wrongCauses: got.causes.filter((one) => !expected.causes.includes(one)),
-    right: named === expected.cell && got.causes.join() === expected.causes.join() && rightLines };
+    right: named === expected.cell && got.causes.join() === expected.causes.join() && rightLines && (!cause?.cached || onCard.includes('may have come from a cache')) };
 }
 
 function judge(app, page, { cards, action, others }) {

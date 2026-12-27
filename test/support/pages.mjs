@@ -3,7 +3,8 @@
  * database cell it came from. `null`: it comes from no single cell, so any cell that is named for it is wrong.
  *
  * `last`: why the last action saved nothing, and the line that shows it. `cause`: what the card of a value should say, with the lines
- * of code behind it. Everything without one is healthy: a diagnosis there is wrong.
+ * of code behind it, and `cached` if it should say that the value may have come from a cache. Everything without one is healthy: a
+ * diagnosis there is wrong.
  */
 const cell = (table, id, column) => ({ table, id, column });
 const of = (table, id) => (column) => cell(table, id, column);
@@ -115,7 +116,7 @@ export const pages = [
       await page.getByText('Price saved.').waitFor();
     },
     values: [['Flat white', item[0]('name')],
-      ['€3.20', item[0]('price_cents'), { stale: [file('menu'), 'WRITE:price'], read: ['app/menu/page.tsx', 'READ:menu'] }],
+      ['€3.20', item[0]('price_cents'), { stale: [file('menu'), 'WRITE:price'], read: ['app/menu/page.tsx', 'READ:menu'], cached: true }],
       ['Cinnamon bun', item[1]('name')], ['€2.75', item[1]('price_cents')]] },
 
   { no: 'Y1', with: 'Drizzle', path: '/wallet',
