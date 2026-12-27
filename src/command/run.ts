@@ -60,6 +60,8 @@ function endShell(shell: ChildProcess): void {
   const children = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${shell.pid} AND Name<>'conhost.exe'"`;
   const script = `for ($i = 0; $i -lt 100; $i++) { if (-not (${children})) { 'none'; break }; Start-Sleep -Milliseconds 100 }`;
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (_error, output) => {
-    if (output.includes('none') && shell.exitCode === null) shell.kill();
+    if (!output.includes('none') || shell.exitCode !== null) return;
+    shell.kill();
+    process.stderr.write('\n');                              // behind the question
   });
 }
