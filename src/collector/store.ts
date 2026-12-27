@@ -35,8 +35,11 @@ export interface Database { run: string; db: string; catalog: Catalog | null; mo
   askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
   arrived: () => void }                                      // ends the wait for the first one
 
-/** An event that cannot be read before its catalog, its models or an earlier event. `owner` null: the end or a mark of a transaction. */
-type Waiting = { asked: boolean; size: number } & ({ event: Query; database: Database; owner: Owner } | { event: Change; owner: null });
+/**
+ * An event that cannot be read before its catalog, its models or an earlier event. `owner` null: the end or a mark of a transaction.
+ * `lines`: its transaction, and its request in its database. What stands in one line is read in its order.
+ */
+type Waiting = { asked: boolean; size: number; lines: string[] } & ({ event: Query; database: Database; owner: Owner } | { event: Change; owner: null });
 
 interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place> }
 interface Column { id: string; names: Set<string> }
@@ -47,6 +50,7 @@ type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list:
 interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[] }
 type Step = Unsaved | { mark: string | null };
 interface Transaction { steps: Step[]; cells: number }
+interface Timed { at: number; ranAt?: number }
 interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[] }
 
 /** A request, or a part of what a command does outside of requests. */
@@ -96,6 +100,7 @@ export class HistoryStore implements History {
   private readonly index = new ValueIndex<KeptRead>();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
+  private held = new Set<Owner | null>();                    // whose events wait
   private queue: Promise<unknown> = Promise.resolve();
   private cells = 0;
   private no = 0;
@@ -163,7 +168,7 @@ export class HistoryStore implements History {
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
-      truncated: all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered),
+      truncated: all.some((one) => one.truncated || this.held.has(one)), unanswered: all.some(({ unanswered }) => unanswered),
     };
     this.infos.set(id, info);
     return info;
@@ -241,11 +246,11 @@ export class HistoryStore implements History {
         return;
       }
       case 'tx':
-        this.waiting.push({ event, owner: null, asked: false, size: 0 });
+        this.waiting.push({ event, owner: null, asked: false, size: 0, lines: [event.tx] });
         return;
       case 'sql': case 'objects': {
-        const { site, at, error } = event, owner = this.ownerOf(event.requestId, run);
-        this.waiting.push({ event, database: this.databaseOf(run, event.db), owner, asked: false, size: 0 });
+        const { site, at, error, tx } = event, owner = this.ownerOf(event.requestId, run), line = JSON.stringify([event.requestId, run, event.db]);
+        this.waiting.push({ event, database: this.databaseOf(run, event.db), owner, asked: false, size: 0, lines: tx === null ? [line] : [tx, line] });
         this.keep(owner);
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
@@ -309,14 +314,14 @@ export class HistoryStore implements History {
       && isDeepStrictEqual(known.searchPath, searchPath) && isDeepStrictEqual(known.columns, columns));
   }
 
-  /** Reads every event that has what it needs. Those of one request and of one transaction are read in their order. */
+  /** Reads every event that has what it needs. */
   private async goOn(): Promise<void> {
-    const left: Waiting[] = [], held = new Set<string | Owner>();
+    if (!this.waiting.length) return;
+    const left: Waiting[] = [], closed = new Set<string>();
     for (const item of this.waiting) {
-      const order = [item.event.tx, item.owner].filter((one) => one !== null);
-      if (!order.some((one) => held.has(one)) && await this.process(item)) continue;
+      if (!item.lines.some((line) => closed.has(line)) && await this.process(item)) continue;
       left.push(item);
-      for (const one of order) held.add(one);
+      for (const line of item.lines) closed.add(line);
     }
     this.waiting = left;
 
@@ -328,6 +333,8 @@ export class HistoryStore implements History {
       this.forgotWrites = true;                              // it may have been one
       if (owner) owner.truncated = true;
     }
+    this.held = new Set(left.map(({ owner }) => owner));
+    this.changed();
   }
 
   /** False: it has to wait. */
@@ -403,9 +410,10 @@ export class HistoryStore implements History {
       return;
     }
     // The last mark of that name counts. It stays: the app can go back to it again.
-    const mark = open.steps.map((step) => 'mark' in step && step.mark === savepoint).lastIndexOf(true);
-    if (state === 'rollback-to' && mark < 0) return;
-    for (const step of open.steps.splice(state === 'rollback' ? 0 : mark + 1)) {
+    const mark = state === 'rollback' ? -1 : open.steps.map((step) => 'mark' in step && step.mark === savepoint).lastIndexOf(true);
+    // A mark that is not here was dropped, or another collector saw it. Everything that is here came after it.
+    if (state === 'rollback-to' && mark < 0) this.forgotWrites = true;
+    for (const step of open.steps.splice(mark + 1)) {
       open.cells -= cellsIn(step);
       if ('owner' in step && step.at >= (step.owner.rolledBack?.at ?? -Infinity)) step.owner.rolledBack = { site: step.site, at: step.at };
     }
@@ -473,10 +481,11 @@ export class HistoryStore implements History {
     return place;
   }
 
-  /** The row had already been deleted: a button that was pressed twice. */
+  /** The last write to the row had deleted it: a button that was pressed twice. */
   private wasGone({ table, key, columns, at }: TableWrite): boolean {
     if (!table || !key || columns !== null) return false;    // a write without columns is a delete
-    return this.writes({ ...table, key, column: Object.keys(key)[0]! }).some(({ how, ranAt }) => how === 'deleted' && ranAt < at);
+    const places = [...this.rows.get(rowIdOf({ ...table, key }))?.places.values() ?? []];
+    return inOrder(places.flatMap(({ writes }) => writes.filter(({ ranAt }) => ranAt < at))).at(-1)?.how === 'deleted';
   }
 
   private family(requestIds: string[]): Family {
@@ -560,11 +569,13 @@ export class HistoryStore implements History {
 
 const tableIdOf = ({ db, schema, table }: TableName): string => JSON.stringify([db, schema, table]);
 const columnIdOf = ({ db, schema, table, column }: TableName & { column: string }): string => JSON.stringify([db, schema, table, column]);
-const rowIdOf = (cell: Cell): string => tableIdOf(cell) + (cell.key ? JSON.stringify(Object.entries(cell.key).sort()) : '');
+const rowIdOf = (row: TableName & { key: RowKey | null }): string => tableIdOf(row) + (row.key ? JSON.stringify(Object.entries(row.key).sort()) : '');
 const readIdOf = ({ cell, codeName, stored }: CellRead): string => rowIdOf(cell) + JSON.stringify([cell.column, codeName, stored]);
 const isSameLine = (a: Site | null, b: Site | null): boolean => a?.line === b?.line && a?.file === b?.file;
 const first = <T>(all: Iterable<T>): T | undefined => all[Symbol.iterator]().next().value;
-const inOrder = <T extends { at: number }>(all: T[]): T[] => all.sort((a, b) => a.at - b.at);
+/** By time. The writes of one transaction got their time together, at its end. */
+const isAfter = (a: Timed, b: Timed): number => a.at - b.at || (a.ranAt ?? a.at) - (b.ranAt ?? b.at);
+const inOrder = <T extends Timed>(all: T[]): T[] => all.sort(isAfter);
 const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length : 0;
 /** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
 const isSecondHalf = (event: Query): boolean => event.t === 'objects' && event.via === 'drizzle';
@@ -575,13 +586,9 @@ function sizeOf(value: unknown): number {
 }
 
 /** Puts a write into a list that is in the order of time. Most writes come in that order. */
-function insert<T extends { at: number; ranAt?: number }>(list: T[], write: T): void {
-  const { at, ranAt = at } = write;
+function insert<T extends Timed>(list: T[], write: T): void {
   let place = list.length;
-  for (; place > 0; place--) {
-    const before = list[place - 1]!;
-    if (before.at < at || (before.at === at && (before.ranAt ?? at) <= ranAt)) break;
-  }
+  while (place > 0 && isAfter(list[place - 1]!, write) > 0) place--;
   list.splice(place, 0, write);
 }
 
