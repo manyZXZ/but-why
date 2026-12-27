@@ -26,6 +26,7 @@ export async function startCollector(): Promise<Collector> {
   const questions = new Map<string, (answer: Answer | null) => void>();
   const queried = new Map<string, Set<string>>();            // by root: the libraries whose queries came
   const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
+  const batches = new Map<string, { no: number; taken: Promise<void> }>();       // the last one of every process
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
@@ -92,10 +93,18 @@ export async function startCollector(): Promise<Collector> {
     for (const [other, its] of roots) if (its === root) for (const name of names) hear(other, { name, known: true });
   };
 
-  const take = async (request: IncomingMessage, run: string): Promise<void> => {
-    const root = decodeURIComponent(String(request.headers['x-but-why-root'] ?? ''));
-    const events = await bodyOf(request) as AppEvent[];
-    if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
+  /** An app whose call timed out, as at a breakpoint, sends the same batch again. Until its body is complete a batch does not count. */
+  const takeOnce = async (request: IncomingMessage): Promise<void> => {
+    const process = headerOf(request, 'process'), no = Number(headerOf(request, 'batch'));
+    const events = await bodyOf(request), last = batches.get(process);
+    if (last && no && no <= last.no) return last.taken;
+    const taken = take(events, headerOf(request, 'run'), decodeURIComponent(headerOf(request, 'root')));
+    if (no) batches.set(process, { no, taken });
+    return taken;
+  };
+
+  const take = async (events: unknown, run: string, root: string): Promise<void> => {
+    if (!isList(events)) throw new SyntaxError('Not a list of events');
     if (root) roots.set(run, root);
     for (const event of events) if (event.t === 'watching') hear(run, event);
     notice(run, root, events);
@@ -110,18 +119,18 @@ export async function startCollector(): Promise<Collector> {
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     if (request.headers.authorization !== `Bearer ${token}`) return void response.writeHead(401).end();
-    const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), run = String(request.headers['x-but-why-run'] ?? '');
+    const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1');
     switch (`${request.method} ${pathname}`) {
       case 'GET /health': return void response.end();
       case 'POST /events': {
-        const taken = take(request, run);
+        const taken = takeOnce(request);
         taking.add(taken);
         await taken.finally(() => taking.delete(taken));
         return void response.end();
       }
       case 'GET /commands':
         stream(response, () => processes.delete(response));
-        processes.set(response, run);
+        processes.set(response, headerOf(request, 'run'));
         return;
       case 'POST /answers': {
         const reply = await bodyOf(request) as Answer;
@@ -174,6 +183,8 @@ export async function startCollector(): Promise<Collector> {
 }
 
 const lineOf = (value: unknown): string => `${JSON.stringify(value)}\n`;
+const headerOf = (request: IncomingMessage, name: string): string => String(request.headers[`x-but-why-${name}`] ?? '');
+const isList = (value: unknown): value is AppEvent[] => Array.isArray(value);
 
 async function bodyOf(request: IncomingMessage): Promise<unknown> {
   const parts: Buffer[] = [];

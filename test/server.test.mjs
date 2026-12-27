@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -50,7 +51,7 @@ async function connect(t, collector, answer, run = 'run-1') {
 /** Runs code in a process of its own, with the tool's real connection to the collector. */
 function run(t, { url, token }, code, env = {}) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { send, listen } = await import('./dist/preload/link.js');
+    const { send, listen, delivered } = await import('./dist/preload/link.js');
     const catalog = ${JSON.stringify(catalog)}, write = ${write}, say = (text) => process.stdout.write(text + '\\n');
     const word = () => new Promise((resolve) => { process.once('message', resolve); });
     ${code}`], { cwd: root, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], detached: process.platform !== 'win32',
@@ -110,6 +111,56 @@ test('a body that cannot be read is refused, and the next one is taken', async (
   for (const body of ['[{', '{}', 'null', '']) assert.equal((await fetch(`${collector.url}/events`, { method: 'POST', body, headers: { authorization } })).status, 400, body);
   assert.equal((await collector.call('/events', { body: [catalog, write(20)] })).status, 200);
   assert.equal(collector.store.writes(cell()).length, 1);
+});
+
+test('a batch that comes twice counts once, and is answered like the first time', async (t) => {
+  const collector = await start(t);
+  const post = (process, no, ...body) => collector.call('/events', { body, headers: { 'x-but-why-process': process, 'x-but-why-batch': String(no) } });
+  const written = () => collector.store.writes(cell()).map(({ stored }) => stored);
+  const batch = [catalog, { t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }, write(20)];
+  assert.deepEqual((await Promise.all([post('a', 1, ...batch), post('a', 1, ...batch)])).map(({ status }) => status), [200, 200]);      // the first one is still being read
+  assert.equal((await post('a', 1, ...batch)).status, 200);
+  assert.deepEqual([written(), collector.store.request('r1').writes, collector.store.request('r1').queries.length], [['20'], 1, 1]);
+
+  await post('b', 1, write(30, { at: 2 }));                  // another process counts for itself
+  await post('a', 2, write(40, { at: 3 }));
+  await post('a', 1, ...batch);                              // it was read from a broken connection only now
+  assert.deepEqual(written(), ['40', '30', '20']);
+  const next = await start(t);
+  await next.call('/events', { body: [catalog, write(50)], headers: { 'x-but-why-process': 'a', 'x-but-why-batch': '7' } });
+  assert.equal(next.store.writes(cell()).length, 1);
+});
+
+test('a batch that was cut off was not taken: it counts when it comes again', async (t) => {
+  const collector = await start(t);
+  const headers = { authorization: `Bearer ${collector.token}`, 'x-but-why-run': 'run-1', 'x-but-why-process': 'a', 'x-but-why-batch': '1' }, body = JSON.stringify([catalog, write(20)]);
+  const cut = http.request(`${collector.url}/events`, { method: 'POST', headers }).on('error', () => {});
+  await new Promise((resolve) => { cut.write(body.slice(0, 50), resolve); });
+  await collector.call('/health');                           // by now the server has the first half
+  cut.destroy();
+  assert.equal((await fetch(`${collector.url}/events`, { method: 'POST', headers, body })).status, 200);
+  assert.equal(collector.store.writes(cell()).length, 1);
+});
+
+test('the answer to a batch is lost, as after a long breakpoint: the app sends it again, and its write counts once', async (t) => {
+  const collector = await start(t);
+  let answers = 0;
+  const between = net.createServer((app) => {
+    const line = net.connect(Number(new URL(collector.url).port), '127.0.0.1');
+    for (const end of [app, line]) end.on('error', () => {}).on('close', () => { app.destroy(); line.destroy(); });
+    app.pipe(line);
+    line.on('data', (data) => { if (++answers === 2) app.destroy(); else app.write(data); });
+  }).listen(0, '127.0.0.1');
+  t.after(() => between.close());
+  await once(between, 'listening');
+  const app = run(t, { url: `http://127.0.0.1:${between.address().port}`, token: collector.token }, `
+    send(catalog); await delivered();
+    send({ t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }); send(write(20)); await delivered();
+    send({ t: 'response', id: 'r1', status: 200, at: 2 });
+    process.disconnect();`);
+  assert.deepEqual(await app.ended, { status: 0, err: '' });
+  const { status, writes, queries } = collector.store.request('r1');
+  assert.deepEqual({ status, writes, queries: queries.length, answers }, { status: 200, writes: 1, queries: 1, answers: 4 });
 });
 
 test('the current value: in the form of the history, gone, or why it could not be read', async (t) => {

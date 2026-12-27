@@ -58,6 +58,24 @@ test('events arrive in order, one request at a time, and say where they come fro
   assert.match(collector.headers['x-but-why-process'], /^[0-9a-f-]{36}$/);
 });
 
+test('a batch without an answer goes again as it was, under its number: the collector may have it already', async (t) => {
+  // The second batch goes over a kept connection, so it is tried again at once, and then once more after a pause.
+  const collector = await startCollector(t, { silent: [2, 3] });
+  const app = run(t, collector, `send(event(0)); await word(); send(event(1)); await word(); send(event(2)); say('sent'); await word(); process.disconnect();`);
+  await until(() => collector.batches.length === 1, 'the first batch');
+  app.tell('go on');
+  await until(() => collector.batches.length === 3, 'the second batch, twice');
+  app.tell('go on');
+  await app.says('sent');
+  await until(() => numbers(collector.events).includes(2), 'the last batch');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+  assert.deepEqual(collector.batches.map(numbers), [[0], [1], [1], [1], [2]]);
+  const [first, second, , , last] = collector.numbers.map(Number);
+  assert.deepEqual(collector.numbers.map(Number), [first, second, second, second, last]);
+  assert.ok(first < second && second < last, collector.numbers.join());
+});
+
 test('a new collector first gets what it needs, then what was missed', async (t) => {
   const file = await collectorFile(t);
   const first = await startCollector(t);

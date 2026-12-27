@@ -8,6 +8,9 @@ import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { isOn, quietly } from './guard.js';
 
 interface Target { url: string; token: string }
+type Item = AppEvent | (() => void);                         // a function is called once everything before it has arrived
+/** What goes out in one request. Without an answer the collector may have it all the same: it goes again as it was, under its number. */
+interface Batch { no: number; token: string; items: Item[] }
 /** What this process can tell about its databases. */
 export interface Answers {
   knows(db: string): boolean;
@@ -31,7 +34,9 @@ const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(roo
 export const outside = AsyncLocalStorage.snapshot();
 
 let target = targetOf({ url: BUT_WHY_URL, token: BUT_WHY_TOKEN });
-let waiting: (AppEvent | (() => void))[] = [];               // a function is called once everything before it has arrived
+let waiting: Item[] = [];
+let sent: Batch | null = null;                               // not answered yet
+let count = 0;                                               // the batches of this process
 let delivery: Promise<void> | undefined;                     // one request at a time, so that a commit never overtakes its write
 let line: Socket | undefined;                                // the connection of the last `POST /events`
 let lost = false;                                            // that request reached no collector
@@ -62,18 +67,24 @@ function deliver(): void {
   delivery ??= outside(() => quietly(async () => {
     // What happens in one moment goes together. Not unref'ed: such an immediate may wait for the app's next I/O.
     await new Promise<void>((resolve) => { setImmediate(resolve); });
-    while (target && isOn() && (waiting.length || (lasting.size && greeted !== target.token))) {
+    while (target && isOn() && (sent || waiting.length || (lasting.size && greeted !== target.token))) {
       const { token } = target;
-      if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
-      const part = waiting.splice(0, BATCH);
-      const events = part.filter((item) => typeof item !== 'function');
-      if (!events.length || await post('/events', events)) {
+      if (sent?.token !== token) {
+        if (sent) {                                          // for a collector that is gone. The new one knows no numbers
+          waiting = [...sent.items, ...waiting];
+          forgetOldest();
+        }
+        if (greeted !== token) waiting = [...lasting.values(), ...waiting.filter((item) => typeof item === 'function' || !lastingKey(item))];
+        sent = { no: ++count, token, items: waiting.splice(0, BATCH) };
+      }
+      const { no, items } = sent, events = items.filter((item) => typeof item !== 'function');
+      if (!events.length || await post('/events', events, no)) {
         if (events.length) [greeted, lost] = [token, false];
-        for (const item of part) if (typeof item === 'function') item();
+        sent = null;
+        for (const item of items) if (typeof item === 'function') item();
         continue;
       }
-      waiting = [...part, ...waiting];
-      [greeted, lost] = ['', true];
+      lost = true;
       forgetOldest();
       if (leaving) break;
       await new Promise<void>((resolve) => { wake = resolve; setTimeout(resolve, PAUSE).unref(); });
@@ -92,18 +103,18 @@ export async function delivered(): Promise<void> {
   });
 }
 
-const headersOf = (text: string): Record<string, string | number> =>
-  ({ ...headers, authorization: `Bearer ${target!.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
+const headersOf = (text: string, batch = 0): Record<string, string | number> =>
+  ({ ...headers, 'x-but-why-batch': batch, authorization: `Bearer ${target!.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
 
 /** False: no collector took it. Any answer but 401 counts, the same batch would only fail again. */
-function post(path: string, body: unknown): Promise<boolean> {
+function post(path: string, body: unknown, batch?: number): Promise<boolean> {
   const text = JSON.stringify(body);
   return new Promise((resolve) => {
-    const call = request(`${target!.url}${path}`, { method: 'POST', agent, headers: headersOf(text) }, (response) => {
+    const call = request(`${target!.url}${path}`, { method: 'POST', agent, headers: headersOf(text, batch) }, (response) => {
       response.on('error', () => {}).on('close', () => resolve(response.statusCode !== 401)).resume();
     });
     // The collector may have closed a kept connection a moment ago. Then the next one tells whether it is still there.
-    call.on('error', () => resolve(call.reusedSocket ? post(path, body) : false)).on('timeout', () => call.destroy()).on('socket', (socket) => {
+    call.on('error', () => resolve(call.reusedSocket ? post(path, body, batch) : false)).on('timeout', () => call.destroy()).on('socket', (socket) => {
       socket.unref();
       if (path === '/events') line = socket;
     });
@@ -116,7 +127,7 @@ function lastWords(): void {
   const events = waiting.filter((item) => typeof item !== 'function');
   if (!events.length || !target || !line?.writable) return;
   const text = JSON.stringify(events);
-  const head = Object.entries(headersOf(text)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+  const head = Object.entries(headersOf(text, ++count)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
   // The same connection, so nothing overtakes the last request.
   line.write(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n${text}`);
 }
