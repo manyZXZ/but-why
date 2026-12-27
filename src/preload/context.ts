@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Site } from '../shared/protocol.js';
 import { framesOf, projectRoot, siteFromFrames, type Frame } from './site.js';
 
-export interface Call { requestId: string | null; site: Site | null; names?: (string | null)[] }   // names: what Drizzle calls the columns of the result
+/** names: what Drizzle calls the columns of the result. db: the name of the Prisma client. */
+export interface Call { requestId: string | null; site: Site | null; names?: (string | null)[]; db?: string }
 export type Owner = 'drizzle' | 'prisma' | 'tool' | null;
 interface Context { requestId: string | null; call: Call | null; owner: Owner }
 

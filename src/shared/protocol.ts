@@ -40,7 +40,7 @@ export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'driz
 export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
   | { t: 'response'; id: string; status: number; at: number }
-  | { t: 'child'; parent: string; id: string | null; at: number }                  // parent led to another watched request; null: no answer came from the local server
+  | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)

@@ -5,7 +5,7 @@ import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
 import { bindContext, current, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
-import { readWithPg, wayOf } from './reader.js';
+import { hearGreeting, prismaReached, readWithPg, wayOf } from './reader.js';
 import { mayChangePath, SearchPath } from './search-path.js';
 import { framesOf, type Frame } from './site.js';
 
@@ -112,6 +112,7 @@ export function watchClient(Client: Function, defaults: object = {}): void {
   prototype.connect = function (...args) {
     const { requestId, owner } = current();
     if (owner === 'tool' || !isOn()) return connect.apply(this, args);
+    quietly(() => hearGreeting(this as Client));
     const [callback, ...rest] = args;
     if (typeof callback === 'function') args = [runInRequest(requestId, () => bindContext(callback as Method)), ...rest];
     return runInRequest(null, () => connect.apply(this, args));
@@ -191,9 +192,12 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   const { db, path } = connection;
   const { text, params, claim } = asked;
   const { options = '' } = client.connectionParameters;
-  if (!claim && !introduced.has(db) && (!error || typeof (error as { severity?: unknown }).severity === 'string')) {
-    introduced.set(db, options);                             // only now is it sure that somebody listens at that address
-    readWithPg(db, client);
+  if (!error || typeof (error as { severity?: unknown }).severity === 'string') {      // only now is it sure that somebody listens at that address
+    if (claim) prismaReached(claim === 'hidden' ? current().call?.db : claim.db, client);
+    else if (!introduced.has(db)) {
+      introduced.set(db, options);
+      readWithPg(db, client);
+    }
   }
 
   const results = Array.isArray(result) ? result : result ? [result] : [];

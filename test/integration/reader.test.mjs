@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -287,6 +288,45 @@ describe('the reader', { concurrency: 3 }, () => {
       }
       assert.equal((await app.get('/coins')).body, '50');
       assert.equal(usual.opened, 0);
+    });
+
+    // As in a bundle that hides `pg` from the tool. An answer that Prisma gives by itself does not count, the tool waits for one from the database.
+    if (version === 7) test('is there also when `pg` is not watched', async (t) => {
+      const { url } = await database(t);
+      const { NODE_OPTIONS } = watchedEnv({}, folder);
+      const app = await start(t, url, { NODE_OPTIONS: `${NODE_OPTIONS} --import "data:text/javascript,__BUT_WHY__.pgClient=__BUT_WHY__.pgPool=()=>{};"` });
+      assert.equal((await app.get('/coins')).body, '50');
+      assert.deepEqual(await app.read(), { value: '50' });
+      assert.deepEqual(app.output, []);
+    });
+
+    // `prisma dev` runs on PGlite, where a second connection does harm. The engine keeps to itself what the server is, so the address has to tell.
+    if (version !== 7) test('stays away from the address of `prisma dev`', async (t) => {
+      const db = await database(t), gate = await startGate(t, db.url, db.name);
+      const app = await start(t, Object.assign(new URL(db.url), { host: `127.0.0.1:${gate.port}`, pathname: 'template1', search: '?connection_limit=1&sslmode=disable' }).href);
+      assert.equal((await app.get('/coins')).body, '50');
+      await until(() => app.output.length, 'the line in the terminal');
+      const { nothing, pglite } = systemTexts().tool;
+      assert.deepEqual([app.output, gate.opened], [[`but-why: ${nothing(pglite)}\n`], 1]);
+    });
+
+    if (version === 6) test('stays away from the HTTP address of `prisma dev`', async (t) => {
+      const asked = [];
+      const server = http.createServer((request, response) => {
+        let body = '';
+        request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
+          asked.push(body);
+          response.setHeader('content-type', 'application/json').end(JSON.stringify({ data: { findUniqueUser: { coins: 50 } } }));
+        });
+      }).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      t.after(() => { server.close(); server.closeAllConnections(); });
+      const app = await start(t, `prisma+postgres://localhost:${server.address().port}/?api_key=key`);
+      assert.equal((await app.get('/coins')).body, '50');
+      await until(() => app.output.some((part) => part.includes('but-why')), 'the line in the terminal');
+      const { nothing, pglite } = systemTexts().tool;
+      assert.ok(app.output.includes(`but-why: ${nothing(pglite)}\n`), app.output.join(''));
+      assert.equal(asked.length, 1, asked.join('\n'));
     });
 
     // A Prisma 7 client is handed its address, and the pool of `pg` lets go of its connections by itself.
