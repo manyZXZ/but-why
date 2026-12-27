@@ -12,6 +12,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - No answers on a page opened through another server that changes the `Host` header. The card names the address that works.
 - No script on a page that your app's service worker requests in its own way instead of with `fetch(event.request)`.
 - A service worker that answers pages from its cache first keeps them with the script of But Why. Without But Why, such a page asks for a script that is not there. Clear the site's data then.
+- If your app's service worker uses `fetch(event.request)` for frames too, a frame with `sandbox="allow-same-origin"` and without `allow-scripts` writes one error into the console: the browser blocks the script of But Why there.
 - `next dev` with webpack is not supported. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
 - Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
@@ -48,6 +49,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A partition used under its own name counts as another table.
 - A `search_path` changed inside a function, or by `set role`, is not noticed.
 - After `set search_path`, a table name without a schema may stay unknown.
+- A query sent through more than three functions of your own, or through one that builds it without SQL text and that only one function has used yet, can show the line of that function instead of the one that asked for it.
 
 ## Which cell a value is
 
