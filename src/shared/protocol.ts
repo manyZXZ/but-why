@@ -39,6 +39,11 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'models'; db: string; models: Models }
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
 
+/** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. */
+export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id: string; do: 'catalog'; db: string };
+/** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. */
+export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
+
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function): void;
   pgPool(Pool: Function): void;
