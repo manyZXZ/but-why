@@ -49,6 +49,6 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
   watchHttp();
   installLoader({
     loaded: (info) => { quietly(() => loaded(info)); },
-    source: (file, source) => { quietly(() => keepSource(file, source)); },
+    source: (file, source, text) => { quietly(() => keepSource(file, source, text)); },
   });
 });
