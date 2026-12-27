@@ -71,6 +71,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Server rendered pages often give a weak match.
 - So does a value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`.
 - So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
+- A count that equals two ids, such as 2 beside product 2 and player 2, offers the two ids and does not say that it may be a count.
+- An order number shown alone, as in "Order 40 created" when the answer holds only `orderId`, can be weakly matched to another cell that holds 40, such as a stock.
 - An answer over 2 MB is not read, nor is one that takes more than a second to come in once it has started. Once the answers of a page pass 20 MB together, the oldest are let go. In these cases a match is weak unless a React component holds the whole record.
 - Only the newest 300 requests of a page are kept. Once an answer is gone that no newer request asked for again, the same holds: weak without the whole record.
 - Without the primary key in the result or the condition: table and column only, no history.
@@ -93,7 +95,12 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - "Not saved" is not said when the request goes on to a local server that runs without the tool.
 - A write that your code rolls back on purpose, as in a dry run, is called "Not saved" when the click saved nothing else.
 - Where it is open whether a text is meant to show the current value, no cause is given and nothing lights up. The card still shows that the value changed.
-- When the history knows that it lacks something, the card names no cause.
+- When the history knows that it lacks something, the card names no cause and says so.
+- A page that answers from the browser's cache with an id from an earlier start, or one poll that lost rows, gets no cause until a reload.
+- When several writes did not say which rows they changed, the card names the newest, which can be a polling job. It says that the rows are unknown.
+- With heavily overlapping actions, a "Before" value can be wrong now and then.
+- "Not saved" is not said while no query of the app has been seen.
+- In a click with several requests, one that failed without trying to write is not reported as "Not saved" when another one saved something.
 
 ## The page and the card
 
@@ -119,6 +126,10 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - Masking goes by the names of columns. A secret under another name is shown.
 - A secret that the app only wrote with an `INSERT` without `RETURNING` is not known, so it can show in a label.
+- So can a password, or a code of letters only, that only your app's own code knows.
+- A secret of one or two letters or digits that equals a value of the database stays readable there.
+- A secret that no query has read can show in a database error.
+- A stored password that is very short or an ordinary word, such as `test` or a PIN like 120, is hidden everywhere, so a label or an address can show dots.
 
 ## Terminal and lines of code
 
