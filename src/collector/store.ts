@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
@@ -113,6 +114,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
+  private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
   private held = new Set<Owner>();                           // who has read something that still waits
@@ -262,6 +264,7 @@ export class HistoryStore implements History {
   // ---- What comes in
 
   private async take(event: AppEvent, run: string, from: string): Promise<void> {
+    if (event.t === 'sql' || event.t === 'objects') event = await this.lines.place(event);
     this.changed();
     switch (event.t) {
       case 'request': {

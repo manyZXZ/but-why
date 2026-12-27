@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { isDate } from 'node:util/types';
 import type { AppEvent, Models } from '../shared/protocol.js';
-import { current, runWithCall, tick, type Call } from './context.js';
+import { current, originOf, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { claimQueries, txWord, type Claim } from './pg.js';
@@ -298,7 +298,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
         error: own ? { code: error?.code ?? null, message: reasonOf(error) } : null,
-        requestId: call.requestId, site: call.site, at: tick() });
+        ...originOf(call), at: tick() });
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
     else if (inside && failed) inside.aborted ||= refused(error);

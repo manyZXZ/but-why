@@ -5,6 +5,12 @@ import { cardView } from '../../dist/shared/sentences.js';
 import { shownAs } from './history.mjs';
 
 const siteOf = (place) => ({ file: place.slice(0, place.lastIndexOf(':')), line: Number(place.slice(place.lastIndexOf(':') + 1)) });
+/** Where a query comes from: a line, or the calls that led to it, the innermost first. After "@": which text of the file it is. */
+const placeOf = (place) => {
+  if (!Array.isArray(place)) return { site: siteOf(place) };
+  const stack = place.map((one) => ({ ...siteOf(one.split('@')[0]), spot: one.split('@')[1] ?? '1' }));
+  return { site: { file: stack[0].file, line: stack[0].line }, stack };
+};
 const json = (value) => JSON.parse(JSON.stringify(value ?? null));
 
 /** Objects that hold the value on screen, as the page finds them. */
@@ -47,11 +53,11 @@ export function world(tables, models = {}, limits = undefined) {
     /** `rows`: what came back, all of it from `table`. `as`: the names in the code of columns that have another one. */
     sql(requestId, place, text, params = [], { table, rows = [], as = {}, rowCount, tx = null, error = null, truncated = false, at: given } = {}) {
       const columns = Object.keys(rows[0] ?? {});
-      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount ?? rows.length, error, requestId, site: siteOf(place),
+      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount ?? rows.length, error, requestId, ...placeOf(place),
         fields: columns.map((column) => ({ name: as[column] ?? column, codeName: null, tableId: tableId(table), columnId: columnId(table, column) })), rows: rows.map((row) => Object.values(row)), ...(given ? { at: given } : {}) });
     },
     prisma: (requestId, place, model, action, args, result, { tx = null, error = null } = {}) =>
-      tell({ t: 'objects', via: 'prisma', db: 'local', tx, model, action, args, result, truncated: false, error, requestId, site: siteOf(place) }),
+      tell({ t: 'objects', via: 'prisma', db: 'local', tx, model, action, args, result, truncated: false, error, requestId, ...placeOf(place) }),
 
     card: (shown, requestIds, now, more) => ask('card', { requestIds, shown, label: null, page: '/', lang: 'en', ...more }, now),
     xray: (items, requestIds) => ask('xray', { requestIds, items }),

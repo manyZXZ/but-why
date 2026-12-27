@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
-import { framesOf, hot, keepSource, siteFromFrames } from '../dist/preload/site.js';
+import { framesOf, hot, keepSource, siteFromFrames, stackOf } from '../dist/preload/site.js';
 import { runScript } from './support/app.mjs';
 
 const root = 'C:\\Users\\Çağrı\\My App';
@@ -72,6 +72,53 @@ test('a file of Next.js: the place in its map, and none for the code of a module
   load(one, 16);
   assert.deepEqual(siteOf(root, [fileOf(one), 21, 176]), { file: 'app/a.ts', line: 16 });
   assert.equal(siteOf(root, [replaced, 25, 176]), null, 'the chunk came again, with newer code');
+});
+
+test('the calls that led to a line: three at most, all in the code of the app', () => {
+  const frames = [[`${packages}\\pg-pool\\index.js`, 45], [`${root}\\lib\\db.ts`, 6, 54], [`${packages}\\p-retry\\index.js`, 9], [`${root}\\app\\buy.ts`, 31, 9],
+    ['node:internal/process/task_queues', 105], [`${root}\\app\\page.tsx`, 12, 3], [`${root}\\server.ts`, 80, 7]];
+  const site = siteOf(root, ...frames);
+  assert.deepEqual(site, { file: 'lib/db.ts', line: 6 });
+  assert.deepEqual(stackOf(site).map(({ file, line }) => [file, line]), [['lib/db.ts', 6], ['app/buy.ts', 31], ['app/page.tsx', 12]]);
+  assert.deepEqual([stackOf(null), stackOf({ ...site })], [undefined, undefined]);
+});
+
+test('a call is the same one in every chunk with its module and after an edit beside it, not after an edit in its function', async () => {
+  const names = ['db', 'buy', 'page'], source = (name) => path.join(folder, `calls/${name}.ts`), chunk = (name) => path.join(folder, `.next/dev/server/chunks/calls-${name}.js`);
+  await mkdir(path.dirname(source('db')), { recursive: true });
+  const load = (into, name, text, line = 6) => keepSource(chunk(into), `module.exports = [];\n${inline(mapTo(pathToFileURL(source(name)).href, 5, line, { sourcesContent: [text] }))}`);
+  for (const name of names) await writeFile(source(name), queryIn(6));
+  for (const name of names) load(name, name, queryIn(6));
+  load('other', 'db', queryIn(6));
+  const callsOf = (...frames) => stackOf(siteOf(folder, ...frames.map(([name, column]) => [chunk(name), 5, column])));
+  const [here, there, beside] = [['db', 20], ['other', 20], ['db', 60]].map((frame) => callsOf(frame)[0]);
+  assert.deepEqual([here.file, here.line], ['calls/db.ts', 6]);
+  assert.deepEqual(there, here);
+  assert.notDeepEqual(beside, here);
+  assert.deepEqual(callsOf(['db', 1], ['buy', 1], ['page', 1]).map(({ file }) => file), ['calls/db.ts', 'calls/buy.ts', 'calls/page.ts']);
+
+  await writeFile(source('buy'), queryIn(7));
+  assert.deepEqual(callsOf(['db', 1], ['buy', 1], ['page', 1]).map(({ file }) => file), ['calls/db.ts'], 'the caller has moved, and the page did not call the helper');
+
+  const edit = async (text, line) => {
+    await writeFile(source('db'), text);
+    load('db', 'db', text, line);
+    return callsOf(['db', 20])[0];
+  };
+  assert.deepEqual(await edit(`// more\n${queryIn(6)}more();\n`, 7), { ...here, line: 7 });
+  const other = await edit(`${queryIn(6)}  with more\n`, 6);
+  assert.deepEqual([other.line, other.spot === here.spot], [6, false]);
+
+  // Without a map, the text of the file itself tells it.
+  const plain = path.join(folder, 'calls/plain.mjs'), change = 'async function change() {\n  await query(1);\n  await query(2);\n}\n';
+  const spotsIn = (text, ...lines) => {
+    keepSource(plain, text);
+    return lines.map((line) => stackOf(siteOf(folder, [plain, line, 9]))[0].spot);
+  };
+  const [first, second] = spotsIn(change, 2, 3);
+  assert.notEqual(second, first);
+  assert.deepEqual(spotsIn(`const more = 1;\n${change}`, 3, 4), [first, second]);
+  assert.equal(new Set([first, second, ...spotsIn(change.replace('1', '3'), 2, 3)]).size, 4);
 });
 
 test('only packages and Node itself: no line', () => {

@@ -1,0 +1,135 @@
+// Which line a query belongs to when a helper sends it.
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { answerPage } from '../dist/collector/api.js';
+import { Lines } from '../dist/collector/lines.js';
+import { HistoryStore } from '../dist/collector/store.js';
+import { startApp, until } from './support/app.mjs';
+import { shownAs } from './support/history.mjs';
+import { startPostgres } from './support/postgres.mjs';
+import { world } from './support/world.mjs';
+
+let postgres, app;
+
+before(async () => {
+  postgres = await startPostgres();
+  await postgres.sql(`create table players (id text primary key, name text, coins integer not null);
+    create table orders (id serial primary key, player_id text not null, price integer not null);
+    insert into players select 'p' || n, 'Player ' || n, 100 from generate_series(0, 9) n;`);
+  app = await startApp([process.execPath, 'app.mjs'], { cwd: fileURLToPath(new URL('fixtures/lines', import.meta.url)), env: { DATABASE_URL: postgres.url } });
+});
+after(async () => {
+  await app?.stop();
+  await postgres?.stop();
+});
+
+async function visit(route, id = 'p1', method = 'GET') {
+  const { requestId, status, body } = await app.get(`/${route}?id=${id}`, { method });
+  assert.equal(status, 200, body);
+  await until(() => app.events.some((e) => e.t === 'response' && e.id === requestId), `the events of /${route}`);
+  return requestId;
+}
+
+/** The history of everything the app has told so far. */
+async function history() {
+  await until(() => app.events.some((e) => e.t === 'catalog'), 'the catalog');
+  const store = new HistoryStore();
+  await store.add(app.events, 'run');
+  await store.settled();
+  return store;
+}
+
+const textOf = ({ file, line }) => `${file}:${line}`;
+const at = (mark, file = 'app.mjs') => textOf(app.site(file, mark));
+
+for (const name of ['query', 'timed', 'own', 'sql', 'one']) test(`${name}(): a query belongs to the line that called the helper`, async () => {
+  const request = await visit(name), store = await history();
+  assert.deepEqual(store.request(request).queries.map(textOf), [at(`${name} pays`), at(`${name} orders`), at(`${name} reads`)]);
+  const [read] = store.reads([request]).filter(({ cell, fromWrite }) => cell.column === 'coins' && !fromWrite), [write] = store.writes(read.cell);
+  assert.deepEqual([textOf(write.site), textOf(read.site)], [at(`${name} pays`), at(`${name} reads`)]);
+});
+
+test('a query that is built in place stays there, whatever it changes', async () => {
+  const requests = [await visit('rename'), await visit('refill')], store = await history();
+  assert.deepEqual(requests.map((id) => store.request(id).queries.map(textOf)), [[at('change', 'lib/players.mjs')], [at('change', 'lib/players.mjs')]]);
+});
+
+test('two queries in one line are no helper', async () => {
+  const requests = [await visit('withOrders'), await visit('withoutOrders')], store = await history(), load = at('load', 'lib/players.mjs');
+  assert.deepEqual(requests.map((id) => store.request(id).queries.map(textOf)), [[load, load], [load]]);
+});
+
+test('another line that reads the cell through the same helper is not the same line again: the first value is still found', async () => {
+  const requestIds = [await visit('header', 'p7'), await visit('buy', 'p7', 'POST'), await visit('wallet', 'p7')];
+  const sources = { store: await history(), root: () => null, readNow: async () => ({ stored: '70' }) };
+  const { source } = await answerPage(sources, 'card', { requestIds, shown: shownAs('100', { origin: 'state' }), label: null, page: '/', lang: 'en' });
+  assert.deepEqual([source.kind, source.read && textOf(source.read.site)], ['weak', at('header')]);
+});
+
+// ---- Without an app: `lib/db.ts:6` sends what the lines behind it ask for
+
+const HELPER = 'lib/db.ts:6', PAGE = 'app/orders/page.tsx:9', ACTION = 'app/orders/actions.ts:14';
+const READ = 'select id, status from orders where id = $1', WRITE = 'update orders set status = $1 where id = $2';
+const orders = () => world({ orders: { id: 'int4!', status: 'text' }, users: { id: 'int4!', name: 'text' } });
+const row = (status) => ({ table: 'orders', rows: [{ id: 12, status }] });
+/** The lines that the history names for the queries of a request. */
+async function linesOf(w, id) {
+  await w.arrive();
+  return w.store.request(id).queries.map(textOf);
+}
+
+test('a server action has rendered the page again, all through one helper: the old value is not stale', async () => {
+  const act = () => orders().request('open', 'GET /orders/12').sql('open', [HELPER, PAGE], READ, [12], row('pending')).response('open')
+    .request('ship', 'POST /orders/12', { click: 'Ship' }).sql('ship', [HELPER, ACTION], WRITE, ['shipped', 12], { rowCount: 1 });
+  const said = (w) => w.response('ship').cause('pending', ['open', 'ship'], 'shipped', { origin: 'server' });
+  assert.equal(await said(act()), `stale: ${ACTION}`, 'it did not render it');
+  assert.equal(await said(act().sql('ship', [HELPER, PAGE], READ, [12], row('shipped'))), 'no');
+});
+
+test('what the history has already gets its line as soon as another kind of query comes through the helper', async () => {
+  const w = orders().request('ship', 'POST /ship').sql('ship', [HELPER, ACTION], WRITE, ['shipped', 12], { rowCount: 1 });
+  assert.deepEqual(await linesOf(w, 'ship'), [HELPER], 'nothing else came through it');
+  const [write] = w.store.writes({ db: 'app:1', schema: 'public', table: 'orders', key: { id: '12' }, column: 'status' });
+  w.request('open', 'GET /orders/12').sql('open', [HELPER, PAGE], READ, [12], row('shipped'));
+  assert.deepEqual([await linesOf(w, 'open'), await linesOf(w, 'ship'), textOf(write.site)], [[PAGE], [ACTION], ACTION]);
+});
+
+test('one table with other columns, and texts without a table: that makes no line a helper', async () => {
+  const w = orders().request('open', 'GET /orders');
+  const texts = [READ, 'select status from orders', 'select id from archive.orders order by id limit $1', 'begin', 'set local lock_timeout = 100', 'select 1',
+    "select set_config('app.user', $1, true)", 'commit', 'nonsense'];
+  for (const text of texts) w.sql('open', [HELPER, PAGE], text);
+  assert.deepEqual(new Set(await linesOf(w, 'open')), new Set([HELPER]));
+});
+
+test('every line of the stack sends several kinds: the one with the fewest, of two the inner one', async () => {
+  const SERVICE = 'lib/service.ts:20', ROUTE = 'app/route.ts:5', OTHER = 'app/other.ts:7', texts = [READ, WRITE, 'select name from users'];
+  const w = orders().request('a', 'GET /a').request('b', 'GET /b').request('c', 'GET /c');
+  for (const text of texts) w.sql('a', [HELPER, OTHER], text);
+  for (const text of texts.slice(0, 2)) w.sql('b', [HELPER, SERVICE, ROUTE], text);
+  assert.deepEqual(new Set(await linesOf(w, 'b')), new Set([SERVICE]));
+  assert.deepEqual(new Set(await linesOf(w, 'a')), new Set([HELPER]));
+  for (const text of texts) w.sql('c', [HELPER, SERVICE, OTHER], text);
+  assert.deepEqual(new Set(await linesOf(w, 'b')), new Set([ROUTE]), 'the inner one has more by now');
+});
+
+test('after an edit a helper is still known in its new line, and another query in a line where one was makes no helper', async () => {
+  const LIST = 'lib/queries.ts:11', SHOP = 'app/shop/page.tsx:3', HOME = 'app/page.tsx:5', w = orders().request('before', 'GET /').request('after', 'GET /');
+  w.sql('before', [`${LIST}@1`, SHOP], READ).sql('after', [`${LIST}@2`, HOME], 'select name from users');
+  assert.deepEqual([await linesOf(w, 'before'), await linesOf(w, 'after')], [[LIST], [LIST]]);
+  w.sql('before', [HELPER, PAGE], READ).sql('before', [HELPER, ACTION], WRITE).request('later', 'GET /').sql('later', ['lib/db.ts:7', PAGE], READ);
+  assert.deepEqual(await linesOf(w, 'later'), [PAGE]);
+});
+
+test('10,000 stacks are kept, those that were used last, and a helper stays known', async () => {
+  const lines = new Lines(), event = { t: 'sql', site: null, text: READ };
+  const send = async (line, text = READ) => (await lines.place({ ...event, text, stack: [{ file: 'db.ts', line: 6, spot: '1' }, { file: 'app.ts', line, spot: `${line}` }] })).site;
+  const [first, second] = [await send(1), await send(2, WRITE)];
+  assert.deepEqual([first, second], [{ file: 'app.ts', line: 1 }, { file: 'app.ts', line: 2 }]);
+  for (let line = 3; line <= 10_001; line++) await send(line);
+  assert.notEqual(await send(1), first);
+  assert.deepEqual(await send(1), first);
+  assert.equal(await send(3), await send(3));
+  assert.deepEqual([lines.stacks.size, lines.calls.size], [10_000, 10_001]);
+});

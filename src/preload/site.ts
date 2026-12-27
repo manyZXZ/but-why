@@ -4,7 +4,7 @@ import { findSourceMap, SourceMap, type SourceMapPayload } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import type { Site } from '../shared/protocol.js';
+import type { Place, Site } from '../shared/protocol.js';
 import { receiveTexts } from './loader.js';
 import { transformSource } from './transform.js';
 
@@ -12,8 +12,11 @@ export interface Frame { file: string; line: number; column: number; script?: No
 
 /** What is known of the last text of a file. Its source map is unread until somebody needs it; the sources are relative to `base`, behind `root`. */
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
-  sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if the map holds them
+  sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if the map holds them. Null: the file itself, if it has no map
+  spots: Map<string, string>;                                // what `spotOf` found
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
+/** A place in the code that the person wrote. `source`: the name of the file in the map. */
+interface Mapped { file: string; line: number; column: number; source: string | null; own: Kept | null }
 
 export const projectRoot = realPath(process.env.BUT_WHY_ROOT ?? process.cwd());
 const ownFolder = new URL('.', import.meta.url).href;
@@ -29,13 +32,20 @@ const isAbsolute = (file: string): boolean => /^(?:[a-z]:)?[\\/]/i.test(file);
 const onWindows = (file: string): { windows: boolean } => ({ windows: /^(?:file:\/\/\/)?[a-z]:/i.test(file) });
 const urlOf = (file: string): string => (isAbsolute(file) ? pathToFileURL(file, onWindows(file)).href : file);
 
+const paths = new Map<string, string>();                     // by address: every query asks for a few
+
 function pathOf(file: string): string {
   if (!file.startsWith('file:')) return slashes(file);
-  try {
-    return slashes(fileURLToPath(file, onWindows(file)));
-  } catch {
-    return file;
+  let known = paths.get(file);
+  if (known === undefined) {
+    try {
+      known = slashes(fileURLToPath(file, onWindows(file)));
+    } catch {
+      known = file;
+    }
+    paths.set(file, known);
   }
+  return known;
 }
 
 function realPath(folder: string): string {
@@ -89,7 +99,7 @@ export function keepSource(file: string, source: string, text = source): void {
   const now = hash('sha256', text);
   const older = new Set(before && [...before.older, before.hash]);
   older.delete(now);                                         // the same text again, perhaps after an edit was taken back
-  kept.set(name, { base, bytes, hash: now, older });
+  kept.set(name, { base, bytes, ...(!address && { sources: new Map([[null, source]]) }), spots: new Map(), hash: now, older });
 }
 
 /** The content of a `data:` address. */
@@ -138,15 +148,17 @@ function read(own: Kept): void {
   own.bytes = null;
 }
 
-/** The place in the code that the person wrote; the place as it stands when no source map tells it. `source`: the name of the file in the map. */
-export function mapFrame({ file, line, column }: Frame): { file: string; line: number; source: string | null } {
+/** The place as it stands when no source map tells the one in the code. */
+export function mapFrame({ file, line, column }: Frame): Mapped {
   const own = inPackage(file) ? null : keptOf(file);
   const entry = (own?.map ?? (inPackage(file) ? null : findSourceMap(file)))?.findEntry(line - 1, column - 1);
   if (entry && 'originalSource' in entry && entry.originalSource) {
     const original = originalOf(entry.originalSource, own?.map ? own : { base: urlOf(file) });
-    if (isAbsolute(original)) return { file: original, line: entry.originalLine + 1, source: entry.originalSource };
+    // Some maps only know the start of a line. What comes after it is as far from it in both texts.
+    const behind = column - 1 - entry.generatedColumn;
+    if (isAbsolute(original)) return { file: original, line: entry.originalLine + 1, column: entry.originalColumn + 1 + behind, source: entry.originalSource, own };
   }
-  return { file: pathOf(file), line, source: null };
+  return { file: pathOf(file), line, column, source: null, own };
 }
 
 function originalOf(source: string, { base, root = '' }: Pick<Kept, 'base' | 'root'>): string {
@@ -159,6 +171,26 @@ function sourcesOf(own: Kept): Map<string | null, string | null> {
   const { sections = [], ...whole } = (own.map?.payload ?? {}) as Partial<SourceMapPayload> & { sections?: { map: SourceMapPayload }[] };
   return own.sources = new Map([whole, ...sections.map(({ map }) => map)].flatMap(({ sources = [], sourcesContent }) =>
     sources.map((source, i) => [source, sourcesContent?.[i] ?? null] as const)));
+}
+
+/**
+ * Names a call by the statement around it that stands at the left edge, most often a function, and by its place in there. After an edit, another
+ * call can stand in the line where this one was, and this one in another line.
+ */
+function spotOf({ line, column, source, own }: Mapped): string {
+  if (!own) return `${line}:${column}`;
+  const at = `${line}:${column} ${source}`, known = own.spots.get(at);
+  if (known !== undefined) return known;
+  const lines = sourcesOf(own).get(source)?.split('\n'), isStart = (text: string): boolean => /^[^\s)}\]]/.test(text);
+  let from = lines ? line - 1 : 0, to = line, block = own.hash;
+  if (lines) {
+    while (from > 0 && !isStart(lines[from] ?? '')) from--;
+    while (to < lines.length && !isStart(lines[to]!)) to++;
+    block = hash('sha256', lines.slice(from, to).join('\n').trimEnd());
+  }
+  const spot = `${block.slice(0, 8)}:${line - from}:${column}`;
+  own.spots.set(at, spot);
+  return spot;
 }
 
 const onDisk = new Map<string, { mtimeMs: number; size: number; text: string }>();
@@ -179,8 +211,7 @@ function textOnDisk(file: string): string | null {
  * Whether this line is not the same any more in the file on the disk: code keeps running after its file was edited. Which text
  * was loaded last does not tell this, a dev server also reads older ones again.
  */
-function hasMoved({ file: loaded, script }: Frame, { file, line, source }: ReturnType<typeof mapFrame>): boolean {
-  const own = keptOf(loaded);
+function hasMoved({ script }: Frame, { file, line, source, own }: Mapped): boolean {
   if (!own) return false;
   if (own.older.size && script && own.older.has(script.getScriptHash())) return true;       // the map belongs to a later text
   const then = (source && sourcesOf(own).get(source)) ?? null;
@@ -210,18 +241,33 @@ function addressOf(source: string, base: string): string {
   }
 }
 
+const MOST_CALLS = 3;                                        // a helper, one on top of it, and the line that called that
+
+// Beside the line, not in it: most of the tool only hands a line on.
+const stacks = new WeakMap<Site, Place[]>();
+
+/** The calls that led to this line, itself first. In many apps one function sends every query, and only what called it tells something. */
+export function stackOf(site: Site | null): Place[] | undefined {
+  return site ? stacks.get(site) : undefined;
+}
+
 /** The first frame in the app's own code. `libraryFirst`: the file of the first frame belongs to a library. */
 export function siteFromFrames(frames: Frame[], root: string, libraryFirst = false): Site | null {
-  const library = libraryFirst && frames[0] ? mapFrame(frames[0]).file : null;
+  const library = libraryFirst && frames[0] ? mapFrame(frames[0]).file : null, stack: Place[] = [];
   for (const raw of frames) {
+    if (stack.length === MOST_CALLS) break;
     // By the raw name first: the maps of Next.js's own files make them look like the app's.
     if (inPackage(raw.file)) continue;
     const place = mapFrame(raw);
     const { file, line, source } = place;
     if (file === library || inPackage(file) || !isAbsolute(file) || (!source && file.includes('/.next/'))) continue;
-    return hasMoved(raw, place) ? null : { file: relative(root, file), line };
+    if (hasMoved(raw, place)) break;                         // the frame after it did not call the one before it
+    stack.push({ file: relative(root, file), line, spot: spotOf(place) });
   }
-  return null;
+  if (!stack[0]) return null;
+  const { file, line } = stack[0], site = { file, line };
+  stacks.set(site, stack);
+  return site;
 }
 
 function relative(root: string, file: string): string {
