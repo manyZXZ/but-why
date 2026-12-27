@@ -17,12 +17,13 @@ declare const queryLine: () => unknown;
 
 export const find = () => queryLine(); // find
 `;
-const { code, map } = transformSync(text, { loader: 'ts', format: 'cjs', sourcemap: true });
-/** The end of the code: its address, a path in which only white space is encoded, and its map. */
-const end = (file, linesBefore) => {
-  const ownMap = { ...JSON.parse(map), sources: [path.basename(file)], mappings: ';'.repeat(linesBefore) + JSON.parse(map).mappings };
-  return `//# sourceURL=${file.replaceAll(' ', '%20')}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(ownMap)).toString('base64')}\n`;
+/** The code of this text, and its end: its address, a path in which only white space is encoded, and its map. */
+const compile = (file, linesBefore, source = text) => {
+  const { code, map } = transformSync(source, { loader: 'ts', format: 'cjs', sourcemap: true }), { mappings, ...more } = JSON.parse(map);
+  const ownMap = JSON.stringify({ ...more, sources: [path.basename(file)], mappings: ';'.repeat(linesBefore) + mappings });
+  return [code, `//# sourceURL=${file.replaceAll(' ', '%20')}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(ownMap).toString('base64')}\n`];
 };
+const asFunction = (file) => `(module, exports) => { ${compile(file, 0).join('\n}\n')}`;
 /** What a module exports when this function runs it. */
 const exportsOf = async (run) => {
   const module = { exports: {} };
@@ -30,16 +31,16 @@ const exportsOf = async (run) => {
   return module.exports;
 };
 const AsyncFunction = (async () => {}).constructor;
-const asVite = (file) => exportsOf(new AsyncFunction('module', 'exports', `"use strict";\n${code}\n${end(file, 3)}`));
+const asVite = (file, source) => exportsOf(new AsyncFunction('module', 'exports', `"use strict";\n${compile(file, 3, source).join('\n')}`));
 
 // Each with whether its line can be known: Node keeps the maps of evaluated code when it is told to, and never those of node:vm.
 const isKept = !!process.sourceMapsEnabled;
 const ways = {
   'a function made of a text, as Vite does it': [isKept, asVite],
   'the same, and the app has loaded the file itself too': [isKept, (file) => { keepSource(file, text); return asVite(file); }],
-  'eval': [isKept, (file) => exportsOf((0, eval)(`(module, exports) => { ${code}\n}\n${end(file, 0)}`))],
-  'a script of node:vm, as vite-node does it': [false, (file) => exportsOf(vm.runInThisContext(`(module, exports) => { ${code}\n}\n${end(file, 0)}`, { filename: file }))],
-  'a function of node:vm': [false, (file) => exportsOf(vm.compileFunction(`${code}\n${end(file, 0)}`, ['module', 'exports'], { filename: file }))],
+  'eval': [isKept, (file) => exportsOf((0, eval)(asFunction(file)))],
+  'a script of node:vm, as vite-node does it': [false, (file) => exportsOf(vm.runInThisContext(asFunction(file), { filename: file }))],
+  'a function of node:vm': [false, (file) => exportsOf(vm.compileFunction(compile(file, 0).join('\n'), ['module', 'exports'], { filename: file }))],
   // The last two run the lines of the file as they are.
   'a script of node:vm, not compiled': [true, (file) => {
     writeFileSync(file, '// a plain script\n(() => ({ find: () => queryLine() })) // find\n');
@@ -51,11 +52,38 @@ const ways = {
 const seen = {};
 for (const folder of ['evaluated', 'evaluated, with spaces']) {
   mkdirSync(path.join(root, folder), { recursive: true });
-  for (const [i, [way, [isKnown, load]]] of Object.entries(ways).entries()) {
-    const name = `${folder}/orders${i}.ts`, file = path.join(root, name).replaceAll('\\', '/');
-    writeFileSync(file, text);
-    const { find } = await load(file), line = readFileSync(file, 'utf8').split('\n').findIndex((each) => each.endsWith('// find')) + 1;
+  const ask = (way, isKnown, name, find, mark = 'find') => {
+    const line = readFileSync(path.join(root, name), 'utf8').split('\n').findIndex((each) => each.endsWith(`// ${mark}`)) + 1;
     seen[`${way}, in ${folder}`] = { sites: [find().site, find().site], isKnown, file: name, line };
+  };
+  const addressOf = (name) => path.join(root, name).replaceAll('\\', '/');
+  for (const [i, [way, [isKnown, load]]] of Object.entries(ways).entries()) {
+    const name = `${folder}/orders${i}.ts`;
+    writeFileSync(addressOf(name), text);
+    ask(way, isKnown, name, (await load(addressOf(name))).find);
   }
+
+  // Node keeps only the last map of a name, and code from before an edit can live on.
+  const name = `${folder}/edited.ts`, file = addressOf(name), more = 'interface More { id: number }\n\nexport const more = () => queryLine();\n';
+  writeFileSync(file, text);
+  const [quiet, old] = [await asVite(file), await asVite(file, `${text}// it has run before the edit\n`)];
+  old.find();
+  writeFileSync(file, more + text);
+  const edited = await asVite(file, more + text);
+  ask('after an edit, old code that runs for the first time', false, name, quiet.find);
+  ask('after an edit, the new code', isKept, name, edited.find);
+  ask('after an edit, the old code', isKept, name, old.find);
+
+  // Before the second function, both texts are of the same length.
+  const swapped = `${folder}/swapped.ts`, both = (...names) => names.map((each) => `export const ${each} = () => {\n  return queryLine(); // ${each}\n};\n`).join('');
+  const before = addressOf(swapped);
+  writeFileSync(before, both('users', 'orders'));
+  const [unused, used] = [await asVite(before, `${both('users', 'orders')}// it runs after the edit only\n`), await asVite(before, both('users', 'orders'))];
+  used.orders();
+  writeFileSync(before, both('orders', 'users'));
+  const now = await asVite(before, both('orders', 'users'));
+  for (const each of ['orders', 'users']) ask(`${each} changed places, the new code`, isKept, swapped, now[each], each);
+  for (const each of ['orders', 'users']) ask(`${each} changed places, the old code`, isKept, swapped, used[each], each);
+  for (const each of ['orders', 'users']) ask(`${each} changed places, old code that runs for the first time`, false, swapped, unused[each], each);
 }
 process.stdout.write(JSON.stringify(seen));
