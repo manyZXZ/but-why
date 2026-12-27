@@ -24,6 +24,7 @@ export interface History {
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
+  forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
@@ -88,6 +89,7 @@ class Owner {
 
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
+const MOST_GONE = 10;                                        // times the limit: ids of forgotten requests. A page sends the one of its first load for as long as it is open
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
 const NEWEST = 0.25;                                         // of the limits: so many requests and reads stay, or a page after an import would be forgotten at once
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
@@ -108,6 +110,7 @@ export class HistoryStore implements History {
   private readonly requests = new Map<string, Owner>();
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
+  private readonly gone = new Map<string, string>();         // the forgotten ones that had read something, with their kind: a page may still show it
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
   private readonly writers = new Set<Owner>();
@@ -200,6 +203,15 @@ export class HistoryStore implements History {
     };
     this.infos.set(id, info);
     return info;
+  }
+
+  forgot(requestIds: string[]): boolean {
+    const last = new Map<string, string>();
+    for (const id of requestIds) {
+      const owner = this.requests.get(id), kind = owner ? kindOf(owner) : this.gone.get(id);
+      if (kind !== undefined) last.set(kind, id);
+    }
+    return [...last.values()].some((id) => this.gone.has(id));
   }
 
   outermost(id: string): string {
@@ -297,6 +309,14 @@ export class HistoryStore implements History {
           database.arrived();
         }
         learnNames(database);
+        return;
+      }
+      case 'dropped': {
+        if (event.requestId === null) this.forgotWrites = true;
+        const owner = event.requestId === null ? undefined : this.requests.get(event.requestId);
+        if (!owner) return;
+        owner.incomplete = true;
+        this.keep(owner);
         return;
       }
       case 'tx':
@@ -600,19 +620,29 @@ export class HistoryStore implements History {
 
   // ---- What is forgotten
 
-  /** The newest stay. Requests that wrote go last. Of the others first what came again later, then the oldest. */
+  /** The newest stay. Requests that wrote go last. Of both kinds first those go that came again later, then the oldest. */
   private forgetRequests(): void {
     const { requests } = this.limits, count = this.used.size - requests;
     if (count > 0) {
+      const kinds = new Map([...this.used].map((one) => [one, kindOf(one)])), kind = (one: Owner): string => kinds.get(one)!;
       const all = [...this.used], readers = all.filter(({ saved }) => !saved), newest = new Set(all.slice(-Math.ceil(requests * NEWEST)));
-      const inTurn = new Set([...repeated(readers, kindOf), ...readers, ...all]);
-      for (const owner of [...inTurn].filter((one) => !newest.has(one)).slice(0, count)) this.forgetRequest(owner);
+      const inTurn = new Set([...repeated(readers, kind), ...readers, ...repeated(all, kind), ...all]);
+      const old = [...inTurn].filter((one) => !newest.has(one)).slice(0, count);
+      // The requests it led to stay, but without it they stand in for nobody.
+      this.missIn([...this.withChildren(old.map(({ id }) => id!))].filter(({ reads }) => reads.size));
+      for (const owner of old) this.forgetRequest(owner);
     }
+    const ids = this.gone.size > requests * MOST_GONE ? [...this.gone] : [];
+    for (const [id] of [...new Set([...repeated(ids, ([, kind]) => kind), ...ids])].slice(0, ids.length - Math.floor(requests * MOST_GONE * 0.9))) this.gone.delete(id);
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
   }
 
   private forgetRequest(owner: Owner): void {
     this.changed();
+    if (hasRead(owner)) {
+      if (owner.parent) owner.parent.incomplete = true;
+      else this.gone.set(owner.id!, kindOf(owner));
+    }
     this.requests.delete(owner.id!);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
     this.forgetReads([...owner.reads]);
@@ -637,17 +667,30 @@ export class HistoryStore implements History {
     const again = this.readAgain().slice(0, this.cells - most);
     for (const { owner } of again) owner.repeated = true;
     this.forgetReads(again);
+    const lost: Owner[] = [];
     for (const owner of [...repeated([...this.readers], kindOf), ...this.readers, ...this.writers]) {
       if (this.cells <= most) break;
       const old = [...owner.reads].filter(({ read }) => read.no! <= newest).slice(0, this.cells - most);
-      if (old.length) owner.incomplete = true;
+      if (old.length) lost.push(owner);
       this.forgetReads(old);
     }
+    this.missIn(lost);
     for (const owner of [...this.writers]) {
       if (this.cells <= most) break;
       this.forgetWrites(owner.writes.splice(0, this.cells - most));
       if (!owner.writes.length && !owner.reads.size) this.writers.delete(owner);
     }
+  }
+
+  /** They lose reads for good, and so do the earlier requests to the same address that they stood in for. */
+  private missIn(owners: Owner[]): void {
+    const until = new Map<string, number>();
+    for (const owner of owners) {
+      const address = addressOf(owner);
+      owner.incomplete = true;
+      until.set(address, Math.max(until.get(address) ?? 0, timeOf(owner)));
+    }
+    if (until.size) for (const one of this.used) if (one.repeated && !one.incomplete && timeOf(one) < (until.get(addressOf(one)) ?? 0)) one.incomplete = true;
   }
 
   /** Reads that later requests to the same address have made again with the same result, the most often repeated first. */
@@ -713,6 +756,8 @@ const addressOf = ({ id, run, click, request, parent }: Owner): string =>
   JSON.stringify([run, click?.tab, request ? [request.method, request.path] : id, parent && addressOf(parent)]);
 /** Requests to one address that end with the same query. With GraphQL everything has one address. */
 const kindOf = (owner: Owner): string => addressOf(owner) + JSON.stringify(owner.queries.at(-1)?.site);
+/** Whether it, or a request it led to, asked a database for something. */
+const hasRead = ({ queries, incomplete, children }: Owner): boolean => queries.length > 0 || incomplete || children.some(hasRead);
 /** By time. The writes of one transaction got their time together, at its end. */
 const isAfter = (a: Timed, b: Timed): number => a.at - b.at || (a.ranAt ?? a.at) - (b.ranAt ?? b.at);
 const inOrder = <T extends Timed>(all: T[]): T[] => all.sort(isAfter);

@@ -6,7 +6,7 @@ import { current, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { claimQueries, txWord, type Claim } from './pg.js';
-import { readWithPrisma } from './reader.js';
+import { CHANGED, prismaReached, readWithPrisma } from './reader.js';
 import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './site.js';
 
 // What the tool uses of Prisma's own objects. None of it has public types; it is the same in 5, 6 and 7 where nothing is said.
@@ -32,6 +32,7 @@ interface Client {
   _engine: Engine;
   _engineConfig: EngineConfig;
   _request(operation: Operation): Promise<unknown>;
+  _createPrismaPromise(execute: Function): unknown;                                               // it runs when somebody waits for it
   [scope]?: { scopeState: { stack: unknown[] } };                                                 // only inside a transaction of 7
 }
 interface Operation {
@@ -50,8 +51,21 @@ const scope = Symbol.for('prisma.client.transaction.scope_context');
 
 let born: { requestId: string | null; frames: Frame[] } | null = null;       // of the query that is being sent right now
 
+/** The variables that held the address of a database when a client was made. Nothing of it leaves this process. */
+type Made = Record<string, string>;
+let made: Made | undefined;                               // of the client that sends a query right now
+const askMade = (): void => {};
+
+/** A client of Prisma 5 or 6 is being made. Its function for new queries hands over what this returns, each time. */
+export const prismaMade = (): Made | undefined => quietly(() =>
+  Object.fromEntries(Object.entries(process.env).filter(([, value]) => /^(postgres(ql)?|prisma(\+postgres)?):/.test(value!))) as Made);
+
 /** A Prisma query was created in the code. The returned function gives that line back when it runs. */
-export function prismaBorn(execute: Function): Function {
+export function prismaBorn(execute: Function, note?: Made): Function {
+  if (execute === askMade) {
+    made = note;
+    return execute;
+  }
   const birth = quietly(() => ({ requestId: current().requestId, frames: framesOf() }));
   if (!birth) return execute;
   return (...args: unknown[]): unknown => {
@@ -76,10 +90,12 @@ export function watchPrisma(client: object, params: object): Promise<unknown> | 
 function callOf(client: Client, params: object): Call | undefined {
   if (seen.has(params) || current().owner === 'tool') return undefined;
   seen.add(params);
-  if (!nameOf(client._originalClient)) return undefined;
+  client._originalClient._createPrismaPromise(askMade);      // not the client of a transaction: that one is made when the transaction begins
+  const db = nameOf(client._originalClient);
+  if (!db) return undefined;
   const { requestId, frames } = born ?? { requestId: null, frames: framesOf() };
   // A query that was created outside a request belongs to the request that awaits it.
-  return { requestId: current().requestId ?? requestId, site: siteFromFrames(frames, projectRoot, true) };
+  return { requestId: current().requestId ?? requestId, site: siteFromFrames(frames, projectRoot, true), db };
 }
 
 // ---- Clients
@@ -150,7 +166,11 @@ function blocksOf(schema: string): Map<string, string> {
 /** Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one. */
 function addressOf({ inlineDatasources = {}, overrideDatasources = {}, env }: EngineConfig): [source: string, address: string] {
   const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
-  return [name, overrideDatasources[name]?.url ?? source?.url.value ?? { ...env, ...process.env }[source?.url.fromEnvVar ?? ''] ?? ''];
+  const written = overrideDatasources[name]?.url ?? source?.url.value, variable = source?.url.fromEnvVar ?? '';
+  const address = written ?? { ...env, ...process.env }[variable] ?? '';
+  // The engine read the variable at some time after the client was made. `env`: from a file that Prisma itself read when it was made.
+  const changed = !written && made && (made[variable] ?? env?.[variable] ?? '') !== address;
+  return [name, changed ? CHANGED : address];
 }
 
 /** Prisma 5 and 6 do not follow the `search_path` of the database, only this parameter of the address. */
@@ -292,6 +312,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     // In 5 and 6 all parts of a batch are given the error of one of them.
     const at = error?.batchRequestIdx;
     const own = failed && (transaction?.kind !== 'batch' || at === undefined || at === transaction.index);
+    if (!failed && !isEmpty(outcome.result)) prismaReached(db);
     if (raw) waiting.delete(raw);
     else {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
@@ -314,6 +335,9 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     }
   };
 }
+
+/** Prisma gives these also without asking the database, for `take: 0` or `createMany` of nothing. */
+const isEmpty = (result: unknown): boolean => !result || (Array.isArray(result) ? !result.length : (result as { count?: unknown }).count === 0);
 
 /** `order.findUnique(...).user()` returns a user: the model of the rows, and what was asked of it. */
 function rowsOf(models: DataModel['models'], { model = '', args, dataPath = [] }: Operation): { model: string | null; args: unknown } {

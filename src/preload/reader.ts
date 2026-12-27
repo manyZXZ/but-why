@@ -16,13 +16,14 @@ interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Pr
 const LIMIT = 2_000;                                         // ms for one query
 const CONNECT = 5_000;                                       // a database far away needs about ten round trips
 const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
-const NO_WAY = 'no way';                                     // the code of an error that comes again each time: there is no second connection to be had
+const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm
 const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
 // `attgenerated` is read by its name, because Postgres 11 does not have it. What a generated column is computed from hangs on the column up to Postgres 14,
 // later on its default. The bits of `tgtype`: 1 for each row, 2 before, 4 insert, 8 delete, 16 update. A trigger can also stand on a partition alone.
 const CATALOG = `select json_build_object(
+  'version', version(),
   'identity', current_database() || ':' || (select oid from pg_database where datname = current_database())
     || ':' || extract(epoch from pg_postmaster_start_time())::numeric,
   'name', current_database(),
@@ -66,7 +67,10 @@ function introduce(db: string, wait = 5_000): void {
   const first = refreshCatalog(db);
   beforeEnd(first);
   first.catch(({ message, code }: Error & { code?: string }) => {
-    if (code === NO_WAY) return sayNothing(message);
+    if (code === NO_WAY) {
+      readerOf(db).ask = () => Promise.reject(noWay(message));                         // answers, but never tries again
+      return sayNothing(message);
+    }
     // Silent about a database that is not there: the app has dropped it by now, or finds that out itself.
     if (wait === 5_000 && code !== '3D000' && code !== 'P1003') sayNoReader(message);
     setTimeout(() => introduce(db, Math.min(wait * 2, 60_000)), wait).unref();
@@ -75,8 +79,15 @@ function introduce(db: string, wait = 5_000): void {
 
 const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
 const sayNoReader = (reason: string): void => say(systemTexts().tool.noReader(reason));
-const sayNothing = (reason: string): void => say(systemTexts().tool.nothing(reason));
 const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
+
+const said = new Set<string>();
+
+/** Once for each reason: an app can have many clients of one database. */
+function sayNothing(reason: string): void {
+  if (!said.has(reason)) say(systemTexts().tool.nothing(reason));
+  said.add(reason);
+}
 
 function readerOf(db: string): Reader {
   const reader = readers.get(db);
@@ -87,8 +98,9 @@ function readerOf(db: string): Reader {
 export async function refreshCatalog(db: string): Promise<void> {
   const reader = readerOf(db);
   const [row] = await reader.ask(CATALOG, []);
-  const { identity, name, searchPath, timeZone, columns } = JSON.parse(String(row![0])) as
-    { identity: string; name: string; searchPath: string[]; timeZone: string; columns: CatalogRow[] };
+  const { version, identity, name, searchPath, timeZone, columns } = JSON.parse(String(row![0])) as
+    { version: string; identity: string; name: string; searchPath: string[]; timeZone: string; columns: CatalogRow[] };
+  if (version.includes('emcc')) throw noWay(systemTexts().tool.pglite);                // PGlite again, where nothing told it before
   reader.keyTypes = new Map(columns.flatMap(([, schema, table, , column, , keyType]) =>
     keyType === null ? [] : [[JSON.stringify([schema, table, column]), keyType] as const]));
   send({ t: 'catalog', db, identity, name, searchPath, timeZone: reader.shifted ? timeZone : null,
@@ -122,23 +134,54 @@ export async function readCell(cell: Cell, db: string): Promise<string | null | 
 }
 
 /**
- * Called with the app's client at its first query on this database: reads later go through a connection of our own with the same settings.
+ * The clients of the app that are connected to PGlite, as with `prisma dev`. It has one session for all connections and room for only
+ * a few. One of ours could take the place that the app needs next, and a transaction of ours can come between two messages of one query.
+ * So the tool does not even connect, and learns from the app's own connection what this is.
+ */
+const onPGlite = new WeakSet<object>();
+
+/** Called before a client of the app connects. Postgres names the user of the session, but nobody ever logs in to PGlite. */
+export function hearGreeting(client: object): void {
+  (client as PgClient).connection.on('parameterStatus', ({ parameterName, parameterValue }) => {
+    if (parameterName === 'session_authorization' && parameterValue === '') onPGlite.add(client);
+  });
+}
+
+/**
+ * Called with the app's client at its first answer from this database: reads later go through a connection of our own with the same settings.
  * What is needed of that client is taken now, and the client itself is not kept: an app that forgets it must get its connections back.
  */
 export function readWithPg(db: string, client: object): void {
   const { connection, connectionParameters: { host, port } } = client as PgClient;
   const stream = streams.get(connection);
-  if (!stream && goesElsewhere(client as PgClient)) sayNothing(systemTexts().tool.otherPlace(`${host}:${port}`));
+  if (onPGlite.has(client)) sayNothing(systemTexts().tool.pglite);
+  else if (!stream && goesElsewhere(client as PgClient)) sayNothing(systemTexts().tool.otherPlace(`${host}:${port}`));
   else addReader(db, askPg(client, stream));
 }
 
+const waiting = new Map<string, () => void>();               // the readers of Prisma clients with an adapter that had no answer yet
+
 /**
- * The same for a Prisma client. `address`: of a client without an adapter. `reasonOf` makes one line of an error of Prisma.
- * Both are handed over, because an import would go round in a circle.
+ * The same for a Prisma client, at its first operation. `address`: of a client without an adapter. `reasonOf` makes one line of an
+ * error of Prisma. Both are handed over, because an import would go round in a circle.
  */
 export function readWithPrisma(db: string, client: object, address: Address, reasonOf: (error: Error) => string): void {
   const app = (client as PrismaClient)._originalClient;
-  addReader(db, askPrisma(app, address, reasonOf), Boolean(app._engineConfig.adapter));
+  const ask = askPrisma(app, address, reasonOf);
+  if (app._engineConfig.adapter) waiting.set(db, () => addReader(db, ask, true));
+  else addReader(db, ask);
+}
+
+/**
+ * A Prisma client has an answer from its database. `client`: the one of `pg` that got it, unless this `pg` is not watched. The app
+ * goes first for another reason too: from a function that has one socket for all, the tool would get it before the app.
+ */
+export function prismaReached(db: string | undefined, client?: object): void {
+  const start = db && waiting.get(db);
+  if (!start) return;
+  waiting.delete(db);
+  if (client && onPGlite.has(client)) sayNothing(systemTexts().tool.pglite);
+  else start();
 }
 
 /** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. */
@@ -203,22 +246,10 @@ function classOf(object: object, method: string): new (options: object) => any {
 
 /** What an app can give `pg` as `stream`, as with a connector or an SSH tunnel: `pg` calls it for each connection. */
 type Stream = (this: unknown, ...args: unknown[]) => Socket;
-/** `used`: a client of the app has got a socket from this function. */
-interface Way { id: string; used: Promise<void>; use(): void }
 
 const streams = new WeakMap<object, Stream>();               // by connection
-const ways = new WeakMap<Stream, Way>();
+const ways = new WeakMap<Stream, string>();                  // by function: an id
 const taken = new WeakSet<object>();                         // every socket that a client of the app got
-
-function wayThrough(stream: Stream): Way {
-  let way = ways.get(stream);
-  if (!way) {
-    let use = (): void => {};
-    const used = new Promise<void>((resolve) => { use = resolve; });
-    ways.set(stream, way = { id: randomUUID(), used, use });
-  }
-  return way;
-}
 
 /**
  * A part of the database's name, for a client whose settings do not say where it goes. Each function has one of its own: with the
@@ -227,7 +258,8 @@ function wayThrough(stream: Stream): Way {
 export function wayOf(client: object): string {
   const { connection } = client as Partial<PgClient>;        // a native client has none
   const stream = connection && streams.get(connection);
-  if (stream) return ` through ${wayThrough(stream).id}`;
+  if (stream && !ways.has(stream)) ways.set(stream, randomUUID());
+  if (stream) return ` through ${ways.get(stream)}`;
   return connection?.stream && goesElsewhere(client as PgClient) ? ' elsewhere' : '';
 }
 
@@ -252,10 +284,7 @@ function noted(connection: object, option: unknown): unknown {
   streams.set(connection, stream);
   return function (this: unknown, ...args: unknown[]) {
     const socket = stream.apply(this, args);
-    quietly(() => {
-      take(socket);
-      wayThrough(stream).use();
-    });
+    quietly(() => take(socket));
     return socket;
   };
 }
@@ -281,7 +310,7 @@ function ownSocketOf(stream: Stream): { open: Stream; refused: Error | null } {
 
 interface PgClient {
   connectionParameters: { host: string; port: number; isDomainSocket?: boolean; password?: unknown };
-  connection: { stream: Socket & { _parent?: Socket } };
+  connection: { stream: Socket & { _parent?: Socket }; on(event: 'parameterStatus', heard: (status: { parameterName: string; parameterValue: string }) => void): void };
   password?: unknown;
   enableChannelBinding?: boolean;
 }
@@ -330,6 +359,9 @@ export function askPg(app: object, stream?: Stream): Ask {
   });
 }
 
+/** In place of an address: the variable that holds it has another value than when the client was made, so nobody knows where the client goes. */
+export const CHANGED = 'changed';
+
 interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter } }
@@ -367,11 +399,36 @@ function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error)
   });
 }
 
-function twinsOf(app: PrismaClient, address: Address): () => Twin {
+/** Whether this is an address that `prisma dev` gives out. The engine of 5 and 6 connects by itself, so there is no greeting to hear. */
+function isPrismaDev(address: string): boolean {
+  const { protocol, hostname, pathname } = URL.canParse(address) ? new URL(address) : {} as Partial<URL>;
+  return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(hostname ?? '') && (protocol === 'prisma+postgres:' || pathname === '/template1');
+}
+
+/**
+ * A client that asks Prisma's own service in front of a database, as with Accelerate. It does that over HTTP and without a limit:
+ * a request that nobody answers would keep the app alive for minutes.
+ */
+function overHttp(client: any): Twin {
+  const { _engine: engine } = client, end = new AbortController();
+  const until = (fetch: typeof globalThis.fetch) => (url: string, init: RequestInit) => fetch(url, { ...init, signal: end.signal })
+    .catch((error) => end.signal.aborted ? new Promise<never>(() => {}) : Promise.reject(error));    // the engine would try again after an error
+  for (const method of ['request', 'requestBatch']) {
+    const send = engine[method];
+    engine[method] = (query: unknown, options: object) => send.call(engine, query, { ...options, customDataProxyFetch: until });
+  }
+  // `$connect` does nothing here, and the first answer may take longer than the others.
+  return { client, connect: () => client.$queryRawUnsafe('select 1'), cut: () => end.abort() };
+}
+
+function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
   const { adapter } = app._engineConfig;
   const Client = classOf(app, '_request');
   if (!adapter) {
-    const datasources = withLimits(address);
+    if (isPrismaDev(address)) return () => { throw noWay(systemTexts().tool.pglite); };
+    if (address === CHANGED) return () => { throw noWay(systemTexts().tool.changed); };
+    if (/^prisma(\+postgres)?:/.test(address)) return () => overHttp(new Client({ log: [], datasources: { [source]: { url: address } } }));
+    const datasources = withLimits(source, address);
     return () => {
       const client = new Client({ log: [], datasources });
       return { client, connect: () => client.$connect() };
@@ -394,24 +451,14 @@ function twinsOf(app: PrismaClient, address: Address): () => Twin {
       socket.unref?.();
       return socket;
     } }, { schema }) });
-    let over = false;
-    const connect = async (): Promise<unknown> => {
-      // The app's own client goes first: from a function that has one socket for all we would get it before the app.
-      if (stream) await wayThrough(stream).used;
-      // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
-      return over || client.$queryRawUnsafe('select 1').catch((error: Error) => { throw own?.refused ?? error; });
-    };
-    const cut = (): void => {
-      over = true;
-      socket?.destroy();
-    };
-    return { client, connect, cut };
+    // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
+    return { client, connect: () => client.$queryRawUnsafe('select 1').catch((error: Error) => { throw own?.refused ?? error; }), cut: () => socket?.destroy() };
   };
 }
 
 /** The engine cannot be let go, it keeps the app alive until it gives up. Its limits stand in the address, in seconds, and the last of a name counts. */
-function withLimits([source, address]: Address): Record<string, { url: string }> | undefined {
+function withLimits(source: string, address: string): Record<string, { url: string }> | undefined {
   if (!address) return undefined;                            // Prisma says it best
   const ours = `connection_limit=1&connect_timeout=${CONNECT / 1_000}&pool_timeout=${CONNECT / 1_000}&socket_timeout=${LIMIT / 1_000}&application_name=but-why`;
-  return { [source]: { url: /^postgres(ql)?:/.test(address) ? `${address}${address.includes('?') ? '&' : '?'}${ours}` : address } };
+  return { [source]: { url: `${address}${address.includes('?') ? '&' : '?'}${ours}` } };
 }

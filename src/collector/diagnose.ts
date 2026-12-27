@@ -33,7 +33,7 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
   const answered = requests.filter(({ status }) => status !== null).length;
   let readsOf: Page['readsOf'] | undefined;
   return { store, requestIds, requests,
-    incomplete: (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
+    incomplete: store.forgot(requestIds) || (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);

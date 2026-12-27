@@ -17,14 +17,18 @@ const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]
 // In a block of its own: the rest of this minified function may use the name `bw` for something else.
 const prismaRuns = patch(/(_request \( ([\w$]+) \) \{)(?= \2 \. otelParentCtx = this \. _tracingHelper \. getActiveContext \( \) ;)/,
   '$1{const bw=globalThis.__BUT_WHY__?.prisma(this,$2);if(bw)return bw;}');
-const prismaCreated = patch(
-  /(return\s+function \( ([\w$]+) (?:, [\w$]+ )?\) \{)(?= let\s+[\w$]+ , [\w$]+ = \( ([\w$]+) = [\w$]+ \) => \{ try \{ return\s+\3 === void\s+0 \|\| \3 \?\. kind === "itx")/,
-  '$1$2=globalThis.__BUT_WHY__?.prismaBorn($2)??$2;');
+const creator =
+  /(return\s+function \( ([\w$]+) (?:, [\w$]+ )?\) \{)(?= let\s+[\w$]+ , [\w$]+ = \( ([\w$]+) = [\w$]+ \) => \{ try \{ return\s+\3 === void\s+0 \|\| \3 \?\. kind === "itx")/;
+const prismaCreated = patch(creator, '$1$2=globalThis.__BUT_WHY__?.prismaBorn($2)??$2;');
+// Around it is a function that every client calls in its constructor. Only 5 and 6 may read their address from a variable.
+const prismaMade = patch(new RegExp(`(?<=\\{ )${creator.source}(?=[^]*inlineDatasources)`),
+  'const butWhy=globalThis.__BUT_WHY__?.prismaMade?.();$1$2=globalThis.__BUT_WHY__?.prismaBorn($2,butWhy)??$2;');
 const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` \) \( require \))/,
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
 const anywhere: [library: string, patch: Patch][] = [
-  ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns], ['Prisma', prismaCreated],
+  ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
+  ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
 ];
 
 const atEnd: [path: string, code: string][] = [
