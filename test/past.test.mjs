@@ -147,6 +147,14 @@ test('requests that overlap: their order is only told by a value that only one o
   assert.deepEqual(await told(open(both(fills, buys), 'last', 39), 'last', 39), { written: 'not seen', notes: [maybe], history: [rows.nobody(39), rows.buy('unknown value')] }, 'a job answered before the purchase');
 });
 
+test('a request that works for a while and then writes: a change in the meantime came before it, and a page has seen what it left', async () => {
+  const w = look(open(shop(), 'first', 30).request('slow', 'PUT /api/products/4', { click: 'Save' }), 'slow', 30).wait(300);
+  open(buy(w), 'between', 29).wait(1_200);
+  set(w, 'slow', 21).response('slow');
+  assert.deepEqual(await told(open(w, 'last', 21), 'last', 21), { written: SAVED, before: `29, ${BUY}`, history: [`${rows.save(21)} | (had read 30: route.ts:5)`, rows.buy(29)] });
+  assert.deepEqual(await told(w, 'between', 29, 21), { written: BUY, before: `30, read with PUT /api/products/4, ${LIST}`, then: [`21, ${SAVED}`], history: [rows.save(21), rows.buy(29), `30 | read with PUT /api/products/4 | ${LIST}`] });
+});
+
 test('a read that sees a write before its answer has come', async () => {
   const early = (w) => { const during = w.request('one', 'PUT /api/products/4', { click: 'Save' }).request('early', 'GET /api/products'); return set(look(during, 'early', 21), 'one', 21).response('early').response('one'); };
   assert.deepEqual(await told(early(open(shop(), 'first', 30)), 'early', 21), { written: SAVED, before: `30, ${SEEN}`, history: [rows.save(21), rows.seen(30)] });

@@ -17,6 +17,7 @@ export interface Past { writer: CellWrite | null;            // null: nobody can
 
 /** ms: so long a query may take whose start nobody knows. */
 export const SLOW = 1_000;
+const LAG = 250;                                             // ms: so much later than the change its answer may come
 
 const heldBy = ({ read, from }: Look): Held => ({ requestId: read.requestId, from, at: read.at, stored: read.stored, value: read.value, isGone: false });
 const valueOf = ({ stored, value, how }: CellWrite): Value | undefined => (stored === undefined || how === 'deleted' ? undefined : { stored, value });
@@ -38,7 +39,7 @@ const isSameLine = ({ site: a }: Change, { site: b }: Change): boolean => a !== 
 
 /**
  * What is known of one cell. A line that did not write a value is worse than no line, so whatever nobody can tell stays open.
- * A change took effect at some moment before its answer came: with requests that overlap nobody knows which one was first, and a read may see a change before that answer.
+ * A change took effect shortly before its answer came: with requests that overlap nobody knows which one was first, and a read may see a change before that answer.
  */
 export class Timeline {
   private readonly writes: CellWrite[];                      // newest first
@@ -116,13 +117,13 @@ export class Timeline {
       unseen: suspect ? 'maybe' : writer || isOpen || (!this.writes.length && earlier.at(-1) !== others.at(-1)) ? 'no' : 'yes' };
   }
 
-  /** The earliest moment when it can have taken effect. */
+  /** The earliest moment when it can have taken effect: a query that waits for another transaction does that at its end too. */
   private startOf({ requestId, at, ranAt = at }: Change): number {
-    if (ranAt < at) return ranAt;                            // the COMMIT came after it
-    if (requestId === null) return at - SLOW;
+    if (ranAt < at) return Math.max(ranAt, at - LAG);        // the COMMIT came after it
+    if (requestId === null) return at - LAG;
     let start = this.starts.get(requestId);
-    if (start === undefined) this.starts.set(requestId, start = this.store.request(requestId)?.at ?? at - SLOW);
-    return start;
+    if (start === undefined) this.starts.set(requestId, start = this.store.request(requestId)?.at ?? -Infinity);
+    return Math.max(start, at - LAG);
   }
 
   /** Whether `change` took effect after `other`. Null: nobody can tell. */
