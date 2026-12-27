@@ -10,6 +10,7 @@ export type Diagnosis =
 
 /** The page that asks. */
 export interface Page { store: History; requestIds: string[]; requests: RequestInfo[];
+  incomplete: boolean;                                       // something that its requests read is not here
   readsOf(cell: Cell): CellRead[];                           // by the requests of this page
   asksFor(requestId: string): boolean }                      // whether this page sent a request to the same address as that one, or as the one that led to it
 
@@ -25,11 +26,14 @@ function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
   return (cell) => byCell.get(cellId(cell)) ?? [];
 }
 
-export function pageOf(store: History, requestIds: string[]): Page {
+/** `late`: events are still on their way. The answer of a request comes after all that it read, so only requests without one lack something. */
+export function pageOf(store: History, requestIds: string[], late = false): Page {
   const addressOf = ({ method, path }: RequestInfo): string => `${method} ${path}`;
   const requests = requestIds.flatMap((id) => store.request(id) ?? []), addresses = new Set(requests.map(addressOf));
+  const answered = requests.filter(({ status }) => status !== null).length;
   let readsOf: Page['readsOf'] | undefined;
   return { store, requestIds, requests,
+    incomplete: (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);

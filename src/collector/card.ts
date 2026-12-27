@@ -18,7 +18,7 @@ export interface Card { source: Source; page: string; label: string | null; read
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[] }  // the last action, in the corner
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
-export interface Question { requestIds: string[]; shown: Shown; label: string | null; page: string; lang: Lang }
+export interface Question { requestIds: string[]; incomplete: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 const LONG = 8;                                              // letters of a secret that no ordinary text has by chance
@@ -285,11 +285,11 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
-  const { store } = sources, lacking = 'read' in source ? [] : pageOf(store, requestIds).requests;
+export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, shown, label, page, lang }: Question): Promise<Card> {
+  const { store } = sources, isPicked = 'read' in source;
   const facts = { source, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
-    truncated: lacking.some(({ truncated }) => truncated), incomplete: lacking.some(({ incomplete }) => incomplete), forgotWrites: store.forgotWrites,
+    truncated: !isPicked && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: !isPicked && incomplete, forgotWrites: store.forgotWrites,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root) };
 
   if ('read' in source) {
