@@ -11,7 +11,7 @@ const en = {
   /** The command `but-why`. */
   command: {
     usage: 'Usage: but-why <command>, for example: but-why npm run dev',
-    willWatch: (names: string[]) => `will watch: ${names.join(', ')}`,
+    willWatch: (names: string) => `will watch: ${names}`,
     watched: (name: string) => `${name} is watched`,
     notWatched: (name: string) => `${name} is not watched`,
     http2: 'the HTTPS (HTTP/2) server is not watched',
@@ -101,7 +101,7 @@ const en = {
   page: {
     hint: 'Click a value to see where it came from.',
     locked: 'Clicks open the card until you press Esc.',
-    noAnswer: (name: string | null, request: string) => `${name === null ? '' : `"${name}", `}${request}, no answer`,
+    noAnswer: 'no answer',
     formField: 'I do not look at form fields: the value here may not be saved yet.',
     looking: 'Looking for the source.',
     silent: 'But Why does not answer. Is your app still running with it?',
@@ -122,7 +122,7 @@ const tr: typeof en = {
   },
   command: {
     usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev',
-    willWatch: (names: string[]) => `izlenecek: ${names.join(', ')}`,
+    willWatch: (names: string) => `izlenecek: ${names}`,
     watched: (name: string) => `${name} izleniyor`,
     notWatched: (name: string) => `${name} izlenmiyor`,
     http2: 'HTTPS (HTTP/2) sunucusu izlenmiyor',
@@ -210,7 +210,7 @@ const tr: typeof en = {
   page: {
     hint: 'Nereden geldiğini görmek için bir değere tıkla.',
     locked: 'Esc\'e basana kadar tıklamalar kartı açar.',
-    noAnswer: (name: string | null, request: string) => `${name === null ? '' : `"${name}", `}${request}, cevap gelmedi`,
+    noAnswer: 'cevap gelmedi',
     formField: 'Form alanlarına bakmıyorum: buradaki değer henüz kaydedilmemiş olabilir.',
     looking: 'Kaynağını arıyorum.',
     silent: 'But Why cevap vermiyor. Uygulaman hâlâ onunla mı çalışıyor?',
