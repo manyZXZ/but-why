@@ -98,6 +98,23 @@ const models = { t: 'models', db: 'local', models: {
 const objects = (result, { via = 'prisma', model = 'User', action = 'findMany', requestId = 'r1', at = 1, line = 1, ...more } = {}) => ({ t: 'objects', via, db: 'local', tx: null, model, action,
   args: {}, result, truncated: false, error: null, requestId, site: site(line), at, ...more });
 
+test('the first catalog is waited for, but one that never comes holds nothing up after five seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  store = new HistoryStore();
+  await store.add([request('r1'), write(20)], 'run1');
+  const done = [];
+  const wait = (name) => store.settled().then(() => done.push(name));
+  const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+  const first = wait('first');
+  t.mock.timers.tick(4_999);
+  await turn();
+  assert.deepEqual(done, []);
+  t.mock.timers.tick(1);
+  await first;
+  await wait('second');                                      // at once: nothing moves the clock any more
+  assert.deepEqual([done, stored()], [['first', 'second'], []]);
+});
+
 test('an operation of an ORM waits for its models too, and what the same request did later waits behind it', async () => {
   await store.add([request('r1'), objects([{ id: 'u1', balance: 20 }]), write(30, { at: 2 }), write(40, { at: 3, requestId: 'r2' })], 'run1');
   assert.deepEqual([values(store.reads(['r1'])), stored()], [[], ['40']]);

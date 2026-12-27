@@ -19,6 +19,7 @@ const KEPT = 5_000;                                          // events that wait
 const BATCH = 500;
 const PAUSE = 500;                                           // ms between two looks for a collector
 const FAREWELL = 500;                                        // ms a process that ends may stay for the last events
+const HASTE = 500;                                           // ms a question of the page may wait for the events before it
 
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
@@ -82,6 +83,15 @@ function deliver(): void {
   }));
 }
 
+/** Resolves once everything that was sent so far has arrived. At once when no collector can be reached, and never later than `HASTE`. */
+export async function delivered(): Promise<void> {
+  if (!delivery || lost) return;
+  await new Promise<void>((resolve) => {
+    waiting.push(resolve);
+    setTimeout(resolve, HASTE).unref();
+  });
+}
+
 const headersOf = (text: string): Record<string, string | number> =>
   ({ ...headers, authorization: `Bearer ${target!.token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
 
@@ -125,6 +135,19 @@ function findCollector(): void {
   } catch {
     // not there or half written: the next look comes soon
   }
+}
+
+/** The collector this process reports to. */
+export const currentCollector = (): Target | null => target;
+
+/** The one that takes the place of `gone`: when its terminal closes, the command in another terminal starts one within 2 seconds. */
+export async function nextCollector(gone: Target): Promise<Target | null> {
+  for (const end = Date.now() + 2_000; file && Date.now() < end;) {
+    findCollector();
+    if (target && target.token !== gone.token) return target;
+    await new Promise<void>((resolve) => { setTimeout(resolve, 50).unref(); });
+  }
+  return null;
 }
 
 let listening = false;

@@ -19,6 +19,8 @@ export async function startReceiver(events = []) {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
       if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      // Left open, as the real collector does: when it ends, the tool asks again twice a second.
+      if (request.url === '/commands') return response.writeHead(200).flushHeaders();
       if (request.url === '/events') events.push(...JSON.parse(body));
       response.end();
     });

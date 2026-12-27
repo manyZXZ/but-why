@@ -8,7 +8,12 @@ export interface Evidence { from: 'json' | 'react'; requestId: string | null;
   passed: boolean;                                           // the component got the value alone, as a prop, and this object is somewhere else in it
   asProp: boolean }                                          // the props themselves of a component that got the value alone
 export interface Shown { text: string; locales: string[]; evidence: Evidence[]; rowHints: string[];   // rowHints: the React keys above, from the inside out
-  rival: boolean; literal: boolean; cut: boolean }           // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
+  rival: boolean; literal: boolean; cut: boolean;            // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
+  /**
+   * Where the value on screen lives. `state`: a component around the text holds it in a state or a context. `server`: a server
+   * component made the text or handed the value over, or the page has no React. Null: nowhere, the text is written in the code or was worked out.
+   */
+  origin?: 'state' | 'server' | null }
 
 const SECRET = /password|passwd|pwd|passphrase|parola|sifre|secret|apikey|credential/;
 const SECRET_PART = /^(?:keys?|hash|salt|otp|pin|cvv|anahtar|(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth).*keys?)$/;

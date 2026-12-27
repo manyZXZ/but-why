@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { subscribe } from 'node:diagnostics_channel';
 import { readFileSync } from 'node:fs';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import http2 from 'node:http2';
 import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { current, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { send } from './link.js';
+import { currentCollector, delivered, nextCollector, send } from './link.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
@@ -20,7 +22,7 @@ const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127\.0\.0\.1|\[::1\])(?::\d
 const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 
 const ask = http.request;                                    // taken before the app or the tool changes it
-const collector = (): { url: string; token: string } => ({ url: process.env.BUT_WHY_URL ?? '', token: process.env.BUT_WHY_TOKEN ?? '' });
+const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
 
 /** Gives every request an id, tells the collector about it, connects the requests it leads to and puts the script into a page. */
@@ -29,6 +31,7 @@ export function watchHttp(): void {
     const emit = prototype.emit as Emit;
     prototype.emit = function (this: http.Server, event: string | symbol, ...args: unknown[]): boolean {
       const [request, response] = args as [IncomingMessage, ServerResponse];
+      if (event === 'listening') quietly(() => announce('http', true));
       // An app may hand a request on from one server object to another.
       if (event !== 'request' || !isOn() || watched.has(request)) return emit.call(this, event, ...args);
       const id = randomUUID();
@@ -42,6 +45,26 @@ export function watchHttp(): void {
     } as typeof prototype.emit;
   }
   watchCalls();
+  noticeHttp2();
+}
+
+const announced = new Set<string>();
+
+/** Tells the command that this process has opened a server. `known` false: one that is not watched. */
+function announce(name: 'http' | 'http2', known: boolean): void {
+  if (announced.has(name)) return;
+  announced.add(name);
+  send({ t: 'watching', name, known });
+}
+
+/** Vite opens such a server for its option `server.https`. */
+function noticeHttp2(): void {
+  const { createSecureServer } = http2;
+  http2.createSecureServer = function (this: unknown, ...args: unknown[]) {
+    quietly(() => announce('http2', false));
+    return Reflect.apply(createSecureServer, this, args);
+  } as typeof createSecureServer;
+  syncBuiltinESMExports();                                   // Vite imports the function by its name
 }
 
 const pathOf = (request: IncomingMessage): string => (request.url ?? '/').split('?')[0]!;
@@ -210,22 +233,31 @@ function answerOwn(request: IncomingMessage, response: ServerResponse): true {
 
 /** Hands a question of the page on to the collector, with the key that the page never sees. */
 export function relay(request: IncomingMessage, response: ServerResponse): void {
-  const { url, token } = collector();
   const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
-  const question = ask(`${url}/${pathOf(request).slice(OWN.length)}`, {
-    method: 'POST',
-    agent: false,                                            // the app may have limited the shared one, or put a proxy into it
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-  }, (answer) => quietly(() => {
-    response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
-    pipeline(answer, response, () => {});
+  const body: Buffer[] = [];
+  const put = (target: { url: string; token: string }, first: boolean): void => {
+    const question = ask(`${target.url}/${pathOf(request).slice(OWN.length)}`, {
+      method: 'POST',
+      agent: false,                                          // the app may have limited the shared one, or put a proxy into it
+      headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
+    }, (answer) => quietly(() => {
+      response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
+      pipeline(answer, response, () => {});
+    }));
+    question.on('error', (error) => quietly(async () => {
+      if (response.headersSent || response.destroyed) return;
+      const next = first ? await nextCollector(target) : null;
+      if (next) put(next, false);
+      // With status 200, as every error the collector tells: the browser writes any other into the app's console.
+      else response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
+    }));
+    response.on('close', () => question.destroy());
+    question.end(Buffer.concat(body));
+  };
+  request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(async () => {
+    await delivered();                                       // the page asks about an answer it has just got: what led to it comes first
+    put(collector(), true);
   }));
-  // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-  question.on('error', (error) => quietly(() => {
-    if (!response.headersSent) response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
-  }));
-  response.on('close', () => question.destroy());
-  request.pipe(question);
 }
 
 /** Tells the collector when a request of the app leads to another one, on a server that the tool watches or on this machine. */
