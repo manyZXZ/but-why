@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
+import { hooksRunInThread } from '../dist/preload/loader.js';
 import { txWord } from '../dist/preload/pg.js';
 import { runScript, startApp, until } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
@@ -219,9 +220,10 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   assert.deepEqual(pools, [null, own.db, own.db], 'the database of a pool is known after its first connection');
 });
 
-for (const [HOW, sourcemap] of [['import', true], ['require', 'inline']]) test(`a compiled ES module, by ${HOW}: the line of its source, also when its files changed after it was loaded`, async () => {
-  // It runs in the moment it is loaded. After a `require` on older Node versions its text is then still on its way from
-  // the other thread. A map in a file of its own is read when the text arrives, so there only the inline one is exact.
+// The module runs in the moment it is loaded. On older Node versions its text can then still be on its way from the other
+// thread, and a map in a file of its own is read when the text arrives. So there only an inline map is sure to be that of the code.
+for (const HOW of ['import', 'require']) for (const sourcemap of ['inline', 'linked']) test(`a compiled ES module, by ${HOW}, its map ${sourcemap}: the line of its source`, async () => {
+  const CHANGE = hooksRunInThread(process.versions.node) || sourcemap === 'inline' ? 'after it was loaded' : '';
   const source = `interface Answer { n: number }
 
 declare const app: { change(): void; pool: { query(text: string): Promise<{ rows: Answer[] }> } };
@@ -237,7 +239,7 @@ export const asked = app.pool.query('select 1 as n'); // query
     await build({ entryPoints: ['leaf', 'entry'].map((name) => path.join(src, `${name}.ts`)), outdir: DIST, outExtension: { '.js': '.mjs' },
       format: 'esm', target: 'node22', sourcemap, logLevel: 'error' });
     const events = [];
-    assert.deepEqual(await runScript('compiled.cjs', { watch: true, events, env: { ...env, HOW, DIST, BUT_WHY_ROOT: folder } }), [{ n: 1 }]);
+    assert.deepEqual(await runScript('compiled.cjs', { watch: true, events, env: { ...env, HOW, DIST, CHANGE, BUT_WHY_ROOT: folder } }), [{ n: 1 }]);
     const line = source.split('\n').findIndex((text) => text.endsWith('// query')) + 1;
     assert.deepEqual(events.filter(({ t }) => t === 'sql').map(({ site }) => site), [{ file: 'src/leaf.ts', line }]);
   } finally {

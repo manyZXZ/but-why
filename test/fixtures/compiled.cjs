@@ -1,5 +1,5 @@
 // Loads the compiled app in DIST, with `require` or `import`. Its module `leaf` asks the database in the moment it is
-// loaded. Just before that its files change on the disk.
+// loaded. With CHANGE its files change on the disk just before that.
 const { writeFileSync } = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -10,6 +10,7 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 globalThis.app = {
   pool,
   change() {
+    if (!process.env.CHANGE) return;
     writeFileSync(leaf, '// newer');
     writeFileSync(`${leaf}.map`, '{"version":3,"sources":[],"names":[],"mappings":""}');
   },
