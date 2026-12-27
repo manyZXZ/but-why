@@ -6,6 +6,7 @@ import { bindContext, current, runInRequest, takeCall, tick, type Call } from '.
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { readWithPg } from './reader.js';
+import { mayChangePath, SearchPath } from './search-path.js';
 import { framesOf, type Frame } from './site.js';
 
 export interface Claim { call: Call; db: string }
@@ -16,7 +17,7 @@ export interface Claim { call: Call; db: string }
  */
 export type Claimer = (text: string, values: unknown[], frames: Frame[]) => Claim | 'hidden' | null;
 
-interface Target { host?: string; port?: number; database?: string; user?: string }
+interface Target { host?: string; port?: number; database?: string; user?: string; options?: string }
 interface Client extends EventEmitter { connectionParameters: Target }
 interface Config { text?: unknown; values?: unknown; callback?: unknown; submit?: unknown }
 interface Field { name: string; tableID?: number; columnID?: number; dataTypeID?: number }
@@ -25,7 +26,7 @@ type Method = (this: unknown, ...args: unknown[]) => unknown;
 
 /** What is known when the app calls `pg`, before Postgres has answered. */
 interface Asked { text: string; params: Stored[]; call: Call; via: SqlEvent['via']; claim: Claim | 'hidden' | null }
-interface Connection { db: string; tx: string | null; heard: boolean }
+interface Connection { db: string; tx: string | null; heard: boolean; path: SearchPath }
 
 const MAX_ROWS = 200;
 const MAX_TEXT = 2_000;
@@ -33,7 +34,7 @@ const MAX_TEXT = 2_000;
 let claimer: Claimer | null = null;
 const connections = new WeakMap<object, Connection>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
-const introduced = new Set<string>();
+const introduced = new Map<string, string>();                // by database: the options of the client whose settings the catalog comes from
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
 // and these two hand it over: first to `connect`, then to `query` of the client. Both steps are synchronous.
@@ -169,25 +170,32 @@ function askInPool(given: Asked, args: unknown[]): Asked | null {
 
 function answered(client: Client, asked: Asked, error: unknown, result: Result | Result[] | undefined): void {
   const connection = connectionOf(client);
-  const { text, claim } = asked;
-  if (!claim && !introduced.has(connection.db) && (!error || typeof (error as { severity?: unknown }).severity === 'string')) {
-    introduced.add(connection.db);                           // only now is it sure that somebody listens at that address
-    readWithPg(connection.db, client);
+  const { db, path } = connection;
+  const { text, params, claim } = asked;
+  const { options = '' } = client.connectionParameters;
+  if (!claim && !introduced.has(db) && (!error || typeof (error as { severity?: unknown }).severity === 'string')) {
+    introduced.set(db, options);                             // only now is it sure that somebody listens at that address
+    readWithPg(db, client);
   }
 
   const results = Array.isArray(result) ? result : result ? [result] : [];
-  const first = txWord(text);
-  let words = [first];
-  if (results.length > 1 || (error && first)) {
-    words = statementsOf(text).map(txWord);
-    if (error && words.length > 1) words = [];               // how far it came is not known
+  const moves = mayChangePath(text);
+  const statements = results.length > 1 || (error && txWord(text)) || moves ? statementsOf(text) : [text];
+  let words = statements.map(txWord);
+  if (error && words.length > 1) {                           // how far it came is not known
+    if (moves && words.some((word) => word?.state === 'commit')) path.lose();
+    words = [];
   }
+  const seen = introduced.get(db) ?? options;
+  let ownPath = path.own || (seen !== options && /search_path/i.test(seen + options));
 
   // `ROLLBACK TO` answers with `ROLLBACK` as well.
   const ends = results.map(({ command }) => command).filter((command) => command === 'COMMIT' || command === 'ROLLBACK');
   const changes: { tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null }[] = [];
   let { tx } = connection;
-  for (const word of words) {
+  for (const [i, word] of words.entries()) {
+    if (moves && !error) path.follow(statements[i]!, params);
+    ownPath ||= path.own;
     if (!word || word.state === 'release') continue;
     if (word.state === 'begin') {
       if (!error) open(client, connection);
@@ -198,24 +206,29 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
     const end = state === 'savepoint' ? null : ends.shift();
     if (!connection.tx) continue;
     if (state === 'savepoint' || state === 'rollback-to') {
-      if (!error) changes.push({ tx: connection.tx, state, savepoint });
+      if (error) continue;
+      changes.push({ tx: connection.tx, state, savepoint });
+      if (state === 'savepoint') path.savepoint(savepoint);
+      else path.rollbackTo(savepoint);
       continue;
     }
     changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
+    path.end(end === 'COMMIT');
     connection.tx = word.chain && !error ? randomUUID() : null;
   }
+  if (!connection.tx) path.end(!error);
 
   // What these words did is told by their `tx` events.
   const onlyWords = !error && words.every((word) => word);
-  if (claim !== 'hidden' && !onlyWords) report(asked, claim?.db ?? connection.db, tx, error, results);
+  if (claim !== 'hidden' && !onlyWords) report(asked, claim?.db ?? db, tx, error, results, ownPath);
   for (const change of changes) send({ t: 'tx', ...change, at: tick() });
 }
 
-function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[]): void {
+function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[], ownPath = false): void {
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
   send({
     t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
-    rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null,
+    rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
   });
 }
 
@@ -237,7 +250,7 @@ function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEven
 
 function connectionOf(client: Client): Connection {
   let connection = connections.get(client);
-  if (!connection) connections.set(client, connection = { db: dbOf(client.connectionParameters), tx: null, heard: false });
+  if (!connection) connections.set(client, connection = { db: dbOf(client.connectionParameters), tx: null, heard: false, path: new SearchPath() });
   return connection;
 }
 
