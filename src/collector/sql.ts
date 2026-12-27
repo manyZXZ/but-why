@@ -30,7 +30,7 @@ export interface Write extends Statement {
   conflict: { update: boolean; on: string[]; constraint: string | null } | null;       // ON CONFLICT
   asked: Asked[];
   ifMissing: boolean;                                                                  // INSERT … SELECT … WHERE NOT EXISTS (…)
-  old: (index: number) => boolean;                                                     // the result column holds the value from before the write
+  isOther: (index: number, count: number) => boolean;                                  // the result column, one of `count`, is not of the row as the write left it
 }
 export interface Query { statements: Statement[]; inWith: Write[] }
 
@@ -121,7 +121,7 @@ class Reader {
     const own = this.from(target, new Map()), others = this.from(from ?? [], ctes);
     return { verb, target: refTo(relation), tables: new Map([...others.tables, ...own.tables]), only: from?.length ? null : own.only,
       sources: [...own.sources, ...others.sources], equalities: this.equalities(where),
-      columns: null, sets: [], lists: null, conflict: null, asked: [], ifMissing: false, old: oldValues(returning) };
+      columns: null, sets: [], lists: null, conflict: null, asked: [], ifMissing: false, isOther: otherValues(returning, verb === 'delete' ? 'new' : 'old') };
   }
 
   /** Reads WITH: its writes go to `inWith`, the names it makes known are returned. */
@@ -199,6 +199,8 @@ class Reader {
     if (constant.boolval) return { value: constant.boolval.boolval ?? false, casts };
     if (constant.sval) return { value: constant.sval.sval ?? '', casts };
     const number = constant.fval?.fval;
+    // As a text it has no exponent: 1e3 becomes 1000.
+    if (/e/i.test(number ?? '')) casts.unshift('numeric');
     return number === undefined ? null : { value: String(Number(number)) === number ? Number(number) : number, casts };
   }
 
@@ -254,15 +256,18 @@ function excluded(node: Node | undefined): { excluded: string; orKept: boolean }
   return column?.name === 'excluded' && !column.schema ? { excluded: column.column, orKept: false } : null;
 }
 
-/** Postgres 18 can return `old.column`. With a `*` beside it the positions are not known, so every column counts as old. */
-function oldValues(returning: ReturningClause | undefined): (index: number) => boolean {
+/**
+ * Postgres 18 can return `old.column`, and for a deleted row `new.column`, which is null. The positions are not known with a `*` beside it,
+ * or when the hook had to leave out a column because its name stands twice. Then every column counts as such a one.
+ */
+function otherValues(returning: ReturningClause | undefined, side: 'old' | 'new'): Write['isOther'] {
   const columns = (returning?.exprs ?? []).map((node) => part(part(node, 'ResTarget')?.val, 'ColumnRef'));
-  const names = new Set(['old', ...(returning?.options ?? []).flatMap((node) => {
+  const names = new Set([side, ...(returning?.options ?? []).flatMap((node) => {
     const option = part(node, 'ReturningOption');
-    return option?.option === 'RETURNING_OPTION_OLD' && option.value ? [option.value] : [];
+    return option?.option === `RETURNING_OPTION_${side.toUpperCase()}` && option.value ? [option.value] : [];
   })]);
-  const isOld = (column: ColumnRef | undefined) => (column?.fields?.length ?? 0) > 1 && names.has(word(column?.fields?.[0]));
-  if (!columns.some(isOld)) return () => false;
+  const isOther = (column: ColumnRef | undefined) => (column?.fields?.length ?? 0) > 1 && names.has(word(column?.fields?.[0]));
+  if (!columns.some(isOther)) return () => false;
   const star = columns.some((column) => part(column?.fields?.at(-1), 'A_Star'));
-  return (index) => star || isOld(columns[index]);
+  return (index, count) => star || count !== columns.length || isOther(columns[index]);
 }

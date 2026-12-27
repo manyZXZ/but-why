@@ -5,39 +5,52 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { findSource } from '../dist/collector/match.js';
 import { HistoryStore } from '../dist/collector/store.js';
-import { first, grouped, rest } from './fixtures/evidence/sets.mjs';
+import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.mjs';
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
-const collector = bundle(place('../dist/overlay/evidence.js'), { globalName: 'collector' });
+const collector = bundle([], { globalName: 'collector',
+  stdin: { contents: 'export * from "./evidence.js"; export { startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
 before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
 after(async () => { await browser?.close(); });
 
-async function bundle(entry, options) {
-  const { outputFiles } = await build({ entryPoints: [entry], bundle: true, write: false, format: 'iife', target: 'es2022', logLevel: 'error', ...options });
+async function bundle(entryPoints, options) {
+  const { outputFiles } = await build({ entryPoints, bundle: true, write: false, format: 'iife', target: 'es2022', logLevel: 'error', ...options });
   return outputFiles[0].text;
 }
 /** A page file with this React. */
 function fixture(file, version) {
   const name = `${file} ${version}`, suffix = REACTS[version];
-  if (!files.has(name)) files.set(name, bundle(place(`./fixtures/evidence/${file}.jsx`), { jsx: 'automatic', jsxDev: true, define: { 'process.env.NODE_ENV': '"development"' },
+  if (!files.has(name)) files.set(name, bundle([place(`./fixtures/evidence/${file}.jsx`)], { jsx: 'automatic', jsxDev: true, define: { 'process.env.NODE_ENV': '"development"' },
     alias: { react: place(`../node_modules/react${suffix}`), 'react-dom': place(`../node_modules/react-dom${suffix}`) } }));
   return files.get(name);
 }
 
-/** Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change. */
-async function open(version, file, name, { data = {}, texts = [], tab } = {}) {
+/**
+ * Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change.
+ * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them.
+ */
+async function open(version, file, name, { data = {}, texts = [], tab, answer } = {}) {
   const page = tab ?? await browser.newPage();
   if (!tab) page.errors = [];
   if (!tab) page.on('pageerror', (error) => page.errors.push(error.message)).on('console', (message) => message.type() === 'error' && page.errors.push(message.text()));
-  await page.goto('about:blank');
-  await page.setContent('<div id="root"></div>');
+  const html = '<div id="root"></div>';
+  if (answer) await page.route('**/*', (route) => {
+    const request = route.request(), { pathname, search } = new URL(request.url());
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
+    if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
+    const { id, json } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { 'x-but-why-request': id } });
+  });
+  await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
+  if (!answer) await page.setContent(html);
   await page.evaluate(([answers, wanted]) => { window.data = answers; window.page = wanted; }, [data, name]);
-  await page.addScriptTag({ content: await fixture(file, version) });
   await page.addScriptTag({ content: await collector });
+  if (answer) await page.evaluate(() => { collector.startNet(null); });
+  await page.addScriptTag({ content: await fixture(file, version) });
   await page.evaluate(() => {
     /** What the page script asks about in this element: its first text that says something. */
     window.textIn = (name) => {
@@ -46,7 +59,7 @@ async function open(version, file, name, { data = {}, texts = [], tab } = {}) {
       while (node && !/[\p{L}\p{N}]/u.test(node.data)) node = walker.nextNode();
       return node;
     };
-    window.ask = (name, part, requests = window.requests) => {
+    window.ask = (name, part, requests = window.__BUT_WHY_PAGE__?.requests ?? window.requests) => {
       const node = window.textIn(name), text = part ?? node.data;
       return { text, locales: ['en-US'], ...collector.evidenceFor(node, text, ['en-US'], requests) };
     };
@@ -134,6 +147,7 @@ for (const [what, page, rivals, others] of [
   ['the number of the row, from 0 or from 1', 'Numbered', ['from-1-u3', 'u3', 'from-0-u5', 'u5'], ['u1', 'u4']],
   ['another field of the row', 'Basket', ['sum-1'], ['sum-2']],
   ['a key above the text', 'Sizes', ['20'], []],
+  ['a lone state or context further in', 'Product', ['quantity', 'step', 'digits'], ['price', 'stock']],
   ['nothing else', 'OwnBalance', [], ['mine']],
 ]) test(`rival: ${what} is the same number`, async () => {
   const answers = await askBoth(page, [...rivals, ...others]);
@@ -169,6 +183,28 @@ test('class state and refs are read, effects are not', async () => {
   assert.deepEqual(brief((await askBoth('Wallet', ['mine']))[0]), ['u1.coins at 1: none']);
   assert.deepEqual(brief((await askBoth('Hooks', ['ref']))[0]), ['u2.coins at 1: none']);
 });
+test('a memo is its value: neither the pair it is kept in nor what it depends on is a list of the page', async () => {
+  const counts = await askBoth('Memo', ['level', 'lives']);
+  assert.deepEqual(counts.map(({ rival, ...shown }) => [rival, ...brief(shown)]), [[false, 'u1.level at 1: none'], [false, 'u1.lives at 1: none']]);
+  const [total, two, later] = await askBoth('MemoRows', ['total', 'u2', 'later u2']);
+  assert.deepEqual([total, two].map(brief), [['s1.total at 1: none'], ['u2.coins at 1: bound', 'u1.coins at 1: loose']]);
+  // A deferred list has no queue either, but it is no such pair. The component around it holds the same rows.
+  assert.deepEqual(brief(later), ['u2.coins at 1: bound', 'u2.coins at 2: bound', 'u1.coins at 1: loose', 'u1.coins at 2: loose']);
+});
+test('a long text beside the value is not sent with it', async () => {
+  const siblings = { id: 'p1', views: 20, title: 't'.repeat(200) };
+  assert.deepEqual((await askBoth('Post', ['views', 'body'])).map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), [[{ key: 'views', siblings }], [{ key: 'body', siblings }]]);
+});
+test('a window of another origin lets nobody look into it: all around it is read', async () => {
+  for (const version of Object.keys(REACTS)) {
+    const page = await open(version, 'cases', 'Popup', { texts: ['mine'], answer: () => assert.fail('no request') });
+    try {
+      assert.deepEqual([brief(await page.evaluate(() => window.ask('mine'))), page.errors], [['u1.coins at 1: none', 'u1.coins at 2: none'], []], `React ${version}`);
+    } finally {
+      await page.close();
+    }
+  }
+});
 test('only plain objects are entered and no getter runs', async () => {
   const [seen, touched] = await askBoth('Untouched', ['mine'], async (page) => [await page.evaluate(() => { window.touched.length = 0; return window.ask('mine'); }), await page.evaluate(() => window.touched)]);
   assert.deepEqual(brief(seen), ['u1.coins at 1: none']);
@@ -202,21 +238,96 @@ test('a long list that every row gets: found once per component, with its row, i
   assert.deepEqual([row.rival, row.cut, brief(length), length.rival], [false, false, ['u0.coins at 1: loose'], true]);
 });
 
-test('answers: the same rule for the row, only the newest one per method and path', async () => {
+test('answers: the same rule for the row, only the newest one to the same question', async () => {
   const answer = (id, method, path, json) => ({ id, method, path, status: 200, clickId: null, label: null, json });
   const list = [{ id: 'u1', coins: 20 }, { id: 'u2', coins: 20 }];
   const requests = [answer('page', 'GET', '/', null), answer('old', 'GET', '/api/users', [{ id: 'u2', coins: 20, old: true }]), answer('new', 'GET', '/api/users', list),
     answer('one', 'POST', '/api/users', { user: { id: 'u2', coins: 20 } }), answer(null, 'GET', '/api/none', [{ id: 'u2', coins: 20 }])];
   const [two] = await askBoth('Inline', [['u2', '20', requests]]);
   assert.deepEqual(two.evidence.filter(({ from }) => from === 'json').map(({ requestId, siblings, distance, row, passed, asProp }) => [requestId, siblings.id, distance, row, passed, asProp]),
-    [['new', 'u2', 99, 'bound', false, false], ['one', 'u2', 99, 'none', false, false], ['new', 'u1', 99, 'loose', false, false]]);
+    [['one', 'u2', 99, 'none', false, false], ['new', 'u2', 99, 'bound', false, false], ['new', 'u1', 99, 'loose', false, false]]);
+});
+const post = (body) => ({ method: 'POST', body: JSON.stringify(body) });
+for (const [how, ask] of [
+  ['another query', (id) => [`/api/coins?id=${id}`]],
+  ['another text', (id) => ['/api/rpc', post({ id })]],
+  ['GraphQL', (id) => ['/graphql', post({ query: 'query Coins { user { id coins } }', variables: { id } })]],
+  ['another path', (id) => [`/api/coins/${id}`]],
+]) test(`answers: two questions to one address, ${how}: both users have 20 coins, so both are offered`, async () => {
+  const user = (address, body) => Number(body?.id ?? body?.variables.id ?? address.at(-1));
+  const answer = (address, body) => ({ id: `request ${user(address, body)}`, json: address === '/graphql' ? { data: { user: { id: user(address, body), coins: 20 } } } : { id: user(address, body), coins: 20 } });
+  const reads = [1, 2].flatMap((id) => [['id', id], ['coins', 20]].map(([column, value]) => ({ requestId: `request ${id}`, table: 'users', key: { id: String(id) }, column, value })));
+  // The reads of a row share their key.
+  for (const [i, one] of reads.entries()) if (i % 2) one.key = reads[i - 1].key;
+  const { ids, store } = await historyOf({ reads, data: {} }), page = await open('19', 'cases', 'AskedTwice', { data: [ask(1), ask(2)], texts: ['ask 0', 'ask 1'], answer });
+  try {
+    for (const name of ['ask 0', 'ask 1']) {
+      const shown = await page.evaluate((text) => window.ask(text), name), { fed, older } = store.find(shown.text, LOCALES, ids), source = findSource(shown, fed, older, ids, store);
+      assert.deepEqual([shown.evidence.map(({ requestId }) => requestId).sort(), source.kind], [['request 1', 'request 2'], 'candidates'], name);
+    }
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+test('answers: of the same question only the newest, of many questions to one path only the 20 newest', async () => {
+  let sent = 0;
+  const answer = () => ({ id: `request ${++sent}`, json: { id: 1, coins: 20 } });
+  const evidenceOf = async (data) => {
+    sent = 0;
+    const page = await open('19', 'cases', 'AskedTwice', { data, texts: data.map((_, i) => `ask ${i}`), answer });
+    try {
+      return (await page.evaluate(() => [window.ask('ask 0').evidence, window.__BUT_WHY_PAGE__.requests.filter(({ json }) => json).map(({ id }) => id)])).map((list) => list.map((one) => one.requestId ?? one));
+    } finally {
+      await page.close();
+    }
+  };
+  const [same, all] = await evidenceOf([['/api/me'], ['/api/me'], ['/api/me']]);
+  assert.deepEqual([same, all.length], [[all.at(-1)], 3]);
+  const [some, every] = await evidenceOf(Array.from({ length: 30 }, (_, i) => [`/api/me?t=${i}`]));
+  assert.deepEqual([some, every.length], [every.slice(-20).reverse(), 30]);
+});
+// ---- What the page holds by now in place of the shown value
+const order = (id, status) => ({ id, status, customer: { 12: 'Ali', 13: 'Bora', 14: 'Can' }[id] }), PAIR = [order(12, 'pending'), order(13, 'shipped')];
+for (const [name, asked, held, orders = PAIR, now = 'shipped'] of [
+  ['Tabs', 'tab-pending', ['shipped']],
+  ['Select', 'heading', ['shipped']],
+  ['OrderView', 'map-pending', ['shipped']],
+  ['OrderButtons', 'written', ['shipped']],
+  ['Parent', 'map-pending', ['shipped']],
+  ['Rating', 'n-30', [40], [], '40'],
+  ['List', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['ListByPlace', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Board', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Copies', 'row-12', []],
+  ['Selected', 'selected', []],
+  ['Filtered', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Bulk', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Notes', 'written', ['shipped', ...Array.from({ length: 19 }, (_, i) => `note ${i + 1}`)]],
+]) test(`held: ${name}, ${held.length ? `the page has ${held.length > 1 ? 'at most 20 short values' : held} by now` : 'another place has the new value, but the text is still the old one'}`, async () => {
+  const answer = (address, body) => {
+    const [, , kind, id] = address.split('/');
+    return { id: `${body ? 'PUT' : 'GET'} ${address}`, json: kind === 'reviews' ? { id: 7, ...body } : id ? order(Number(id), body?.status ?? 'pending') : orders };
+  };
+  await Promise.all(Object.keys(REACTS).map(async (version) => {
+    const page = await open(version, 'held', name, { data: { order: order(12, 'pending'), orders, review: { id: 7, rating: 30 } }, texts: ['act', ...(name === 'Select' ? [] : [asked])], answer });
+    try {
+      await page.click('[data-t="act"]');
+      await page.waitForSelector(`[data-now="${now}"]`);
+      const shown = await page.evaluate((text) => window.ask(text), asked);
+      assert.deepEqual([shown.text, shown.held], [name === 'Rating' ? '30' : 'pending', held], `React ${version}`);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.close();
+    }
+  }));
 });
 test('a text that React did not make: only the answers know it', async () => {
   const [plain] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
     document.body.insertAdjacentHTML('beforeend', '<p><b data-t="plain">20</b></p>');
     return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
   }));
-  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server',
+  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [],
     evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false }] });
 });
 test('a component that ran on the server: its props and those of its owner', async () => {
@@ -372,7 +483,7 @@ async function verdictsOf(version, pages) {
         await open(version, next.file, next.page, { data: next.data, texts: names, tab });
         for (const [i, shown] of (await tab.evaluate((all) => all.map((name) => window.ask(name)), names)).entries()) {
           const { fed, older } = store.find(shown.text, LOCALES, ids), source = findSource(shown, fed, older, ids, store);
-          results.push({ name: `${next.page} ${names[i]}`, page: next, origin: shown.origin, verdict: verdict(source, next.truth[names[i]]) });
+          results.push({ name: `${next.title ?? next.page} ${names[i]}`, page: next, rowHints: shown.rowHints, verdict: verdict(source, next.truth[names[i]]) });
         }
       }
     } finally {
@@ -395,6 +506,17 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: rows that als
   const verdicts = Object.fromEntries((await verdictsOf(version, grouped)).map(({ name, verdict }) => [name, verdict]));
   assert.equal(Object.keys(verdicts).length, 35);
   assert.deepEqual(verdicts, Object.fromEntries(Object.keys(verdicts).map((name) => [name, DOUBTFUL[name] ?? 'right strong'])));
+});
+
+for (const version of Object.keys(REACTS)) test(`React ${version}: a key that only counts the places names no row, a small number that is an id does`, async () => {
+  const told = (results) => Object.fromEntries(results.map(({ name, verdict, rowHints }) => [name, [verdict, ...rowHints].join(' ')]));
+  // Ada has other coins than the rest, so she needs no key.
+  assert.deepEqual(told(await verdictsOf(version, counting)), { 'RankedByServer 1': 'no claim', 'RankedByServer 2': 'no claim', 'OnlyNumbers 1': 'no claim', 'OnlyNumbers 2': 'no claim',
+    'WithTotal 1': 'no claim', 'WithTotal 2': 'no claim', 'WithHead 1': 'no claim', 'WithHead 2': 'no claim', 'Teams 7': 'no claim', 'Teams 8': 'no claim', 'Teams 9': 'right weak',
+    'RankedHere 1': 'right weak', 'RankedHere 2': 'no claim', 'RankedHere 3': 'no claim', 'RankedHere 4': 'no claim', 'RankedHere 5': 'no claim',
+    'Window 3': 'no claim', 'Window 4': 'no claim', 'Window 5': 'no claim' });
+  assert.deepEqual(told(await verdictsOf(version, byId)), { 'Profile 2': 'right strong 2', ...Object.fromEntries(['ById', 'ByIdSorted', 'ByIdSorted, the newest first']
+    .flatMap((page) => [1, 2, 3, 4, 5].map((id) => [`${page} ${id}`, `right strong ${id}`]))) });
 });
 
 /** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */

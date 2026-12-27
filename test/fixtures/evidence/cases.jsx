@@ -1,5 +1,5 @@
 // One page per rule. In each, a second record carries the same number as the one that is asked about.
-import React, { createContext, Fragment, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import React, { createContext, Fragment, useCallback, useContext, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { load, show } from './page.jsx';
 
 const users = [{ id: 'u1', name: 'Ada', coins: 20 }, { id: 'u2', name: 'Bo', coins: 20 }], me = users[0];
@@ -90,6 +90,22 @@ function Sizes() {
   const [user] = useState(me);
   return <p title={user.name}>{[10, 20, 50].map((size) => <button key={size} data-t={size}>{size}</button>)}</p>;
 }
+// The number stands in a state or a context of its own. A component further out holds an object with the same number.
+const Step = createContext(1);
+function Quantity() {
+  const [quantity] = useState(1);
+  return <b data-t="quantity">{quantity}</b>;
+}
+const StepSize = () => <b data-t="step">{useContext(Step)}</b>;
+const Digits = ({ value }) => <i data-t="digits">{value}</i>;
+function Rating() {
+  const [rating] = useState(1);
+  return <Digits value={rating} />;
+}
+function Product() {
+  const [product] = useState({ id: 'p1', name: 'Mug', price: 90, stock: 1 });
+  return <div title={product.name}><Quantity /><StepSize /><Rating /><b data-t="price">{product.price}</b><b data-t="stock">{product.stock}</b></div>;
+}
 function OwnBalance() {
   const [user] = useState(me);
   return <b data-t="mine">{user.coins}</b>;
@@ -139,6 +155,28 @@ function Hooks() {
   return <b data-t="ref">{seen.current.coins}</b>;
 }
 
+/** React keeps a memo as a list of two: its value, and the list of what it depends on. */
+function Memo() {
+  const [user] = useState({ id: 'u1', name: 'Ada', level: 2, lives: 3 }), title = useMemo(() => user.name.toUpperCase(), [user, user.level, user.lives]), say = useCallback(() => title, [title]);
+  return <p title={title} onClick={say}><b data-t="level">{user.level}</b> <b data-t="lives">{user.lives}</b></p>;
+}
+const Later = () => <ul>{useDeferredValue(users).map((user) => <li key={user.id}><b data-t={`later ${user.id}`}>{user.coins}</b></li>)}</ul>;
+function MemoRows() {
+  const rows = useMemo(() => users.map((user) => ({ ...user, label: user.name })), []), sum = useMemo(() => ({ id: 's1', total: 40 }));
+  return <div><b data-t="total">{sum.total}</b><ul>{rows.map((row) => <li key={row.id}>{row.label} <b data-t={row.id}>{row.coins}</b></li>)}</ul><Later /></div>;
+}
+function Post() {
+  const [post] = useState({ id: 'p1', views: 20, title: 't'.repeat(200), body: 'b'.repeat(201) });
+  return <article><h1>{post.title}</h1><p data-t="body">{post.body}</p><b data-t="views">{post.views}</b></article>;
+}
+/** The frame of a payment page: it is of another origin, so every look into its window throws. */
+const Signed = ({ opened, session }) => <b data-t="mine">{opened && session.user.coins}</b>;
+function Popup() {
+  const [opened, setOpened] = useState(null), [session, setSession] = useState(null), last = useRef(null);
+  const loaded = ({ target: { contentWindow } }) => { setOpened(last.current = contentWindow); setSession({ opened: contentWindow, user: me }); };
+  return <div><iframe src="http://pay.localhost/" onLoad={loaded} />{session && <Signed opened={opened} session={session} />}</div>;
+}
+
 // What must not be touched: Next.js reports every look into `params`, a getter may do anything.
 window.touched = [];
 const touchy = (what, target = Promise.resolve({ id: 'u2', coins: 20 })) => new Proxy(target, {
@@ -175,6 +213,14 @@ function Deep() {
   const [near] = useState(nest({ id: 'near', coins: 20, gems: 7 }, 5)), [far] = useState(nest({ id: 'far', coins: 20, gems: 8 }, 6));
   return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
 }
+
+/** Two components ask the same address for different users and keep only the number. The list of requests is that of the page script. */
+function Asked({ address, init, name }) {
+  const [coins, setCoins] = useState(null);
+  useEffect(() => { fetch(address, init).then((answer) => answer.json()).then((data) => setCoins((data.data?.user ?? data).coins)); }, []);
+  return <p>Coins <b data-t={name}>{coins}</b></p>;
+}
+const AskedTwice = () => <div>{window.data.map(([address, init], i) => <Asked key={`ask ${i}`} name={`ask ${i}`} address={address} init={init} />)}</div>;
 
 // Where does the value live? The order was pending when the page loaded it. A click on "shipped" changes the state, the old answer stays.
 function useOrder() {
@@ -247,9 +293,9 @@ function Handed() {
 // For test/speed. The page shows 300 of 10,000 rows, as a virtual list does, and the answer holds them all.
 function Big() {
   const [rows] = useState(window.data.rows);
-  return <table><tbody>{rows.slice(-300).map((row, i) => <tr key={window.data.keys === 'index' ? i : row.id}><td>{row.name}</td><td data-t={i}>{row.coins}</td></tr>)}</tbody></table>;
+  return <table><tbody>{rows.slice(-300).map((row, i) => <tr key={window.data.keys === 'index' ? i : row.id}><td>{row.name}</td><td>{row.plan}</td><td data-t={i}>{row.coins}</td></tr>)}</tbody></table>;
 }
-const BigGroup = () => <section key="1"><Big /></section>;
+const BigGroup = () => <section key="7"><Big /></section>;
 function BigRow({ row, at }) {
   return <li>{row.name} <b data-t={at}>{row.coins}</b></li>;
 }
@@ -259,6 +305,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

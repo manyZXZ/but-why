@@ -214,7 +214,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     } else if (card.readRows.length) {
       list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
-    if (card.truncated) notes.push(t.truncated);
+    if (card.truncated) notes.push(card.incomplete ? t.incomplete : t.truncated);
   }
   for (const diagnosis of card.diagnoses) {
     if (diagnosis.kind === 'stale') causes.push({ title: t.cause(t.stale), text: staleOnCard(diagnosis, t) });
@@ -265,7 +265,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const rows = source.kind === 'candidates' ? source.reads.map(({ cell }) => `${tableText(cell)}.${cell.column}, ${keyText(cell.key, t, onlyIds)}`)
       : rowTexts(card.readRows, t, onlyIds, withoutTexts);
     if (rows.length) lines.push(`${t.rowsRead}:`, ...rows.map((row) => `  ${row}`));
-    if (card.truncated) lines.push(t.truncated);
+    if (card.truncated) lines.push(card.incomplete ? t.incomplete : t.truncated);
   }
   for (const diagnosis of diagnoses) {
     if (diagnosis.kind === 'stale') lines.push(staleInPrompt(card, diagnosis, t));

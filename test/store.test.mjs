@@ -1,6 +1,8 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { answerPage } from '../dist/collector/api.js';
 import { HistoryStore } from '../dist/collector/store.js';
+import { cardPrompt, cardView } from '../dist/shared/sentences.js';
 
 const NAMES = ['id', 'coins', 'name', 'seen_at', 'level'];
 const TYPES = { id: 'text', coins: 'int4', name: 'text', seen_at: 'timestamptz', level: 'int4' };
@@ -92,6 +94,40 @@ test('events of two processes are ordered by time', async () => {
   assert.deepEqual(stored(), ['3', '2', '1']);
 });
 
+test('two requests write a cell at the same moment: the first read after them tells which write was the last', async () => {
+  const one = write(20, { requestId: 'one', at: 100 }), two = write(40, { requestId: 'two', at: 112 });
+  const read = (coins, at) => select([{ id: 'u1', coins }], { requestId: 'page', at });
+  const after = async (...events) => {
+    store = new HistoryStore();
+    for (const event of [catalogOf(), ...events]) await store.add([event], 'run1');
+    const writes = store.writes(cellOf());
+    assert.ok(writes.every(({ at }, i) => i === 0 || at <= writes[i - 1].at), 'the times have the same order');
+    return stored();
+  };
+  assert.deepEqual(await after(one, two), ['40', '20']);
+  assert.deepEqual(await after(one, two, read(20, 150)), ['20', '40']);
+  assert.deepEqual(await after(one, two, read(40, 150)), ['40', '20']);
+  assert.deepEqual(await after(two, read(20, 150), one), ['20', '40'], 'a process may be late with what it tells');
+  assert.deepEqual(await after(one, read(40, 150), two, read(40, 160)), ['40', '20']);
+  assert.deepEqual(await after(one, two, read(20, 150), write(60, { requestId: 'three', at: 300 }), read(60, 400)), ['60', '20', '40']);
+  // In one transaction the writes stay together.
+  assert.deepEqual(await after(write(10, { requestId: 'one', at: 90, tx: 'tx1' }), { ...one, tx: 'tx1' }, tx('commit', 101), two, read(20, 150)), ['20', '10', '40']);
+
+  assert.deepEqual(await after(one, two, read(40, 150), read(20, 900)), ['40', '20'], 'somebody else set it back later');
+  assert.deepEqual(await after(one, two, read(7, 150), read(20, 900)), ['40', '20'], 'somebody else wrote in between');
+  // As a page does right after a click: this request began when both were written.
+  assert.deepEqual(await after(one, two, request('page', { at: 113 }), read(20, 115)), ['20', '40']);
+  assert.deepEqual(await after(two, request('page', { at: 113 }), read(20, 115), one), ['20', '40']);
+  assert.deepEqual(await after(one, two, request('page', { at: 113 }), read(40, 115), read(20, 900)), ['40', '20']);
+  // Two processes can write down the same millisecond.
+  const sameTime = request('page', { at: 112 });
+  assert.deepEqual(await after(one, two, sameTime, read(20, 113)), ['20', '40']);
+  assert.deepEqual(await after(one, two, sameTime, read(20, 113), read(40, 900)), ['20', '40'], 'somebody else set it back later');
+  assert.deepEqual(await after(one, two, request('page', { at: 105 }), read(20, 115)), ['40', '20'], 'this read may have seen the cell between the two');
+  assert.deepEqual(await after(one, { ...two, at: 130 }, read(20, 170)), ['40', '20'], 'the times are far enough apart');
+  assert.deepEqual(await after(one, { ...two, requestId: 'one' }, read(20, 150)), ['40', '20'], 'one request knows its own order');
+});
+
 test('a query that arrives before its catalog is processed when the catalog comes', async () => {
   store = new HistoryStore();
   await store.add([request('r1'), select([{ id: 'u1', coins: 20 }]), write(30, { tx: 'tx1', at: 3 }), tx('commit', 4)], 'run1');
@@ -139,7 +175,7 @@ test('a database whose catalog never comes holds up nothing of the others, and t
   await store.add([request('r1', { method: 'POST' }), elsewhere({ at: 1 }), write(7, { at: 2 }), elsewhere({ requestId: null, at: 3 }), write(8, { requestId: null, at: 4 }),
     request('page'), { t: 'child', parent: 'page', id: 'r1', at: 5 }, request('r2'), select([{ id: 'u1' }], { requestId: 'r2', at: 6 })], 'run1');
   assert.deepEqual(stored(), ['8', '7']);
-  const known = (id) => [store.request(id).writes, store.request(id).truncated];
+  const known = (id) => [store.request(id).writes, store.request(id).truncated && store.request(id).incomplete];
   assert.deepEqual([known('r1'), known('page'), known('r2')], [[1, true], [1, true], [0, false]]);
   await store.add([catalogOf({ db: 'analytics', identity: 'other:6:1' })], 'run1');
   assert.deepEqual([known('r1'), known('page')], [[2, false], [2, false]]);
@@ -230,7 +266,7 @@ test('a request includes the reads and writes of its child requests; the label c
   ], 'run1');
   const { tableWrites, ...page } = store.request('page');
   assert.deepEqual(page, { id: 'page', run: 'run1', method: 'POST', path: '/buy', status: null, at: 1, tab: 'tab1', clickId: 'c1', label: 'Buy', writes: 1, rolledBack: null,
-    queries: [site(4), site(5), site(6), site(7)], errors: [{ code: '23514', message: 'no', site: site(6), write: true }], truncated: false, unanswered: true });
+    queries: [site(4), site(5), site(6), site(7)], errors: [{ code: '23514', message: 'no', site: site(6), write: true }], truncated: false, incomplete: false, unanswered: true });
   assert.deepEqual(tableWrites.map(({ rows, key, requestId }) => ({ rows, key, requestId })), [{ rows: 0, key: { id: 'u1' }, requestId: 'deep' }]);
   assert.deepEqual(values(store.reads(['page'])), ['users.u1.coins=20', 'users.u1.coins=50', 'users.u1.id=u1']);
   const { label, status, unanswered, writes } = store.request('deep');
@@ -283,12 +319,77 @@ test('a request without a query stays as long as it runs, was clicked or led to 
 test('polled lists fill the cell limit: an older write stays', async () => {
   store = new HistoryStore({ requests: 2_000, cells: 500 });
   await store.add([catalogOf(), request('buy', { method: 'POST' }), write(20, { requestId: 'buy' }), request('first'), select([{ id: 'u1', coins: 20 }], { requestId: 'first' })], 'run1');
-  const list = Array.from({ length: 50 }, (_, i) => ({ id: `u${i}`, coins: i, name: `n${i}` }));
-  for (let i = 0; i < 20; i++) await store.add([request(`poll${i}`, { at: i }), select(list, { requestId: `poll${i}`, at: i })], 'run1');
+  const list = Array.from({ length: 50 }, (_, i) => ({ id: `u${i}`, coins: 100 + i, name: `n${i}` }));
+  for (let i = 0; i < 20; i++) await store.add([request(`poll${i}`, { at: 2 + i }), select(list, { requestId: `poll${i}`, at: 2 + i })], 'run1');
   assert.deepEqual([stored(), store.forgotWrites], [['20'], false]);
-  assert.deepEqual([store.reads(['first']).length, store.request('first').truncated], [0, true]);
-  assert.deepEqual([store.reads(['poll19']).length, store.request('poll19').truncated], [150, false]);
-  assert.equal(store.find('7', ['en'], ['poll19']).fed.length, 1);
+  const known = (id) => [store.reads([id]).length, store.request(id).truncated];
+  assert.deepEqual([known('first'), known('poll0'), known('poll19')], [[1, false], [0, false], [150, false]]);
+  assert.deepEqual(values(store.find('20', ['en'], ['first']).fed), ['users.u1.coins=20']);           // the polls read another value
+  assert.equal(store.find('107', ['en'], ['poll19']).fed.length, 1);
+});
+
+/** Two tabs load a page, then both ask for the same list again and again, the second one also for older orders. One value is new every time. */
+async function poll(times) {
+  const list = (coins) => Array.from({ length: 20 }, (_, i) => ({ id: `u${i}`, coins: i ? 1_000 + i : coins, name: `n${i}` }));
+  const ask = (id, path, at, rows, line) => [request(id, { path, at }), select(rows, { requestId: id, at, line }), response(id, 200, at)];
+  for (const tab of [1, 2]) await store.add(ask(`page${tab}`, '/dashboard', tab, [{ id: 'me', name: 'Ada', coins: 5_000 + tab }], 3), 'run1');
+  const older = { id: 'old', coins: 7, name: 'n19' };
+  for (let i = 0; i < times; i++) for (const tab of [1, 2]) await store.add(ask(`poll${tab}.${i}`, '/api/orders', 10 * i + 10 + tab, [...list(20_000 + i), ...(tab === 2 ? [older] : [])], 9), 'run1');
+  return [1, 2].map((tab) => [`page${tab}`, ...Array.from({ length: 30 }, (_, i) => `poll${tab}.${times - 1 - i}`)]);       // the page keeps its newest requests
+}
+
+for (const [what, limits] of [['cells', { requests: 2_000, cells: 1_500 }], ['requests', { requests: 60, cells: 100_000 }]]) {
+  test(`two tabs ask for a list again and again until the ${what} run out: each page still finds what it read first and last`, async () => {
+    store = new HistoryStore(limits);
+    await store.add([catalogOf(), request('buy', { method: 'POST' }), write(20, { requestId: 'buy' })], 'run1');
+    const pages = await poll(300);
+    for (const [i, page] of pages.entries()) {
+      const found = (text) => new Set(values(store.find(text, ['en'], page).fed));
+      assert.deepEqual([found(String(5_001 + i)), found('Ada')], [new Set([`users.me.coins=${5_001 + i}`]), new Set(['users.me.name=Ada'])]);
+      assert.deepEqual([found('20299'), found('1019')], [new Set(['users.u0.coins=20299']), new Set(['users.u19.coins=1019'])]);
+      assert.deepEqual(found('n19'), new Set(['users.u19.name=n19', ...(i ? ['users.old.name=n19'] : [])]), 'not what only the other tab read');
+      assert.ok(page.every((id) => !store.request(id)?.truncated), 'nothing is missing');
+    }
+    assert.deepEqual([stored(), store.forgotWrites], [['20'], false]);
+  });
+}
+
+test('one tab loaded its list once, another one asks for it all the time: the first page did read what both have', async () => {
+  store = new HistoryStore({ requests: 2_000, cells: 500 });
+  const ask = (id, at, coins, tab) => [request(id, { path: '/api/orders', at }), ...(tab ? [click(id, { tab, clickId: id })] : []),
+    select(Array.from({ length: 20 }, (_, i) => ({ id: `u${i}`, name: `n${i}`, coins: i ? i : coins })), { requestId: id, at })];
+  await store.add([catalogOf(), ...ask('before', 1, 10), ...ask('once', 2, 20), ...ask('clicked', 3, 20, 'tab1')], 'run1');
+  for (let i = 0; i < 50; i++) await store.add(ask(`poll${i}`, 10 + i, 30), 'run1');
+  const find = (text, id) => Object.values(store.find(text, ['en'], [id])).map((reads) => new Set(values(reads)));
+  assert.equal(store.reads(['once']).some(({ value }) => value === 'n7'), false);
+  assert.deepEqual(find('n7', 'once'), [new Set(['users.u7.name=n7']), new Set()]);
+  assert.deepEqual(find('20', 'once'), [new Set(['users.u0.coins=20']), new Set()]);
+  assert.deepEqual(find('10', 'once')[0], new Set(['users.u10.coins=10']));     // not the older value of u0: only an earlier request read it
+  assert.equal(store.reads(['clicked']).length, 60);         // another tab, as far as the history knows
+});
+
+test('nothing was read twice: the oldest reads go, and their request says so. Rows that never came are something else', async () => {
+  store = new HistoryStore({ requests: 2_000, cells: 100 });
+  const page = (i) => [request(`q${i}`, { path: `/orders/${i}`, at: i }), select(Array.from({ length: 20 }, (_, n) => ({ id: `u${i}.${n}`, coins: n })), { requestId: `q${i}`, at: i, truncated: i === 2 })];
+  await store.add([catalogOf(), ...page(0), ...page(1), ...page(2)], 'run1');
+  const known = (id) => [store.reads([id]).length, store.request(id).truncated, store.request(id).incomplete];
+  assert.deepEqual([known('q0'), known('q1'), known('q2')], [[10, true, true], [40, false, false], [40, true, false]]);
+
+  const shown = { text: 'nowhere', locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, origin: null };
+  const card = await answerPage({ store, readNow: async () => ({ gone: true }), root: () => null }, 'card', { requestIds: ['q0'], shown, label: '', page: '/', lang: 'en' });
+  const said = (lang, incomplete) => [cardView({ ...card, incomplete }, lang).notes, cardPrompt({ ...card, incomplete }, lang).split('\n')];
+  for (const [lang, forgotten, cut] of [['en', 'I do not have everything the page read.', 'I could only look at the first 200 rows of the list.'],
+    ['tr', 'Sayfanın okuduklarının hepsi bende yok.', 'Listenin yalnız ilk 200 satırına bakabildim.']]) {
+    for (const [incomplete, sentence, other] of [[true, forgotten, cut], [false, cut, forgotten]]) for (const text of said(lang, incomplete)) assert.ok(text.includes(sentence) && !text.includes(other), text.join('\n'));
+  }
+});
+
+test('what a request read of a cell before it wrote it stays, also when it does so again and again', async () => {
+  store = new HistoryStore({ requests: 2_000, cells: 500 });
+  await store.add([catalogOf()], 'run1');
+  for (let i = 0; i < 120; i++) await store.add([request(`r${i}`, { method: 'POST', path: '/api/buy', at: i }), select([{ id: 'u1', coins: 50, name: 'Ada' }], { requestId: `r${i}`, at: i }),
+    write(20, { requestId: `r${i}`, at: i })], 'run1');
+  assert.deepEqual([values(store.reads(['r0'])), store.forgotWrites], [['users.u1.coins=20', 'users.u1.coins=50'], false]);
 });
 
 test('only writes are left to forget: the oldest go, and the history says so', async () => {
