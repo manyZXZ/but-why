@@ -40,6 +40,11 @@ export class Tables {
   }
 }
 
+/** The columns that Postgres computes from one of these. */
+export function computedFrom(table: Table | null, names: string[]): string[] {
+  return table?.columns.filter(({ generated }) => generated?.some((name) => names.includes(name))).map(({ column }) => column) ?? [];
+}
+
 const known = new WeakMap<Catalog, Tables>();
 
 export function tablesOf(catalog: Catalog): Tables {
@@ -174,8 +179,8 @@ class SqlCells {
   }
 
   private insert(write: Write, table: Table, count: number): void {
-    const updates = write.conflict?.update === true, left = new Set<string>();
-    this.eachRow(write, table, count, write.lists?.length === count, updates ? this.sets(write, table).map((set) => set.column) : this.columnsOf(write, table), (key, row, index) => {
+    const updates = write.conflict?.update === true, sets = this.sets(write, table).map((set) => set.column), left = new Set<string>();
+    this.eachRow(write, table, count, write.lists?.length === count, updates ? sets : this.columnsOf(write, table), (key, row, index) => {
       for (const column of table.columns) {
         const inserted = this.inserted(write, table, column.column, index);
         const term = updates ? this.eitherWay(write, table, column, inserted, index) : inserted;
@@ -184,7 +189,7 @@ class SqlCells {
       }
     });
     if (!updates) return;
-    for (const { column, generated } of table.columns) if (!generated && !write.sets.some((set) => set.column === column)) left.add(column);
+    for (const { column } of table.columns) if (!sets.includes(column)) left.add(column);
     // The row may be new, then these columns were written too.
     if (left.size) this.toTable(write, table, null, [...left]);
   }
@@ -198,7 +203,10 @@ class SqlCells {
 
   /** What DO UPDATE leaves in a column, whether the row was there before or not. 'kept': perhaps nothing was written. */
   private eitherWay(write: Write, table: Table, column: CatalogColumn, inserted: Term, index: number): Term {
-    if (column.generated) return 'computed';
+    if (column.generated) {
+      const sources = table.columns.filter((one) => column.generated!.includes(one.column));
+      return sources.some((one) => this.eitherWay(write, table, one, this.inserted(write, table, one.column, index), index) !== 'kept') ? 'computed' : 'kept';
+    }
     const set = write.sets.find((one) => one.column === column.column)?.term ?? 'kept';
     const fromValues = typeof set === 'object' && 'excluded' in set ? set : null;
     const updated = fromValues ? this.inserted(write, table, fromValues.excluded, index) : set;
@@ -271,11 +279,11 @@ class SqlCells {
     return table && !isMoved && this.once(table, write) ? this.rowKey(table, (column) => this.equal(write, table, column)) : null;
   }
 
-  /** What an UPDATE sets, and the columns that Postgres computes from the others. */
+  /** What an UPDATE sets, and the columns that Postgres computes from these. Those can only be set to DEFAULT, which changes nothing. */
   private sets(write: Write, table: Table | null): { column: string; term: Term }[] {
-    const sets = write.sets.filter(({ term }) => term !== 'kept');
-    const generated = table?.columns.filter((column) => column.generated && !sets.some((set) => set.column === column.column)) ?? [];
-    return sets.length ? [...sets, ...generated.map(({ column }) => ({ column, term: 'computed' as const }))] : [];
+    const generated = table?.columns.filter((column) => column.generated).map(({ column }) => column) ?? [];
+    const sets = write.sets.filter(({ column, term }) => term !== 'kept' && !generated.includes(column));
+    return [...sets, ...computedFrom(table, sets.map(({ column }) => column)).map((column) => ({ column, term: 'computed' as const }))];
   }
 
   /** The columns a write may have changed, or would have if it had found a row. Null: not known. A trigger can change any of them, and a view has names of its own for them. */

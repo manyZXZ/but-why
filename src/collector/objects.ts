@@ -1,5 +1,5 @@
 import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
-import { isOtherState, tablesOf } from './cells.js';
+import { computedFrom, isOtherState, tablesOf } from './cells.js';
 import type { Table, Text } from './cells.js';
 import { heldText, isRounded, storedText } from './stored.js';
 
@@ -134,7 +134,7 @@ class ObjectCells {
       this.generated(place, key, sets, row);
     } else if (sets.length) this.toTable(place, 'change', 1, written, {});
     // In a new row a time without a value is null.
-    const isOld = ({ field, column }: Column) => field.type === 'DateTime' && !names(create, field.name) && row?.[field.name] !== null && this.isOld(row?.[field.name], column);
+    const isOld = ({ field, column }: Column) => isTime(field, column) && !names(create, field.name) && row?.[field.name] !== null && this.isOld(row?.[field.name], column);
     const old = place.table?.triggered ? [] : place.columns.filter(isOld);
     const others = this.allColumns(place)?.filter((name) => !written?.includes(name) && !old.some(({ column }) => column.column === name)) ?? null;
     if (others?.length !== 0) this.toTable(place, 'change', null, others, {}, key);
@@ -156,21 +156,22 @@ class ObjectCells {
     }
   }
 
-  /** Every update of a row changes the columns that the database computes from the others. */
+  /** The columns that the database computes from the ones that were set. */
   private generated(place: Place, key: RowKey, sets: Column[], row: Row | null): void {
-    if (sets.length) for (const column of place.table?.columns ?? []) if (column.generated) this.cell(place, key, column, fieldOf(place, column), undefined, row, 'computed');
+    const computed = computedFrom(place.table, sets.map(({ column }) => column.column));
+    for (const column of place.table?.columns ?? []) if (computed.includes(column.column)) this.cell(place, key, column, fieldOf(place, column), undefined, row, 'computed');
   }
 
-  /** What an update may write without naming it: any column if the table has a trigger, else the times. */
+  /** What an update may write without naming it: any column if the table has a trigger, else the times and what is computed from them. */
   private unnamed(place: Place, data: unknown, key: RowKey | null, row: Row | null = null): void {
-    const sets = isRow(data) ? this.sets(place, data) : [];
-    const others = (place.table?.triggered ? place.table.columns : this.times(place, row)).filter((column) => !column.generated && !sets.some((set) => set.column === column));
-    if (sets.length && others.length) this.toTable(place, 'change', null, others.map(({ column }) => column), {}, key);
+    const written = isRow(data) ? this.written(place, data) : [];
+    const others = (place.table?.triggered ? this.allColumns(place) : this.changedWith(place, [], row))?.filter((name) => !written.includes(name)) ?? [];
+    if (written.length && others.length) this.toTable(place, 'change', null, others, {}, key);
   }
 
   /** The times of a row that Prisma may have set by itself: one of them can be the `@updatedAt` field, which the models do not mark. */
-  private times(place: Place, row: Row | null): CatalogColumn[] {
-    return place.columns.filter(({ field, column }) => field.type === 'DateTime' && !this.isOld(row?.[field.name], column)).map(({ column }) => column);
+  private times(place: Place, row: Row | null): string[] {
+    return place.columns.filter(({ field, column }) => isTime(field, column) && !this.isOld(row?.[field.name], column)).map(({ column }) => column.column);
   }
 
   /** Whether a time came back that is not of this moment, so Prisma has not set it in this write. */
@@ -178,11 +179,11 @@ class ObjectCells {
     return value === null || Math.abs(Date.parse(String(value)) - this.event.at) > (type === 'date' ? DAY : MINUTE);
   }
 
-  /** The columns that an UPDATE of these ones may change: also the generated ones and the times. Null: not known. */
+  /** The columns that an UPDATE of these ones may change: also the times, and what is computed from all of them. Null: not known. */
   private changedWith(place: Place, columns: string[] | null, row: Row | null = null): string[] | null {
     if (!columns || !place.table || place.table.triggered) return null;
-    const more = [...place.table.columns.filter((column) => column.generated), ...this.times(place, row)];
-    return [...new Set([...columns, ...more.map(({ column }) => column)])];
+    const all = [...columns, ...this.times(place, row)];
+    return [...new Set([...all, ...computedFrom(place.table, all)])];
   }
 
   /**
@@ -325,11 +326,15 @@ class ObjectCells {
     return place.columns.filter(({ field }) => names(data, field.name));
   }
 
+  /** The columns that `data` names, and the ones that are computed from them. */
+  private written(place: Place, data: Row): string[] {
+    const sets = this.sets(place, data).map(({ column }) => column.column);
+    return [...sets, ...computedFrom(place.table, sets)];
+  }
+
   /** The columns an update with this `data` writes, or would write if it had found a row. Null: not known. A trigger can change any of them. */
   private columnsOf(place: Place, data: unknown, rows: number | null = null): string[] | null {
-    if (!isRow(data) || !place.table || place.table.triggered && rows !== 0) return null;
-    const sets = this.sets(place, data), generated = sets.length ? place.table.columns.filter((column) => column.generated) : [];
-    return [...sets.map(({ column }) => column.column), ...generated.map(({ column }) => column)];
+    return !isRow(data) || !place.table || place.table.triggered && rows !== 0 ? null : this.written(place, data);
   }
 
   private allColumns(place: Place): string[] | null {
@@ -352,6 +357,8 @@ class ObjectCells {
 }
 
 const fieldOf = (place: Place, column: CatalogColumn) => place.columns.find((one) => one.column === column)?.field;
+/** Whether Prisma may set the column to the time of a write. */
+const isTime = (field: Field, column: CatalogColumn) => field.type === 'DateTime' && !column.generated;
 
 /**
  * The columns of the two tables that can be the foreign key of a relation. The models do not say it, but its usual name does: `userId` belongs to `user`.

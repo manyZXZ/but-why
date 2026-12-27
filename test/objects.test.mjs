@@ -382,7 +382,7 @@ test('null in a column of JSON: SQL and JSON have one each, and Prisma gives bot
   assert.deepEqual([read(changes), changes.writes.map(({ value, stored }) => [value, stored])], [[['settings.1.id', 1]], [[null, undefined]]]);
 });
 
-const PRICES = { prices: { id: 'int4*', price: 'numeric(10,2)', rate: 'numeric(2,1)', at: 'timestamp(0)', total: 'numeric(10,2)=', name: 'text' } };
+const PRICES = { prices: { id: 'int4*', price: 'numeric(10,2)', rate: 'numeric(2,1)', at: 'timestamp(0)', total: 'numeric(10,2)=price', name: 'text' } };
 const Price = { schema: null, table: 'prices', fields: fieldsOf('id Int, price Decimal, rate Decimal, at DateTime, total Decimal, name String') };
 const prices = { catalog: catalogOf(PRICES), models: { Price } };
 const cellsOf = ({ writes }) => writes.map(({ cell, stored, how }) => [cell.column, stored, how]);
@@ -393,24 +393,43 @@ test('the column rounds what it gets', () => {
   assert.deepEqual(cellsOf(run('Price.update', { where: { id: 1 }, data, select: { id: true } }, { id: 1 }, prices)), held);
   assert.deepEqual(cellsOf(run('Price.create', { data: { id: 1, ...data }, select: { id: true } }, { id: 1 }, prices)).slice(1, 4), held.slice(0, 3));
 });
-test('a generated column changes with every update of its row', () => {
+test('a generated column changes only with a column it is computed from', () => {
   const update = (data, result) => run('Price.update', { where: { id: 1 }, data }, result, prices);
   assert.deepEqual(cellsOf(update({ price: 5 }, { id: 1, price: '5', total: '17.50' })), [['price', '5', 'literal'], ['total', '17.5', 'computed']]);
+  assert.deepEqual(cellsOf(update({ name: 'x' }, { id: 1, price: '5', total: '17.50', name: 'x' })), [['name', 'x', 'literal']]);
   assert.deepEqual(update({}, { id: 1 }), { ...nothing, reads: update({}, { id: 1 }).reads });
-  assert.deepEqual(toRows(run('Price.updateMany', { data: { price: 5 } }, { count: 3 }, prices)), [['prices', ['price', 'total'], 3, null], ['prices', ['at'], null, null]]);
+  const many = (data, count) => toRows(run('Price.updateMany', { data }, { count }, prices));
+  assert.deepEqual([many({ price: 5 }, 3), many({ price: 5 }, 0)], [[['prices', ['price', 'total'], 3, null], ['prices', ['at'], null, null]], [['prices', ['price', 'total'], 0, null]]]);
+  assert.deepEqual([many({ name: 'x' }, 3), many({ name: 'x' }, 0)], [[['prices', ['name'], 3, null], ['prices', ['at'], null, null]], [['prices', ['name'], 0, null]]]);
   const upsert = run('Price.upsert', { where: { id: 1 }, update: { price: 5 }, create: { id: 1, price: 5 } }, { id: 1, price: '5', total: '17.50' }, prices);
   assert.deepEqual([cellsOf(upsert), toRows(upsert)], [[['price', '5', 'literal'], ['total', '17.5', 'computed']], [['prices', ['id', 'rate', 'at', 'name'], null, { id: '1' }]]]);
+  const other = run('Price.upsert', { where: { id: 1 }, update: { name: 'x' }, create: { id: 1, name: 'x' } }, { id: 1 }, prices);
+  assert.deepEqual([cellsOf(other), toRows(other)], [[['name', 'x', 'literal']], [['prices', ['id', 'price', 'rate', 'at', 'total'], null, { id: '1' }]]]);
+});
+test('a generated column whose source is only suspected is only suspected too', () => {
+  const Visit = { schema: null, table: 'visits', fields: fieldsOf('id Int, seen DateTime, day String, note String') };
+  const visits = { models: { Visit }, catalog: catalogOf({ visits: { id: 'int4*', seen: 'timestamp', day: 'text=seen', note: 'text' } }) }, old = { event: { at: Date.now() } };
+  const update = (result, more = {}) => run('Visit.update', { where: { id: 1 }, data: { note: 'x' } }, { id: 1, ...result }, { ...visits, ...more });
+  assert.deepEqual([cellsOf(update({})), toRows(update({}))], [[['note', 'x', 'literal']], [['visits', ['seen', 'day'], null, { id: '1' }]]]);
+  assert.deepEqual(toRows(update({ seen: '2020-01-01T00:00:00.000Z' }, old)), []);
+  assert.deepEqual(toRows(run('Visit.updateMany', { data: { note: 'x' } }, { count: 2 }, visits)), [['visits', ['note'], 2, null], ['visits', ['seen', 'day'], null, null]]);
+  const User = { ...models.User, fields: [...models.User.fields, ...fieldsOf('visits [Visit]')] };
+  const nested = run('User.update', { where: { id: 'u1' }, data: { visits: { update: { where: { id: 1 }, data: { note: 'x' } } } } }, { id: 'u1' },
+    { models: { User, Visit }, catalog: catalogOf({ users: TABLES.users, visits: { id: 'int4*', seen: 'timestamp', day: 'text=seen', note: 'text' } }) });
+  assert.deepEqual(toRows(nested), [['visits', ['note', 'seen', 'day'], null, { id: '1' }]]);
 });
 test('a trigger can change what is written: only the result tells', () => {
   const from = { ...prices, catalog: marked(prices.catalog, 'prices', 'triggered') }, where = { id: 1 }, data = { name: 'Ada' };
-  const others = ['prices', ['id', 'price', 'rate', 'at'], null, { id: '1' }];
+  const others = ['prices', ['id', 'price', 'rate', 'at', 'total'], null, { id: '1' }];
   const silent = run('Price.updateMany', { where, data }, { count: 1 }, from);
-  assert.deepEqual([cellsOf(silent), toRows(silent)], [[['name', undefined, 'literal'], ['total', undefined, 'computed']], [others]]);
+  assert.deepEqual([cellsOf(silent), toRows(silent)], [[['name', undefined, 'literal']], [others]]);
+  const price = run('Price.updateMany', { where, data: { price: 5 } }, { count: 1 }, from);
+  assert.deepEqual([cellsOf(price), toRows(price)], [[['price', undefined, 'literal'], ['total', undefined, 'computed']], [['prices', ['id', 'rate', 'at', 'name'], null, { id: '1' }]]]);
   const back = run('Price.update', { where, data }, { id: 1, name: 'ada' }, from);
   assert.deepEqual([cellsOf(back)[0], toRows(back)], [['name', 'ada', 'literal'], [others]]);
   assert.deepEqual(toRows(run('Price.updateMany', { data }, { count: 3 }, from))[0], ['prices', null, 3, null]);
-  assert.deepEqual(toRows(run('Price.updateMany', { where, data }, { count: 0 }, from)), [['prices', ['name', 'total'], 0, { id: '1' }]]);
-  assert.deepEqual(toRows(run('Price.update', { where, data }, null, { ...from, ...missing })), [['prices', ['name', 'total'], 0, { id: '1' }]]);
+  assert.deepEqual(toRows(run('Price.updateMany', { where, data }, { count: 0 }, from)), [['prices', ['name'], 0, { id: '1' }]]);
+  assert.deepEqual(toRows(run('Price.update', { where, data }, null, { ...from, ...missing })), [['prices', ['name'], 0, { id: '1' }]]);
   assert.deepEqual(cellsOf(run('Price.create', { data: { id: 1, ...data } }, { id: 1 }, from)).at(-1), ['name', undefined, 'literal']);
 });
 test('a key that where writes in another form than the table', () => {

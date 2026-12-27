@@ -498,15 +498,41 @@ test('a trigger can change what is written: only the result tells', async () => 
   const insert = await run('INSERT INTO users (id, email) VALUES ($1, $2)', ['u1', 'Ada@X.Y'], { count: 1, from });
   assert.deepEqual([stored(insert).filter(([, value]) => value), table(insert)], [[['u1.id', 'u1', undefined], ['u1.email', 'Ada@X.Y', undefined]], []]);
 });
-test('a generated column changes with every UPDATE of its row', async () => {
-  const from = catalogOf({ lines: 'id int4*, qty int4, total numeric(10,2)=, note text' }), sql = 'UPDATE lines SET qty = $1 WHERE id = 1';
+test('a generated column changes only with a column it is computed from', async () => {
+  const from = catalogOf({ lines: 'id int4*, qty int4, price numeric, total numeric(10,2)=qty,price, one int4=, note text' }), sql = 'UPDATE lines SET qty = $1 WHERE id = 1';
   assert.deepEqual(written(await run(sql, [5], { count: 1, from })), [['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']]);
-  const back = await run(`${sql} RETURNING *`, [5], { columns: 'lines.id, lines.qty, lines.total, lines.note', rows: [[1, 5, '17.50', null]], from });
-  assert.deepEqual(back.writes.map(({ cell, stored, how }) => [cell.column, stored, how]), [['qty', '5', 'literal'], ['total', '17.5', 'computed']]);
-  assert.deepEqual(toTable(await run('UPDATE lines SET qty = 0', [], { count: 3, from })).map(({ columns }) => columns), [['qty', 'total']]);
+  const result = { columns: 'lines.id, lines.qty, lines.total, lines.note', rows: [[1, 5, '17.50', 'x']], from }, stored = ({ writes }) => writes.map(({ cell, stored, how }) => [cell.column, stored, how]);
+  assert.deepEqual(stored(await run(`${sql} RETURNING *`, [5], result)), [['qty', '5', 'literal'], ['total', '17.5', 'computed']]);
+  assert.deepEqual(stored(await run('UPDATE lines SET note = $1 WHERE id = 1 RETURNING *', ['x'], result)), [['note', 'x', 'literal']]);
+  const silent = await run('UPDATE lines SET note = $1 WHERE id = 1', ['x'], { count: 1, from });
+  assert.deepEqual([written(silent), silent.tableWrites], [[['lines.1.note', 'x', 'literal']], []]);
+  // It can only be set to DEFAULT, and that changes nothing.
+  assert.deepEqual(written(await run('UPDATE lines SET total = DEFAULT, note = $1 WHERE id = 1', ['x'], { count: 1, from })), [['lines.1.note', 'x', 'literal']]);
+  for (const [name, columns] of [['qty', ['qty', 'total']], ['note', ['note']]]) for (const [text, count] of [[`UPDATE lines SET ${name} = NULL`, 3], [`UPDATE lines SET ${name} = NULL`, 0], [`WITH x AS (UPDATE lines SET ${name} = NULL) SELECT 1`, 1]])
+    assert.deepEqual(toTable(await run(text, [], { count, from })).map((write) => write.columns), [columns], text);
+  assert.deepEqual(written(await run('INSERT INTO lines (id, note) VALUES (1, NULL)', [], { count: 1, from })).map(([name]) => name.split('.')[2]), ['id', 'qty', 'price', 'total', 'one', 'note']);
   assert.deepEqual(await run('UPDATE lines SET note = COALESCE($1, note) WHERE id = 1', [null], { count: 1, from }), { reads: [], writes: [], tableWrites: [] });
-  const upsert = await run('INSERT INTO lines (id, qty) VALUES (1, 9) ON CONFLICT (id) DO UPDATE SET qty = excluded.qty', [], { count: 1, from });
-  assert.deepEqual([written(upsert), others(upsert)], [[['lines.1.qty', 9, 'literal'], ['lines.1.total', undefined, 'computed']], [['id', 'note']]]);
+});
+test('a generated column whose source is only suspected is only suspected too', async () => {
+  const from = catalogOf({ lines: 'id int4*, qty int4, price numeric, total numeric(10,2)=qty,price, note text' });
+  const upsert = async (set, qty = 9, options = {}) => {
+    const changes = await run(`INSERT INTO lines (id, qty, note) VALUES (1, $1, 'x') ON CONFLICT (id) DO UPDATE SET ${set}`, [qty], { count: 1, from, ...options });
+    return [written(changes).map(([name]) => name.split('.')[2]), others(changes)];
+  };
+  assert.deepEqual(await upsert('qty = excluded.qty'), [['qty', 'total'], [['id', 'price', 'note']]]);
+  assert.deepEqual(await upsert('note = excluded.note'), [['note'], [['id', 'qty', 'price', 'total']]]);
+  const kept = 'qty = COALESCE(excluded.qty, lines.qty)';
+  assert.deepEqual((await upsert(`${kept}, note = excluded.note`, null)).map((one) => one.flat().sort()), [['note'], ['id', 'price', 'qty', 'total']]);
+  assert.deepEqual((await upsert(`${kept}, price = 2`, null)).map((one) => one.flat().sort()), [['price', 'total'], ['id', 'note', 'qty']]);
+  assert.deepEqual((await upsert(kept)).map((one) => one.flat().sort()), [['qty', 'total'], ['id', 'note', 'price']]);
+  // A trigger can change the source.
+  const triggered = { from: marked(from, 'lines', 'triggered') }, change = async (sql, params, count) => {
+    const changes = await run(sql, params, { count, ...triggered });
+    return [written(changes), changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key])];
+  };
+  assert.deepEqual(await change('UPDATE lines SET note = $1 WHERE id = 1', ['x'], 1), [[['lines.1.note', 'x', 'literal']], [[['id', 'qty', 'price', 'total'], null, { id: '1' }]]]);
+  assert.deepEqual(await change('UPDATE lines SET qty = $1 WHERE id = 1', [5], 1), [[['lines.1.qty', 5, 'literal'], ['lines.1.total', undefined, 'computed']], [[['id', 'price', 'note'], null, { id: '1' }]]]);
+  assert.deepEqual(await change('UPDATE lines SET note = NULL', [], 3), [[], [[null, 3, null]]]);
 });
 test('a write through a view: the table behind it is not known, nor are its columns', async () => {
   const from = marked(catalogOf({ ...TABLES, active_users: 'user_id text, balance int4' }), 'active_users', 'view');
