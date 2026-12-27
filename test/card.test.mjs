@@ -409,13 +409,15 @@ test('a number that is also the id of a row: the card and the text for the AI sa
     return [card.source.kind, text];
   };
   const order = cellOf('orders', { id: '1042' }, 'id');
-  assert.deepEqual(await placed(order, 1042), ['computed', 'This may be a count, or the id of orders 1042.']);
-  assert.deepEqual(await placed(order, 1042, { lang: 'tr' }), ['computed', 'Bir sayım ya da orders 1042 satırının id değeri olabilir.']);
-  assert.deepEqual(await placed(order, 1042, { evidence: [] }), ['missing', 'This may be a count, or the id of orders 1042.']);
-  assert.deepEqual(await placed(cellOf('tasks', { id: '7' }, 'position'), 4, { key: 'position', siblings: { id: 7 } }), ['computed', 'This may be a count, or the position of tasks 7.']);
+  assert.deepEqual(await placed(order, 1042), ['computed', 'This may be computed, such as a count. It is also the id of orders 1042.']);
+  assert.deepEqual(await placed(order, 1042, { lang: 'tr' }), ['computed', 'Hesaplanmış olabilir, örneğin bir sayım. Aynı zamanda orders 1042 satırının id değeri.']);
+  assert.deepEqual(await placed(order, 1042, { evidence: [] }), ['missing', 'This may be computed, such as a count. It is also the id of orders 1042.']);
+  assert.deepEqual(await placed(cellOf('tasks', { id: '7' }, 'position'), 4, { key: 'position', siblings: { id: 7 } }), ['computed', 'This may be computed, such as a count. It is also the position of tasks 7.']);
+  // An answer that calls it a total says enough.
+  assert.deepEqual(await placed(order, 1042, { key: 'total' }), ['computed', texts.en.card.computed]);
   // A key that is a text stays here, as in every list for the AI. Without a key there is only the table.
-  assert.deepEqual(await placed(cellOf('seats', { email: 'ali@example.com' }, 'position'), 4, { key: 'position' }), ['computed', 'This may be a count, or the position of seats ….']);
-  assert.deepEqual(await placed(cellOf('seats', null, 'position'), 4, { key: 'position' }), ['computed', 'This may be a count, or the position of seats.']);
+  assert.deepEqual(await placed(cellOf('seats', { email: 'ali@example.com' }, 'position'), 4, { key: 'position' }), ['computed', 'This may be computed, such as a count. It is also the position of seats ….']);
+  assert.deepEqual(await placed(cellOf('seats', null, 'position'), 4, { key: 'position' }), ['computed', 'This may be computed, such as a count. It is also the position of seats.']);
 });
 
 test('a number that must not be shown is not told by the id with the same number either', async () => {
