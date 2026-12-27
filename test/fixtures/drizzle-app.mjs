@@ -30,6 +30,7 @@ const ordersRelations = relations(orders, ({ one }) => ({ customer: one(users, {
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
 const db = drizzle(pool, { schema: { users, orders, notes, usersRelations, ordersRelations }, casing: 'snake_case' });
 const other = drizzle(pool, { schema: { people: pgTable('users', { key: text('user_id').primaryKey() }) } });
+const around = drizzle({ client: { query: (...args) => pool.query(...args) }, schema: { users }, casing: 'snake_case' });
 const proxy = drizzleProxy(async (text, values, method) => pool.query({ text, values, rowMode: method === 'all' ? 'array' : undefined }));
 
 const everyone = db.select({ id: users.id }).from(users).limit(3); // shared
@@ -104,11 +105,16 @@ const routes = {
       with: { orders: { with: { customer: { columns: { coins: true } } } } },
     });
   },
-  first: (id) => db.query.users.findFirst({ columns: { coins: true }, extras: { twice: sql`2 * ${users.coins}`.as('twice') }, where: eq(users.id, id) }).execute(),
+  first: (id) => db.query.users.findFirst({
+    columns: { coins: true },
+    extras: { twice: sql`2 * ${users.coins}`.as('twice') },
+    where: eq(users.id, id),
+  }).execute(),
   nobody: () => db.query.users.findFirst({ where: eq(users.id, 'nobody') }),
   inTransaction: (id) => db.transaction((tx) => tx.query.orders.findFirst({ where: eq(orders.userId, id) })),
   everything: () => db.query.users.findMany({ with: { orders: true } }),
   other: () => other.query.people.findFirst(),
+  wrapped: (id) => around.query.users.findFirst({ where: eq(users.id, id) }), // wrapped
   broken: () => db.query.users.findMany({ where: sql`nope = 1` }),
   behaviour,
 };
