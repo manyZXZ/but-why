@@ -12,8 +12,6 @@ export type Source =
 export type Known = Pick<History, 'request' | 'rowsWithKey'> & Partial<Pick<History, 'reads'>>;
 
 const MOST_CANDIDATES = 8;
-/** Keys that are the id of nothing: the router of Next.js puts its own around every page and layout, and React.Children counts `.0`, `.1`. */
-const NO_ID = /^(?:c(?:-(?:page|default|loading))?|__PAGE__.*|\.[\da-z]+(?::[\da-z]+)*)$/;
 
 /** An object on the page that carries the value. Names are kept in their `plain` form. */
 interface Holder extends Evidence { name: string; fields: Map<string, Scalar>; id: string | null;
@@ -180,14 +178,13 @@ class Match {
   }
 
   /**
-   * The component of the text got the value alone and under another name, and the `id` beside it or the key above the text is no known row:
+   * The component of the text got the value alone and under another name, and the `id` beside it or the key of the component is no known row:
    * <Pack key="small" title="Small pack" price={20} /> on a page that also holds a user with 20 coins.
    */
   private isOfAnother(picked: Fit, near: number): boolean {
     const isColumn = (name: string): boolean => isNamed(picked, new Set([name]));
-    const props = this.holders.filter((h) => h.asProp && h.distance < near && !isColumn(h.name)), ids = props.map(({ id }) => id);
-    const [key] = this.shown.rowHints;
-    if (props.length && key !== undefined && !NO_ID.test(key) && !isColumn(plain(key))) ids.push(key);
+    const props = this.holders.filter((h) => h.asProp && h.distance < near && !isColumn(h.name));
+    const ids = props.flatMap(({ id, itemKey }) => (itemKey && !isColumn(plain(itemKey)) ? [id, itemKey] : [id]));
     return ids.some((id) => id !== null && !this.rows(id).length);
   }
 
