@@ -15,6 +15,7 @@ interface Action { id: string; element: Element; label: string | null; at: numbe
 
 const ID = 'x-but-why-request';
 const TAB = '__but-why-tab';
+const SCRIPT = '/__but-why/overlay.js';
 const LABEL_LENGTH = 40;
 const TEXT_LENGTH = 1_000;
 const GUESS_MS = 1_000;
@@ -250,6 +251,15 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   keepJson(entry, JSON.parse(text + decoder.decode()), size);
 }
 
+/** Takes the lines of this script out of an error that the app gets: the first line is where people look for the mistake. */
+function withoutTool(error: unknown): unknown {
+  quietly(() => {
+    const { stack } = error instanceof Error ? error : {};
+    if (stack?.includes(SCRIPT)) Reflect.set(error as Error, 'stack', stack.split('\n').filter((line) => !line.includes(SCRIPT)).join('\n'));
+  });
+  return error;
+}
+
 function watchFetch(): void {
   const { fetch } = window;
   const watched = function (this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
@@ -261,19 +271,17 @@ function watchFetch(): void {
       const body = init?.body ?? (request && !/^(?:GET|HEAD)$/.test(request.method) ? request : null);
       return address && record(String(init?.method ?? request?.method ?? 'GET'), address, body);
     });
-    const answer = fetch.apply(this as Window, args);
-    if (!entry) return answer;
     // The app gets this promise and no other: with a second branch beside it an error that nobody handles would no longer show.
-    return answer.then((response) => {
-      quietly(() => {
+    return fetch.apply(this as Window, args).then((response) => {
+      if (entry) quietly(() => {
         answered(entry, response.headers.get(ID), response.status);
         // An answer that breaks off or is no JSON says nothing about the tool.
         if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
       });
       return response;
     }, (error: unknown) => {
-      entry.running = false;
-      throw error;
+      if (entry) entry.running = false;
+      throw withoutTool(error);
     });
   };
   window.fetch = watched;
@@ -314,7 +322,11 @@ function watchXhr(): void {
       if (entry) entry.running = false;                      // one that is still open ends here, without an event
       calls.set(this, { method: String(args[0]), address: addressOf(String(args[1])), entry: null, size: 0 });
     });
-    return open.apply(this, args);
+    try {
+      return open.apply(this, args);
+    } catch (error) {
+      throw withoutTool(error);
+    }
   };
   const watchedSend = function (this: XMLHttpRequest, ...args: Parameters<typeof send>): void {
     const entry = quietly(() => {
@@ -327,7 +339,7 @@ function watchXhr(): void {
       return send.apply(this, args);
     } catch (error) {
       if (entry) entry.running = false;                      // one that the app waits for tells of its failure only here
-      throw error;
+      throw withoutTool(error);
     }
   };
   prototype.open = watchedOpen as typeof open;

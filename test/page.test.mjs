@@ -345,16 +345,19 @@ test('a request is running until its answer or its failure is known', async () =
   await close();
 });
 
-test('the server sees that an event stream is closed', async () => {
+test('the server sees that a stream is closed, also one of JSON', async () => {
   const { page, close } = await open();
   const closed = () => page.evaluate(async () => (await (await fetch('/api/counts')).json()).closed);
-  const before = await closed();
-  await page.evaluate(async () => {
-    const reader = (await fetch('/api/events')).body.getReader();
-    await reader.read();
-    await reader.cancel();
-  });
-  await until(async () => await closed() === before + 1, 'the end of the stream');
+  for (const address of ['/api/events', '/api/drip']) {
+    const before = await closed();
+    await page.evaluate(async (address) => {
+      const reader = (await fetch(address)).body.getReader();
+      await reader.read();
+      void reader.cancel();
+    }, address);
+    await until(async () => await closed() === before + 1, `the end of ${address}`, 5_000);
+    assert.equal((await answered(page, address)).json, null);
+  }
   await close();
 });
 
@@ -364,6 +367,62 @@ test('after 400 polls the list has 301 entries: the page itself and the newest 3
   const list = await requests(page);
   assert.deepEqual([list.length, list[0].path, list[1].path, list.at(-1).path], [301, '/', '/api/poll/100', '/api/poll/399']);
   await close();
+});
+
+test('the JSON of a request that has left the list is not held any more', async () => {
+  const { page, close } = await open();
+  await page.evaluate(async () => {
+    const late = fetch('/api/late');                         // its answer comes when the others have pushed it out
+    const poll = async () => (await fetch('/api/me')).text();
+    for (let n = 0; n < 400; n += 50) await Promise.all(Array.from({ length: 50 }, poll));
+    await (await late).text();
+    await poll();
+  });
+  const cdp = await page.context().newCDPSession(page);
+  /** How many objects of the page have a property of this name. */
+  const held = async (name) => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    const { result: { objectId } } = await cdp.send('Runtime.evaluate', { expression: 'Object.prototype' });
+    const { objects } = await cdp.send('Runtime.queryObjects', { prototypeObjectId: objectId });
+    const { result: { value } } = await cdp.send('Runtime.callFunctionOn', { objectId: objects.objectId, returnByValue: true, arguments: [{ value: name }],
+      functionDeclaration: 'function (name) { return this.filter((object) => Object.hasOwn(object, name)).length; }' });
+    return value;
+  };
+  assert.deepEqual([await held('coins'), await held('late')], [300, 0]);
+  await close();
+});
+
+test('an error of a request names the line of the app, as without the tool', async () => {
+  const nobody = `http://127.0.0.1:${await freePort()}/`;
+  const stacks = async (address) => {
+    const { page, close } = await open(address);
+    const seen = await page.evaluate(async (nobody) => {
+      const seen = [];
+      const fails = (method, address, async) => {
+        const xhr = new XMLHttpRequest();
+        try {
+          xhr.open(method, address, async);
+          xhr.send();
+        } catch (error) {
+          seen.push(error.stack);
+        }
+      };
+      await fetch(nobody).catch((error) => seen.push(error.stack));
+      await fetch('http://').catch((error) => seen.push(error.stack));
+      fails('GET', nobody, false);
+      fails('GET', 'http://', true);
+      const given = Object.freeze(new Error('enough')), control = new AbortController();
+      control.abort(given);
+      await fetch('/api/me', { signal: control.signal }).catch((error) => seen.push(error === given));
+      return seen;
+    }, nobody);
+    await close();
+    return seen;
+  };
+  const alone = await stacks(`${plain.url}/`);
+  assert.equal(alone.length, 5);
+  assert.match(alone[0], /^TypeError: Failed to fetch\n +at /);
+  assert.deepEqual(await stacks(`${app.url}/`), alone);
 });
 
 test('JSON over 2 MB is not kept, and all of it together stays under 20 MB', async () => {
