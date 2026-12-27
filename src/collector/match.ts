@@ -170,10 +170,10 @@ class Match {
     const second = this.holders.some((h) => h.counts && h.from === 'react' && !picked.proofs.includes(h) && (h.distance < near || (h.distance === near && h.row !== 'loose')));
     if (second && others.length && !this.hinted([picked])) return this.candidates([picked, ...others]);
 
-    const read = this.best(picked), { rival, cut, literal, origin } = this.shown;
+    const read = this.best(picked), sure = picked.proofs.some(isShown), { rival, cut, literal, origin } = this.shown;
     const loose = !picked.proofs.some((h) => h.counts && h.distance === near && h.row !== 'loose');
-    const doubt = second || loose || rival || cut || origin === null || (literal && typeof read.value === 'number');
-    return { kind: doubt ? 'weak' : 'strong', read, confirmed: picked.proofs.some(isShown) };
+    const doubt = second || loose || rival || cut || (origin === null && !sure) || (literal && typeof read.value === 'number');
+    return { kind: doubt ? 'weak' : 'strong', read, confirmed: sure };
   }
 
   /** No evidence confirms a cell the page read: what is left after everything that speaks against one. */
