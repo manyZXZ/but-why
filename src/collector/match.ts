@@ -6,7 +6,7 @@ export type Source =
   /** confirmed: the text shows this cell, says a React object that counts and is not `loose`. A JSON answer says only that the page once received the value. */
   | { kind: 'strong' | 'weak' | 'cache'; read: CellRead; confirmed: boolean }
   | { kind: 'candidates'; reads: CellRead[] }                                   // at most 8
-  /** place: a key or a position that has this number. It may be a count, but nobody can say that it is no value of the database. */
+  /** place: a key or a position that has this number. It may be computed, but nobody can say that it is no value of the database. Not if the answer calls it a count. */
   | { kind: 'computed'; requestId: string; key: string; place?: CellRead }
   | { kind: 'missing'; place?: CellRead };
 /** Pass the whole history: without `reads` a value that was fetched again looks current, and child requests are told apart less exactly. */
@@ -71,7 +71,7 @@ class Match {
       if (picked && this.isOffered(picked)) return { kind: 'cache', read: this.best(picked), confirmed: picked.proofs.some(isShown) };
     }
     const found = counted ? this.computed(namesIn(counts)) ?? { kind: 'missing' } : this.unconfirmed(cells) ?? this.notRead(earlier());
-    const place = found.kind === 'missing' || found.kind === 'computed' ? this.place([...cells, ...earlier()]) : undefined;
+    const place = found.kind === 'missing' || (found.kind === 'computed' && !tellsCount(found.key)) ? this.place([...cells, ...earlier()]) : undefined;
     // What is not here may hold the value too.
     const truncated = found.kind !== 'missing' && (incomplete || this.pageRequests.some((id) => this.known.request(id)?.truncated));
     const source: Source = truncated ? { kind: 'missing' } : found;
@@ -416,6 +416,11 @@ function isOwnKey({ key, column }: Cell): boolean {
 function namesOfRow(table: string): Set<string> {
   const name = plain(table), single = [name, name.replace(/s$/, ''), name.replace(/es$/, ''), name.replace(/ies$/, 'y')];
   return new Set(single.flatMap((one) => [one, `${one}id`]));
+}
+
+/** count, orderCount and total_sum, but not discount. */
+function tellsCount(name: string): boolean {
+  return /(?:^|_)(?:count|total|sum|length|avg)$/i.test(name) || /[a-z\d](?:Count|Total|Sum|Length|Avg)$/.test(name);
 }
 
 function tellsPlace(name: string): boolean {

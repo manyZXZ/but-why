@@ -485,4 +485,7 @@ test('a number that a key or a position has is not denied: the source names that
   for (const text of ['$1,042', '1042.00', '1042%', '1042 TL', '1K', '1042 h ago']) assert.equal(written(text), undefined, text);
   for (const text of ['#1042', '№ 1042', '1.042', '(1042)']) assert.equal(name(written(text)), 'orders.id[1042]', text);
   placed('computed page total, none', show(412, [json('total', { total: 412 })]), order);
+  // The answer calls it a count or a sum.
+  for (const key of ['count', '_count', 'total', 'sum', 'length', 'avg', 'orderCount', 'total_sum', 'ratingAvg', 'ORDER_COUNT']) placed(`computed page ${key}, none`, show(1042, [json(key, { [key]: 1042 })]), order);
+  for (const key of ['discount', 'account', 'totals', 'countOfOrders', 'number']) placed(`computed page ${key}, orders.id[1042]`, show(1042, [json(key, { [key]: 1042 })]), order);
 });
