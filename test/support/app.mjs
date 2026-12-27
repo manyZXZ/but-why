@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { freePort } from './postgres.mjs';
 
 const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
+const fixtures = fileURLToPath(new URL('../fixtures', import.meta.url));
 const windows = process.platform === 'win32';
 
 /** A small collector that only keeps what it gets. */
@@ -93,11 +94,11 @@ export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) 
   };
 }
 
-/** Runs a script of test/fixtures/ and returns the JSON it prints, with the tool or without it. The tool's events go into `events`. */
+/** Runs a script, by its path from test/fixtures/, and returns the JSON it prints, with the tool or without it. The tool's events go into `events`. */
 export async function runScript(file, { watch = false, env = {}, events = [] } = {}) {
   const receiver = watch ? await startReceiver(events) : null;
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL(`../fixtures/${file}`, import.meta.url))],
+    const { stdout } = await promisify(execFile)(process.execPath, [path.resolve(fixtures, file)],
       { env: { ...process.env, ...(receiver ? watchedEnv(receiver, process.cwd()) : {}), ...env }, maxBuffer: 1 << 28 });
     return JSON.parse(stdout);
   } finally {
