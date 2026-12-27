@@ -8,6 +8,8 @@ const en = {
     production: 'NODE_ENV is production',
     noReader: (reason: string) => `could not read your database on a connection of its own, so values have no source until it can (${reason})`,
     otherPlace: (place: string) => `your app's settings name ${place}, but its own connection goes somewhere else`,
+    nothing: (reason: string) => `can show nothing about the values in your database, neither where they came from nor what is stored now (${reason})`,
+    oneSocket: 'your app has one open socket to it, and a second connection needs a socket of its own',
     noScript: (path: string) => `cannot work on ${path}, the page's Content-Security-Policy does not let it in`,
   },
   /** The command `but-why`. */
@@ -129,6 +131,8 @@ const tr: typeof en = {
     production: 'NODE_ENV production oldu',
     noReader: (reason: string) => `veritabanını kendi bağlantısından okuyamadı, okuyana kadar değerlerin kaynağı görünmez (${reason})`,
     otherPlace: (place) => `uygulamanın ayarlarında ${place} yazıyor, ama bağlantısı başka bir yere gidiyor`,
+    nothing: (reason) => `veritabanından hiçbir şey gösteremez, değerlerin ne kaynağını ne de şimdiki halini (${reason})`,
+    oneSocket: 'uygulamanın oraya açık tek bir soketi var, ikinci bir bağlantıya ayrı bir soket gerekir',
     noScript: (path: string) => `${path} sayfasında çalışamaz, sayfanın Content-Security-Policy başlığı ona izin vermiyor`,
   },
   command: {
