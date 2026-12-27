@@ -10,6 +10,7 @@ const BIG = 50;                                              // elements or fiel
 const MOST = 40;                                             // objects per text: more of them would be candidates anyway
 const CHECKS = 5_000;                                        // comparisons of rows per text
 const LONG = 2_000;                                          // the history keeps no longer text either
+const ITEMS = 1_000;                                         // single values in one array: a longer one is the data of a chart
 const FROM_JSON = 99;
 
 /** React's own data, as far as it is read here. */
@@ -32,6 +33,7 @@ interface Held { object: Record<string, unknown>; path: Step[];
 interface Place { held: Held; key: string }
 /** Everything below one props object, one state, one context value, one JSON answer, or one big list in them. */
 interface Walk { start: object; places: Map<Scalar, Place[]>; children: Set<Scalar>;
+  items: Set<Scalar>;                                        // single values that stand in arrays
   rows: Map<string, Held[]>;                                 // the objects in arrays, by the values of their `ids`
   lacking: Map<string, Held[]>;                              // those of them without a certain field
   lengths: Set<string>; cut: boolean; found: Map<string, Found> }
@@ -40,8 +42,9 @@ interface Found { direct: Place[]; inRows: Place[];          // direct: reached 
   byId: Map<string, Map<string, Place[]>>;                   // those in rows, by the `ids` of the innermost one, then by the name of the field
   positions: Set<number>;                                    // of these rows in their arrays
   named: boolean; deep: boolean }                            // named: an object with an identity is among them; deep: one was too deep to count
-/** What a component holds. */
-interface Holding { walks: Walk[]; bare: Set<Scalar> }       // bare: single values that are a state or a context of their own
+interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single values that are a state or a context of their own
+/** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
+interface Holding extends Part { props: Part; kept: Part }   // kept: in a state or a context
 interface Answer { requestId: string; walks: Walk[] }
 /** What one component or one answer has to say about a text. */
 interface Group { from: Evidence['from']; requestId: string | null; distance: number; walks: Walk[]; found: Found[];
@@ -137,25 +140,28 @@ class Search {
   holding(maker: Maker): Holding {
     let holding = this.holdings.get(maker);
     if (holding) return holding;
-    holding = { walks: [], bare: new Set() };
+    holding = { walks: [], bare: new Set(), props: { walks: [], bare: new Set() }, kept: { walks: [], bare: new Set() } };
     this.holdings.set(maker, holding);
     this.reads++;
-    const { walks, bare } = holding;
-    const add = (value: unknown, depth = 1): void => {
-      const single = scalar(value);
-      if (single !== undefined) this.keep(single, bare);
-      else if (isPlain(value)) join(walks, this.walk(value, depth));
+    const { props, kept } = holding;
+    const add = (value: unknown, part: Part | null, depth = 1): void => {
+      const single = scalar(value), walks = single === undefined && isPlain(value) ? this.walk(value, depth) : [];
+      for (const each of part ? [holding!, part] : [holding!]) {
+        if (single !== undefined) this.keep(single, each.bare);
+        join(each.walks, walks);
+      }
     };
     if (maker.tag === undefined) {
-      add(maker.props ?? undefined, 0);
+      add(maker.props ?? undefined, props, 0);
       return holding;
     }
-    add(maker.memoizedProps ?? undefined, 0);
-    if (maker.tag === CLASS) add(maker.memoizedState);
+    add(maker.memoizedProps ?? undefined, props, 0);
+    if (maker.tag === CLASS) add(maker.memoizedState, kept);
     else for (let hook = maker.memoizedState; hook && typeof hook === 'object' && 'memoizedState' in hook; hook = hook.next) {
-      if (!hook.memoizedState?.create) add(hook.memoizedState);          // `create`: an effect
+      // `create`: an effect. `queue`: a state, a reducer or a store outside of React; refs and memos have none.
+      if (!hook.memoizedState?.create) add(hook.memoizedState, hook.queue ? kept : null);
     }
-    for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue);
+    for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue, kept);
     return holding;
   }
 
@@ -170,6 +176,11 @@ class Search {
   meaning(text: string, locales: string[]): Scalar[] {
     if (this.meant?.text !== text || this.meant.reads !== this.reads) this.meant = { text, reads: this.reads, values: this.values.find(text, locales) };
     return this.meant.values;
+  }
+
+  /** Whether the value is anywhere in here, also where it says nothing about a row. */
+  has({ walks, bare }: Part, text: string, locales: string[]): boolean {
+    return this.meaning(text, locales).some((value) => bare.has(value) || walks.some(({ places, children, items }) => places.has(value) || children.has(value) || items.has(value)));
   }
 
   find(walk: Walk, text: string, locales: string[]): Found {
@@ -208,7 +219,7 @@ class Search {
   private walk(start: object, depth: number): Walk[] {
     const known = this.walks[depth] ??= new Map<object, Walk[]>(), ready = known.get(start);
     if (ready) return ready;
-    const walk: Walk = { start, places: new Map(), children: new Set(), rows: new Map(), lacking: new Map(), lengths: new Set(), cut: false, found: new Map() };
+    const walk: Walk = { start, places: new Map(), children: new Set(), items: new Set(), rows: new Map(), lacking: new Map(), lengths: new Set(), cut: false, found: new Map() };
     const walks = [walk], isProps = depth === 0;
     // Twice at most: a row often gets its own object and the whole list, and both say something about it.
     const seen = { direct: new Set<object>(), inRows: new Set<object>() };
@@ -229,8 +240,9 @@ class Search {
         if (Array.isArray(object)) {
           walk.lengths.add(String(object.length));
           for (const index of Object.keys(object)) {         // by its keys: an array can be long and nearly empty
-            const value = read(object, index);
-            if (isPlain(value)) next.push([value, [...path, { index: Number(index), object: value, ids: [], own: [] }]]);
+            const value = read(object, index), single = object.length > ITEMS ? undefined : scalar(value);
+            if (single !== undefined) this.keep(single, walk.items);
+            else if (isPlain(value)) next.push([value, [...path, { index: Number(index), object: value, ids: [], own: [] }]]);
           }
           continue;
         }
@@ -344,7 +356,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     return found;
   };
   const isIn = (values: Set<Scalar>): boolean => search.meaning(shown, locales).some((value) => values.has(value));
-  for (const [i, maker] of (fiber ? search.makers(fiber) : []).entries()) {
+  const makers = fiber ? search.makers(fiber) : [];
+  for (const [i, maker] of makers.entries()) {
     const { walks, bare } = search.holding(maker), found = look(walks), roots = found.flatMap(({ direct }) => direct.filter(({ held }) => held.root));
     const handed = roots.length > 0 || walks.some(({ children }) => isIn(children)), isState = isIn(bare);
     if (!handed && !isState && !found.some(({ direct, inRows }) => direct.length || inRows.length)) break;
@@ -408,8 +421,19 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       || (count !== null && found.some(({ positions }) => positions.has(count) || positions.has(count - 1)));
   }
   cut ||= checks < 0;
+  const originOf = (): Shown['origin'] => {
+    if (!start) return 'server';                             // no React around the text
+    let at = 0;
+    for (; at < makers.length; at++) {
+      const { props, kept } = search.holding(makers[at]!);
+      if (search.has(kept, shown, locales)) return 'state';
+      if (!search.has(props, shown, locales)) break;
+    }
+    // The first one without the value made the props of the last one with it, or the text itself.
+    return makers.slice(0, at + 1).some(({ tag }) => tag === undefined) ? 'server' : null;
+  };
   const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search);
-  return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut };
+  return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut, origin: originOf() };
 }
 
 const LABEL = 40;
