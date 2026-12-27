@@ -1,0 +1,77 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Member {
+  id     String @id
+  handle String @unique
+  name   String
+  city   String
+
+  @@map("members")
+}
+
+model PointBalance {
+  id     String @id
+  name   String
+  points Int
+
+  @@map("point_balances")
+}
+
+model Gift {
+  id          Int      @id @default(autoincrement())
+  senderId    String   @map("sender_id")
+  recipientId String   @map("recipient_id")
+  amount      Int
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("gifts")
+}
+
+model Game {
+  id     Int    @id
+  title  String
+  copies Int
+
+  @@map("games")
+}
+
+model StampCard {
+  id     String @id
+  holder String
+  stamps Int
+
+  @@map("stamp_cards")
+}
+
+model Account {
+  id       String @id
+  nickname String
+  points   Int
+
+  @@map("accounts")
+}
+
+model Profile {
+  id    String @id
+  name  String
+  level Int
+
+  @@map("profiles")
+}
+
+model Invoice {
+  id        String   @id
+  seats     Int
+  seatPrice Decimal  @map("seat_price") @db.Decimal(10, 2)
+  issuedOn  DateTime @map("issued_on") @db.Date
+
+  @@map("invoices")
+}
