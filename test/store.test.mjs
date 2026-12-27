@@ -428,11 +428,40 @@ test('what a request read of a cell before it wrote it stays, also when it does 
   assert.deepEqual([values(store.reads(['r0'])), store.forgotWrites], [['users.u1.coins=20', 'users.u1.coins=50'], false]);
 });
 
+test('a request whose writes are forgotten before its reads: the reads go later', async () => {
+  store = new HistoryStore({ requests: 2_000, cells: 100 });
+  await store.add([catalogOf(), request('r1', { method: 'POST' }), write(20), select([{ id: 'u1', coins: 20 }]), ...Array.from({ length: 100 }, (_, i) => write(i, { id: `w${i}`, requestId: null, at: 2 }))], 'run1');
+  assert.deepEqual([stored(), store.reads(['r1']).length], [[], 3], 'its reads are the newest');
+  for (let i = 0; i < 20; i++) await store.add([request(`q${i}`, { path: `/${i}`, at: 3 }), select(Array.from({ length: 10 }, (_, n) => ({ id: `o${i}.${n}`, coins: n })), { table: 'orders', requestId: `q${i}`, at: 3 })], 'run1');
+  assert.deepEqual([store.reads(['r1']).length, store.request('r1').incomplete], [0, true]);
+});
+
 test('only writes are left to forget: the oldest go, and the history says so', async () => {
   store = new HistoryStore({ requests: 2_000, cells: 10 });
   await store.add([catalogOf(), ...Array.from({ length: 12 }, (_, i) => write(i, { requestId: null, at: i }))], 'run1');
   assert.deepEqual([stored().length, stored().at(-1), store.forgotWrites], [10, '2', true]);
 });
+
+for (const [what, limits, idOf] of [
+  ['one request', { requests: 2_000, cells: 1_000 }, () => 'import'],
+  ['a script', { requests: 2_000, cells: 1_000 }, () => null],
+  ['many requests', { requests: 100, cells: 100_000 }, (i) => `import${i}`],
+]) {
+  test(`${what} has filled the history with writes: it keeps what the next pages read, and the newest writes`, async () => {
+    store = new HistoryStore(limits);
+    await store.add([catalogOf(), ...Array.from({ length: 1_200 }, (_, i) => i).flatMap((i) => [...(idOf(i) ? [request(idOf(i), { method: 'POST' })] : []), write(i, { id: `u${i}`, requestId: idOf(i), at: 2 + i / 1_000 })])], 'run1');
+    const coins = (i) => 5_000 + 100 * i, isThere = (i) => {
+      assert.deepEqual(values(store.find(String(coins(i)), ['en'], [`page${i}`]).fed), [`orders.o${i}.0.coins=${coins(i)}`]);
+      assert.equal(store.request(`page${i}`).incomplete, false);
+    };
+    for (let i = 0; i < 40; i++) {
+      const rows = Array.from({ length: 30 }, (_, n) => ({ id: `o${i}.${n}`, coins: coins(i) + n }));
+      await store.add([request(`page${i}`, { path: `/orders/${i}`, at: 10 + i }), select(rows, { table: 'orders', requestId: `page${i}`, at: 10 + i })], 'run1');
+      for (const page of [i - 2, i - 1, i]) if (page >= 0) isThere(page);
+    }
+    assert.deepEqual([stored(cellOf('coins', 'u1199')), store.forgotWrites], [['1199'], true]);
+  });
+}
 
 test('find: older has nothing from the run of another project', async () => {
   await store.add([catalogOf()], 'run2');

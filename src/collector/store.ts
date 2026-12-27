@@ -85,6 +85,7 @@ class Owner {
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
+const NEWEST = 0.25;                                         // of the limits: so many requests and reads stay, or a page after an import would be forgotten at once
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
@@ -115,7 +116,8 @@ export class HistoryStore implements History {
   private held = new Set<Owner>();                           // who has read something that still waits
   private queue: Promise<unknown> = Promise.resolve();
   private cells = 0;
-  private no = 0;
+  private placeNo = 0;
+  private readNo = 0;
   private warned = false;
   // Answers that hold until something is added.
   private readonly families = new Map<string, Family>();
@@ -495,7 +497,7 @@ export class HistoryStore implements History {
   private keepRead(read: CellRead, owner: Owner, database: Database, sees = false): void {
     const place = this.placeOf(read), kept = { read, owner, place };
     read.cell = place.cell;                                  // one object for all reads of the cell
-    read.no = ++this.no;
+    read.no = ++this.readNo;
     place.uses++;
     place.column.names.add(read.codeName);
     database.names.set(place.column.id, read.codeName);
@@ -529,7 +531,7 @@ export class HistoryStore implements History {
       const columnId = columnIdOf(cell);
       let column = this.columns.get(columnId);
       if (!column) this.columns.set(columnId, column = { id: columnId, names: new Set() });
-      row.places.set(cell.column, place = { no: ++this.no, row, cell, column, uses: 0, writes: [], last: null, sight: null });
+      row.places.set(cell.column, place = { no: ++this.placeNo, row, cell, column, uses: 0, writes: [], last: null, sight: null });
     }
     return place;
   }
@@ -566,12 +568,13 @@ export class HistoryStore implements History {
 
   // ---- What is forgotten
 
-  /** Requests that wrote go last. Of the others first what came again later, then the oldest. */
+  /** The newest stay. Requests that wrote go last. Of the others first what came again later, then the oldest. */
   private forgetRequests(): void {
-    const count = this.used.size - this.limits.requests;
+    const { requests } = this.limits, count = this.used.size - requests;
     if (count > 0) {
-      const readers = [...this.used].filter(({ saved }) => !saved);
-      for (const owner of [...new Set([...repeated(readers, kindOf), ...readers, ...this.used])].slice(0, count)) this.forgetRequest(owner);
+      const all = [...this.used], readers = all.filter(({ saved }) => !saved), newest = new Set(all.slice(-Math.ceil(requests * NEWEST)));
+      const inTurn = new Set([...repeated(readers, kindOf), ...readers, ...all]);
+      for (const owner of [...inTurn].filter((one) => !newest.has(one)).slice(0, count)) this.forgetRequest(owner);
     }
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
   }
@@ -592,24 +595,26 @@ export class HistoryStore implements History {
   /**
    * First what a later request to the same address has read again: a page that asks for its list every two seconds would push out what it
    * read only once. Then what requests that never wrote have read, those first that came again later, then the oldest. Then what the
-   * others have read, writes last.
+   * others have read. The newest reads stay. Writes go last.
    */
   private forgetCells(): void {
     if (this.cells <= this.limits.cells) return;
     this.changed();
     const most = Math.floor(this.limits.cells * 0.9);        // room for more than one query: looking at every read takes time
+    const newest = this.readNo - this.limits.cells * NEWEST;
     const again = this.readAgain().slice(0, this.cells - most);
     for (const { owner } of again) owner.repeated = true;
     this.forgetReads(again);
     for (const owner of [...repeated([...this.readers], kindOf), ...this.readers, ...this.writers]) {
       if (this.cells <= most) break;
-      if (owner.reads.size) owner.incomplete = true;
-      this.forgetReads([...owner.reads].slice(0, this.cells - most));
+      const old = [...owner.reads].filter(({ read }) => read.no! <= newest).slice(0, this.cells - most);
+      if (old.length) owner.incomplete = true;
+      this.forgetReads(old);
     }
     for (const owner of [...this.writers]) {
-      if (this.cells <= this.limits.cells) break;
-      this.forgetWrites(owner.writes.splice(0, this.cells - this.limits.cells));
-      if (!owner.writes.length) this.writers.delete(owner);
+      if (this.cells <= most) break;
+      this.forgetWrites(owner.writes.splice(0, this.cells - most));
+      if (!owner.writes.length && !owner.reads.size) this.writers.delete(owner);
     }
   }
 
