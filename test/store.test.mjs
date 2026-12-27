@@ -304,6 +304,35 @@ test('the names that ended processes gave a database are forgotten when a new on
   assert.deepEqual([names(), stored()], [['prisma:2', 'prisma:3', 'prisma:4', 'prisma:5'], ['5', '4', '3', '2', '1', '1']]);
 });
 
+test('a name that is gone: nobody is asked under it, what it has told stays, and it can come back', async () => {
+  store = new HistoryStore();
+  const asked = [];
+  store.askCatalog = (_run, db) => { asked.push(db); return new Promise(() => {}); };
+  const tell = (...events) => store.add(events.map((event) => ({ ...event, db: 'prisma:1' })), 'run1', 'process 1');
+  const known = () => store.known('shop:5:1').map(({ db }) => db);
+  await tell(catalogOf(), models, write(1));
+  assert.deepEqual(known(), ['prisma:1']);
+  await tell({ t: 'gone' });
+  assert.deepEqual([known(), stored()], [[], ['1']]);
+
+  // The client was still busy when it was let go. Nobody can tell what is new in the database by now.
+  await tell(write(2, { at: 2 }), select([{ id: 'u1', level: 7 }], { at: 3, requestId: 'r2' }));
+  assert.deepEqual([known(), stored(), values(store.reads(['r2'])), asked], [[], ['2', '1'], ['users.u1.id=u1'], []]);
+
+  await tell(models);
+  assert.deepEqual(known(), []);                             // not before its catalog: only then the app can answer
+  await tell(catalogOf());
+  assert.deepEqual(known(), ['prisma:1']);
+});
+
+test('a name goes while a query waits for its next catalog: the query is processed at once', async () => {
+  store.askCatalog = () => new Promise(() => {});
+  await store.add([select([{ id: 'u1', level: 7 }])], 'run1');
+  assert.deepEqual(values(store.reads(['r1'])), []);
+  await store.add([{ t: 'gone', db: 'local' }], 'run1');
+  assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);
+});
+
 test('nobody can be asked for a catalog: the query is processed at once', async () => {
   await store.add([select([{ id: 'u1', level: 7 }])], 'run1');
   assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);

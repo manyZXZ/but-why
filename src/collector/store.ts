@@ -38,6 +38,7 @@ type Change = Extract<AppEvent, { t: 'tx' }>;
 /** A database under the name that the events of one command give it. */
 export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
   processes: Set<string>;                                    // that use this name
+  gone: boolean;                                             // nobody can be asked under it before its next catalog
   names: Map<string, string>;                                // by column: what the code called it last
   askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
   arrived: () => void }                                      // ends the wait for the first one
@@ -238,7 +239,7 @@ export class HistoryStore implements History {
 
   /** Every name under which the app's processes know this database. */
   known(identity: string): Database[] {
-    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && this.isUsed(one));
+    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && !one.gone && this.isUsed(one));
   }
 
   /** Whether one of its processes is still there, or ended less than `late` ms ago. */
@@ -252,7 +253,7 @@ export class HistoryStore implements History {
   /** Asks for a new catalog, at most every five seconds. Null: not now. */
   refresh(database: Database): Promise<void> | null {
     if (database.answer) return database.answer;
-    if (Date.now() - database.askedAt < REFRESH) return null;
+    if (database.gone || Date.now() - database.askedAt < REFRESH) return null;
     const answer = this.askCatalog(database.run, database.db)?.then(() => {}, () => {});
     if (!answer) return null;
     database.askedAt = Date.now();
@@ -305,10 +306,18 @@ export class HistoryStore implements History {
         if (event.t === 'models') database.models = event.models;
         else {
           database.catalog = this.sameCatalog(event) ?? event;
+          database.gone = false;
           database.answer = null;
           database.arrived();
         }
         learnNames(database);
+        return;
+      }
+      case 'gone': {
+        const database = this.databaseOf(run, event.db, from);
+        database.gone = true;
+        database.answer = null;                              // there will be none
+        database.arrived();
         return;
       }
       case 'dropped': {
@@ -380,7 +389,7 @@ export class HistoryStore implements History {
         arrived = resolve;
         setTimeout(resolve, FIRST).unref();
       });
-      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer, arrived });
+      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, gone: false, names: new Map(), askedAt: -Infinity, answer, arrived });
     }
     database.processes.add(from);
     return database;
@@ -388,7 +397,7 @@ export class HistoryStore implements History {
 
   /** Every start of an app with Prisma brings the same catalog under a new name. It is kept once. */
   private sameCatalog({ identity, searchPath, timeZone, columns }: Catalog): Catalog | undefined {
-    return this.known(identity).map(({ catalog }) => catalog!).find((known) => known.timeZone === timeZone
+    return [...this.databases.values()].flatMap(({ catalog }) => catalog ?? []).find((known) => known.identity === identity && known.timeZone === timeZone
       && isDeepStrictEqual(known.searchPath, searchPath) && isDeepStrictEqual(known.columns, columns));
   }
 

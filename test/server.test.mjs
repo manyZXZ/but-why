@@ -250,6 +250,48 @@ test('two commands on one database: the one that can answer does', async (t) => 
   assert.deepEqual(await collector.readNow(cell()), { stored: '7' });
 });
 
+test('a database with many names: one is asked after the other, the newest first, and only a few', async (t) => {
+  const collector = await start(t), names = ['a', 'b', 'c', 'd', 'e'];
+  await collector.call('/events', { body: names.map((db) => ({ ...catalog, db })) });
+  const answers = {}, order = [];
+  let open = 0, most = 0;
+  await connect(t, collector, async ({ db }) => {
+    order.push(db);
+    most = Math.max(most, ++open);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    open--;
+    return answers[db] ?? { error: { code: null, message: `no from ${db}` } };
+  });
+  answers.e = { value: '5' };
+  assert.deepEqual([await collector.readNow(cell()), order.splice(0)], [{ stored: '5' }, ['e']]);
+  answers.e = undefined;
+  answers.d = { gone: true };
+  assert.deepEqual([await collector.readNow(cell()), order.splice(0)], [{ gone: true }, ['e', 'd']]);
+  answers.d = undefined;
+  answers.b = { value: '2' };                                // too far down
+  assert.deepEqual([await collector.readNow(cell()), order.splice(0), most], [{ error: 'no from e' }, ['e', 'd', 'c'], 1]);
+});
+
+test('the newest name says nothing, as at a breakpoint: the next one is asked after a second', async (t) => {
+  const collector = await start(t);
+  await collector.call('/events', { body: ['old', 'new'].map((db) => ({ ...catalog, db })) });
+  const { asked } = await connect(t, collector, ({ db }) => (db === 'old' ? { value: '7' } : undefined));
+  const begin = performance.now();
+  assert.deepEqual(await collector.readNow(cell()), { stored: '7' });
+  assert.ok(performance.now() - begin < 3_000);
+  assert.deepEqual(asked.map(({ db }) => db), ['new', 'old']);
+});
+
+test('several names and no answer: a card waits as long as for one', async (t) => {
+  const collector = await start(t);
+  await collector.call('/events', { body: ['a', 'b', 'c', 'd'].map((db) => ({ ...catalog, db })) });
+  const { asked } = await connect(t, collector, () => undefined);
+  const begin = performance.now();
+  assert.deepEqual(await collector.readNow(cell()), { error: 'timeout' });
+  assert.ok(performance.now() - begin < 8_000, `${performance.now() - begin} ms`);
+  assert.deepEqual(asked.map(({ db }) => db), ['d', 'c', 'b']);
+});
+
 test('no answer: timeout, but not before a database far away had its time', async (t) => {
   const collector = await start(t);
   await collector.call('/events', { body: [catalog] });

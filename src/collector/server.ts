@@ -19,6 +19,8 @@ export interface Collector { url: string; token: string; store: HistoryStore; re
 
 const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
 const ARRIVAL = 2_000;                                       // ms for events that are on their way
+const FEW = 3;                                               // names of one database that a card asks: every one costs a connection
+const PATIENCE = 1_000;                                      // ms until the next name is asked too: a process may stand at a breakpoint
 
 /** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token it tells who it is, and nothing else. */
 export async function startCollector(): Promise<Collector> {
@@ -33,7 +35,7 @@ export async function startCollector(): Promise<Collector> {
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
-  const ask = (run: string, question: Question): Promise<Answer | null> | null => {
+  const ask = (run: string, question: Question, limit = ANSWER): Promise<Answer | null> | null => {
     const asked = [...processes].filter(([, its]) => its.run === run);
     if (!asked.length) return null;
     const id = randomUUID();
@@ -43,16 +45,16 @@ export async function startCollector(): Promise<Collector> {
         questions.delete(id);
         resolve(answer);
       };
-      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), ANSWER).unref();
+      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), limit).unref();
       questions.set(id, done);
       for (const [stream] of asked) stream.write(lineOf({ id, ...question }));
     });
   };
   store.askCatalog = (run, db) => ask(run, { do: 'catalog', db });
 
-  const readFrom = async (database: Database, cell: Cell): Promise<Now> => {
+  const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
     const { run, db, catalog } = database;
-    const answer = await ask(run, { do: 'read', db, cell });
+    const answer = await ask(run, { do: 'read', db, cell }, limit);
     if (!answer) throw new Error('not connected');
     if ('gone' in answer) return { gone: true };
     if ('value' in answer) {
@@ -65,8 +67,16 @@ export async function startCollector(): Promise<Collector> {
     throw new Error(message);
   };
 
-  const readNow = (cell: Cell): Promise<Now> => Promise.any(store.known(cell.db).map((database) => readFrom(database, cell)))
-    .catch(({ errors: [first] }: AggregateError) => ({ error: (first as Error | undefined)?.message ?? 'not connected' }));
+  /** An app can have many names for one database. They are asked one after the other, the newest first, and a card waits as long as for one. */
+  const readNow = async (cell: Cell): Promise<Now> => {
+    const end = Date.now() + ANSWER, answers: Promise<Now>[] = [];
+    for (const database of store.known(cell.db).reverse().slice(0, FEW)) {
+      answers.push(readFrom(database, cell, end - Date.now()));
+      const first = await Promise.race([Promise.any(answers).catch(() => null), sleep(PATIENCE, null, { ref: false })]);
+      if (first) return first;
+    }
+    return Promise.any(answers).catch(({ errors: [first] }: AggregateError) => ({ error: (first as Error | undefined)?.message ?? 'not connected' }));
+  };
 
   const watchedBy = (run: string) => {
     const its = watched.get(run) ?? { events: new Map<string, Watching>(), listeners: new Set<(event: Watching) => void>() };
