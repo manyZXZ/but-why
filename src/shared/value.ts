@@ -113,6 +113,9 @@ function unitsOf(locale: string): Units | null {
           names.add(name);
         }
       }
+      // "52 tysiące" has more digits than "2 tysiące", from which the word is known.
+      const all = [...known.units.values()];
+      for (const unit of all) unit.most = Math.max(...all.filter(({ factor }) => factor === unit.factor).map(({ most }) => most));
       known.names = [...names];
     } catch {
       known = null;                                          // <html lang> can hold anything

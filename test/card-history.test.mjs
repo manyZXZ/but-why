@@ -608,7 +608,7 @@ test('a value from a server without the tool: the card and the text for the AI s
     assert.ok(tr.prompt.startsWith(`Ekrandaki değer: 41 (sayfa /, "Azul" yazısının yanında)\nKaynak: ${WITHOUT.tr.data}\n`), tr.prompt);
   }
 
-  const noQuery = 'I have not seen this app use a database yet. I can only show where values from Postgres come from.', missing = 'I did not find this value in what the page read.';
+  const noQuery = 'I have not seen this app use pg, Drizzle on pg or Prisma yet. I can only explain values that these read from Postgres.', missing = 'I did not find this value in what the page read.';
   assert.equal(source(await ask(fromBeyond(stockShop()), 'en', [])), WITHOUT.en.data, 'nobody knows which answer had it, and nothing else on the page could');
   assert.equal(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [])), missing, 'it may have come from the other answer');
   assert.match(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [inAnswer('list', 'total', { total: 41 })])), /^This did not come from the database as it is/, 'it did');

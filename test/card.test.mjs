@@ -352,6 +352,22 @@ test('candidates: a click picks one, by its number', async () => {
   assert.equal((await cardOf(shop(), '30', { ids: ['list'], choice: 999 })).source.kind, 'candidates');
 });
 
+test('a single candidate is not called more than one cell, and a click picks it', async () => {
+  const points = cellOf('tasks', { id: '1' }, 'points'), site = 'app/api/board/route.ts:5';
+  const store = story().send('board', 'GET /api/board').read('board', cellOf('tasks', { id: '1' }, 'id'), 1, { site }).read('board', points, 3, { site }).read('board', cellOf('users', { id: '3' }, 'id'), 3, { site });
+  const loose = (key, siblings) => ({ from: 'react', requestId: null, key, siblings, distance: 1, row: 'loose', passed: false, asProp: false });
+  const asked = { ids: ['board'], evidence: [loose('points', { id: 1 }), loose('id', { name: 'Ada' })] };
+  for (const [lang, source, title, row] of [['en', 'This may be the cell.', 'Click it if it is the right one.', 'tasks table, id = 1, points column'],
+    ['tr', 'Bu hücre olabilir.', 'Doğruysa tıkla.', 'tasks tablosu, id = 1, points sütunu']]) {
+    const card = await cardOf(store, '3', { ...asked, lang }), { lines, list } = viewOf(card, lang);
+    assert.deepEqual([card.source.kind, card.source.reads.length], ['candidates', 1]);
+    assert.deepEqual([lines.map(({ text }) => text), list.title, list.rows.map(({ text }) => text)], [[source], title, [row]]);
+    assert.ok(card.prompt.split('\n')[1].endsWith(`: ${source}`), card.prompt);
+    const picked = await cardOf(store, '3', { ...asked, lang, choice: list.rows[0].choice });
+    assert.deepEqual([picked.source.kind, picked.read.cell.column], ['weak', 'points']);
+  }
+});
+
 test('candidates whose key is secret can be told apart', async () => {
   const session = (token) => cellOf('sessions', { token }, 'visits');
   const store = story().send('list', 'GET /api/sessions').read('list', session('tok-aaaaaaaa'), 30).read('list', session('tok-bbbbbbbb'), 30);
@@ -440,14 +456,14 @@ test('no single source: the text for the AI names every request and line that re
   assert.ok(candidates.prompt.includes(`this value.\n${places[1]}\nRows that were read:\n`), candidates.prompt);
 });
 
-test('missing, and the app has not used a database yet: that is what the card says', async () => {
+test('missing, and nothing that is watched has asked the database yet: that is what the card says, by name', async () => {
   const store = Object.assign(story().send('page', 'GET /'), { queried: () => false });
   for (const [lang, name, sentence, text] of [
-    ['en', 'Source', 'I have not seen this app use a database yet. I can only show where values from Postgres come from.', `Value on screen: 90 (page /profile, next to "Coins")
-Source: I have not seen this app use a database yet. I can only show where values from Postgres come from.
+    ['en', 'Source', 'I have not seen this app use pg, Drizzle on pg or Prisma yet. I can only explain values that these read from Postgres.', `Value on screen: 90 (page /profile, next to "Coins")
+Source: I have not seen this app use pg, Drizzle on pg or Prisma yet. I can only explain values that these read from Postgres.
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`],
-    ['tr', 'Kaynak', "Bu uygulamanın bir veritabanı kullandığını henüz görmedim. Yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
-Kaynak: Bu uygulamanın bir veritabanı kullandığını henüz görmedim. Yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim.
+    ['tr', 'Kaynak', "Bu uygulamanın pg, pg üzerinde Drizzle ya da Prisma kullandığını henüz görmedim. Yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
+Kaynak: Bu uygulamanın pg, pg üzerinde Drizzle ya da Prisma kullandığını henüz görmedim. Yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim.
 Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.`],
   ]) {
     const card = await cardOf(store, '90', { ids: ['page'], evidence: [inAnswer('page', 'coins')], label: 'Coins', lang });

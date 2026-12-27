@@ -188,7 +188,9 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 
 // ---- The card
 
-const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : t[source.kind]);
+const isSingle = (source: Card['source']): boolean => source.kind === 'candidates' && source.reads.length === 1;
+
+const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : isSingle(source) ? t.candidate : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
@@ -221,7 +223,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
       line(t.request, requestText(card, source.requestId, t), request ? placeText(newestQuery(request), card.changedFiles, t) : null);
     }
     if (source.kind === 'candidates') {
-      list = { title: t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column), choice: no ?? null })) };
+      list = { title: isSingle(source) ? t.pickIt : t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column), choice: no ?? null })) };
     } else if (card.readRows.length) {
       list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
