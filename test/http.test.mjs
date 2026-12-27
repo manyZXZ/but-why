@@ -166,6 +166,64 @@ test('a phone in the same network gets the page as it is, and nothing of the too
   }
 });
 
+// What a browser sends for a page at a name that it does not trust: it leaves out `Sec-Fetch-Dest`.
+const OPENED = { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+/** An app with a terminal of its own. `visit` opens a page there, `lines` waits for so many lines and returns all. */
+async function startShop(t, language = 'en_US.UTF-8') {
+  const phones = await freePort(), shop = await startApp(command, { env: { ...recorder.env, PHONE_PORT: String(phones), LC_ALL: language } });
+  t.after(() => shop.stop());
+  const { port } = new URL(shop.url), all = () => shop.output.join('').split('\n').filter(Boolean);
+  return { port, phones, visit: (path, headers, options) => send(`http://127.0.0.1:${options?.to ?? port}${path}`, { headers: { ...OPENED, ...headers }, ...options }),
+    lines: async (count) => { await until(() => all().length >= count, `${count} lines`); return all(); } };
+}
+
+test('a page that is not opened at localhost: the terminal says once for each name what to do, and nothing about other requests', async (t) => {
+  const { port, phones, visit, lines } = await startShop(t);
+  const name = { Host: 'myshop.test:3000' };
+  // Not a page that somebody has opened, or one that the tool would not enter at localhost either.
+  for (const headers of [{ accept: '*/*' }, { 'sec-fetch-dest': 'iframe' }]) await visit('/one-end', { ...name, ...headers });
+  for (const path of ['/json', '/attachment', '/policy?is=img-src&status=404', '/policy?is=img-src&status=302']) await visit(path, name);
+  await visit('/one-end', name, { method: 'HEAD' });
+  await visit('/one-end', { ...name, Origin: 'https://evil.example' }, { method: 'POST', content: 'a=1' });
+  await visit('/one-end', { Host: `localhost:${port}` });     // an old browser, at the right place
+
+  const compressed = await visit('/gzip', { ...name, 'accept-encoding': 'gzip' });
+  assert.equal(gunzipSync(compressed.body).toString(), `<!doctype html><html lang="en"><head>${body}`);
+  await visit('/one-end', name);
+  assert.equal((await visit('/etag', { Host: 'kept.test', 'if-none-match': '"v1"' })).status, 304);
+  await visit('/one-end', { ...PAGE, Host: `localhost:${port}`, 'X-Forwarded-Host': 'shop.ngrok-free.app', 'X-Forwarded-For': '203.0.113.7' });
+  // From another address: a phone, and an app in a container, whose port has another number outside.
+  await visit('/one-end', { Host: '192.168.1.10:8080' }, { to: phones });
+  for (const _ of range(2)) await visit('/one-end', { ...PAGE, Host: 'localhost:8080' }, { to: phones });
+  assert.deepEqual(await lines(5), [
+    `but-why: cannot work on myshop.test:3000, open the page at localhost:${port}`,
+    `but-why: cannot work on kept.test, open the page at localhost:${port}`,
+    `but-why: cannot work on shop.ngrok-free.app, open the page at localhost:${port}`,
+    'but-why: cannot work on 192.168.1.10:8080, open the page at localhost:8080',
+    'but-why: cannot work on localhost:8080, the requests reach your app from another address. If it runs in a container, start it outside of one',
+  ]);
+});
+
+test('the same in Turkish', async (t) => {
+  const { port, phones, visit, lines } = await startShop(t, 'tr_TR.UTF-8');
+  await visit('/one-end', { Host: 'myshop.test:3000' });
+  await visit('/one-end', { ...PAGE, Host: 'localhost:3000' }, { to: phones });
+  assert.deepEqual(await lines(2), [
+    `but-why: myshop.test:3000 adresinde çalışamaz, sayfayı localhost:${port} adresinde aç`,
+    'but-why: localhost:3000 adresinde çalışamaz, istekler uygulamana başka bir adresten geliyor. Uygulama bir container içindeyse onu dışarıda başlat',
+  ]);
+});
+
+test('a name that a visitor sends gets into the terminal only if it is one, not in full length, and not without end', async (t) => {
+  const { port, visit, lines } = await startShop(t);
+  for (const Host of ['shop\x9b31m.test', 'shop test', '<b>shop</b>', 'şop.test', `${'a'.repeat(5_000)}.myshop.test:3000`, ...range(20).map((n) => `shop-${n}.test`)]) {
+    await visit('/one-end', { Host: Buffer.from(Host).toString('latin1') });
+  }
+  await visit('/one-end', { ...PAGE, Host: `localhost:${port}`, 'X-Forwarded-Host': 'shop\x9b31m.test' });
+  const at = `open the page at localhost:${port}`;
+  assert.deepEqual(await lines(5), [`but-why: cannot work on …${'a'.repeat(43)}.myshop.test:3000, ${at}`, ...range(4).map((n) => `but-why: cannot work on shop-${n}.test, ${at}`)]);
+});
+
 test('another website reaches neither the script in the page nor the tool', async () => {
   const { port, host } = new URL(app.url);
   const calls = recorder.calls.length;
