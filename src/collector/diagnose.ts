@@ -108,6 +108,13 @@ function ranAgain({ store, requests }: Page, { origin }: Shown, read: CellRead, 
   });
 }
 
+/** Whether it is open that the text shows this cell at all. Then nothing that happened to the cell is a cause: the text may stand in the code, or show something else with the same value. A strong match can only have one of the last doubts. */
+function isAccident(page: Page, shown: Shown, { kind, read, confirmed }: Found): boolean {
+  const { text, evidence, origin, literal, rival } = shown, isDigit = isNumber(read.value) && text.match(/\p{Nd}/gu)?.length === 1;
+  return literal || rival || (isNumber(read.value) && evidence.length > 0 && evidence.every(({ row }) => row === 'loose'))
+    || (!confirmed && (origin === null || isDigit || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
+}
+
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
@@ -137,16 +144,15 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   // A list should have lost the row. A record by itself may be named on purpose: "Deleted Old mug".
   if (shown.single && (now === null || 'error' in now ? newest!.how === 'deleted' : 'gone' in now)) return null;
 
-  if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
-    const digits = shown.text.match(/\p{Nd}/gu)?.length;
-    if (shown.origin === null || shown.literal || /^(true|false)$/i.test(shown.text.trim()) || (digits === 1 && isNumber(read.value))) return null;
+  if (!source.confirmed) {                                   // the text may only look like the old value
+    if (isAccident(page, shown, source)) return null;
     const askedBy = (id: string): RequestInfo | undefined => store.request(store.outermost(id)), reader = askedBy(read.requestId!);
     // A server action answers with the page itself. It reads the value again for that, what its own write gave back does not count.
     const cameAgain = page.readsOf(read.cell).some(({ at, stored, requestId, fromWrite }) => {
       const by = at > read.at && stored !== read.stored && requestId !== null ? askedBy(requestId) : undefined;
       return by !== undefined && (by.method === 'GET' || (shown.origin === 'server' && !fromWrite && by.path === reader?.path));
     });
-    if (cameAgain || (source.kind === 'cache' && !page.asksFor(read.requestId!))) return null;
+    if (cameAgain) return null;
   }
   return { kind: 'stale', now, writer };
 }
@@ -193,6 +199,7 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
  */
 export function diagnoseValue(page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] {
   if (!('read' in source) || source.read.cell.key === null || source.read.requestId === null) return [];
+  if (source.kind !== 'strong' && isAccident(page, shown, source)) return [];
   const writes = page.store.writes(source.read.cell);
   return [staleScreen(page, shown, source, writes, now), lostUpdate(page, source, writes)].filter((diagnosis) => diagnosis !== null);
 }

@@ -61,9 +61,9 @@ for (const [name, run, expected] of actions) test(`last action: ${name}: ${expec
 const nowOf = (now) => (now === null ? null : now === 'gone' ? { gone: true } : now === 'unreadable' ? { error: 'timeout' } : { stored: now });
 
 /** The diagnoses for the value that `by` read last. */
-function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, literal = false, origin }) {
+function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, origin, ...more }) {
   const read = store.reads([by]).filter((one) => one.cell === cell).at(-1);
-  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { literal, origin }), { kind, read, confirmed }, nowOf(now));
+  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { origin, ...more }), { kind, read, confirmed }, nowOf(now));
 }
 const kinds = (diagnoses) => diagnoses.map(({ kind }) => kind).join(' + ') || 'none';
 
@@ -220,6 +220,37 @@ const races = [
   ['a job without a request wrote after the other request', () => race((store) => store.write('daily', coins, 150).write(null, coins, 70)), 'none'],
 ];
 for (const [name, build, expected] of races) test(`lost write: ${name}: ${expected}`, () => assert.equal(kinds(lost(build())), expected));
+
+// A match that is not strong: where it is open whether the text shows the cell at all, nothing that happened to the cell is its cause.
+const loose = { from: 'react', requestId: null, key: 'price', siblings: { price: 20 }, distance: 1, row: 'loose', passed: false, asProp: false }, sure = { ...loose, row: 'none' };
+const doubts = [
+  ['a text of the code with the same number, "Free returns for 20 days"', { kind: 'weak', confirmed: true, literal: true }, false],
+  ['the same from a cache', { kind: 'cache', confirmed: true, literal: true }, false],
+  ['something else on the page has the same value', { kind: 'weak', confirmed: true, rival: true }, false],
+  ['the same from a cache', { kind: 'cache', confirmed: true, rival: true }, false],
+  ['a number, and only objects of an unknown row have it', { kind: 'weak', confirmed: true, evidence: [loose, loose] }, false],
+  ['the same, and one object whose row is known', { kind: 'weak', confirmed: true, evidence: [loose, sure] }, true],
+  ['a number without any object', { kind: 'weak', confirmed: true }, true],
+  ['nothing on the page holds the text', { kind: 'weak', origin: null }, false],
+  ['the same, but an object shows the cell', { kind: 'weak', origin: null, confirmed: true }, true],
+  ['a cache that another address filled', { kind: 'cache', page: ['here'] }, false],
+  ['the same, but an object shows the cell', { kind: 'cache', page: ['here'], confirmed: true }, true],
+  ['nothing speaks against it', { kind: 'weak' }, true],
+];
+for (const [name, options, isCause] of doubts) test(`not strong: ${name}: ${isCause ? 'its cause' : 'no cause'}`, () => {
+  const changed = later(page(price, 20).send('here', 'GET /profile'), price, 15), written = race(daily(150)).send('here', 'GET /profile');
+  for (const now of ['15', null]) assert.equal(kinds(look(changed, { by: 'open', cell: price, now, ...options })), isCause ? 'stale' : 'none', 'stale');
+  for (const now of ['20', null]) assert.equal(kinds(look(written, { by: 'again', now, ...options })), isCause ? 'lost-update' : 'none', 'lost write');
+});
+
+test('not strong: a word that only objects of an unknown row have, a number that the database writes as text, a single digit', () => {
+  const word = later(page(itemName, 'Old mug'), itemName, 'New mug'), decimal = later(page(price, '20.00', { stored: '20' }), price, '15.00', { stored: '15' });
+  assert.equal(kinds(look(word, { by: 'open', cell: itemName, kind: 'weak', evidence: [loose], now: 'New mug' })), 'stale');
+  assert.equal(kinds(look(decimal, { by: 'open', cell: price, kind: 'weak', confirmed: true, evidence: [loose], now: '15' })), 'none');
+  const changed = later(page(price, 5), price, 7), digit = race(daily(150), { value: 2 });               // "Ships in 2 days"
+  for (const [confirmed, expected] of [[false, 'none'], [true, 'stale']]) assert.equal(kinds(look(changed, { by: 'open', cell: price, now: '7', confirmed })), expected, 'strong');
+  for (const [options, expected] of [[{ kind: 'weak' }, 'none'], [{ kind: 'weak', confirmed: true }, 'lost-update'], [{ kind: 'strong', confirmed: false }, 'lost-update']]) assert.equal(kinds(look(digit, { by: 'again', now: '2', ...options })), expected);
+});
 
 test('the request never read the value, only an earlier write of its own returned it: none', () => {
   const store = story().send('buy', 'POST /api/buy').send('daily', 'POST /api/daily').write('buy', coins, 40).read('buy', coins, 40, { fromWrite: true })

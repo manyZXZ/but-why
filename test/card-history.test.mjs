@@ -168,6 +168,23 @@ test('the page was rendered again, and its server asked another route for the va
   assert.equal(await w.cause('pending', ['open', 'ship', 'refresh'], 'shipped', { origin: 'server' }), 'no');
 });
 
+test('"Free returns for 30 days" on the page of a product with 30 in stock: no cause on the card, in the text for the AI and in the X-ray, whatever happens to the stock', async () => {
+  const products = () => world({ products: { id: 'int4!', name: 'text', stock: 'int4' } }).request('open', 'GET /api/products/4').sql('open', 'app/api/products/route.ts:6', 'SELECT id, name, stock FROM products WHERE id = $1', [4], { table: 'products', rows: [{ id: 4, name: 'Mug', stock: 30 }] }).response('open');
+  const buy = (w, id, left) => w.request(id, 'POST /api/buy', { page: false }).sql(id, 'app/api/buy/route.ts:9', 'UPDATE products SET stock = $1 WHERE id = $2', [left, 4], { rowCount: 1 }).response(id);
+  const row = { id: 4, name: 'Mug', stock: 30 }, shown = { evidence: [inReact('stock', row), inAnswer('open', 'stock', row)] }, fixed = { evidence: [inReact('stock', row)], literal: true };
+  // Two people buy at the same time: both read 31, one writes 29, the other 30.
+  const lost = products().request('one', 'POST /api/buy', { page: false }).request('two', 'POST /api/buy', { page: false });
+  for (const id of ['one', 'two']) lost.sql(id, 'app/api/buy/route.ts:7', 'SELECT id, stock FROM products WHERE id = $1', [4], { table: 'products', rows: [{ id: 4, stock: 31 }] });
+  buy(buy(lost, 'one', 29), 'two', 30).request('again', 'GET /api/products/4').sql('again', 'app/api/products/route.ts:6', 'SELECT id, name, stock FROM products WHERE id = $1', [4], { table: 'products', rows: [row] }).response('again');
+  for (const [w, ids, now, cause] of [[buy(products(), 'there', 29), ['open'], 29, 'stale'], [lost, ['again'], 30, 'lost-update']]) for (const lang of ['en', 'tr']) {
+    const real = await w.card(shownAs('30', { ...shown, evidence: shown.evidence.map((one) => ({ ...one, requestId: one.requestId && ids[0] })) }), ids, now, { lang });
+    assert.deepEqual([real.source.kind, real.diagnoses.map(({ kind }) => kind)], ['strong', [cause]], cause);
+    const healthy = await w.card(shownAs('30', fixed), ids, now, { lang, label: 'Free returns for' }), [mark] = await w.xray([shownAs('30', fixed)], ids);
+    assert.deepEqual([healthy.source.kind, healthy.diagnoses, mark], ['weak', [], { kind: 'weak', stale: false }], cause);
+    assert.doesNotMatch(healthy.prompt, /Likely cause|Olası neden|Bu nedeni|confirm this cause/);
+  }
+});
+
 // ---- Stale: who changed the value
 
 const POSTS = 'app/api/posts/[id]/route.ts', VIEW = 'app/api/view/route.ts';
