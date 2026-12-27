@@ -75,3 +75,19 @@ export function bindContext<A extends unknown[], R>(fn: (this: unknown, ...args:
 export function current(): Context {
   return storage.getStore() ?? outside;
 }
+
+const unanswered = new Set<string>();
+
+export function openRequest(id: string): void {
+  unanswered.add(id);
+}
+
+/** This request got its answer, or its connection is gone. */
+export function closeRequest(id: string): void {
+  unanswered.delete(id);
+}
+
+/** Whether somebody still waits for the answer to this request. */
+export function isOpen(id: string): boolean {
+  return unanswered.has(id);
+}
