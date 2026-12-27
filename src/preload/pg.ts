@@ -62,9 +62,18 @@ export function watchPool(Pool: Function): void {
     const asked = toConnect;
     const [callback] = args;
     toConnect = null;
-    if (typeof callback !== 'function' || !isOn()) return connect.apply(this, args);
+    const pool = this as object;
+    if (!isOn() || (!callback && databases.has(pool))) return connect.apply(this, args);
+    if (typeof callback !== 'function') {
+      const result = connect.apply(this, args) as Promise<Client> | undefined;
+      if (typeof result?.then !== 'function') return result;
+      return result.then((client) => {                       // the app gets this promise, see `query` of the client
+        quietly(() => reached(pool, null, null, client));
+        return client;
+      });
+    }
     return connect.call(this, bindContext(callback as Method, ([error, client]) => {
-      quietly(() => reached(this as object, asked, error, client as Client | undefined));
+      quietly(() => reached(pool, asked, error, client as Client | undefined));
     }, () => {
       toClient = null;
     }));
@@ -76,7 +85,7 @@ export function dbOfPool(pool: object): string | null {
   return databases.get(pool) ?? null;
 }
 
-/** The pool has a connection for the app's callback, or none. `asked`: for a query of the pool. */
+/** The pool has a connection for the app, or none. `asked`: for a query of the pool. */
 function reached(pool: object, asked: Asked | null, error: unknown, client: Client | undefined): void {
   if (client) databases.set(pool, connectionOf(client).db);
   if (!asked) return;

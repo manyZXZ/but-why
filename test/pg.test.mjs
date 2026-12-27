@@ -45,7 +45,7 @@ test('the app sees the same with and without the tool', async () => {
   const watched = await run({ watch: true, events });
   const plain = await run({});
   assert.deepEqual(watched, plain);
-  assert.equal(plain.unhandled.length, 2);
+  assert.equal(plain.unhandled.length, 3);
   assert.equal(plain['the same key again'].code, '23505');
   assert.match(plain['the same key again'].stack, /pg-behaviour\.mjs/);
   assert.deepEqual(events.filter(({ text }) => /^insert into "?things/.test(text)).map(({ rowCount, error }) => rowCount ?? error?.code ?? 'several').join(' '),
@@ -185,7 +185,7 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   assert.deepEqual([commit.t, commit.state, commit.tx], ['tx', 'commit', claimed.tx]);
   assert.deepEqual([own.text, own.requestId, own.tx, own.site.file, more], ['select 2 as own', null, null, 'test/fixtures/pg-claims.mjs', []]);
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
-  assert.deepEqual(pools, [null, own.db], 'the database of a pool is known after its first query');
+  assert.deepEqual(pools, [null, own.db, own.db], 'the database of a pool is known after its first connection');
 });
 
 for (const [HOW, sourcemap] of [['import', true], ['require', 'inline']]) test(`a compiled ES module, by ${HOW}: the line of its source, also when its files changed after it was loaded`, async () => {
