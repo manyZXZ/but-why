@@ -1,17 +1,18 @@
 import { once } from 'node:events';
 import net from 'node:net';
 
+const GOODBYE = 'X'.charCodeAt();                            // the first of the five bytes of a client's last message
+
 /**
  * Another way to this Postgres, as a proxy or a tunnel is one. `database`: it leads there, whatever a client asks for. `opened`: how many came.
- * Of the tool's own connections: `ours` came, `most` were there at once. While it is `silent` it takes everybody and never answers, as a database
- * that is far too slow.
+ * Of the tool's own connections: `ours` came, `most` were there at once, `cut` ended without a goodbye. While it is `silent` it takes everybody
+ * and never answers, not even a goodbye, as a database that hangs.
  */
 export async function startGate(t, url, database = null) {
   const { hostname, port } = new URL(url);
-  const gate = { port: 0, url: '', opened: 0, ours: 0, most: 0, silent: false };
+  const gate = { port: 0, url: '', opened: 0, ours: 0, open: 0, most: 0, cut: 0, silent: false };
   const ignored = new Set();
-  let open = 0;
-  const server = net.createServer((client) => {
+  const server = net.createServer({ allowHalfOpen: true }, (client) => {
     gate.opened++;
     if (gate.silent) return void ignored.add(client.on('error', () => {}));
     const behind = net.connect(Number(port), hostname);
@@ -24,8 +25,12 @@ export async function startGate(t, url, database = null) {
       client.off('data', look);
       if (!part.includes('application_name\0but-why\0')) return;
       gate.ours++;
-      gate.most = Math.max(gate.most, ++open);
-      client.once('close', () => { open--; });
+      gate.most = Math.max(gate.most, ++gate.open);
+      let last = part;
+      client.on('data', (next) => { last = next; }).once('close', () => {
+        gate.open--;
+        if (last.at(-5) !== GOODBYE) gate.cut++;
+      });
     };
     client.on('data', look);
     behind.pipe(client);

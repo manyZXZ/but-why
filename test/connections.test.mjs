@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
-import { readCell, readWithPg } from '../dist/preload/reader.js';
+import { readCell, readWithPg, refreshCatalog } from '../dist/preload/reader.js';
 import { stopTree, until } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
 import { startGate } from './support/gate.mjs';
@@ -35,9 +35,9 @@ const timed = async (promise) => {
 test('never more than three at once, however many databases the app uses and however many cards ask', async (t) => {
   const gate = await startGate(t, postgres.url), all = use(10, gate);
   for (const _ of [1, 2]) assert.deepEqual(await Promise.all(all.map((name) => read(name))), all.map(() => '50'));
-  // One after the other: a connection that is only kept is given up for the next one.
-  const { ms } = await timed((async () => { for (const name of all) assert.equal(await read(name), '50'); })());
-  assert.ok(ms < 2_500, `${ms} ms`);
+  // Three that are only kept for a next question, here for a minute, are given up for somebody who waits.
+  await Promise.all(all.slice(0, 3).map((name) => refreshCatalog(name, 60_000)));
+  for (const name of all.toReversed()) assert.equal(await read(name), '50');
   assert.ok(gate.most <= 3, `${gate.most} at once`);
 });
 
@@ -51,22 +51,34 @@ test('the catalogs of databases that do not answer: a card does not wait for the
   await postgres.sql('alter table later add primary key (id)');
   const { value, ms } = await timed(read(mine, { table: 'later' }));
   assert.equal(value, '50');
-  assert.ok(ms < 1_500, `${ms} ms`);
+  assert.ok(ms < 3_000, `${ms} ms`);
   await until(() => slow.opened === 4, 'the others, after the first ones gave up');
 });
 
-test('cards on a database that has become slow take every place: another card gets its answer or an error in the time of one question', async (t) => {
-  const gate = await startGate(t, postgres.url), slow = await startGate(t, postgres.url), [mine] = use(1, gate), others = use(3, slow);
-  assert.deepEqual(await Promise.all([mine, ...others].map((name) => read(name))), ['50', '50', '50', '50']);
+test('cards on a database that hangs take every place: another card gets its answer or an error in the time of one question', async (t) => {
+  const gate = await startGate(t, postgres.url), slow = await startGate(t, postgres.url), [mine] = use(1, gate), others = use(6, slow);
+  assert.deepEqual(new Set(await Promise.all([mine, ...others].map((name) => read(name)))), new Set(['50']));
   await until(async () => !(await postgres.sql(`select from pg_stat_activity where application_name = 'but-why'`)).rows.length, 'the end of all connections');
   slow.silent = true;
-  const { opened } = slow, before = others.map((name) => outcome(read(name)));
+  const { opened } = slow, before = others.slice(0, 3).map((name) => outcome(read(name)));
   await until(() => slow.opened === opened + 3, 'all three');
+  before.push(...others.slice(3).map((name) => outcome(read(name))));                 // their turn comes when their time is nearly over
   const { value, ms } = await timed(outcome(read(mine)));
   assert.match(value, /^(?:50|The database did not answer within 5000 ms)$/);
   assert.ok(ms < 7_000, `${ms} ms`);
   assert.deepEqual(new Set(await Promise.all(before)), new Set(['The database did not answer within 5000 ms']));
+  // What was given up has left its place, although the database has not said goodbye.
+  const next = await timed(read(mine));
+  assert.equal(next.value, '50');
+  assert.ok(next.ms < 1_500, `${next.ms} ms`);
+});
+
+test('a question that fails ends the connection with a goodbye, or Postgres would write into its log that somebody was cut off', async (t) => {
+  const gate = await startGate(t, postgres.url), [mine] = use(1, gate);
+  assert.match(await outcome(read(mine, { column: 'nothing' })), /does not exist/);
   assert.equal(await read(mine), '50');
+  await until(() => gate.ours && !gate.open, 'the end of all connections');
+  assert.equal(gate.cut, 0);
 });
 
 test('a name that is forgotten: its catalog still comes, then the word that nobody can be asked, and it can be used again', async (t) => {

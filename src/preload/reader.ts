@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { Cell, Scalar } from '../shared/protocol.js';
@@ -402,13 +403,13 @@ export function askPg(app: object, stream?: Stream): Ask {
     query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT, types: { getTypeParser: () => String }, stream: stream && ownSocketOf(stream).open };
   return overOneLine(() => {
     const client = new Client(settings);
-    let open = true;
+    let open = true, connected = false;
     const closed = (): void => { open = false; };
     client.on('error', closed).on('end', closed);            // an error nobody listens to would end the app
     client.connection.stream.unref?.();                      // a tunnel may not have it
     let settled: Promise<unknown> = Promise.resolve();       // one query at a time: `pg` is about to stop queueing them
     return {
-      ready: client.connect(),
+      ready: client.connect().then(() => { connected = true; }),
       ask: async (sql, params) => {
         await settled;
         // Inside the transaction, not as settings of the connection: a pooler like PgBouncer refuses those or hands them on to the app.
@@ -420,7 +421,8 @@ export function askPg(app: object, stream?: Stream): Ask {
       },
       isOpen: () => open,
       close: async (now) => {
-        if (!now) await inTime(settled, LIMIT).catch(() => {});
+        if (!connected) client.connection.stream.destroy?.();                          // `end` would wait for the database
+        else if (!now) await inTime(settled, LIMIT).catch(() => {});
         await client.end();                                  // in the middle of a query it destroys the socket
       },
     };
@@ -431,8 +433,8 @@ interface PrismaError extends Error { errorCode?: string; meta?: { code?: string
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter } }
 type Address = [source: string, address: string];            // empty: not known
-/** A client of our own. `cut` ends its connection in the middle of a query, where that is possible. */
-interface Twin { client: any; connect(): Promise<unknown>; cut?(): void }
+/** A client of our own. `cut` ends its connection in the middle of a query, `closed` waits for its end. Both only where that is possible. */
+interface Twin { client: any; connect(): Promise<unknown>; cut?(): void; closed?(): Promise<unknown> }
 
 const LIMITS = `select set_config('transaction_read_only', 'on', true), set_config('statement_timeout', '${LIMIT}', true),
   set_config('idle_in_transaction_session_timeout', '${LIMIT}', true)`;
@@ -448,7 +450,7 @@ function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error)
     throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reason), { code: cause?.originalCode ?? error.meta?.code ?? error.errorCode });
   };
   return overOneLine(() => {
-    const { client, connect, cut } = twin();
+    const { client, connect, cut, closed } = twin();
     return {
       ready: connect().catch(explain),
       ask: async (sql, params) => {
@@ -456,9 +458,10 @@ function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error)
         return rows.map((row: object) => Object.values(row));
       },
       isOpen: () => true,
-      close: (now) => {
+      close: async (now) => {
         if (now) cut?.();
-        return client.$disconnect();
+        await client.$disconnect();
+        await closed?.();                                    // a pool says that it has ended before its sockets have
       },
     };
   });
@@ -498,8 +501,13 @@ function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
       socket.unref?.();
       return socket;
     } }, { schema }) });
-    // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
-    return { client, connect: () => client.$queryRawUnsafe('select 1').catch((error: Error) => { throw own?.refused ?? error; }), cut: () => socket?.destroy() };
+    return {
+      client,
+      // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
+      connect: () => client.$queryRawUnsafe('select 1').catch((error: Error) => { throw own?.refused ?? error; }),
+      cut: () => socket?.destroy(),
+      closed: async () => socket && !socket.closed && once(socket, 'close'),
+    };
   };
 }
 
