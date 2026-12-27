@@ -201,7 +201,9 @@ class ObjectCells {
       if (made.length > back.length) this.toTable(related, 'insert', isCounted ? made.length - back.length : null, this.allColumns(related), {});
       for (const one of made) this.nested(related, one, null, true, ran);
       for (const [name, value] of Object.entries(others)) {
-        const rows = rowsOf(value), where = rows.length === 1 ? { where: rows[0] } : {};
+        const rows = rowsOf(value), [first] = rows;
+        // If it is only one row. `set` also lets go of rows that it does not name.
+        const where = rows.length !== 1 || name === 'set' ? undefined : name === 'connectOrCreate' ? first!.where : first;
         if (name === 'update' || name === 'updateMany') for (const one of rows) {
           const changes = isRow(one.data) ? one.data : one, columns = this.columnsOf(related, changes);
           if (columns?.length !== 0) this.toTable(related, 'change', null, this.changedWith(related, columns), { where: one.where });
@@ -210,12 +212,9 @@ class ObjectCells {
           this.toTable(related, name === 'upsert' ? 'change' : 'insert', null, this.allColumns(related), {});
           for (const one of rows) for (const [inner, isMade] of [[one.create, true], [one.update, false]] as const) if (isRow(inner)) this.nested(related, inner, null, isMade, false);
         }
-        else if (name.startsWith('delete')) this.toTable(related, 'delete', null, null, where);
-        // `connect`, `disconnect` and `set` only change the foreign key.
-        if (/connect|^set$/.test(name) && there?.length !== 0) {
-          const [{ where: found } = {}] = rows;
-          this.toTable(related, 'change', null, this.changedWith(related, there), name === 'set' ? {} : name !== 'connectOrCreate' ? where : rows.length === 1 ? { where: found } : {});
-        }
+        else if (name.startsWith('delete')) this.toTable(related, 'delete', null, null, { where });
+        // These only change the foreign key.
+        if (/connect|^set$/.test(name) && there?.length !== 0) this.toTable(related, 'change', null, this.changedWith(related, there), { where });
       }
       // In a relation of one to one the child that was there loses its parent. The models do not say which ones are lists.
       const isOne = [create, others.connect, others.connectOrCreate].some(isRow) && !Array.isArray(row?.[field.name]);
