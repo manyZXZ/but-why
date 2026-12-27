@@ -179,6 +179,8 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 
 // ---- The card
 
+const sourceText = ({ source, noQuery }: Card, t: Texts): string => (noQuery ? t.noQuery : t[source.kind]);
+
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
 
@@ -204,7 +206,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
     if (unseen && !said) notes.push(unseen);
   } else {
-    line(t.source, t[source.kind]);
+    line(t.source, sourceText(card, t));
     if (source.kind === 'computed') {
       const request = card.requests[source.requestId];
       line(t.request, requestText(card, source.requestId, t), request ? placeText(newestQuery(request), card.changedFiles, t) : null);
@@ -257,7 +259,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
     if (unseen && !said) lines.push(unseen);
   } else {
-    lines.push(`${t.source}: ${t[source.kind]}`);
+    lines.push(`${t.source}: ${sourceText(card, t)}`);
     if (source.kind === 'computed') {
       const request = card.requests[source.requestId], place = request && placeText(newestQuery(request), card.changedFiles, t);
       lines.push(`${t.request}: ${requestText(card, source.requestId, t)}${place ? `, ${place}` : ''}`);

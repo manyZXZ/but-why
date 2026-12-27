@@ -84,6 +84,7 @@ export function story() {
       return click ? sent.filter(({ clickId }) => clickId === click).reverse() : sent.filter(({ method }) => !onlyReads(method)).slice(0, 1);
     },
     forgotWrites: false,
+    queried: () => true,
   };
   return steps;
 }

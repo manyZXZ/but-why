@@ -320,6 +320,30 @@ test('what every command hears: its first request and the first answer, and that
   assert.deepEqual(heard, { page: ['http', 'request', 'library', 'response'], api: ['http2', 'Node 20.19.4', 'pg 8.23.1', 'library'], late: ['http', 'library'], blog: ['http'] });
 });
 
+test('a value that was not found: the card knows whether this project has used a database, whatever others on this collector did', async (t) => {
+  const collector = await start(t), tell = tellFrom(collector), query = write(20, { requestId: null });
+  const unused = async (...requestIds) => {
+    const { source, noQuery } = await (await collector.call('/api/card', { body: { requestIds, shown: { text: 'nowhere' } } })).json();
+    assert.equal(source.kind, 'missing');
+    return noQuery;
+  };
+  await tell('page', 'shop', opened('home'));
+  assert.deepEqual([await unused('home'), await unused('forgotten'), await unused()], [true, true, true]);
+  await tell('blog', 'blog', catalog, opened('post'), query);
+  assert.deepEqual([await unused('post'), await unused('home')], [false, true]);
+  assert.deepEqual([await unused('forgotten'), await unused()], [false, false], 'nobody knows whose page this is');
+  await tell('page', 'shop', opened('news'), { t: 'child', parent: 'news', id: 'post' });
+  assert.deepEqual([await unused('news'), await unused('home')], [false, true], 'its server asked the blog');
+  await tell('api', 'shop', catalog, query);
+  assert.equal(await unused('home'), false, 'the API of the project, in another terminal');
+
+  // The queries went to the collector before this one. What a new one gets first is the catalog.
+  await tell('bank', 'bank', opened('account'));
+  assert.equal(await unused('account'), true);
+  await tell('bank', 'bank', catalog);
+  assert.equal(await unused('account'), false);
+});
+
 test('an error in an answer to the page is an answer, and nothing to say is an empty one', async (t) => {
   const collector = await start(t);
   for (const response of [await collector.call('/api/nothing', { body: {} }), await fetch(`${collector.url}/api/last`, { method: 'POST', body: '[{', headers: { authorization: `Bearer ${collector.token}` } })]) {
