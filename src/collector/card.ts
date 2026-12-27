@@ -5,20 +5,21 @@ import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { cellId, diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, pageOf, type Diagnosis } from './diagnose.js';
+import { cellId, diagnoseAction, diagnoseValue, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
+import { Timeline } from './past.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
   readAt: Site[];                                                                                              // every line with which the request of `read` got this value, in order: nobody can tell which of them the page shows
   requests: Record<string, RequestInfo>;                                                                       // with what the texts need: of the table writes only some with 0 rows, of the queries only the newest line
-  before: CellRead | null;                                                                                     // the value before the one on screen, if somebody had read it and the older write in `writes` does not tell it
   readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
+  before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
   noQuery: boolean }                                                                                           // the app has not used a database yet
@@ -193,6 +194,11 @@ class Mask {
     return { ...write, cell, value: HIDDEN, stored: write.stored === undefined ? undefined : HIDDEN };
   }
 
+  /** A read of the same cell: what the code called it then or calls it now may be the name of a secret. */
+  before(before: CellWrite | CellRead, like: CellRead): CellWrite | CellRead {
+    return 'how' in before ? this.write(before, like) : this.read({ ...this.read(before), codeName: like.codeName });
+  }
+
   now(now: Now | null, like: CellRead | null): Now | null {
     return now && 'stored' in now && like && this.isHiddenNow(like, now) ? { stored: HIDDEN } : now;
   }
@@ -283,50 +289,6 @@ async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sour
 
 // ---- The card of a value
 
-/** Whether this write may have touched the cell, although its row or what it wrote is not known. */
-const mayTouch = ({ key, columns }: TableWrite, cell: Cell): boolean => (columns === null || columns.includes(cell.column))
-  && (key === null || Object.entries(cell.key!).every(([column, value]) => key[column] === value));
-/** The request that read the value may have written it before: its COMMIT gives the write a later time. */
-const isBefore = ({ at, requestId }: TableWrite, read: CellRead): boolean => at < read.at || (requestId !== null && requestId === read.requestId);
-
-/** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. `first`: who saw the row first. */
-function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[], first: ReturnType<History['firstSeen']>): Pick<Card, 'unseen' | 'suspect'> {
-  if (now === null || 'error' in now) return { unseen: 'no', suspect: null };
-  const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read)), readLast = !last || !isLater(last, read);
-  const since = readLast && !asRead ? read.at : last?.at ?? -Infinity;
-  // An INSERT changes no row, but it may have made this one if nobody had seen it before. A DELETE changes none either, and an UPDATE takes none away.
-  // Its own request sees the new row at once, the others from the COMMIT on.
-  const isNew = ({ at, ranAt = at, requestId }: TableWrite): boolean => !first || first.at >= (requestId !== null && requestId === first.requestId ? ranAt : at);
-  const mayExplain = (write: TableWrite): boolean => (write.how === 'insert' ? !last && asRead && isNew(write) : gone ? write.columns === null : write.how !== 'delete');
-  const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayExplain(write)) ?? null;
-
-  // An atomic write explains any value, but not that it is another one than the page read after it.
-  const isResult = last && (last.how === 'deleted') === gone && (gone || (last.stored === undefined ? !suspect && (asRead || !readLast) : holds(last.stored, now.stored)));
-  if (isResult) return { unseen: 'no', suspect: null };
-  if (suspect) return { unseen: 'maybe', suspect };
-  return { unseen: !last && asRead ? 'no' : 'yes', suspect: null };
-}
-
-/** A new row leaves the others as they are, and an update does not find the row that is gone. */
-const mayChange = ({ how }: TableWrite): boolean => how !== 'insert' && how !== 'delete';
-
-/** Whether this write left the value that was read. */
-function isWriter(write: CellWrite | undefined, read: CellRead, tableWrites: TableWrite[]): boolean {
-  if (!write || write.how === 'deleted') return false;
-  if (write.stored !== undefined) return holds(write.stored, read.stored) || isSameMoment(write.stored, read);
-  return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && mayChange(other));
-}
-
-/** The newest read of another value before the one on screen, by any request. Null if the older write tells what was there, or if nobody knows what the writer found. */
-function valueBefore(reads: CellRead[], read: CellRead, writer: CellWrite | undefined, older: CellWrite | undefined, tableWrites: TableWrite[]): CellRead | null {
-  const isEarlier = (one: CellRead): boolean => (writer ? isLater(writer, one) : one.at < read.at);
-  const before = reads.filter((one) => one.requestId !== null && isEarlier(one)).sort((a, b) => b.at - a.at)
-    .find(({ stored }) => stored !== read.stored && !isSameMoment(stored, read));
-  if (!before || (writer && tableWrites.some((other) => other.at > before.at && other.at <= writer.at && mayChange(other)))) return null;
-  const isTold = older && (isLater(older, before) || holds(older.stored, before.stored));
-  return isTold ? null : before;
-}
-
 /** Whether the data comes from a server that runs without the tool: the answers that hold the value do, or nothing the page asked for led to the database. */
 function isFromUnwatched(requests: RequestInfo[], evidence: Shown['evidence']): boolean {
   const named = requests.filter(({ id }) => evidence.some(({ requestId }) => requestId === id));
@@ -344,7 +306,7 @@ function linesOf(read: CellRead, store: History): Site[] {
 
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
   const { source } = card;
-  const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.before, card.suspect, ...card.writes, ...card.later, ...card.readRows,
+  const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.suspect, card.before, ...card.writes, ...card.later, ...card.readRows,
     ...('read' in source ? [source.read] : 'reads' in source ? source.reads : 'requestId' in source ? [source] : []),
     ...card.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.readBefore, diagnosis.winner, diagnosis.overwritten] : []))];
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
@@ -352,8 +314,8 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
 
 export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, older, shown, label, page, lang }: Question): Promise<Card> {
   const { store } = sources, isOpen = !('read' in source) && !older;
-  const facts = { source, read: null as CellRead | null, readAt: [] as Site[], before: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
-    now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
+  const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
+    now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false, before: null as Card['before'],
     truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
     older: source.kind === 'missing' && older,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
@@ -363,15 +325,16 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
     const { read } = source;
     if (!read.fromWrite) Object.assign(facts, { read, readAt: linesOf(read, store) });
     if (read.cell.key) {
-      facts.now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
-      const writes = store.writes(read.cell);                    // only now: a write may have arrived while the database was asked
-      const older = writes.filter((write) => !isLater(write, read)), tableWrites = store.tableWrites(read.cell).filter((write) => mayTouch(write, read.cell));
-      facts.writes = older.slice(0, MOST_WRITES);
-      facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
-      facts.writerSeen = isWriter(older[0], read, tableWrites);
-      if (!store.forgotWrites) facts.before = valueBefore(store.readsOf(read.cell), read, facts.writerSeen ? older[0] : undefined, older[facts.writerSeen ? 1 : 0], tableWrites);
+      const askedAt = Date.now(), now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
+      const timeline = new Timeline(store, read.cell);           // only now: a write may have arrived while the database was asked
+      const { writer, writes, later, before } = timeline.ofRead(read);
+      facts.now = now;
+      Object.assign(facts, { writes: writes.slice(0, MOST_WRITES), later: later.slice(0, MOST_LATER), writerSeen: writer !== null, before });
+      if (!('error' in now)) {
+        const { unseen, suspect } = timeline.ofNow(now, read, askedAt, Date.now());
+        Object.assign(facts, { unseen, suspect });
+      }
       facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
-      Object.assign(facts, explain(facts.now, read, writes[0], tableWrites, store.firstSeen(read.cell)));
     }
   } else {
     const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);
@@ -388,11 +351,11 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
 
   // A lost write names writes that may be too old for the list.
   const lost = facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.winner, diagnosis.overwritten] : []));
-  const reads = [...store.reads([...requestIds, ...requests.map(({ id }) => id)]), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : [])];
+  const reads = [...store.reads([...requestIds, ...requests.map(({ id }) => id)]), ...(facts.before && !('how' in facts.before) ? [facts.before] : []), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : [])];
   const mask = new Mask(reads, { like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
     addresses: [withoutQuery(page), ...requests.map(({ path }) => withoutQuery(path))], labels: [label, ...requests.map((request) => request.label)], evidence: shown.evidence });
-  const card: Card = { ...facts, page: mask.address(page), label: mask.label(label), source: mask.source(source), read: facts.read && mask.read(facts.read), before: facts.before && mask.read(facts.before), now: mask.now(facts.now, like),
-    writes: facts.writes.map((write) => mask.write(write, like!)), later: facts.later.map((write) => mask.write(write, like!)),
+  const card: Card = { ...facts, page: mask.address(page), label: mask.label(label), source: mask.source(source), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
+    before: facts.before && mask.before(facts.before, like!), writes: facts.writes.map((write) => mask.write(write, like!)), later: facts.later.map((write) => mask.write(write, like!)),
     readRows: facts.readRows.map((read) => mask.read(read)), suspect: suspect && mask.tableWrite(suspect),
     diagnoses: facts.diagnoses.map((diagnosis) => mask.diagnosis(diagnosis, like)), requests: Object.fromEntries(requests.map((request) => [request.id, mask.request(request)])),
     changedFiles, text: oneLine(mask.text(shown, source)), prompt: '' };

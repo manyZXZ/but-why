@@ -5,6 +5,7 @@ import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
+import { SLOW, type Look } from './past.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
   tab: string | null; clickId: string | null; label: string | null;                            // of a child request: taken from the outermost parent
@@ -23,8 +24,8 @@ export interface History {
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
-  readsOf(cell: Cell): CellRead[];                           // by all requests
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
+  looks(cell: Cell): Look[];                                 // every read of this cell that is kept, oldest first, without what writes gave back
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
@@ -58,7 +59,8 @@ interface Column { id: string; names: Set<string> }
 interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null; sight: Sight | null }
 /** What the cell held for a read that has seen every write until `saw`, and nothing that did not stay. */
 interface Sight { stored: string | null; saw: number }
-interface KeptRead { read: CellRead; owner: Owner; place: Place }
+/** `tx`: undefined if the query has also written something. */
+interface KeptRead { read: CellRead; owner: Owner; place: Place; tx: string | null | undefined }
 type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
 /** What one query wrote, before it counts. */
 interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[] }
@@ -186,13 +188,19 @@ export class HistoryStore implements History {
       [...places.values()].flatMap(({ column, last }) => last ? [...column.names].map((name) => [name, last.value]) : [])) }));
   }
 
-  readsOf(cell: Cell): CellRead[] {
-    const place = this.rows.get(rowIdOf(cell))?.places.get(cell.column);
-    return [...this.readers, ...this.writers].flatMap(({ reads }) => [...reads].filter((kept) => kept.place === place).map(({ read }) => read));
-  }
-
   writes(cell: Cell): CellWrite[] {
     return [...this.rows.get(rowIdOf(cell))?.places.get(cell.column)?.writes ?? []].reverse();
+  }
+
+  looks(cell: Cell): Look[] {
+    const place = this.rows.get(rowIdOf(cell))?.places.get(cell.column), looks: Look[] = [];
+    if (place) for (const owner of [...this.readers, ...this.writers]) for (const kept of owner.reads) {
+      const { read, tx } = kept;
+      if (kept.place !== place || read.fromWrite) continue;
+      const from = owner.request ? timeOf(owner) : tx === null ? read.at - SLOW : -Infinity;
+      looks.push({ read, from, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
+    }
+    return looks.sort((a, b) => a.read.at - b.read.at);
   }
 
   tableWrites(table: TableName): TableWrite[] {
@@ -472,12 +480,12 @@ export class HistoryStore implements History {
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.
-    const sees = event.tx === null && !writes.length && !tableWrites.length;
+    const only = !writes.length && !tableWrites.length, tx = only ? event.tx : undefined;
     // A join gives the same cell in many rows.
     const listed = new Set(isSecondHalf(event) ? [...owner.reads].filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
     for (const read of changes.reads) {
       const id = readIdOf(read);
-      if (!listed.has(id)) this.keepRead(read, owner, database, sees);
+      if (!listed.has(id)) this.keepRead(read, owner, database, tx);
       listed.add(id);
     }
     if (owner.id !== null) owner.missed.push(...changes.tableWrites.filter(({ rows }) => rows === 0));            // there is nothing to undo in them
@@ -576,9 +584,8 @@ export class HistoryStore implements History {
 
   // ---- What is kept
 
-  /** `sees`: the read shows what the database held. */
-  private keepRead(read: CellRead, owner: Owner, database: Database, sees = false): void {
-    const place = this.placeOf(read), kept = { read, owner, place };
+  private keepRead(read: CellRead, owner: Owner, database: Database, tx?: string | null): void {
+    const place = this.placeOf(read), kept = { read, owner, place, tx };
     read.cell = place.cell;                                  // one object for all reads of the cell
     read.no = ++this.readNo;
     place.uses++;
@@ -587,7 +594,7 @@ export class HistoryStore implements History {
     if (read.at >= (place.last?.at ?? 0)) place.last = { value: read.value, at: read.at };
     // How long the query took is not known, but it came after the start of its request.
     const saw = owner.request ? timeOf(owner) : read.at - MOMENT, before = place.sight;
-    if (sees && saw > (before?.saw ?? -Infinity)) {
+    if (tx === null && saw > (before?.saw ?? -Infinity)) {
       place.sight = { stored: read.stored, saw };
       settle(place, before);
     }
@@ -617,6 +624,12 @@ export class HistoryStore implements History {
       row.places.set(cell.column, place = { no: ++this.placeNo, row, cell, column, uses: 0, writes: [], last: null, sight: null });
     }
     return place;
+  }
+
+  /** Whether the transaction of this read may have changed the cell before, in a way that did not stay or is not known yet. */
+  private hasChanged(owner: Owner, { read, place }: KeptRead, tx: string): boolean {
+    return owner.id === null || owner.rolledBack !== null || !!this.open.get(tx)?.steps.some((step) => 'owner' in step && step.owner === owner)
+      || owner.writes.some((kept) => (!('place' in kept) || kept.place === place) && (kept.write.ranAt ?? kept.write.at) <= read.at);
   }
 
   /** The last write to the row had deleted it: a button that was pressed twice. */

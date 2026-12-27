@@ -385,7 +385,7 @@ test('the key of a row has two columns', async () => {
 
 test('an atomic write, then an UPDATE for a whole level: Buy may not be the one who wrote the value', async () => {
   const after = (w, coins = 500) => wallet(w, 'again', coins), start = () => wallet(players(), 'me', 100);
-  const unsure = { unseen: 'maybe', written: 'not seen', before: `unknown value, "Buy", ${BUY}:31`, notes: [UNKNOWN_ROW] };
+  const unsure = { unseen: 'maybe', written: 'not seen', before: undefined, notes: [UNKNOWN_ROW] };          // Buy may have written it, so it is not named as the one before
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, 500), unsure);
   assert.deepEqual(await told(after(bonus(buy(start(), '70'))), 500, 500), { ...unsure, before: `70, "Buy", ${BUY}:31` }, 'for comparison: a plain number');
   const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: '100, read with GET /api/me, app/api/me/route.ts:6', notes: [] };
