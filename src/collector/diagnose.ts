@@ -5,7 +5,7 @@ import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
 
 export type Diagnosis =
-  | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' }
+  | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back' }
   | { kind: 'stale'; now: Now | null; writer: CellWrite | null }
   | { kind: 'lost-update'; winner: CellWrite; readBefore: CellRead; overwritten: CellWrite };
 
@@ -48,11 +48,11 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
 /** "It is already there" is an ordinary answer. */
 export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || isNotFound(code);
 
-function whyNotSaved(request: RequestInfo): 'error' | 'rejected' | 'zero-rows' | null {
+function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-saved' }>['reason'] | null {
   if (request.status! >= 400) return 'error';
   if (request.errors.some(({ write, code }) => write && !ordinaryFailure(code))) return 'rejected';
   if (request.tableWrites.some(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine)) return 'zero-rows';
-  return null;
+  return request.rolledBack ? 'rolled-back' : null;
 }
 
 /** `later`: what the tab sent after this click, without requests that only read. */

@@ -552,6 +552,23 @@ test('no write failed: the last one that changed 0 rows made the request fail', 
   assert.deepEqual([line, title], ['"Save", POST /api/addresses, 500, 0 rows changed', `Not saved: the write at ${ADDRESSES}:19 changed 0 rows.`]);
 });
 
+test('the app rolls everything back and still answers 200: not saved, with the line of the write', async () => {
+  const buy = () => world({ orders: { id: 'int4!', status: 'text' } }).request('pay', 'POST /api/pay', { click: 'Pay' }).tx('t', 'begin')
+    .sql('pay', 'app/api/pay/route.ts:9', 'UPDATE orders SET status = $1 WHERE id = $2', ['paid', 12], { rowCount: 1, tx: 't' });
+  for (const [lang, line, text, task] of [
+    ['en', '"Pay", POST /api/pay, 200, write rolled back', 'Not saved: the request returned 200 and its write was rolled back (app/api/pay/route.ts:9).', /^Task: First confirm this cause/m],
+    ['tr', '"Pay", POST /api/pay, 200, yazma geri alındı', 'Kayıt olmadı: istek 200 döndü, yazma geri alındı (app/api/pay/route.ts:9).', /^Görev: Önce /m]]) {
+    const last = await buy().tx('t', 'rollback').response('pay').last(['pay'], '/', lang);
+    assert.deepEqual([last.line, last.diagnosis.reason, actionView(last, lang).causes], [line, 'rolled-back', [{ title: text, text: [] }]]);
+    assert.ok(last.prompt.includes(text) && task.test(last.prompt), last.prompt);
+  }
+  // Why it was rolled back says more.
+  const empty = await buy().sql('pay', 'app/api/pay/route.ts:14', 'UPDATE orders SET status = $1 WHERE id = $2', ['sent', 99], { rowCount: 0, tx: 't' }).tx('t', 'rollback').response('pay').last(['pay']);
+  assert.deepEqual(actionView(empty, 'en').causes, [{ title: 'Not saved: the write at app/api/pay/route.ts:14 changed 0 rows.', text: [] }]);
+  const saved = await buy().tx('t', 'commit').response('pay').last(['pay']);
+  assert.deepEqual([saved.line, saved.diagnosis], ['"Pay", POST /api/pay, 200, 1 write seen', null]);
+});
+
 // ---- What the tool cannot see: a database that it does not watch, a server that runs without it
 
 const CANNOT_SEE = { en: "I cannot see this app's database", tr: 'bu uygulamanın veritabanını göremiyorum' };

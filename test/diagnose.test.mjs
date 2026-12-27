@@ -29,6 +29,12 @@ const actions = [
   ['200, the name was taken: P2002', () => verdict(save().fail('save', 'P2002', 'Unique constraint failed')), null],
   ['200, a query that reads failed', () => verdict(save().fail('save', '42P01', 'relation "x" does not exist', { write: false })), null],
   ['rolled back, 400', () => verdict(save({ status: 400 }).rollBack('save', 'app/api/buy/route.ts:9')), 'save: error'],
+  ['everything was rolled back, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9')), 'save: rolled-back'],
+  ['rolled back because a later write failed, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').fail('save', '23502', missingName)), 'save: rejected'],
+  ['rolled back because a later write changed no row, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').change('save', 'stock', 0)), 'save: zero-rows'],
+  ['rolled back because the name was taken, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').fail('save', '23505', 'duplicate key value')), 'save: rolled-back'],
+  ['one transaction was rolled back, the next one saved, 200', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').write('save', itemName, 'Cup')), null],
+  ['rolled back, then a retry saved', () => verdict(save().rollBack('save', 'app/api/buy/route.ts:9').send('retry', 'POST /api/items').write('retry', itemName, 'Cup'), ['save'], ['retry']), null],
   ['500, and a GET of the same click writes a view log', () => verdict(save({ status: 500 }).send('list', 'GET /api/items', { click: 'c1' }).change('list', 'stats', 1), ['save', 'list']), 'save: error'],
   ['the same with HEAD and OPTIONS', () => verdict(save({ status: 500 }).send('head', 'HEAD /api/items', { click: 'c1' }).change('head', 'stats', 1)
     .send('ask', 'OPTIONS /api/items', { click: 'c1' }).change('ask', 'stats', 1), ['save', 'head', 'ask']), 'save: error'],

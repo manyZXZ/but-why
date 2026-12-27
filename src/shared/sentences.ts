@@ -330,7 +330,7 @@ function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): s
   // A request ends with an error at its last write. The ones before it may have had nothing to change.
   const status = request.status!, unchanged = request.tableWrites.filter(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine).at(reason === 'error' ? -1 : 0);
   if (reason === 'rejected') return t.notSavedFailed(status);
-  if (reason === 'error' && request.rolledBack) return t.notSavedRolledBack(status, place(request.rolledBack)!);
+  if (reason !== 'zero-rows' && request.rolledBack) return t.notSavedRolledBack(status, place(request.rolledBack)!);
   return unchanged && (reason === 'zero-rows' || !hasFailedWrite(request)) ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
 }
 
