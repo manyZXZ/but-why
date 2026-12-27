@@ -36,11 +36,11 @@ const seen = ([requestId, file, line, secondsAgo]) => ({ requestId, site: file &
 export const read = (table, id, column, value, place, no) => ({ cell: cell(table, id, column), codeName: column, keyNames: { id: 'id' }, value, stored: String(value), fromWrite: false, no, ...seen(place) });
 export const write = (table, id, column, value, place) => ({ cell: cell(table, id, column), value, stored: String(value), how: 'literal', ranAt: 0, ...seen(place) });
 export const request = (id, method, path, label = null, more = {}) => ({ id, run: 'run', method, path, status: 200, at: 0, tab: 'tab', clickId: label && `click-${id}`, label,
-  writes: method === 'GET' ? 0 : 1, tableWrites: [], rolledBack: null, queries: [], errors: [], truncated: false, unanswered: false, ...more });
+  writes: method === 'GET' ? 0 : 1, tableWrites: [], rolledBack: null, queries: [], errors: [], wrote: [], truncated: false, unanswered: false, unwatched: false, ...more });
 
 /** An answer to `card`, in the language that was asked for. */
 export function card({ shown, page, label, lang }, source, more = {}) {
-  const made = { source, page, label, read: source.read ?? null, writes: [], later: [], requests: {}, readRows: [], now: null, unseen: 'no', suspect: null, diagnoses: [],
+  const made = { source, page, label, read: source.read ?? null, readAt: source.read?.site ? [source.read.site] : [], writes: [], later: [], requests: {}, readRows: [], now: null, unseen: 'no', suspect: null, diagnoses: [],
     truncated: false, forgotWrites: false, changedFiles: [], text: shown.text, writerSeen: true, ...more };
   return { ...made, prompt: cardPrompt(made, lang) };
 }
