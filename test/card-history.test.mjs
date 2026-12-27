@@ -475,7 +475,8 @@ test('of other rows only numbers and generated ids go to the AI as a key', async
   assert.deepEqual(await rowsOf('email', ['ali42@example.com', 'ali@example.com']), ['…', '…']);
   // The last ones are as long as a nanoid, a cuid2, a cuid and a ulid.
   assert.deepEqual(await rowsOf('username', ['ayse_yilmaz90', 'mehmet', 'user-42', 'Mehmet_Yilmaz_1990_TR', 'ayseyilmaz1990istanbul12', 'cemyilmaz1990istanbul1234', '1MEHMETHARKAN1990ANKARA345']), Array(7).fill('…'));
-  assert.deepEqual(await rowsOf('iban', ['TR330006100519786457841326']), ['…']);
+  assert.deepEqual(await rowsOf('account', ['TR330006100519786457841326']), ['…']);
+  assert.deepEqual(await rowsOf('iban', ['TR330006100519786457841326']), ['•••']);      // the name of the column says that it is one to hide
 });
 
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows

@@ -41,7 +41,7 @@ function withVersion(library: string, file: string): string {
 
 if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(() => {
   globalThis.__BUT_WHY__ = {
-    pgClient: (Client) => { quietly(() => watchClient(Client)); },
+    pgClient: (Client, defaults) => { quietly(() => watchClient(Client, defaults)); },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
     born, run, prismaBorn, prisma: watchPrisma,
     hot: (code) => quietly(() => hot(code)) ?? code,
@@ -49,6 +49,6 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
   watchHttp();
   installLoader({
     loaded: (info) => { quietly(() => loaded(info)); },
-    source: (file, source) => { quietly(() => keepSource(file, source)); },
+    source: (file, source, text) => { quietly(() => keepSource(file, source, text)); },
   });
 });

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
 import { framesOf, hot, keepSource, siteFromFrames } from '../dist/preload/site.js';
+import { runScript } from './support/app.mjs';
 
 const root = 'C:\\Users\\Çağrı\\My App';
 const inUrl = 'file:///C:/Users/%C3%87a%C4%9Fr%C4%B1/My%20App';
@@ -37,17 +38,28 @@ test('an address with encoded letters and a space', () => {
   assert.deepEqual(siteOf(root, [`${inUrl}/src/a.ts`, 7]), { file: 'src/a.ts', line: 7 });
 });
 
-test('a file of Next.js: the place in its map, also after the module was replaced while the app ran', () => {
-  const chunk = '.next/dev/server/chunks/[root-of-the-server]__0mjds7cyl2udo._.js';
-  const file = `${root}\\${chunk.replaceAll('/', '\\')}`;
-  keepSource(file, `module.exports = [];\n\n${inline(mapTo(`${inUrl}/app/a.ts`, 21, 12))}`);
-  const replaced = `${inUrl}/${chunk.replace('[', '%5B').replace(']', '%5D')}?id=%5Bproject%5D/app/a.ts+%5Bapp-route%5D+(ecmascript)`;
-  const code = `(() => {})\n\n//# sourceURL=${replaced}\n${inline(mapTo(`${inUrl}/app/a.ts`, 25, 14))}`;
-  assert.equal(hot(code), code);
+test('a file of Next.js: the place in its map, and none for the code of a module that was replaced while the app ran', () => {
+  // Each route has a chunk of its own with the modules it needs. An update names only one of them.
+  const [one, two] = ['0mjds7cyl2udo', '1a-pebxxwylgo'].map((name) => `.next/dev/server/chunks/[root-of-the-server]__${name}._.js`);
+  const fileOf = (chunk) => `${root}\\${chunk.replaceAll('/', '\\')}`;
+  const sections = (...parts) => JSON.stringify({ version: 3, sources: [], sections: parts.map(([start, ...map]) => (
+    { offset: { line: start, column: 0 }, map: JSON.parse(mapTo(...map)) })) });
+  const load = (chunk, line) => keepSource(fileOf(chunk), `module.exports = [];\n\n${inline(sections([4, `${inUrl}/app/a.ts`, 17, line], [40, `${inUrl}/app/b.ts`, 10, 3]))}`);
+  for (const chunk of [one, two]) load(chunk, 12);
+  for (const chunk of [one, two]) assert.deepEqual(siteOf(root, [fileOf(chunk), 21, 176]), { file: 'app/a.ts', line: 12 });
+  assert.equal(siteOf(root, [fileOf(one), 3, 1]), null, 'a line that the map does not know');
 
-  assert.deepEqual(siteOf(root, [file, 21, 176]), { file: 'app/a.ts', line: 12 });
+  const replaced = `${inUrl}/${one.replace('[', '%5B').replace(']', '%5D')}?id=%5Bproject%5D/app/a.ts+%5Bapp-route%5D+(ecmascript)`;
+  const code = `(() => {})\n\n//# sourceURL=${replaced}\n${inline(sections([4, `${inUrl}/app/a.ts`, 21, 14]))}`;
+  assert.equal(hot(code), code);
   assert.deepEqual(siteOf(root, [replaced, 25, 176]), { file: 'app/a.ts', line: 14 });
-  assert.equal(siteOf(root, [file, 3, 1]), null, 'a line that the map does not know');
+  for (const chunk of [one, two]) {
+    assert.equal(siteOf(root, [fileOf(chunk), 21, 176]), null);
+    assert.deepEqual(siteOf(root, [fileOf(chunk), 50, 1]), { file: 'app/b.ts', line: 3 }, 'the other module of the chunk is as it was');
+  }
+  load(one, 16);
+  assert.deepEqual(siteOf(root, [fileOf(one), 21, 176]), { file: 'app/a.ts', line: 16 });
+  assert.equal(siteOf(root, [replaced, 25, 176]), null, 'the chunk came again, with newer code');
 });
 
 test('only packages and Node itself: no line', () => {
@@ -133,4 +145,13 @@ test('the map file changed after loading: the line of the map the code was loade
   assert.deepEqual(siteOf(folder, [file, line, 10]), { file: 'src/changed.ts', line: real });
   keepSource(file, text);
   assert.deepEqual(siteOf(folder, [file, line, 10]), { file: 'src/changed.ts', line: 99 }, 'loaded again');
+});
+
+test('a file is edited and loaded again: no line for the old code that still runs', async () => {
+  const seen = await runScript('edited.mjs', { watch: true, env: { BUT_WHY_ROOT: folder } });
+  assert.equal(Object.keys(seen).length, 6);
+  for (const [way, { sites, lines: [first, edited], file }] of Object.entries(seen)) {
+    assert.notEqual(first, edited);
+    assert.deepEqual(sites, [{ file, line: first }, null, { file, line: edited }, { file, line: first }], way);
+  }
 });

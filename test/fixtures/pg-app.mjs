@@ -56,7 +56,42 @@ const nested = (id) => new Promise((resolve, reject) => {
   });
 });
 
+/** Every way to change the search path of a connection. After each of them the app asks Postgres what it is now. */
+const PATH = "select current_setting('search_path') as path";
+const pathChanges = [
+  ['select 1'], [`set local search_path to a; ${PATH}`], ["select set_config('search_path', 'a', true)"], ['set search_path to a; select nope'],
+  ['begin; set search_path to a; commit; select nope'], ['reset search_path'],
+  ["set schema 'a'"], ['reset all'], ['/* why */ SET "search_path" = a, "b" -- so'], ['discard all'],
+  ['select set_config($1, $2, $3)', ['SEARCH_PATH', 'a, b', false]], ['set session search_path to default'],
+  [`set search_path to a; ${PATH}`], [`set search_path to default; set time zone 'UTC'`],
+  ['begin'], ['set search_path to a'], ['rollback'],
+  ['begin'], ['set local search_path to a'], ['savepoint s'], ['reset search_path'], ['rollback to s'], ['commit'],
+  ['begin'], ["select set_config('search_path', $1, true), set_config('app.tenant', '1', false)", ['a']], ['commit and chain'], ['set local search_path to a'], ['end'],
+  ['begin'], ['set local search_path to a'], ['set search_path to b'], ['commit'], ['set search_path to nowhere; begin'], ['reset search_path'], ['rollback'], ['reset search_path'],
+  ["select set_config('search_path', coalesce(current_setting('app.none', true), 'a'), false)"], ['reset search_path'],
+  ['begin'], ["select set_config('search_path', quote_ident(concat('a', 'b')), true)"], ['commit'],
+  ['begin'], ['set search_path to a; savepoint s; select nope'], ['rollback to s'], ['commit'], ['reset search_path'],
+  ["select set_config('app.tenant', 'search_path', false)"], ["set app.tenant to 'search_path'"], [`begin; set local search_path to a; ${PATH}; commit`],
+];
+
 const routes = {
+  '/search-path': async () => {
+    const client = await pool.connect();
+    for (const [text, values] of pathChanges) {
+      await client.query(text, values).catch(() => {});
+      await client.query(PATH).catch(() => {});              // refused in a transaction that has failed
+    }
+    client.release();
+  },
+  '/path-of-its-own': async () => {
+    const client = new pg.Client({ connectionString, options: '-c search_path=a' });
+    await client.connect();
+    await client.query(PATH);
+    await client.query('set search_path to b');
+    await client.query('reset search_path');
+    await client.query(PATH);
+    await client.end();
+  },
   '/commit': () => inTransaction('COMMIT', (client) => client.query("insert into notes values (1, 'one') on conflict do nothing")),
   '/rollback': () => inTransaction('ROLLBACK', (client) => client.query("insert into notes values (2, 'two')")),
   '/failed-commit': () => inTransaction('COMMIT', (client) => client.query('select nope').catch(() => {})),

@@ -4,10 +4,12 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, sql as raw } from 'drizzle-orm';
 import { boolean, char, date, integer, numeric, pgTable, real, text, timestamp } from 'drizzle-orm/pg-core';
 import pg from 'pg';
-import { sqlCells, storedText } from '../dist/collector/cells.js';
+import { sqlCells } from '../dist/collector/cells.js';
+import { storedText } from '../dist/collector/stored.js';
+import { startReceiver, until } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
 
-let database, client, catalog;
+let database, client, catalog, receiver, readCell;
 const events = [];
 
 /** As the hook for `pg` keeps a value: a Date with the local offset. */
@@ -22,43 +24,39 @@ function kept(value) {
 /** A small stand-in for that hook, on one connection. */
 function watch(connection) {
   const query = connection.query.bind(connection);
+  let ownPath = false;
   connection.query = async (config, values) => {
-    const result = await query(config, values);
-    const fields = result.fields.map(({ name, tableID, columnID }) => ({ name, codeName: null, tableId: tableID, columnId: columnID }));
-    const rows = result.rows.map((row) => (Array.isArray(row) ? row : fields.map(({ name }) => row[name])).map(kept));
-    events.push({ t: 'sql', via: null, db: 'local', tx: null, text: config.text ?? config, params: (values ?? config.values ?? []).map(kept), fields, rows,
-      truncated: false, rowCount: result.rowCount, error: null, requestId: 'r1', site: null, at: events.length });
+    const result = await query(config, values), text = config.text ?? config, inOrder = Array.isArray(result.rows[0]);
+    if (/search_path/.test(text)) ownPath = !text.startsWith('reset');
+    // A row that is an object has only the last of the columns with one name.
+    const last = new Map(result.fields.map(({ name }, index) => [name, index]));
+    const fields = result.fields.filter(({ name }, index) => inOrder || last.get(name) === index);
+    events.push({ t: 'sql', via: null, db: 'local', tx: null, text, params: (values ?? config.values ?? []).map(kept),
+      fields: fields.map(({ name, tableID, columnID }) => ({ name, codeName: null, tableId: tableID, columnId: columnID })),
+      rows: result.rows.map((row) => (inOrder ? row : fields.map(({ name }) => row[name])).map(kept)),
+      truncated: false, rowCount: result.rowCount, error: null, requestId: 'r1', site: null, at: events.length, ...(ownPath ? { ownPath } : {}) });
     return result;
   };
   return connection;
 }
 
-const COLUMNS = `select c.oid::int as "tableId", n.nspname as schema, c.relname as "table", a.attnum::int as "columnId", a.attname as "column",
-    case when t.typtype = 'e' then 'enum' else t.typname end as type, coalesce(a.attnum = any(i.indkey), false) as "primaryKey"
-  from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-  join pg_type t on t.oid = a.atttypid left join pg_index i on i.indrelid = c.oid and i.indisprimary
-  where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema')`;
-
 const nameOf = ({ schema, table, key, column }) => `${schema}.${table}.${Object.values(key).join('+')}.${column}`;
 const typeOf = (cell) => catalog.columns.find((one) => one.schema === cell.schema && one.table === cell.table && one.column === cell.column).type;
 
-/** What the table holds now, read as `readCell` does. Undefined: no such row. */
+/** What the tool itself reads from the table now. Undefined: no such row. */
 async function now(cell) {
-  const { schema, table, key, column } = cell;
-  const where = Object.keys(key).map((name, index) => `"${name}"::text = $${index + 1}`).join(' and ');
-  const { rows } = await database.sql(`select "${column}"::text as value from "${schema}"."${table}" where ${where}`, Object.values(key));
-  assert.ok(rows.length <= 1);
-  return rows[0] && storedText(rows[0].value, typeOf(cell));
+  const text = await readCell(cell, 'local');
+  return text === undefined ? undefined : storedText(text, typeOf(cell));
 }
 
 /** Every cell of the database with its text. */
 async function everything() {
   const cells = new Map();
-  for (const name of new Set(catalog.columns.map(({ schema, table }) => `${schema}.${table}`))) {
+  for (const name of new Set(catalog.columns.filter(({ view }) => !view).map(({ schema, table }) => `${schema}.${table}`))) {
     const columns = catalog.columns.filter((one) => `${one.schema}.${one.table}` === name);
     const { rows } = await database.sql(`select ${columns.map(({ column }) => `"${column}"::text`)} from ${name}`);
     for (const row of rows) {
-      const key = columns.filter((one) => one.primaryKey).map(({ column }) => row[column]).join('+');
+      const key = columns.filter((one) => one.primaryKey).map(({ column, type }) => storedText(row[column], type)).join('+');
       for (const { column } of columns) cells.set(`${name}.${key}.${column}`, row[column]);
     }
   }
@@ -69,7 +67,8 @@ async function everything() {
 function unseen(before, after, { writes, tableWrites }) {
   const said = new Set(writes.map(({ cell }) => nameOf(cell)));
   return [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name) && !said.has(name)
-    && !tableWrites.some(({ table, columns, rows }) => rows !== 0 && name.startsWith(`${table.schema}.${table.table}.`) && (!columns || columns.includes(name.split('.').at(-1)))));
+    && !tableWrites.some(({ table, columns, rows }) => rows !== 0 && (!table || name.startsWith(`${table.schema}.${table.table}.`))
+      && (!columns || columns.includes(name.split('.').at(-1)))));
 }
 
 before(async () => {
@@ -87,19 +86,42 @@ before(async () => {
     insert into shop.users values ('u1', 'Shop Ada', 1), ('u2', 'Shop Bob', 2);
     insert into orders (user_id, total) values ('u1', 12.5), ('u1', 99), ('u2', 7);
     insert into items (name) values ('Mug'), ('Cup'), ('Hat'); insert into members values ('t1', 'u1', 'admin'), ('t1', 'u2', 'member'), ('t2', 'u1', 'guest');
-    insert into notes (body) values ('a'), ('b'), ('c');`);
-  catalog = { db: 'local', identity: 'x', name: 'postgres', searchPath: ['public'], timeZone: null, columns: (await database.sql(COLUMNS)).rows };
+    insert into notes (body) values ('a'), ('b'), ('c');
+    create domain amount as numeric(6, 1);
+    create table measures (id int primary key, one numeric(6, 1), whole numeric(10, 0), hundreds numeric(8, -2), plain numeric, owned amount, seen timestamptz(0), seen4 timestamptz(4),
+      made timestamp(0), made3 timestamp(3), made5 timestamp(5), made6 timestamp, clock time, clock0 time(0), short varchar(2), ip inet);
+    insert into measures (id) values (1);
+    create table accounts (id text primary key, email text unique, coins int, touched timestamptz);
+    create function tidy() returns trigger language plpgsql as $$ begin new.email = lower(new.email); new.touched = clock_timestamp(); return new; end $$;
+    create trigger tidy before insert or update on accounts for each row execute function tidy();
+    create table lines (id int primary key, qty int, price numeric(10, 2), total numeric(10, 2) generated always as (qty * price) stored, note text);
+    create view active_users as select id as user_id, name as title, coins as balance, active from users where active;
+    create extension citext; create table mails (mail citext primary key, n int); insert into mails values ('ada@x.y', 1);
+    create table macs (mac macaddr primary key, n int); insert into macs values ('08:00:2b:01:02:03', 1);
+    create table nets (net cidr primary key, n int); insert into nets values ('10.0.0.0/8', 1);
+    create table bookings (room text, day date, start time, guest text, primary key (room, day, start));
+    create table rounds (id int primary key, n0 numeric(20, 0), n1 numeric(20, 1), n3 numeric(20, 3), hundreds numeric(20, -2), plain numeric, made0 timestamp(0), made1 timestamp(1),
+      made3 timestamp(3), made4 timestamp(4), made timestamp, seen0 timestamptz(0), seen2 timestamptz(2), seen timestamptz, clock0 time(0), clock2 time(2), clock time, short varchar(3), code char(3));
+    create table big (id int8 primary key, name text); insert into big values (9007199254740993, 'a'), (9007199254740992, 'b');`);
   // The session's time zone is neither that of this machine nor that of the reader.
   client = watch(new pg.Client({ connectionString: database.url, options: '-c timezone=America/St_Johns' }));
   client.on('error', () => {});
   await client.connect();
+  // The tool's own reader, as in the app: it gives the catalog, and later what the tables hold.
+  receiver = await startReceiver();
+  Object.assign(process.env, { BUT_WHY_URL: receiver.url, BUT_WHY_TOKEN: receiver.token });
+  const reader = await import('../dist/preload/reader.js');
+  readCell = reader.readCell;
+  reader.readWithPg('local', client);
+  catalog = await until(() => receiver.events.find((event) => event.t === 'catalog'), 'the catalog');
 });
 after(async () => {
   await client?.end();
   await database?.stop();
+  await receiver?.stop();
 });
 
-// The statement, its parameters, how many writes and reads with a known row it gives.
+// The statement, its parameters, how many writes and reads with a known row it gives, how many of the writes say what the table holds then.
 const statements = [
   ['select * from users where id = $1', ['u1'], 0, 6],
   ['select coins as c, name from users where $1 = id', ['u2'], 0, 2],
@@ -155,28 +177,107 @@ const statements = [
   ['delete from members where team_id = $1 and user_id = $2', ['t8', 'u1'], 3, 0],
   ['delete from items where name = $1 returning id, name', ['new'], null, 0],
   ['delete from orders using users where users.id = orders.user_id and users.id = $1 returning orders.id', ['u2'], 3, 0],
+  // The column rounds what it gets.
+  ['update measures set one = $1, whole = $2, hundreds = $3, plain = $4, owned = $5 where id = 1', [4.25, 12.5, 150, '1.0050', '0.05'], 5, 0, 5],
+  ['update measures set one = -0.05, whole = 0.4999, hundreds = -50, owned = $1::float8 where id = 1', [0.15], 4, 0, 4],
+  ['update measures set seen = $1, made = $2, made3 = $3, made6 = $3 where id = 1', [...Array(2).fill(new Date('2026-12-27T09:00:00.570Z')), '2026-12-27 09:00:00.1235'], 4, 0, 4],
+  ["update measures set made = '1999-12-31 23:59:58.5', made3 = '1999-12-31 23:59:59.9995', made5 = '2026-12-27 09:00:00.0029945', made6 = '2026-12-27 09:00:00.1234567' where id = 1", [], 4, 0, 4],
+  ['insert into measures (id, one, seen) values ($1, $2, $3), ($4, $2, $3)', [2, 9.95, '2026-12-31T23:59:59.500Z', 3], 32, 0, 6],
+  ['insert into measures (id, one) values ($1, $2) on conflict (id) do update set one = excluded.one', [1, 4.449], 1, 0, 1],
+  ['update measures set clock = $1, clock0 = $1, short = $2, ip = $3 where id = 1', ['9:05', 'TR  ', '10.0.0.1/32'], 4, 0, 4],
+  ['update measures set clock = $1, clock0 = $1, ip = $2 where id = 1', ['23:59:59.9999', '2001:DB8:0:0:0:0:0:1'], 3, 0, 2],
+  ["update measures set plain = 0.1::float4::float8, one = '4.25'::text::numeric, whole = 1e3 where id = 1", [], 3, 0, 2],
+  ["update users set name = 1e3, email = 12.50 where id = 'u1'", [], 2, 0, 1],
+  ['update measures set plain = 12.7::int, one = $1::float4, whole = $2::numeric(10, 1) where id = 1', ['0.1234567', '2.449'], 3, 0, 0],
+  // A trigger changes what is written, and other columns.
+  ['insert into accounts (id, email, coins) values ($1, $2, $3)', ['a1', 'Ada@X.Y', 5], 4, 0, 0],
+  ['update accounts set email = $1 where id = $2', ['Ada@New.Y', 'a1'], 1, 0, 0],
+  ['update accounts set email = $1 where id = $2 returning email', ['Ada@Newer.Y', 'a1'], 1, 1, 1],
+  ['insert into accounts (id, email) values ($1, $2) on conflict (id) do update set email = excluded.email', ['a1', 'Eve@X.Y'], 1, 0, 0],
+  ['update accounts set coins = coalesce($1, coins) where id = $2', [null, 'a1'], 0, 0],
+  ['update accounts set coins = 7 where coins > 0', [], 0, 0],
+  ['with x as (update accounts set coins = 8 returning id) select 1', [], 0, 0],
+  // Generated columns change with the row.
+  ['insert into lines (id, qty, price) values (1, 2, 3.505)', [], 5, 0, 3],
+  ['update lines set qty = $1 where id = 1', [5], 2, 0, 1],
+  ['update lines set qty = $1 where id = 1 returning *', [6], 2, 5, 2],
+  ['insert into lines (id, qty) values (1, 9) on conflict (id) do update set qty = excluded.qty', [], 2, 0, 1],
+  ['update lines set qty = qty + 1', [], 0, 0],
+  // Behind a view is another table, with other names.
+  ['update active_users set balance = 62 where user_id = $1', ['u2'], 0, 0],
+  ["insert into active_users (user_id, title, active) values ('v1', 'View', true) returning user_id", [], 0, 0],
+  ["delete from active_users where user_id = 'v1'", [], 0, 0],
+  // The connection goes to another schema.
+  ['set search_path to shop', [], 0, 0],
+  ['update users set coins = $1 where id = $2', [777, 'u1'], 0, 0],
+  ['update users set coins = $1 where id = $2 returning *', [778, 'u1'], 1, 3, 1],
+  ['insert into users (id, coins) values ($1, $2) returning id', ['n7', 3], 3, 1, 2],
+  ['select coins from users where id = $1', ['u1'], 0, 1],
+  ['select a.id, a.coins from users a join users b on b.id = a.id', [], 0, 0],
+  ['update users set coins = 1 from public.users p where p.id = users.id and p.id = $1 returning p.name', ['u1'], 0, 0],
+  ['delete from users where id = $1', ['u2'], 0, 0],
+  ['reset search_path', [], 0, 0],
+  // Keys in a form that is not the one the table holds.
+  ['insert into bookings values ($1, $2, $3, $4)', ['r1', '2026-12-27', '9:05', 'Grace'], 4, 0, 4],
+  ['update bookings set guest = $1 where room = $2 and day = $3 and start = $4', ['Ada', 'r1', '2026-12-27', '09:05'], 1, 0, 1],
+  ['update macs set n = 5 where mac = $1', ['08-00-2B-01-02-03'], 0, 0],
+  ['update nets set n = 5 where net = $1', ['10/8'], 0, 0],
+  ['update mails set n = 2 where mail = $1', ['Ada@X.y'], 0, 0],
+  ['insert into mails values ($1, 5) on conflict (mail) do update set n = excluded.n', ['ADA@x.y'], 0, 0],
+  ['insert into mails values ($1, 5)', ['New@x.y'], 2, 0, 2],
+  ['update mails set n = 6 where mail = $1 returning mail', ['new@X.y'], 1, 1, 1],
+  // Old values beside new ones, and a name that stands twice.
+  ["update users u set coins = coins + 5 from orders o where o.user_id = u.id and u.id = 'u1' and o.id = 1 returning o.id, u.id, old.coins as before, new.coins as after", [], 1, null, 0],
+  ["update users set id = 'u8' where id = 'u2' returning old.id, coins", [], 1, null, 1],
+  ['delete from big where name = $1 returning new.id, old.id as gone, name', ['b'], 2, null],
 ];
 
 test('whatever is said about a row of a real Postgres is true there, and no change goes without a word', async () => {
+  const problems = [];
   let before = await everything();
-  for (const [text, params, writes, reads] of statements) {
+  for (const [text, params, writes, reads, stored] of statements) {
     await client.query(text, params);
     const changes = await sqlCells(events.at(-1), catalog), seen = changes.reads.filter((one) => one.cell.key), after = await everything();
     const holds = (cell) => after.has(nameOf(cell)) ? storedText(after.get(nameOf(cell)), typeOf(cell)) : undefined;
+    const equal = (is, should, what) => { if (is !== should) problems.push(`${text}\n    ${what}: ${JSON.stringify(is)}, not ${JSON.stringify(should)}`); };
     // With a new key it is another row for us: what stayed the same in it was not written.
-    if (!text.startsWith('update users set id =')) assert.deepEqual(unseen(before, after, changes), [], text);
+    if (!text.startsWith('update users set id =')) equal(unseen(before, after, changes).join(), '', 'changed, and nothing says so');
     before = after;
     for (const { cell, stored, how } of changes.writes) {
-      const held = holds(cell);
-      if (how === 'deleted') assert.equal(held, undefined, `${text}: ${JSON.stringify(cell)} is still there`);
-      else assert.notEqual(held, undefined, `${text}: there is no row ${JSON.stringify(cell)}`);
-      if (stored !== undefined) assert.equal(stored, held, `${text}: ${JSON.stringify(cell)}`);
+      if (how === 'deleted') equal(holds(cell), undefined, `${nameOf(cell)}, which is said to be deleted`);
+      else if (holds(cell) === undefined) equal('no such row', '', nameOf(cell));
+      else if (stored !== undefined) equal(stored, holds(cell), nameOf(cell));
     }
     const old = /old\./.test(text) || /^delete/.test(text);
-    if (!old) for (const { cell, stored } of seen) assert.equal(stored, holds(cell), `${text}: ${JSON.stringify(cell)}`);
-    if (writes !== null) assert.equal(changes.writes.length, writes, text);
-    if (reads !== null && !old) assert.equal(seen.length, reads, text);
+    if (!old) for (const { cell, stored } of seen) equal(stored, holds(cell), `${nameOf(cell)}, as it was read`);
+    if (writes !== null) equal(changes.writes.length, writes, 'the number of writes');
+    if (reads !== null && !old) equal(seen.length, reads, 'the number of reads');
+    if (stored !== undefined) equal(changes.writes.filter((one) => one.stored !== undefined).length, stored, 'the number of writes that say what the table holds');
   }
+  assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
+});
+
+test('what a column makes of a value: every form is the one Postgres holds', async () => {
+  let seed = 7;                                              // always the same numbers
+  const below = (count) => (seed = seed * 48_271 % 2_147_483_647) % count, one = (list) => list[below(list.length)];
+  const digits = (count) => Array.from({ length: count }, () => below(10)).join('');
+  // Half of them lie exactly in the middle, or right beside it.
+  const fraction = () => one(['', `.${digits(below(9) + 1)}`, `.${digits(below(7))}5`, `.${digits(below(4))}49999`, `.${'9'.repeat(below(8) + 1)}5`]);
+  const seconds = ['2026-12-27 09:00:00', '2026-12-27 23:59:59', '2000-01-01 00:00:00', '1999-12-31 23:59:59', '1987-06-05 04:03:02', '1969-12-31 23:59:59'];
+  const rows = Array.from({ length: 200 }, (_, id) => {
+    const text = one(['ab   ', 'a', 'çğ😀 ', '', 'abc ']);
+    return [id, one([`${one(['', '-'])}${below(2000)}${fraction()}`, `-${below(9)}50`, 'NaN', `${below(99)}.5e-${below(4)}`]),
+      `${one(seconds)}${fraction()}`, `${one(seconds)}${fraction()}${one(['Z', '+03', '-03:30'])}`, `${one(['23:59:59', '9:05:07', '00:00:00'])}${fraction()}`, text, text];
+  });
+  const lists = rows.map((_, row) => [1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 7].map((place) => '$' + (row * 7 + place)).join());
+  await client.query(`insert into rounds values (${lists.join('), (')})`, rows.flat());
+  const { writes, tableWrites } = await sqlCells(events.at(-1), catalog), table = await everything();
+  assert.deepEqual([writes.length, tableWrites], [200 * 19, []]);
+  const wrong = writes.flatMap(({ cell, value, stored }) => {
+    const text = table.get(nameOf(cell));
+    return stored === storedText(text, typeOf(cell)) ? [] : [`${cell.column}: ${value} is ${text}, not ${stored}`];
+  });
+  assert.deepEqual(wrong, []);
 });
 
 const kinds = pgTable('kinds', { id: integer('id').primaryKey(), price: numeric('price'), big: numeric('big'), f4: real('f4'), done: boolean('done'), code: char('code', { length: 5 }),
@@ -194,7 +295,7 @@ test('written and read by pg and Drizzle: the stored form equals what the table 
     await client.query('insert into kinds values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
       [++id, price, f8 === 0.1 ? 1e-7 : price, '9007199254740993', f8, 13 / 3, done, 'TR', '192.168.1.1', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', when, when, when, 'sad', 'Ali']);
     await client.query('select * from kinds where id = $1', [id]);
-    await compare(f8 === 0.1 ? 14 : 15, 15);               // a column of `numeric` may have rounded 0.0000001
+    await compare(15, 15);
     const db = drizzle(client);
     await db.insert(kinds).values({ id: ++id, price, big: price, f4: 0.1, done, code: 'TR', made: when, madeTz: when, day: '2026-12-27', name: 'Ali' });
     await db.select().from(kinds).where(eq(kinds.id, id));

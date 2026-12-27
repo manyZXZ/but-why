@@ -15,10 +15,14 @@ export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
 export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
-  key: RowKey | null }                                       // the primary key when WHERE gives exactly that
+  key: RowKey | null;                                        // the primary key when WHERE gives exactly that
+  how?: 'insert' | 'delete' | 'change' }                     // insert: only added rows; delete: only took rows away; change: anything else, or not known
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
-export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean }  // type: pg_type.typname, 'enum' for an enum
+export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum
+  modifier: number;                                          // atttypmod: the length or the precision of the type; -1: none
+  generated: boolean;                                        // GENERATED ALWAYS AS (…)
+  view: boolean; triggered: boolean }                        // of the table: it is a view; a BEFORE trigger for rows can change what is written
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
 export type Models = Record<string, { schema: string | null; table: string;
@@ -46,7 +50,7 @@ export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id:
 export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
 
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
-  pgClient(Client: Function): void;
+  pgClient(Client: Function, defaults: object): void;       // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called

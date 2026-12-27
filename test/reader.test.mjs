@@ -55,7 +55,13 @@ describe('the reader', { concurrency: 4 }, () => {
 
   test('tells the catalog, again when asked', async (t) => {
     const db = await database(t, `create type kind as enum ('a'); create domain cents as numeric(10,2); create schema shop;
-      create table shop.items (b int, a uuid, kind kind not null, price cents, primary key (a, b)); create view shop.dear as select price from shop.items`);
+      create table shop.items (b int, a uuid, kind kind not null, price cents, seen timestamp(0), twice int generated always as (b * 2) stored, primary key (a, b));
+      create view shop.dear as select price from shop.items; create materialized view shop.cheap as select price from shop.items;
+      create function same() returns trigger language plpgsql as $$ begin return new; end $$;
+      create trigger t before update on shop.items for each row execute function same();
+      create table quiet (id text primary key references users); create trigger t1 after insert on quiet for each row execute function same();
+      create trigger t2 before insert on quiet for each statement execute function same(); create trigger t3 before delete on quiet for each row execute function same();
+      create trigger t4 before insert on quiet for each row execute function same(); alter table quiet disable trigger t4`);
     const app = await start(t, `${db.url}?options=-c%20search_path%3Dshop%2Cpublic`);
     await app.get('/coins');
     const { columns, ...catalog } = await app.catalog();
@@ -63,9 +69,13 @@ describe('the reader', { concurrency: 4 }, () => {
       from pg_database where datname = current_database()`);
     assert.deepEqual(catalog, { t: 'catalog', db: catalog.db, identity, name: db.name, searchPath: ['shop', 'public'], timeZone: null });
     const [{ oid }] = await db.sql(`select 'shop.items'::regclass::oid::int as oid`);
-    assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true], ['a', 'uuid', true], ['kind', 'enum', false], ['price', 'numeric', false]]
-      .map(([column, type, primaryKey], i) => ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey })));
-    assert.deepEqual([...new Set(columns.map(({ schema, table }) => `${schema}.${table}`))].sort(), ['public.users', 'shop.dear', 'shop.items']);
+    const cents = (10 << 16) + 2 + 4;
+    assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true, -1], ['a', 'uuid', true, -1], ['kind', 'enum', false, -1], ['price', 'numeric', false, cents],
+      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, true]].map(([column, type, primaryKey, modifier, generated = false], i) =>
+      ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey, modifier, generated, view: false, triggered: true })));
+    const tables = new Map(columns.map(({ schema, table, view, triggered }) => [`${schema}.${table}`, { view, triggered }]));
+    const [view, triggered] = [{ view: true, triggered: false }, { view: false, triggered: true }], plain = { view: false, triggered: false };
+    assert.deepEqual(Object.fromEntries(tables), { 'public.users': plain, 'public.quiet': plain, 'shop.items': triggered, 'shop.dear': view, 'shop.cheap': view });
 
     await db.sql('alter table users add column nick text');
     assert.deepEqual(await app.collector.ask({ do: 'catalog', db: catalog.db }), { done: true });
