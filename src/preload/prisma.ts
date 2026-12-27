@@ -105,8 +105,8 @@ function callOf(client: Client, params: object): Call | undefined {
 type Address = ReturnType<typeof addressOf>;
 /** What all clients with one address and the same models share. `clients`: how many of them the app has. `live`: the collector can ask about it. */
 interface Place { db: string; address: Address; clients: number; live: boolean }
-/** `known` false: this client cannot be watched. `here` false: the app has disconnected it, or not used it yet. */
-interface Member { known: boolean; place: Place | null; here: boolean }
+/** `known` false: this client cannot be watched. `here` false: the app has disconnected it, or not used it yet. `engine`: the one it had then. */
+interface Member { known: boolean; place: Place | null; here: boolean; engine?: WeakRef<object> }
 
 const SPARE = 5;                                          // places that can be asked without a client: an app with one for each request has none when a card asks
 const members = new WeakMap<Client, Member>();
@@ -120,8 +120,9 @@ const wrapped = new WeakSet<object>();
 function nameOf(client: Client): string | null {
   const member = members.get(client) ?? introduce(client);
   if (!member.known) return null;
-  // Whoever connects again looks for the address again. Only the engine of 5 stays, and with it the address.
-  if (!member.here && !(member.place && client._engine.engine)) member.place = placeOf(client, !!member.place);
+  // Whoever connects again looks for the address again. Only the engine of 5 stays, and with it the address. 6 makes a new one.
+  const engine = member.engine?.deref(), stays = engine && engine === client._engine.engine;
+  if (!member.here && !(member.place && stays)) member.place = placeOf(client, !!member.place);
   const place = member.place!;
   if (!member.here) {
     member.here = true;
@@ -231,7 +232,10 @@ function watchEnd(client: Client, member: Member): void {
   collected.register(client, member);
   const { _engine: engine } = client, { stop } = engine;
   if (stop) engine.stop = function (this: Engine, ...args) {
-    quietly(() => leave(member));
+    quietly(() => {
+      leave(member);
+      member.engine = this.engine && new WeakRef(this.engine);
+    });
     return stop.apply(this, args);
   };
 }

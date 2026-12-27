@@ -9,11 +9,11 @@ const READY = Buffer.from('Z\0\0\0\x05I');                   // for the first qu
  * Of the tool's own connections: `ours` came, `most` were there at once, `cut` ended without a goodbye. One is there until the tool hangs up:
  * Postgres can take most of a second after that to end its side, and only a Prisma 7 client or one of `pg` waits for it. While it is `silent` it takes everybody
  * and never answers, not even a goodbye, as a database that hangs. `mute`: only the tool gets no answer. With 'questions' it is let in, and what it
- * asks then waits for `answer`, as at a pooler that has no connection left.
+ * asks then waits for `answer`, as at a pooler that has no connection left. `came` is called for each connection of the tool.
  */
 export async function startGate(t, url, database = null) {
   const { hostname, port } = new URL(url);
-  const gate = { port: 0, url: '', opened: 0, ours: 0, open: 0, most: 0, cut: 0, silent: false, mute: false, answer() {
+  const gate = { port: 0, url: '', opened: 0, ours: 0, open: 0, most: 0, cut: 0, silent: false, mute: false, came() {}, answer() {
     gate.mute = false;
     for (const goOn of waiting.splice(0)) goOn();
   } };
@@ -35,6 +35,7 @@ export async function startGate(t, url, database = null) {
       client.off('data', look);
       if (!part.includes('application_name\0but-why\0')) return;
       gate.ours++;
+      gate.came();
       own = true;
       if (gate.mute === true) behind.unpipe(client);
       gate.most = Math.max(gate.most, ++gate.open);

@@ -36,6 +36,15 @@ after(() => postgres?.stop());
 
 const urlOf = (n, url = postgres.url) => Object.assign(new URL(url), { pathname: `tenant${n}` }).href;
 
+/** For `NODE_OPTIONS`: the tool's long waits are fifty times shorter, and its two minutes are over when the app is asked for `/later`. */
+const SOON = `--import "data:text/javascript,${`
+  import timers from 'node:timers';
+  import { syncBuiltinESMExports } from 'node:module';
+  const { setTimeout } = timers;
+  globalThis.later = [];
+  timers.setTimeout = (run, ms, ...rest) => ms === 120000 ? setTimeout(() => later.push(run), 0) : setTimeout(run, ms > 5000 ? ms / 50 : ms, ...rest);
+  syncBuiltinESMExports();`.replaceAll(/\s+/g, '%20')}"`;
+
 /** Another way to this Postgres, open only to those who ask for TLS. */
 async function startTls(t) {
   const { hostname, port } = new URL(postgres.url), WANTS_TLS = 80877103;
@@ -82,7 +91,11 @@ describe('many clients', { concurrency: 3 }, () => {
         const read = await until(() => store.reads([requestId]).find(({ value }) => value === Number(body)), `where ${client} has ${body} from`, ms);
         return { shown: Number(body), cell: read.cell, now: () => collector.readNow(read.cell) };
       };
-      const call = async (route, asked) => assert.equal((await app.get(`/${route}?${new URLSearchParams(asked)}`)).status, 200);
+      const call = async (route, asked) => {
+        const { status, body } = await app.get(`/${route}?${new URLSearchParams(asked)}`);
+        assert.equal(status, 200, body);
+        return body;
+      };
       /** What the tool says about a value: for each source the tenant and the current value, or why there is none. `silent`: it may say nothing, but then the terminal has told why. */
       const said = async (client, asked, silent = false) => {
         const { requestId, status, body } = await app.get(`/coins?${new URLSearchParams({ client, to: 0, ...asked })}`);
@@ -183,8 +196,38 @@ describe('many clients', { concurrency: 3 }, () => {
       assert.ok(gate.most <= 3, `${gate.most} at once`);
     });
 
+    // Beside each connection that is silent the engine of 5 and 6 opens one more when it is asked again after 15 s, and it closes none of them.
+    if (version !== 7) test('databases that let the tool in and never answer its questions: after five there are no more, however often the app and the cards ask', async (t) => {
+      const { gate, coins, call } = await start(t, (gate) => [0, 1, 2].map((n) => urlOf(n, gate.url)).concat(urlOf(3)), { NODE_OPTIONS: `${watchedEnv({}, folder).NODE_OPTIONS} ${SOON}` });
+      const known = await coins('tenant0', { to: 0 });
+      await until(() => !gate.open, 'the end of our connections');
+      gate.mute = 'questions';
+      for (const to of [1, 2]) await call('coins', { client: `tenant${to}`, to });
+      await until(() => gate.ours > 2, 'a connection for a catalog');
+      const healthy = coins('tenant3', { to: 3 }, 60_000);
+      assert.match((await known.now()).error, /did not answer/);
+      await until(async () => await call('resting') === '3', 'the end of the questions', 60_000);
+      assert.equal((await healthy).cell.db.split(':')[0], 'tenant3');
+
+      const goOn = async (more) => {
+        const { ours } = gate;
+        for (const n of range(8)) {
+          await call('coins', { client: `${more} ${n}`, to: 0 });      // a client for each request
+          assert.match((await known.now()).error, /did not answer/);
+        }
+        assert.ok(gate.ours <= ours + more, `${gate.ours - ours} more connections`);
+      };
+      await goOn(0);
+      await call('later');
+      await goOn(3);                                         // one more try for each database
+      gate.answer();
+      await call('later');
+      assert.deepEqual(await known.now(), { stored: '100' });
+      await until(() => !gate.open, 'the end of our connections');
+    });
+
     // The engine of 5 and 6 cannot let go of a connection that owes an answer, also when it says that it has disconnected.
-    test('databases that let the tool in and never answer its questions: never more than three connections, and all are explained when they answer', async (t) => {
+    test('databases that let the tool in and never answer its questions: three connections at first, and all are explained when they answer', async (t) => {
       const { gate, coins } = await start(t, (gate) => range(TENANTS).map((n) => urlOf(n, gate.url)));
       const read = (to) => coins(`tenant${to}`, { to }, 60_000);
       const known = await read(0);
@@ -204,21 +247,25 @@ describe('many clients', { concurrency: 3 }, () => {
     });
 
     test('databases that let the tool in and never answer: another one is explained when they had their time, and they are too when they answer again', async (t) => {
-      const { gate, coins } = await start(t, (gate) => [0, 1, 2, 3].map((n) => urlOf(n, gate.url)).concat(urlOf(4)));
+      const other = await startGate(t, postgres.url);
+      const { gate, coins, call } = await start(t, (gate) => [0, 1, 2, 3].map((n) => urlOf(n, gate.url)).concat(urlOf(4, other.url)));
       const tenant = async (to) => (await coins(`tenant${to}`, { to })).cell.db.split(':')[0];
+      const use = (to) => call('coins', { client: `tenant${to}`, to });
+      let before;
+      other.came = () => { before ??= gate.ours; };
       gate.mute = true;
-      const asked = [tenant(0), tenant(1)];
+      for (const to of [0, 1]) await use(to);
       await until(() => gate.ours === 2, 'both connections for catalogs');
-      const begin = performance.now(), healthy = tenant(4);
-      asked.push(tenant(2), tenant(3));
-      assert.equal(await healthy, 'tenant4');
-      assert.ok(performance.now() - begin < 8_000, `${performance.now() - begin} ms`);
+      // A database asks for its turn when the app has an answer from it. Asked at the same moment, any of the three can be the first.
+      for (const to of [4, 2, 3]) await use(to);
+      assert.equal(await tenant(4), 'tenant4');
+      assert.ok(before <= 3, `${before - 2} of those that asked later had their turn before`);                      // one of them gets the other place at the same moment
       gate.mute = false;
-      assert.deepEqual(await Promise.all(asked), range(4).map((n) => `tenant${n}`));
+      assert.deepEqual(await Promise.all(range(4).map(tenant)), range(4).map((n) => `tenant${n}`));
     });
 
     for (const way of version === 7 ? ['settings', 'variables'] : ['variable']) {
-      test(`the address of all clients changes (${way}): one that is connected is read where it is, one that comes back where it goes then`, async (t) => {
+      for (const connect of [false, true]) test(`the address of all clients changes (${way}): one that is connected is read where it is, one that comes back${connect ? ' with $connect' : ''} where it goes then`, async (t) => {
         const { call, said, gate } = await start(t, (gate) => [urlOf(1, gate.url), urlOf(2, gate.url)]);
         await call('point', { way, to: 0 });
         await call('make', { client: 'one', way });
@@ -227,6 +274,7 @@ describe('many clients', { concurrency: 3 }, () => {
         await until(() => !gate.open, 'the end of our connection');
         assert.deepEqual(await said('one'), { shown: 101, said: [['tenant1', '101']] });
         await call('end', { client: 'one' });
+        if (connect) await call('connect', { client: 'one' });
         // The engine of 5 stays, and with it the address.
         assert.deepEqual(await said('one'), version === 5 ? { shown: 101, said: [['tenant1', '101']] } : { shown: 102, said: [['tenant2', '102']] });
       });

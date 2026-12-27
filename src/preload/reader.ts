@@ -24,6 +24,7 @@ const NO_WAY = 'no way';                                     // the code of an e
 const LATE = 'late';                                         // of an error that is no answer: the time was up
 const PATIENCE = 5;                                          // attempts without an answer
 const AGAIN = 7_000;                                         // ms until a connection that owes an answer is asked again. Longer than all of them together, two seconds each, can hold an app
+const REST = 120_000;                                        // ms after five questions without an answer. PgBouncer lets nobody wait longer, unless it is told to
 const ALIVE = 1_000;                                         // ms after which an app without our connections has ended. Longer than `stay` in link.ts holds it
 const readers = new Map<string, Reader>();
 
@@ -216,7 +217,7 @@ export const isMixed = (db: string): boolean => mixed.has(db);
  */
 export function readWithPrisma(db: string, client: object, address: Address, reasonOf: (error: Error) => string): void {
   const app = (client as PrismaClient)._originalClient;
-  const askWith = askPrisma(app, address, reasonOf);
+  const askWith = askPrisma(app, address, reasonOf, silenceOf(db));
   if (app._engineConfig.adapter) waiting.set(db, (own) => addReader(db, askWith(own), true));
   else addReader(db, askWith());
 }
@@ -309,8 +310,21 @@ function inTurn(open: () => Line, urgent: boolean, holds: boolean): Line & { tur
   };
 }
 
+/**
+ * Questions in a row that a database let us ask and did not answer. The engine of Prisma 5 and 6 opens one more connection beside each that is silent
+ * for 15 s, and closes none of them. So after PATIENCE questions the tool gives the place back and asks nothing until it has rested, whoever wants to know. Then one more.
+ */
+interface Silence { questions: number; rests: boolean }
+const silences = new Map<string, Silence>();                 // by name, for good: an app that comes back to a name must not begin anew
+
+function silenceOf(db: string): Silence {
+  const silence = silences.get(db) ?? { questions: 0, rests: false };
+  silences.set(db, silence);
+  return silence;
+}
+
 /** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. `holds`: it keeps the app alive. */
-function overOneLine(open: () => Line, holds = false): Ask {
+function overOneLine(open: () => Line, holds = false, silence: Silence = { questions: 0, rests: false }): Ask {
   let line: ReturnType<typeof inTurn> | undefined;
   let quiet: NodeJS.Timeout | undefined;
   let last: Promise<unknown> = Promise.resolve();
@@ -336,17 +350,28 @@ function overOneLine(open: () => Line, holds = false): Ask {
     const answer = last.then(async () => {
       clearTimeout(quiet);
       kept.delete(giveUp);
+      if (silence.rests) {
+        hangUp(true);
+        throw late(LIMIT);
+      }
       if (line && !line.isOpen()) hangUp(true);
       const wasOpen = line !== undefined;
       owed = false;
       try {
-        return await askOnce(sql, params, keep > 0).catch((error: { code?: string }) => {
+        const rows = await askOnce(sql, params, keep > 0).catch((error: { code?: string }) => {
           if (!wasOpen || !wasClosed(error)) throw error;
           hangUp(true);
           return askOnce(sql, params, keep > 0);
         });
+        silence.questions = 0;
+        return rows;
       } catch (error) {
         owed = await line?.isOwed?.() ?? false;
+        if (owed && ++silence.questions >= PATIENCE) {
+          owed = false;
+          silence.rests = true;
+          setTimeout(() => { silence.rests = false; }, REST).unref();
+        }
         if (!owed) hangUp(true);
         // Node tries every address of a name. When all of them fail, only the errors inside say so.
         const { message, code, errors } = error as AggregateError & { code?: string };
@@ -518,7 +543,7 @@ const LIMITS = `select set_config('transaction_read_only', 'on', true), set_conf
   set_config('idle_in_transaction_session_timeout', '${LIMIT}', true)`;
 
 /** Asks the database of this Prisma client, through a second client. A new one each time: the last one may still be closing. `own`: the app's client of `pg` in there. */
-function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error) => string): (own?: object) => Ask {
+function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error) => string, silence: Silence): (own?: object) => Ask {
   const twin = twinsOf(app, address), holds = !app._engineConfig.adapter;
   // What Postgres said, if it said something: Prisma 5 and 6 keep it in one place, 7 in another.
   const explain = (error: PrismaError & { code?: string }): never => {
@@ -551,7 +576,7 @@ function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error)
   };
   return (own) => {
     const given = own && settingsOf(own as PgClient);        // now, and the client itself is not kept
-    return overOneLine(() => open(given), holds);
+    return overOneLine(() => open(given), holds, silence);
   };
 }
 
