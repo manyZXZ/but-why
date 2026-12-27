@@ -63,6 +63,15 @@ async function everything() {
   return cells;
 }
 
+/** The cells that are said to be written, although they are as before and SET names neither them nor a column they are computed from. */
+function untouched(before, after, { writes }, text) {
+  const set = /\bset\b(.*?)(?:\b(?:where|from|returning)\b|$)/.exec(text)?.[1] ?? '';
+  return writes.filter(({ cell }) => {
+    const { column, generated } = catalog.columns.find((one) => one.schema === cell.schema && one.table === cell.table && one.column === cell.column);
+    return before.get(nameOf(cell)) === after.get(nameOf(cell)) && !(generated ?? [column]).some((name) => new RegExp(`\\b${name}\\b`).test(set));
+  }).map(({ cell }) => nameOf(cell));
+}
+
 /** The cells that changed although no write says so. */
 function unseen(before, after, { writes, tableWrites }) {
   const said = new Set(writes.map(({ cell }) => nameOf(cell)));
@@ -202,12 +211,19 @@ const statements = [
   ['update accounts set coins = coalesce($1, coins) where id = $2', [null, 'a1'], 0, 0],
   ['update accounts set coins = 7 where coins > 0', [], 0, 0],
   ['with x as (update accounts set coins = 8 returning id) select 1', [], 0, 0],
-  // Generated columns change with the row.
+  // Generated columns change with the columns they are computed from.
   ['insert into lines (id, qty, price) values (1, 2, 3.505)', [], 5, 0, 3],
   ['update lines set qty = $1 where id = 1', [5], 2, 0, 1],
   ['update lines set qty = $1 where id = 1 returning *', [6], 2, 5, 2],
   ['insert into lines (id, qty) values (1, 9) on conflict (id) do update set qty = excluded.qty', [], 2, 0, 1],
   ['update lines set qty = qty + 1', [], 0, 0],
+  ['update lines set note = $1 where id = 1', ['x'], 1, 0, 1],
+  ['update lines set note = $1 where id = 1 returning *', ['x'], 1, 5, 1],
+  ['update lines set total = default, note = $1 where id = 1', ['y'], 1, 0, 1],
+  ['insert into lines (id, note) values (1, $1) on conflict (id) do update set note = excluded.note', ['z'], 1, 0, 1],
+  ['insert into lines (id, qty, note) values (1, $1, $2) on conflict (id) do update set qty = coalesce(excluded.qty, lines.qty), note = excluded.note', [null, 'z'], 1, 0, 1],
+  ['insert into lines (id, qty, note) values (1, $1, $2) on conflict (id) do update set qty = coalesce(excluded.qty, lines.qty), note = excluded.note', [3, 'z'], 3, 0, 2],
+  ['insert into lines (id, note) values (2, $1) on conflict (id) do update set note = excluded.note', ['new'], 1, 0, 1],
   // Behind a view is another table, with other names.
   ['update active_users set balance = 62 where user_id = $1', ['u2'], 0, 0],
   ["insert into active_users (user_id, title, active) values ('v1', 'View', true) returning user_id", [], 0, 0],
@@ -247,6 +263,7 @@ test('whatever is said about a row of a real Postgres is true there, and no chan
     const equal = (is, should, what) => { if (is !== should) problems.push(`${text}\n    ${what}: ${JSON.stringify(is)}, not ${JSON.stringify(should)}`); };
     // With a new key it is another row for us: what stayed the same in it was not written.
     if (!text.startsWith('update users set id =')) equal(unseen(before, after, changes).join(), '', 'changed, and nothing says so');
+    equal(untouched(before, after, changes, text).join(), '', 'said to be written, and it was not');
     before = after;
     for (const { cell, stored, how } of changes.writes) {
       if (how === 'deleted') equal(holds(cell), undefined, `${nameOf(cell)}, which is said to be deleted`);

@@ -6,7 +6,12 @@ export interface Evidence { from: 'json' | 'react'; requestId: string | null;
   distance: number;                                          // from the component that made the text; 99 for json
   row: 'none' | 'bound' | 'loose';                           // reached without an array; every array element is tied to a React key above the text; not tied
   passed: boolean;                                           // the component got the value alone, as a prop, and this object is somewhere else in it
-  asProp: boolean }                                          // the props themselves of a component that got the value alone
+  asProp: boolean;                                           // the props themselves of a component that got the value alone
+  /**
+   * Only with `asProp`: the React key that tells this component from its neighbours. Its own, or the nearest one above it that the same component wrote,
+   * as in `<li key={pack.id}><Price amount={pack.price} /></li>`. Null: there is none, it only counts the places, or nobody knows who wrote it.
+   */
+  itemKey: string | null }
 export interface Shown { text: string; locales: string[]; evidence: Evidence[]; rowHints: string[];   // rowHints: the React keys above, from the inside out
   rival: boolean; literal: boolean; cut: boolean;            // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
   /**

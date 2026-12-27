@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
@@ -77,6 +77,61 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
       assert.deepEqual(await queriesOf('/api/health'), [{ via, site: app.site('app/api/health/route.ts', 'READ:health') }]);
       assert.deepEqual(await queriesOf('/api/buy', { method: 'POST' }),
         ['READ:buy', 'WRITE:buy'].map((mark) => ({ via, site: app.site('app/api/buy/route.ts', mark) })));
+      stillOn(app);
+    });
+  }
+
+  for (const node of ['22.15.0', '26.15.1']) {
+    test(`code that is edited while the server runs, Node ${node}`, { timeout: 240_000 }, async (t) => {
+      const app = await startNext('drizzle', node);
+      t.after(app.stop);
+      const write = async (file, text) => {
+        await mkdir(path.dirname(path.join(app.folder, file)), { recursive: true });
+        await writeFile(path.join(app.folder, file), text);
+      };
+      /** The first answer that has this text comes from a query in the line that has the mark now. */
+      const expectLine = async (address, text, file, mark) => {
+        let answer;
+        await until(async () => (answer = await app.get(address)).body.includes(text), `${text} at ${address}`, 60_000);
+        await ended(app.events, [answer.requestId]);
+        const sites = app.events.filter((event) => event.t === 'sql' && event.requestId === answer.requestId).map(({ site }) => site);
+        assert.deepEqual(sites, [app.site(file, mark)], `${text} at ${address}`);
+      };
+
+      const route = 'app/api/me/route.ts';
+      const source = await readFile(path.join(app.folder, route), 'utf8');
+      const answering = (text) => source.replace('Response.json(user)', `Response.json({ ...user, text: '${text}' })`);
+      await expectLine('/api/me', 'u1', route, 'READ:me');
+      await write(route, `// one line more\n${answering('moved')}`);
+      await expectLine('/api/me', 'moved', route, 'READ:me');
+      // With a new import Next.js reads the whole chunk after the update.
+      await write('lib/price.ts', 'export const price = 30;\n');
+      await write(route, `import { price } from '@/lib/price';\n\nexport const maxDuration = 30;\n${answering('imports').replace('text:', 'price, text:')}`);
+      await expectLine('/api/me', 'imports', route, 'READ:me');
+
+      const lib = 'lib/players.ts';
+      await write('app/api/player/route.ts', "import { findPlayer } from '@/lib/players';\n\nexport const GET = async () => Response.json(await findPlayer('u4'));\n");
+      await write('app/player/page.tsx', `import { findPlayer } from '@/lib/players';
+
+export const dynamic = 'force-dynamic';
+
+export default async function Player() {
+  return <pre>{JSON.stringify(await findPlayer('u3'))}</pre>;
+}
+`);
+      for (const [text, before] of [['new', ''], ['moved', '// one line more\n'], ['imports', "import { price } from './price';\n\nexport { price };\n"]]) {
+        await write(lib, `${before}import { eq } from 'drizzle-orm';
+import { db } from './db';
+import { users } from './schema';
+
+export async function findPlayer(id: string) {
+  const [player] = await db.select().from(users).where(eq(users.id, id)); // READ:lib
+  return { ...player, text: 'lib-${text}' };
+}
+`);
+        // The route and the page get the edit each as a module of their own.
+        for (const address of ['/api/player', '/player', '/api/player']) await expectLine(address, `lib-${text}`, lib, 'READ:lib');
+      }
       stillOn(app);
     });
   }

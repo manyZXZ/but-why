@@ -22,7 +22,7 @@ interface Fiber { tag: number; key: string | null; index: number;
   stateNode: { current?: Fiber } | null; memoizedProps: any; memoizedState: any;
   dependencies?: { firstContext: any } | null; _debugOwner?: Maker | null }
 /** A component that ran on the server. It has no tag. */
-interface ServerComponent { tag?: undefined; props?: Record<string, unknown> | null; owner?: Maker | null }
+interface ServerComponent { tag?: undefined; key?: string | null; props?: Record<string, unknown> | null; owner?: Maker | null }
 type Maker = Fiber | ServerComponent;                        // what makes elements
 const MAKERS = new Set([0, 1, 2, 9, 11, 14, 15]);            // functions, classes, context consumers, forwardRef, memo
 const CLASS = 1, ELEMENT = 5, TEXT = 6, FRAGMENT = 7;
@@ -61,7 +61,16 @@ interface Group { from: Evidence['from']; requestId: string | null; distance: nu
 const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
 const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
 const plainName = (field: string): string => field.replaceAll('_', '').toLowerCase();
-const isNumber = (key: string | null): key is string => key !== null && String(Number(key)) === key;
+const isNumber = (key: string | null): boolean => key !== null && String(Number(key)) === key;
+/** What React.Children makes of keys: ".$small" was "small", ".1:0" had none, and in "0/.$small" a kit gave its copy a key too. */
+const RENAMED = /^(?:(?:[^/]|\/\/)*\/)?\.(?:[\da-z]+:)*(?:[\da-z]+|\$([^]*))$/;
+/** The key as the app wrote it, also after several kits. */
+function writtenKey(key: string | null): string | null {
+  const renamed = key === null ? null : RENAMED.exec(key);
+  return renamed ? writtenKey(renamed[1]?.replaceAll('=2', ':').replaceAll('=0', '=') ?? null) : key;
+}
+/** React keeps two copies of a component, and an owner can be either of them. */
+const isSame = (one: Maker | null | undefined, other: Maker): boolean => one === other || (one?.tag !== undefined && one.alternate === other);
 
 /** Only these are entered: touching the `params` of a Next.js page writes errors to the app's console. */
 function isPlain(value: unknown): value is Record<string, unknown> {
@@ -109,6 +118,8 @@ class Search {
   private readonly holdings = new Map<Maker, Holding>();
   private readonly given = new Map<unknown, Set<object>>();  // the props in what `root.render` got
   private readonly counting = new Map<Fiber | null, number | null>();           // by the parent of the list
+  private readonly lists = new Map<Fiber | null, { size: number; counted: boolean }>();        // by the parent too
+  private readonly itemKeys = new Map<Maker, string | null>();
   private readonly shown = new Map<Element, { all: string; names: Set<string> }>();
   private readonly walks: Map<object, Walk[]>[] = [];          // by the depth they start at
   private readonly values = new ValueIndex<Scalar>();        // every value once: what a text can mean is worked out here
@@ -161,6 +172,48 @@ class Search {
       if (from === null || from > 0) keys.push({ id: at.key, place: from === 1 ? at.index : null, element });
     }
     return keys;
+  }
+
+  /** `size`: how many children this parent has, 0 if one of them has no key. `counted`: numbers as keys only say which one it is, also with holes or dividers. */
+  private listIn(parent: Fiber | null): { size: number; counted: boolean } {
+    const known = this.lists.get(parent);
+    if (known) return known;
+    const numbers: number[] = [];
+    let size = 0, isKeyed = true;
+    for (let at = parent?.child ?? null; at; at = at.sibling, size++) {
+      const key = writtenKey(at.key);
+      if (isNumber(key)) numbers.push(Number(key));
+      isKeyed &&= at.key !== null;
+    }
+    const list = { size: isKeyed ? size : 0, counted: numbers.includes(0) || numbers.every((number, i) => number === i + 1) || (this.countsFrom(parent) ?? 2) <= 1 };
+    this.lists.set(parent, list);
+    return list;
+  }
+
+  /** The item itself, or the box that a kit put around each of its children: only there are its neighbours to be seen. */
+  private boxOf(item: Fiber, owner: Maker): Fiber {
+    let box = item;
+    for (let up = this.parent(item); up && !up.child?.sibling && !isSame(up, owner) && !isSame(up._debugOwner, owner); up = this.parent(up)) box = up;
+    return box;
+  }
+
+  /** See `Evidence.itemKey`. `fiber`: a text in this component. */
+  itemKey(maker: Maker, fiber: Fiber | null): string | null {
+    const known = this.itemKeys.get(maker);
+    if (known !== undefined) return known;
+    const isServer = maker.tag === undefined, owner = isServer ? maker.owner : maker._debugOwner, own = isServer ? writtenKey(maker.key ?? null) : null;
+    let found = isNumber(own) ? null : own;                  // nobody knows any more where a server component stood among the others
+    for (let at = isServer ? fiber : maker; owner && at && found === null && !isSame(at, owner); at = this.parent(at)) {
+      const key = isSame(at._debugOwner, owner) ? writtenKey(at.key) : null;
+      if (key === null) continue;
+      const box = this.boxOf(at, owner), parent = this.parent(box), { size, counted } = this.listIn(parent), props = parent?.memoizedProps, children = Array.isArray(props) ? props : props?.children;
+      // a key on one element alone only starts an animation or a form anew; React freezes the children that stand side by side in the JSX
+      const isItem = at === maker || size > 1 || (size === 1 && box === at && Array.isArray(children) && !Object.isFrozen(children));
+      const isPlace = isNumber(key) && (writtenKey(box.key) === key ? counted : [0, 1].includes(Number(key) - box.index));
+      if (isItem && !isPlace) found = key;
+    }
+    this.itemKeys.set(maker, found);
+    return found;
   }
 
   /** The fields that hold this text in the objects of a list. Worked out once: a word like "active" stands in every row. */
@@ -531,7 +584,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
         return false;
       }
       if (!passed && row !== 'loose') names.add(plainName(place.key));
-      list.push({ from, requestId, key: place.key, siblings: siblingsOf(place.held), distance, row, passed, asProp: handed && place.held.root });
+      const asProp = handed && place.held.root;
+      list.push({ from, requestId, key: place.key, siblings: siblingsOf(place.held), distance, row, passed, asProp, itemKey: asProp ? search.itemKey(makers[distance - 1]!, fiber) : null });
       return true;
     };
     for (const { direct, inRows, byId } of found) {
