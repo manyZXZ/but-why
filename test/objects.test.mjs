@@ -593,6 +593,38 @@ test('a table that the catalog does not have yet', () => {
     known('Order.findFirst', { id: 1, user: { id: 'u1' } }, old), known('User.findFirst', nestedRows[0], catalog)], [false, true, false, true]);
   assert.equal(known('User.findFirst', { id: 'u1' }, catalogOf({ users: { id: 'text*' } })), false);
 });
+test('a field that is called `count` is no number of rows: only createMany, updateMany and deleteMany give one back', () => {
+  const known = (name) => catalogOf({ counters: { id: 'int4*', [name]: 'int4', label: 'text' } }), none = () => catalogOf({});
+  const view = (name) => marked(catalogOf({ counters: { id: 'int4', [name]: 'int4', label: 'text' } }), 'counters', 'view');
+  const change = (name, action, value, from) => {
+    const Counter = { schema: null, table: 'counters', fields: fieldsOf(`id Int, ${name} Int, label String`) };
+    const where = { id: 1 }, data = { [name]: value }, back = { id: 1, ...data, label: 'Visits' };
+    const args = { create: { data: back }, upsert: { where, create: back, update: data }, delete: { where } }[action] ?? { where, data };
+    return run(`Counter.${action}`, args, action.endsWith('Many') ? { count: value } : action.endsWith('Return') ? [back] : back, { catalog: from(name), models: { Counter } });
+  };
+  const all = [['counters.1.id', 1], ['counters.1.count', 6], ['counters.1.label', 'Visits']], one = ['create', 'update', 'upsert', 'delete', 'createManyAndReturn', 'updateManyAndReturn'];
+  for (const action of one) assert.deepEqual(read(change('count', action, 6, known)), all, action);
+  assert.deepEqual(one.map((action) => change('count', action, 0, none).tableWrites.map(({ rows }) => rows)), Array(6).fill([1]));
+  // The name makes no difference.
+  const plain = (changes, name) => JSON.parse(JSON.stringify(changes).replaceAll(`"${name}"`, '"n"'));
+  for (const action of one) for (const value of [0, 6]) for (const from of [known, view, none])
+    assert.deepEqual(plain(change('count', action, value, from), 'count'), plain(change('total', action, value, from), 'total'), `${action} ${value}`);
+  for (const action of ['createMany', 'updateMany', 'deleteMany']) for (const value of [0, 3]) for (const from of [known, view, none]) {
+    const { reads, writes, tableWrites } = change('count', action, value, from);
+    assert.deepEqual([reads, writes, tableWrites.map(({ rows }) => rows)], [[], [], [value]], `${action} ${value}`);
+  }
+});
+test('a nested update of a model with a field that is called `data`: the values themselves, or `where` and `data` around them', () => {
+  const Event = { schema: null, table: 'events', fields: fieldsOf('id Int, data Json, kind String, orderId=order_id Int, order [Order]') };
+  const Order = { ...models.Order, fields: [...models.Order.fields, ...fieldsOf('events [Event]')] }, EVENT = ['id', 'data', 'kind', 'order_id'];
+  const more = { models: { ...models, Event, Order }, catalog: catalogOf({ ...TABLES, events: { id: 'int4*', data: 'jsonb', kind: 'text', order_id: 'int4' } }) }, json = { omitted: true };
+  const ofEvent = (update) => toRows(run('Order.update', { where: { id: 7 }, data: { events: { update } } }, { id: 7 }, more)).filter(([table]) => table === 'events');
+  assert.deepEqual([ofEvent({ data: json, kind: 'paid' }), ofEvent({ kind: 'paid' })], [[['events', ['data', 'kind'], null, null]], [['events', ['kind'], null, null]]]);
+  assert.deepEqual([ofEvent({ where: { id: 5 }, data: { data: json } }), ofEvent([{ where: { id: 5 }, data: { kind: 'paid' } }])],
+    [[['events', ['data'], null, { id: '5' }]], [['events', ['kind'], null, { id: '5' }]]]);
+  // Prisma takes both meanings of this one, and nobody says which it was.
+  assert.deepEqual(ofEvent({ data: json }), [['events', EVENT, null, null]]);
+});
 test('a column named like a property that every object has', () => {
   const Team = { schema: null, table: 'teams', fields: fieldsOf('id Int, constructor String, name String') };
   const more = { catalog: catalogOf({ teams: { id: 'int4*', constructor: 'text', name: 'text' } }), models: { Team } };

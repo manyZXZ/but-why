@@ -71,10 +71,11 @@ class ObjectCells {
   }
 
   private write(place: Place, args: Row): void {
-    const { action, result, truncated } = this.event, row = isRow(result) ? result : null;
-    const count = typeof row?.count === 'number' ? row.count : null;
+    // Only these give back how many rows it were. The row of the others can have a field that is called `count`.
+    const { action, result, truncated } = this.event, isCounted = action.endsWith('Many'), back = isRow(result) ? result : null;
+    const row = isCounted ? null : back, count = isCounted && typeof back?.count === 'number' ? back.count : null;
     if (!place.table) {
-      this.toUnknownTable(howOf(action), truncated ? null : count ?? (Array.isArray(result) ? result.length : 1));
+      this.toUnknownTable(howOf(action), isCounted ? count : truncated ? null : Array.isArray(result) ? result.length : 1);
       for (const data of [args.data, args.create, args.update]) for (const one of rowsOf(data)) this.nested(place, one, null, false);
     } else if (action === 'createMany') this.toTable(place, 'insert', count, this.allColumns(place), args);
     else if (action === 'updateMany' || action === 'deleteMany') {
@@ -91,8 +92,7 @@ class ObjectCells {
       for (const one of known) if (isNew) this.create(place, {}, one); else this.update(place, args, one);
       if (truncated || !rows.length || known.length < rows.length) this.manyRows(place, truncated ? null : rows.length - known.length, args);
     }
-    // `updateMany` and its like only give a number back.
-    if (count === null) this.read(place, result, action === 'upsert' ? this.sameKey(place, args) : args, true);
+    if (!isCounted) this.read(place, result, action === 'upsert' ? this.sameKey(place, args) : args, true);
   }
 
   /** A write to rows that are not known. */
@@ -215,9 +215,9 @@ class ObjectCells {
         // `set` also lets go of rows that it does not name.
         const each = name === 'set' || !wheres.length ? [...wheres, undefined] : wheres;
         if (name === 'update' || name === 'updateMany') for (const one of rows) {
-          const changes = isRow(one.data) ? one.data : one, columns = this.columnsOf(related, changes);
+          const changes = changesOf(one, related), columns = this.columnsOf(related, changes);
           if (columns?.length !== 0) this.toTable(related, 'change', null, this.changedWith(related, columns), { where: one.where, data: changes });
-          this.nested(related, changes, null, false, ran);
+          for (const inner of changes ? [changes] : [one, one.data]) if (isRow(inner)) this.nested(related, inner, null, false, ran);
         } else if (name === 'upsert' || name === 'connectOrCreate') {
           this.toTable(related, name === 'upsert' ? 'change' : 'insert', null, this.allColumns(related), {});
           for (const one of rows) for (const [inner, isMade] of [[one.create, true], [one.update, false]] as const) if (isRow(inner)) this.nested(related, inner, null, isMade, false);
@@ -421,6 +421,13 @@ function usualKey(place: Place, { name, type }: Field, related: Place): { here: 
   if (keyOf(place, name).length) return { here: true, there: null };
   const back = related.relations.filter((one) => one.type === place.model && !(type === place.model && one.name === name)).map((one) => keyOf(related, one.name));
   return { here: false, there: back.length && back.every((one) => one.length) ? back.flat() : null };
+}
+
+/** What a nested `update` sets: it holds `where` and `data`, or for a single row also the fields themselves. Null: both are possible, because the model has a field that is called `data`. */
+function changesOf(update: Row, { names }: Place): Row | null {
+  if (!isRow(update.data)) return update;
+  if (!names.has('data') || Object.hasOwn(update, 'where') && !names.has('where')) return update.data;
+  return Object.keys(update).some((name) => name !== 'where' && name !== 'data') ? update : null;
 }
 
 /** What `data` gives a field. The value is undefined if it was not kept or if it is computed. */
