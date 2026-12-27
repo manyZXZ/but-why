@@ -89,6 +89,11 @@ test('a library that cannot be watched is reported once', async (t) => {
     import 'mongodb';
     import './node_modules/@prisma/client/runtime/library.js';
     import './node_modules/drizzle-orm/query-promise.cjs';
+    import { createRequire } from 'node:module';
+    const require = createRequire(import.meta.url);
+    const again = require.resolve('./node_modules/@prisma/client/runtime/library.js');
+    delete require.cache[again];
+    require(again);
     await finish();
   `);
   const seen = await report(entry);
