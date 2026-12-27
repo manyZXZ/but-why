@@ -188,7 +188,7 @@ test('a shortened number: every value that is written so after rounding, and non
     // English and Turkish do not agree, and people write a dot and no space in every language.
     ['3B', ['tr']], ['3B', ['en', 'tr']], ['57.3B', ['en', 'tr']], ['1,200K', ['en-US']],
     // Bytes, minutes and the color of a lamp.
-    ['3 B', ['en-US'], 3], ['3 B', ['tr'], 3000], ['3m', ['en-US'], 3], ['3000K', ['en-US'], 3000], ['57 kg', ['en-US'], 57],
+    ['3 B', ['en-US'], 3], ['3 B', ['tr'], 3000], ['3m', ['en-US'], 3], ['3000K', ['en-US'], 3000], ['57 kg', ['en-US'], 57], ['4 KEYS', ['en-US'], 4],
   ]) assert.deepEqual(all.filter((value) => sameValue(text, value, locales)), values, `"${text}" in ${locales}`);
   assert.ok(sameValue('3B', '3B', ['en', 'tr']), 'the name of a flat');
 });
@@ -197,9 +197,10 @@ test('what Intl writes for a shortened number fits it, in every language', () =>
   const wrong = [];
   for (const language of languages) for (const options of [{}, { maximumFractionDigits: 1 }, { maximumFractionDigits: 0 }, { compactDisplay: 'long' }, { style: 'currency', currency: 'EUR' }]) {
     const format = new Intl.NumberFormat(language, { notation: 'compact', ...options });
-    for (const value of [1_000, 1_249, 4_853, 57_312, 949_000, 1_234_567, 45_600_000, 3_000_000_000]) {
+    for (const value of [1_000, 1_249, 4_853, 21_000, 52_000, 57_312, 949_000, 1_234_567, 45_600_000, 3_000_000_000]) {
       const text = format.format(value), types = format.formatToParts(value).map(({ type }) => type);
       if (!types.includes('compact') || !types.includes('integer')) continue;
+      if (/\p{L}EUR/u.test(text)) continue;                  // "1 kEUR" in Mexico, up to ICU 76: it looks like a word, as "4 KEYS" does
       if (!sameValue(text, value, [language])) wrong.push(`${language}: ${text} for ${value}`);
       for (const other of [value * 1.6, value / 1.6]) if (sameValue(text, other, [language])) wrong.push(`${language}: ${text} for ${other}`);
     }
