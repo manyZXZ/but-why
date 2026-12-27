@@ -129,6 +129,41 @@ test('a click with Alt or on the card is no click in the app: no request gets it
   assert.equal((await poll()).label, '42');
 });
 
+test('a click that no pointer made reaches the app while the tool is on: an access key, a shortcut, Enter, a click of the app itself', async (t) => {
+  const { page, card, corner } = await open(t, `<button id="save" accesskey="s">Save</button> <button id="new">New</button> <a id="file" href="/file" download>41</a> <script>
+    window.log = [];
+    for (const element of document.querySelectorAll('button, a')) element.addEventListener('click', (event) => { if (element.id === 'file') event.preventDefault(); log.push(element.id); });
+    document.getElementById('save').addEventListener('click', () => fetch('/api/items', { method: 'POST' }));
+    document.addEventListener('keydown', (event) => { if (event.altKey && event.code === 'KeyN') document.getElementById('new').click(); });</script>`);
+  const log = async () => {
+    await page.waitForFunction(() => window.log.length);
+    return page.evaluate(() => window.log.splice(0));
+  };
+  // The browser finds an access key by its text, and Playwright sends no text while Alt is down.
+  const cdp = await page.context().newCDPSession(page), s = { key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: process.platform === 'darwin' ? 3 : 1 };
+  await page.keyboard.down('Alt');
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: 's', unmodifiedText: 's', ...s });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...s });
+  await page.keyboard.up('Alt');
+  assert.deepEqual(await log(), ['save']);
+  assert.equal(await page.evaluate(() => window.__BUT_WHY_PAGE__.requests.at(-1).label), 'Save');
+  await page.keyboard.press('Alt+n');
+  assert.deepEqual(await log(), ['new']);
+
+  await page.keyboard.press('Shift');                        // the next press is not the second one of two
+  await page.keyboard.press('Alt');
+  await page.evaluate(() => document.getElementById('file').click());                        // between two taps on Alt: they lock the mode all the same
+  await page.keyboard.press('Alt');
+  await corner.getByText('Clicks open the card until you press Esc.').waitFor();
+  await page.evaluate(() => document.getElementById('file').click());
+  await page.focus('#new');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await log(), ['file', 'file', 'new']);
+  await page.click('#file');
+  await card.getByRole('heading', { name: 'Why 41?' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.log), []);
+});
+
 test('a number in a longer text is asked on its own, and the one under the pointer gets the card', async (t) => {
   const { page, server, card, lines } = await open(t, '<p><span id="text">Coins: 20 of 41</span></p>');
   await page.keyboard.down('Alt');

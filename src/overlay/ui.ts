@@ -98,6 +98,8 @@ export function startUi(): void {
 
   for (const type of POINTER) listen(type, (event) => {
     const mine = box?.holds(event) ?? false;
+    // Enter, an access key or a call of `click()`. The app needs it: no person has clicked a value.
+    if (type === 'click' && !mine && !gesture && (event as PointerEvent).pointerType === '') return;
     busy();
     if (type === 'pointerdown') gesture = mine || mode !== 'off' ? 'ours' : 'page';
     const ours = gesture ? gesture === 'ours' : mine || mode !== 'off';
