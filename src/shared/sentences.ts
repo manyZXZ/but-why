@@ -305,10 +305,11 @@ const isElsewhere = (request: RequestInfo): boolean =>
   request.unwatched && request.status !== null && !request.writes && !request.rolledBack && !request.tableWrites.length && !hasFailedWrite(request);
 
 function endingText(request: RequestInfo, noQuery: boolean, t: Texts): string {
-  const { status, writes, rolledBack, tableWrites } = request;
+  const { status, writes, rolledBack, tableWrites, incomplete } = request;
   if (status === null) return t.running;
   if (isElsewhere(request)) return t.elsewhere;
   if (writes > 0) return t.writesSeen(writes);
+  if (incomplete) return t.partlySeen;
   if (rolledBack) return t.rolledBack;
   if (hasFailedWrite(request)) return status < 400 ? t.writeFailed : t.writesSeen(0);
   if (tableWrites.some(({ rows }) => rows === 0)) return t.noRows;

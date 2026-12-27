@@ -421,15 +421,15 @@ test('an action of which something was dropped is not called unsaved', async () 
   const order = (build, status = 200) => build(world({ orders: { id: 'int4!', state: 'text' }, coupons: { id: 'int4!', used: 'bool' } }).request('order', 'POST /order', { click: 'Order' })).response('order', status);
   const none = (w, tx) => w.sql('order', 'order.ts:4', 'UPDATE coupons SET used = true WHERE id = $1', [9], { rowCount: 0, tx });
   const saves = (w, tx) => w.sql('order', 'order.ts:3', 'UPDATE orders SET state = $1 WHERE id = $2', ['new', 1], { rowCount: 1, tx });
-  for (const [name, build, status, ending] of [
-    ['0 rows', (w) => none(w), 200, '0 rows changed'], ['rolled back', (w) => saves(w.tx('t', 'begin'), 't').tx('t', 'rollback'), 200, 'write rolled back'],
-    ['a write failed', (w) => w.sql('order', 'order.ts:5', 'UPDATE coupons SET used = $1', [null], { error: { code: '23502', message: 'null value' } }), 200, 'write failed'], ['500', (w) => w, 500, 'no write seen']]) {
+  for (const [name, build, status] of [
+    ['0 rows', (w) => none(w), 200], ['rolled back', (w) => saves(w.tx('t', 'begin'), 't').tx('t', 'rollback'), 200],
+    ['a write failed', (w) => w.sql('order', 'order.ts:5', 'UPDATE coupons SET used = $1', [null], { error: { code: '23502', message: 'null value' } }), 200], ['500', (w) => w, 500]]) {
     const whole = await order(build, status).last(['order']);
     assert.equal(whole.diagnosis?.kind, 'not-saved', name);
     for (const lang of ['en', 'tr']) {
       const last = await order((w) => build(w.dropped('order')), status).last(['order'], '/', lang), { notes, causes } = actionView(last, lang);
       assert.deepEqual([last.diagnosis, causes, notes.at(-1), last.prompt.split('\n').includes(GAP[lang])], [null, [], GAP[lang], true], name);
-      if (lang === 'en') assert.ok(last.line.endsWith(`, ${status}, ${ending}`), last.line);
+      assert.equal(last.line, `"Order", POST /order, ${status}, ${lang === 'en' ? 'not all of it seen' : 'hepsi görülmedi'}`, name);
     }
   }
   const saved = await order((w) => saves(w.dropped('order'))).last(['order']);

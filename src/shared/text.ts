@@ -114,6 +114,7 @@ const en = {
 
     lastAction: (action: string, page: string) => `Last action: ${action} (page ${page})`,
     writesSeen: (count: number) => count === 0 ? 'no write seen' : count === 1 ? '1 write seen' : `${count} writes seen`,
+    partlySeen: 'not all of it seen',
     noRows: '0 rows changed',
     rolledBack: 'write rolled back',
     writeFailed: 'write failed',
@@ -262,6 +263,7 @@ const tr: typeof en = {
 
     lastAction: (action: string, page: string) => `Son işlem: ${action} (sayfa ${page})`,
     writesSeen: (count: number) => count === 0 ? 'yazma görülmedi' : `${count} yazma görüldü`,
+    partlySeen: 'hepsi görülmedi',
     noRows: '0 satır değişti',
     rolledBack: 'yazma geri alındı',
     writeFailed: 'yazma hata verdi',
