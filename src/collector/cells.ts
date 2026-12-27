@@ -219,7 +219,7 @@ class SqlCells {
     const back = field ? row[field.index] : undefined;
     const given = isGiven(term) ? term : undefined;
     const value = isKept(back) ? back : given?.value;
-    const stored = isKept(back) ? storedText(back, column.type, this.timeZone) : given?.value === null || HAS_ONE_FORM.has(column.type) ? this.held(term, column) : undefined;
+    const stored = isKept(back) ? storedText(back, column.type, this.timeZone) : given && isKeptAs(given.value, column.type) ? this.held(given, column) : undefined;
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at });
   }
 
@@ -321,8 +321,16 @@ function isPrimaryKey(conflict: NonNullable<Write['conflict']>, table: Table): b
 const TIMES = new Set(['timestamptz', 'timestamp', 'date', 'time', 'timetz']);
 const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
 const AS_IS = new Set(['text', 'varchar', 'citext', 'name', 'enum']);
-/** Types that `storedText` brings to one form. Postgres rewrites the others (money, time) in ways of its own, so what was written says nothing about them. */
-export const HAS_ONE_FORM = new Set([...WHOLE, ...AS_IS, 'numeric', 'float4', 'float8', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date']);
+/** Types that `storedText` brings to one form. */
+const HAS_ONE_FORM = new Set([...WHOLE, ...AS_IS, 'numeric', 'float4', 'float8', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date']);
+
+/**
+ * Whether Postgres holds what was written, in the form of `storedText`. It rewrites money and time in ways of its own,
+ * and it rounds a `numeric` to the digits of the column. The catalog does not have those; most hold cents.
+ */
+export function isKeptAs(value: Scalar | undefined, type: string): boolean {
+  return value === null || HAS_ONE_FORM.has(type) && !(type === 'numeric' && /\.\d{3}/.test(storedText(value ?? null, type) ?? ''));
+}
 
 /** A value as Postgres holds it, in one form. Undefined: it cannot be told. Never throws. */
 export function storedText(value: Scalar, type: string, timeZone?: string | null): string | null | undefined {

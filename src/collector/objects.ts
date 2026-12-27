@@ -1,5 +1,5 @@
 import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen } from '../shared/protocol.js';
-import { HAS_ONE_FORM, isOtherState, storedText, tablesOf } from './cells.js';
+import { isKeptAs, isOtherState, storedText, tablesOf } from './cells.js';
 import type { Table, Text } from './cells.js';
 
 type Row = Record<string, unknown>;
@@ -16,7 +16,7 @@ const isRow = (value: unknown): value is Row => typeof value === 'object' && val
 const isScalar = (value: unknown): value is Scalar => value === null || ['string', 'number', 'boolean'].includes(typeof value);
 const rowsOf = (value: unknown): Row[] => (Array.isArray(value) ? value : [value]).filter(isRow);
 /** Whether `data` names a field. `Prisma.skip` arrives as an object without anything in it. */
-const names = (data: Row, name: string) => data[name] !== undefined && !(isRow(data[name]) && !Object.keys(data[name]).length);
+const names = (data: Row, name: string) => Object.hasOwn(data, name) && data[name] !== undefined && !(isRow(data[name]) && !Object.keys(data[name]).length);
 
 /** What an operation of Prisma or a relational query of Drizzle read and wrote, cell by cell. */
 export function objectCells(event: ObjectsEvent, models: Models, catalog: Catalog): CellChanges {
@@ -117,7 +117,7 @@ class ObjectCells {
     } else if (sets.length) this.toTable(place, 1, sets.map(({ column }) => column.column), args);
     const others = this.allColumns(place)?.filter((name) => !sets.some(({ column }) => column.column === name)) ?? null;
     if (others?.length !== 0) this.toTable(place, null, others, args);
-    for (const data of [create, update]) this.nested(place, data, null, false);
+    for (const data of [create, update]) this.nested(place, data, null, false, false);
   }
 
   private remove(place: Place, args: Row, row: Row | null): void {
@@ -128,8 +128,8 @@ class ObjectCells {
     }
   }
 
-  /** Writes to other models inside `data`. Of what came back, only rows below a new row are surely new too. */
-  private nested(place: Place, data: Row, row: Row | null, isNew: boolean): void {
+  /** Writes to other models inside `data`. Of what came back, only rows below a new row are surely new too. `ran`: false if perhaps none of it happened. */
+  private nested(place: Place, data: Row, row: Row | null, isNew: boolean, ran = true): void {
     for (const field of place.relations) {
       const operations = data[field.name];
       if (!isRow(operations)) continue;
@@ -137,14 +137,14 @@ class ObjectCells {
       const many = isRow(createMany) ? createMany : {}, made = [...rowsOf(create), ...rowsOf(many.data)];
       const back = isNew && !Object.keys(others).length ? rowsOf(row?.[field.name]) : [];
       for (const one of back) this.create(related, {}, one);
-      const isCounted = many.skipDuplicates !== true && !this.event.truncated;
+      const isCounted = ran && many.skipDuplicates !== true && !this.event.truncated;
       if (made.length > back.length) this.toTable(related, isCounted ? made.length - back.length : null, this.allColumns(related), {});
-      for (const one of made) this.nested(related, one, null, true);
+      for (const one of made) this.nested(related, one, null, true, ran);
       for (const [name, value] of Object.entries(others)) {
         if (name === 'update' || name === 'updateMany') {
           const changed = rowsOf(value).map((one) => isRow(one.data) ? one.data : one);
           this.toTable(related, null, changed.flatMap((one) => this.sets(related, one).map(({ column }) => column.column)), {});
-          for (const one of changed) this.nested(related, one, null, false);
+          for (const one of changed) this.nested(related, one, null, false, ran);
         } else if (name === 'upsert' || name === 'connectOrCreate') this.toTable(related, null, this.allColumns(related), {});
         else if (name.startsWith('delete')) this.toTable(related, null, null, {});
         // `connect`, `disconnect` and `set` only change a foreign key, and the models do not say which column that is.
@@ -172,8 +172,7 @@ class ObjectCells {
 
   private cell(place: Place, key: RowKey, column: CatalogColumn, field: Field | undefined, said: Scalar | undefined, row: Row | null, how: 'literal' | 'computed'): void {
     const back = field && row?.[field.name], value = isScalar(back) ? back : said;
-    const isCertain = isScalar(back) || value === null || HAS_ONE_FORM.has(column.type);
-    const stored = field && value !== undefined && isCertain ? this.text(value, field, column) : undefined;
+    const stored = field && value !== undefined && (isScalar(back) || isKeptAs(value, column.type)) ? this.text(value, field, column) : undefined;
     this.changes.writes.push({ ...this.seen, cell: { ...place.table!.name, key, column: column.column }, value, stored, how, ranAt: this.event.at });
   }
 
