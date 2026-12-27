@@ -233,8 +233,9 @@ class Search {
     add(maker.memoizedProps ?? undefined, props, 0);
     if (maker.tag === CLASS) add(maker.memoizedState, kept);
     else for (let hook = maker.memoizedState; hook && typeof hook === 'object' && 'memoizedState' in hook; hook = hook.next) {
-      // `create`: an effect. `queue`: a state, a reducer or a store outside of React; refs and memos have none.
-      if (!hook.memoizedState?.create) add(hook.memoizedState, hook.queue ? kept : null);
+      // `queue`: a state, a reducer or a store outside of React; refs and memos have none. A memo is kept in a pair with what it depends on.
+      const { memoizedState: state, queue } = hook, isMemo = !queue && Array.isArray(state) && state.length === 2 && (state[1] === null || Array.isArray(state[1]));
+      if (!state?.create) add(isMemo ? state[0] : state, queue ? kept : null);
     }
     for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue, kept);
     return holding;

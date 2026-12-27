@@ -1,5 +1,5 @@
 // One page per rule. In each, a second record carries the same number as the one that is asked about.
-import React, { createContext, Fragment, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import React, { createContext, Fragment, useCallback, useContext, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { load, show } from './page.jsx';
 
 const users = [{ id: 'u1', name: 'Ada', coins: 20 }, { id: 'u2', name: 'Bo', coins: 20 }], me = users[0];
@@ -155,11 +155,20 @@ function Hooks() {
   return <b data-t="ref">{seen.current.coins}</b>;
 }
 
+/** React keeps a memo as a list of two: its value, and the list of what it depends on. */
+function Memo() {
+  const [user] = useState({ id: 'u1', name: 'Ada', level: 2, lives: 3 }), title = useMemo(() => user.name.toUpperCase(), [user, user.level, user.lives]), say = useCallback(() => title, [title]);
+  return <p title={title} onClick={say}><b data-t="level">{user.level}</b> <b data-t="lives">{user.lives}</b></p>;
+}
+const Later = () => <ul>{useDeferredValue(users).map((user) => <li key={user.id}><b data-t={`later ${user.id}`}>{user.coins}</b></li>)}</ul>;
+function MemoRows() {
+  const rows = useMemo(() => users.map((user) => ({ ...user, label: user.name })), []), sum = useMemo(() => ({ id: 's1', total: 40 }));
+  return <div><b data-t="total">{sum.total}</b><ul>{rows.map((row) => <li key={row.id}>{row.label} <b data-t={row.id}>{row.coins}</b></li>)}</ul><Later /></div>;
+}
 function Post() {
   const [post] = useState({ id: 'p1', views: 20, title: 't'.repeat(200), body: 'b'.repeat(201) });
   return <article><h1>{post.title}</h1><p data-t="body">{post.body}</p><b data-t="views">{post.views}</b></article>;
 }
-
 // What must not be touched: Next.js reports every look into `params`, a getter may do anything.
 window.touched = [];
 const touchy = (what, target = Promise.resolve({ id: 'u2', coins: 20 })) => new Proxy(target, {
@@ -288,6 +297,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { AskedTwice, Post, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, Memo, MemoRows, Post, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

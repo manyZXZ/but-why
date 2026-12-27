@@ -183,6 +183,14 @@ test('class state and refs are read, effects are not', async () => {
   assert.deepEqual(brief((await askBoth('Wallet', ['mine']))[0]), ['u1.coins at 1: none']);
   assert.deepEqual(brief((await askBoth('Hooks', ['ref']))[0]), ['u2.coins at 1: none']);
 });
+test('a memo is its value: neither the pair it is kept in nor what it depends on is a list of the page', async () => {
+  const counts = await askBoth('Memo', ['level', 'lives']);
+  assert.deepEqual(counts.map(({ rival, ...shown }) => [rival, ...brief(shown)]), [[false, 'u1.level at 1: none'], [false, 'u1.lives at 1: none']]);
+  const [total, two, later] = await askBoth('MemoRows', ['total', 'u2', 'later u2']);
+  assert.deepEqual([total, two].map(brief), [['s1.total at 1: none'], ['u2.coins at 1: bound', 'u1.coins at 1: loose']]);
+  // A deferred list has no queue either, but it is no such pair. The component around it holds the same rows.
+  assert.deepEqual(brief(later), ['u2.coins at 1: bound', 'u2.coins at 2: bound', 'u1.coins at 1: loose', 'u1.coins at 2: loose']);
+});
 test('a long text beside the value is not sent with it', async () => {
   const siblings = { id: 'p1', views: 20, title: 't'.repeat(200) };
   assert.deepEqual((await askBoth('Post', ['views', 'body'])).map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), [[{ key: 'views', siblings }], [{ key: 'body', siblings }]]);
