@@ -36,7 +36,9 @@ async function visit(route, id = 'u3') {
   const { requestId, status, body } = await app.get(`/${route}?id=${id}`);
   await until(() => app.events.some((e) => e.t === 'response' && e.id === requestId), `the events of /${route}`);
   const events = app.events.filter((e) => e.requestId === requestId);
-  return { status, answer: JSON.parse(body), requestId, sql: events.filter((e) => e.t === 'sql'), objects: events.filter((e) => e.t === 'objects') };
+  const sql = events.filter((e) => e.t === 'sql');
+  return { status, answer: JSON.parse(body), requestId, sql, objects: events.filter((e) => e.t === 'objects'),
+    tx: app.events.filter((e) => e.t === 'tx' && sql.some(({ tx }) => tx === e.tx)) };
 }
 
 const namesOf = ({ sql }) => sql[0].fields.map((field) => field.codeName);
@@ -133,6 +135,14 @@ test('a relational query on a connection with a search path of its own says so',
   assert.equal(both.length, 2);
   for (const { result, ownPath } of both) assert.equal(ownPath, result.some(({ body }) => body === 'of tenant b') || undefined);
   assert.equal(both.filter(({ ownPath }) => ownPath).length, 1);
+});
+
+test('two inner transactions side by side: which savepoint is done, and which one the first goes back to', async () => {
+  const { answer, sql, tx } = await visit('sideBySide');
+  assert.deepEqual(answer, [], 'the database holds neither row');
+  assert.deepEqual(tx.map(({ state, savepoint }) => [state, savepoint]),
+    [['savepoint', 'sp1'], ['savepoint', 'sp1'], ['release', 'sp1'], ['rollback-to', 'sp1'], ['commit', null]]);
+  assert.deepEqual(new Set([...tx, ...sql].map((event) => event.tx)).size, 1);
 });
 
 test('raw SQL works where the tool cannot: in a process with frozen built-in objects', async () => {

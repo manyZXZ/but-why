@@ -65,7 +65,7 @@ test('the end of a transaction is reported correctly', async () => {
 test('savepoints keep the transaction open, their names are as Postgres sees them', async () => {
   const { tx } = await visit('/savepoints');
   assert.deepEqual(tx.map(({ state, savepoint }) => [state, savepoint]), [['savepoint', 'My "Point'], ['savepoint', 'mixed'], ['rollback-to', 'My "Point'],
-    ['savepoint', 'mixed'], ['rollback-to', 'mixed'], ['commit', null]]);
+    ['savepoint', 'mixed'], ['rollback-to', 'mixed'], ['release', 'mixed'], ['commit', null]]);
   assert.equal(new Set(tx.map((event) => event.tx)).size, 1);
 });
 

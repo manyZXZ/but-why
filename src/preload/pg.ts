@@ -233,7 +233,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
     if (state === 'savepoint') path.savepoint(savepoint);
     else if (state === 'release') path.release(savepoint);
     else path.rollbackTo(savepoint);
-    if (state !== 'release') changes.push({ tx: connection.tx, state, savepoint });
+    changes.push({ tx: connection.tx, state, savepoint });
   }
   if (!connection.tx) path.end(!error);
 

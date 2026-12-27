@@ -157,6 +157,19 @@ const routes = {
       await pool.end();
     }
   },
+  // Two inner transactions side by side: Drizzle gives both savepoints the same name. The first one fails when the second is done.
+  sideBySide: () => db.transaction(async (tx) => {
+    const second = Promise.withResolvers();
+    const first = tx.transaction(async (inner) => {
+      await inner.insert(notes).values({ id: 'side-1' });
+      await second.promise;
+      throw new Error('the first one fails');
+    });
+    await tx.transaction((inner) => inner.insert(notes).values({ id: 'side-2' }));
+    second.resolve();
+    await first.catch(() => {});
+    return tx.select({ id: notes.id }).from(notes).where(inArray(notes.id, ['side-1', 'side-2']));
+  }),
   inTransaction: (id) => db.transaction((tx) => tx.query.orders.findFirst({ where: eq(orders.userId, id) })),
   everything: () => db.query.users.findMany({ with: { orders: true } }),
   other: () => other.query.people.findFirst(),
