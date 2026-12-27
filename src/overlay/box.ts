@@ -1,5 +1,6 @@
 import type { CardView } from '../shared/sentences.js';
 import { areasOf, type Area, type Clips, type Piece } from './pick.js';
+import { home } from './ready.js';
 import { css } from './style.js';
 
 export interface Mark { piece: Piece; look: 'strong' | 'weak' | 'stale' | 'asked' }
@@ -66,8 +67,9 @@ export class Box {
 
   /** Puts the box above everything. While a modal dialog is open, only what is inside it can be clicked. `moved`: only if the page has taken its place away. */
   raise(moved = false): void {
-    const parent = Array.from(document.querySelectorAll('dialog:modal')).at(-1) ?? document.documentElement;
+    const parent = Array.from(document.querySelectorAll('dialog:modal')).at(-1) ?? home() ?? document.body;
     const moves = this.host.parentNode !== parent;
+    this.host.inert = false;                                 // a dialog library shuts off everything beside its dialog
     if (!moves && (moved || this.card)) return;
     if (moves) parent.append(this.host);
     if (!this.host.showPopover) return;

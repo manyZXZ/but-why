@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { card, failedSave, lostWrite, read, startPage } from './support/overlay.mjs';
 
@@ -18,9 +20,12 @@ const shop = `${recorder}<h1>Profile</h1><p>Coins <b id="coins">20</b></p><p id=
 const kinds = { 20: 'strong', Ada: 'weak', '1,204': 'cache', 'Old mug': 'strong', 41: 'computed', 42: 'candidates' };
 const xray = ({ items }) => items.map(({ text }) => ({ kind: kinds[text] ?? 'missing', stale: text === 'Old mug' }));
 
-/** Opens a page in a browser profile of its own. `said`: everything in its console, and every error that nobody handled. */
-async function open(t, body = shop, { answers, headers, ...options } = {}) {
-  const server = await startPage(body, { xray, card: lostWrite, last: failedSave, ...answers }, headers);
+/**
+ * Opens a page in a browser profile of its own. `said`: everything in its console, and every error that nobody handled.
+ * `late`: scripts by their address, each held back until `arrive[address]()`. The page need not have loaded then.
+ */
+async function open(t, body = shop, { answers, headers, head, late, ...options } = {}) {
+  const server = await startPage(body, { xray, card: lostWrite, last: failedSave, ...answers }, headers, head);
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 900, height: 700 }, ...options });
   t.after(async () => {
     await context.close();
@@ -30,8 +35,16 @@ async function open(t, body = shop, { answers, headers, ...options } = {}) {
   page.setDefaultTimeout(8_000);
   page.on('console', (message) => said.push(`${message.type()}: ${message.text()}`));
   page.on('pageerror', (error) => said.push(`pageerror: ${error}`));
-  await page.goto(server.url);
-  return { page, server, said, box: page.locator('but-why'), card: page.locator('but-why .card'), corner: page.locator('but-why .corner'), lines: page.locator('but-why .marks i') };
+  const arrive = {};
+  for (const [address, script] of Object.entries(late ?? {})) {
+    const held = new Promise((resolve) => { arrive[address] = resolve; });
+    await page.route(`**${address}`, async (route) => {
+      await held;
+      await route.fulfill({ contentType: 'text/javascript', body: script });
+    });
+  }
+  await page.goto(server.url, { waitUntil: late ? 'commit' : 'load' });
+  return { page, server, said, arrive, box: page.locator('but-why'), card: page.locator('but-why .card'), corner: page.locator('but-why .corner'), lines: page.locator('but-why .marks i') };
 }
 
 /** Alt+click in the middle of an element, like a hand does it: Playwright's own click would wait for a disabled button. */
@@ -162,6 +175,79 @@ test('a click that no pointer made reaches the app while the tool is on: an acce
   await page.click('#file');
   await card.getByRole('heading', { name: 'Why 41?' }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.log), []);
+});
+
+/** A script with which React takes over the whole document. */
+async function takeover(version) {
+  const root = fileURLToPath(new URL('..', import.meta.url)), suffix = version === 19 ? '' : `-${version}`;
+  const { outputFiles: [{ text }] } = await build({
+    stdin: { resolveDir: root, loader: 'jsx', contents: `
+      import * as React from 'react';
+      import { hydrateRoot } from 'react-dom/client';
+      const App = () => {
+        const [coins, setCoins] = React.useState(20);
+        React.useEffect(() => { window.taken = true; }, []);
+        return <html lang="en"><head><link rel="icon" href="data:," /></head><body><b id="coins">{coins}</b><button id="buy" onClick={() => setCoins(coins - 1)}>Buy</button></body></html>;
+      };
+      hydrateRoot(document, <App />);` },
+    bundle: true, write: false, format: 'iife', charset: 'utf8', logLevel: 'error', define: { 'process.env.NODE_ENV': '"development"' },
+    alias: { react: `${root}/node_modules/react${suffix}`, 'react-dom': `${root}/node_modules/react-dom${suffix}` },
+  });
+  return text;
+}
+
+const served = '<b id="coins">20</b><button id="buy">Buy</button>';
+
+for (const version of [18, 19]) {
+  test(`React ${version} takes over the whole page long after it has loaded, with lines and a card on it: it finds what the server wrote`, async (t) => {
+    const { page, box, card, lines, said, arrive } = await open(t, `${served}<script type="module">import('/react.js')</script>`, { late: { '/react.js': await takeover(version) } });
+    await page.waitForLoadState('load');
+    const value = await page.$('#coins');
+    await altClick(page, '#coins');
+    await card.getByRole('heading', { name: 'Why 20?' }).waitFor();
+    await page.keyboard.down('Alt');
+    await lines.first().waitFor();
+    arrive['/react.js']();
+    await page.waitForFunction(() => window.taken);
+    assert.equal(await value.evaluate((element) => element.isConnected), true);
+    assert.deepEqual(said.filter((line) => !line.includes('React DevTools')), []);
+    assert.deepEqual([await lines.count() > 0, await card.isVisible()], [true, true]);
+    await page.keyboard.up('Alt');
+    await page.keyboard.press('Escape');
+    await gone(box);
+    await page.click('#buy');
+    assert.equal(await page.textContent('#coins'), '19');
+  });
+
+  test(`React ${version} takes over the whole page while it is still arriving: the tool waits, then shows what was asked`, async (t) => {
+    const { page, box, card, lines, said, arrive } = await open(t, `${served}<script async src="/react.js"></script><script src="/rest.js"></script>`, { late: { '/react.js': await takeover(version), '/rest.js': '' } });
+    await page.locator('#buy').waitFor();
+    const value = await page.$('#coins');
+    await altClick(page, '#coins');
+    await page.keyboard.down('Alt');
+    assert.equal(await box.count(), 0);
+    arrive['/react.js']();
+    await page.waitForFunction(() => window.taken);
+    await card.getByRole('heading', { name: 'Why 20?' }).waitFor();
+    await lines.first().waitFor();
+    assert.equal(await page.evaluate(() => document.readyState), 'loading');
+    assert.equal(await value.evaluate((element) => element.isConnected), true);
+    assert.deepEqual(said.filter((line) => !line.includes('React DevTools')), []);
+    assert.equal(await page.locator('html > but-why').count(), 1);
+  });
+}
+
+test('Alt and a click before the page has a body: the lines come once the page is there', async (t) => {
+  const { page, lines, box, said, arrive } = await open(t, shop, { head: '<script src="/slow.js"></script>', late: { '/slow.js': '' } });
+  await page.waitForFunction(() => document.scripts.length);
+  assert.equal(await page.evaluate(() => document.body), null);
+  await page.keyboard.down('Alt');
+  await page.mouse.click(40, 20);
+  arrive['/slow.js']();
+  await lines.first().waitFor();
+  await page.keyboard.up('Alt');
+  await gone(box);
+  assert.deepEqual(said, []);
 });
 
 test('a number in a longer text is asked on its own, and the one under the pointer gets the card', async (t) => {
@@ -390,10 +476,12 @@ test('a dialog that opens or closes while the tool is on: the box stays where it
   await corner.getByRole('button').click();
   await card.waitFor();
   await page.evaluate(() => own.close());
-  await page.locator('html > but-why').waitFor();
+  await page.locator('body > but-why').waitFor();
   await card.getByRole('button', { name: 'Close' }).click();
   await gone(card);
-  await corner.waitFor();
+  await page.evaluate(() => { for (const element of document.body.children) element.inert = true; });      // what a dialog library does to everything beside its dialog
+  await corner.getByRole('button').click();
+  await card.waitFor();
 });
 
 test('an older answer that comes late does not replace what was clicked since', async (t) => {
