@@ -58,10 +58,11 @@ test('an order has left the filtered list: the word "pending" above the list nam
   assert.equal(await said([inReact('status', { status: 'pending', id: 12 }, { asProp: true }), ...oldAnswer({ row: 'loose' })]), stale, 'the props are the row');
   assert.equal(await said([heading, param]), stale, 'no answer had a list');
   assert.equal(await said([inReact('initialStatus', { initialStatus: 'pending' })]), stale, 'the server gave the status alone, and the component copied it');
-  // `setCoins(rows[0].coins)`: the answer is a list of one row. A number is rarely the name of a filter.
+  // A number can be a filter too: the bookings of room 12. The price: nothing is said after `setCoins(rows[0].coins)`, where the answer is a list of one row.
   const users = world({ users: { id: 'text!', coins: 'int4' } }).request('me', 'GET /api/me').sql('me', 'app/api/me/route.ts:5', 'SELECT id, coins FROM users WHERE id = $1', ['u1'], { table: 'users', rows: [{ id: 'u1', coins: 20 }] }).response('me')
     .request('buy', 'POST /api/buy', { click: 'Buy' }).sql('buy', 'app/api/buy/route.ts:9', 'UPDATE users SET coins = $1 WHERE id = $2', [5, 'u1'], { rowCount: 1 }).response('buy');
-  assert.equal(await users.cause('20', ['me', 'buy'], 5, { origin: 'state', evidence: [inAnswer('me', 'coins', { id: 'u1', coins: 20 }, { row: 'loose' })] }), 'stale: app/api/buy/route.ts:9');
+  assert.equal(await users.cause('20', ['me', 'buy'], 5, { origin: 'state', evidence: [inAnswer('me', 'coins', { id: 'u1', coins: 20 }, { row: 'loose' })] }), 'no');
+  assert.equal(await users.cause('20', ['me', 'buy'], 5, { origin: 'state', evidence: [inAnswer('me', 'coins', { id: 'u1', coins: 20 })] }), 'stale: app/api/buy/route.ts:9', 'the answer was this one user');
 });
 
 test('the page has loaded the filtered list again without the order: the word "pending" above the list is not stale', async () => {

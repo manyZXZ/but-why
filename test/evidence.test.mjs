@@ -480,7 +480,7 @@ test('a text that React did not make: only the answers know it', async () => {
     document.body.insertAdjacentHTML('beforeend', '<p><b data-t="plain">20</b></p>');
     return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
   }));
-  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [],
+  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [], single: false,
     evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false, itemKey: null }] });
 });
 test('a component that ran on the server: its props and those of its owner', async () => {

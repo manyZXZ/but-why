@@ -701,8 +701,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     };
     for (const { from, distance } of groups) if (from === 'react') {
       const { props, lone } = search.holding(makers[distance - 1]!), [given] = look(props.walks).flatMap(({ direct }) => direct);
-      // One digit says nothing: it may be how many of them somebody wants to buy.
-      if (given) add(Array.from(lone).filter((value) => isChoice || !/^-?\d$/.test(String(value))), true, identity(siblingsOf(given.held))?.[1]);
+      if (given) for (const value of lone) add([value], true, identity(siblingsOf(given.held))?.[1]);
     }
     // The best objects that the page still has tell: tied before loose, React before an answer. In a list only the row of the text counts.
     let best: Evidence | null = null;
@@ -730,6 +729,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     if (at) collect(at);
     return elements;
   };
+  const isListed = ({ from, row, itemKey, siblings }: Evidence): boolean => (from === 'react' && row !== 'none') || itemKey !== null
+    || keys.some(({ id }) => Object.values(siblings).some((value) => String(value) === id));
   const valuesOf = (objects: object[], field: string): Scalar[] => objects.map((object) => scalar(read(object, field))).filter((value) => value !== undefined);
   /** The same for an object without an id: a state around it with the same fields is about the same thing. It may be the object itself, and that says nothing. */
   const alike = ({ siblings, key, distance, row, asProp }: Evidence): Scalar[] => {
@@ -748,7 +749,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead() };
+  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead(), single: fiber !== null && all.length > 0 && !all.some(isListed) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();

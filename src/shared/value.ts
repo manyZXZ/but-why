@@ -24,9 +24,11 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
   /**
    * What the page holds by now in place of the shown value: the lone values in the states of the component that got the evidence as props, and the same
    * field of the same record in the nearest state around the text, or else in the newest answer. Nothing where that state has the shown value too: then the
-   * text is still the old one. If a component still has the shown value, a newer one counts only if the text is a choice or the page writes the newer one too.
+   * text is still the old one. If a component still has the shown value, a newer one counts only if the text is a choice, or if the page writes the newer one
+   * too or may say it in other words.
    */
-  held: Scalar[] }
+  held: Scalar[];
+  single: boolean }                                          // the page has the record with the value, but in no list, and no React key names it
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
 const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_key|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
