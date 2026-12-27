@@ -108,11 +108,11 @@ describe('the reader', { concurrency: 4 }, () => {
     assert.ok(app.collector.events.filter((event) => event.t === 'sql').length >= 2);
   });
 
-  test('a short script ends within a second, and its catalog arrives', async (t) => {
+  test('a short script ends soon, and its catalog arrives', async (t) => {
     const collector = await startCollector(t);
     const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/script.mjs'],
       { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: (await database(t)).url } });
-    assert.ok(Number(stdout) < 1_000, stdout);
+    assert.ok(Number(stdout) < 5_000, stdout);                                      // beside other tests; test/speed has the real limit
     assert.equal(stderr, '');
     assert.deepEqual(collector.events.filter(({ t: kind }) => kind === 'sql' || kind === 'catalog').map((event) => event.t).sort(), ['catalog', 'sql']);
   });
