@@ -13,11 +13,11 @@ before(async () => {
   await postgres.sql(`
     create type role as enum ('member', 'admin');
     create table users (user_id text primary key, name text, coin_balance integer not null, role role not null default 'member',
-      joined_at timestamptz, settings jsonb, bio text);
+      joined_at timestamptz, settings jsonb, bio text, pause interval);
     create schema shop;
     create table shop.orders (id integer primary key, user_id text not null, total numeric(10, 2) not null, placed_at timestamp);
     create table notes (id text primary key, body text);
-    insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}' from generate_series(0, 24) n;
+    insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}', null, '1 day' from generate_series(0, 24) n;
     insert into shop.orders select n, 'u' || n % 25, 10.50, '2026-12-27 09:00:00' from generate_series(0, 249) n;`);
   app = await startApp([process.execPath, file], { env: { DATABASE_URL: postgres.url } });
 });
@@ -37,7 +37,7 @@ async function visit(route, id = 'u3') {
 
 const namesOf = ({ sql }) => sql[0].fields.map((field) => field.codeName);
 
-for (const name of ['awaited', 'returned', 'executed', 'selected', 'shared', 'prepared', 'raw', 'later']) {
+for (const name of ['awaited', 'returned', 'executed', 'selected', 'shared', 'prepared', 'raw', 'recovered', 'proxied', 'later']) {
   test(`${name}: 20 parallel requests keep their line and request`, async () => {
     const hits = await Promise.all(range(20).map((n) => app.get(`/${name}?id=u${n}`)));
     for (const { id, requestId, status } of hits) {
@@ -58,7 +58,7 @@ test('the names of the code come with the columns', async () => {
   assert.deepEqual(namesOf(await visit('nested')), ['customer', 'number', 'total', 'twice']);
   assert.deepEqual(namesOf(await visit('returning')), ['now', 'who']);
   assert.deepEqual(namesOf(await visit('joined')),
-    ['id', 'userId', 'total', 'placedAt', 'id', 'name', 'coins', 'role', 'joinedAt', 'settings', 'bio']);
+    ['id', 'userId', 'total', 'placedAt', 'id', 'name', 'coins', 'role', 'joinedAt', 'settings', 'bio', 'pause']);
   assert.deepEqual(namesOf(await visit('first')), ['coins', 'twice']);
   assert.deepEqual(namesOf(await visit('raw')), [null]);
 });
@@ -72,7 +72,7 @@ test('a relational query: its rows, the rows inside them, and the tables they be
     t: 'objects', via: 'drizzle', db: sql[0].db, tx: null, model: 'users', action: 'findMany', args: {}, truncated: false, error: null,
     requestId, site: { file, line: app.lineOf('relational') },
     result: [{ id: 'u4', name: 'Name 4', coins: answer[0].coins, role: 'admin', joinedAt: '2026-12-27T09:00:00.000Z', settings: { omitted: true },
-      bio: answer[0].bio, orders: answer[0].orders.map(({ id }) => ({ id, ...order })) }],
+      bio: answer[0].bio, pause: { omitted: true }, orders: answer[0].orders.map(({ id }) => ({ id, ...order })) }],
   });
   assert.equal(objects.length, 1);
   assert.equal(event.result[0].orders.length, 10);
@@ -85,7 +85,7 @@ test('a relational query: its rows, the rows inside them, and the tables they be
   assert.deepEqual(models, { t: 'models', db: sql[0].db, models: {
     users: { schema: null, table: 'users', fields: [column('id', 'user_id', 'text'), column('name', 'name', 'text'), column('coins', 'coin_balance', 'integer'),
       column('role', 'role', 'role', 'enum'), column('joinedAt', 'joined_at', 'timestamp with time zone'), column('settings', 'settings', 'jsonb'),
-      column('bio', 'bio', 'text'), relation('orders', 'orders')] },
+      column('bio', 'bio', 'text'), column('pause', 'pause', 'interval'), relation('orders', 'orders')] },
     orders: { schema: 'shop', table: 'orders', fields: [column('id', 'id', 'integer'), column('userId', 'user_id', 'text'),
       column('total', 'total', 'numeric(10, 2)'), column('placedAt', 'placed_at', 'timestamp'), relation('customer', 'users')] },
     notes: { schema: null, table: 'notes', fields: [column('id', 'id', 'text'), column('body', 'body', 'text')] },
@@ -111,10 +111,22 @@ test('200 objects are kept, counted with the rows inside', async () => {
   assert.equal(result.reduce((sum, user) => sum + 1 + user.orders.length, 0), 200);
 });
 
-test('a text of 5,000 characters is omitted', async () => {
-  await postgres.sql(`update users set bio = repeat('x', 5000) where user_id = 'u24'`);
+test('a text of 5,000 characters is omitted, and JSON that is a text', async () => {
+  await postgres.sql(`update users set bio = repeat('x', 5000), settings = '"dark"' where user_id = 'u24'`);
   const { objects: [{ result, truncated }] } = await visit('relational', 'u24');
-  assert.deepEqual([result[0].bio, truncated], [{ omitted: true }, false]);
+  assert.deepEqual([result[0].bio, result[0].settings, truncated], [{ omitted: true }, { omitted: true }, false]);
+});
+
+test('a second schema for the same database joins the first, and is sent once', async () => {
+  const sent = () => app.events.filter((e) => e.t === 'models');
+  const [first] = sent();
+  await visit('other');
+  await visit('other');
+  await visit('first');
+  const [, second, ...others] = sent();
+  assert.deepEqual(others, []);
+  const people = { schema: null, table: 'users', fields: [{ name: 'key', column: 'user_id', kind: 'scalar', type: 'text', labels: null }] };
+  assert.deepEqual(second, { t: 'models', db: first.db, models: { ...first.models, people } });
 });
 
 test('a relational query that fails: the app gets its error, no objects are sent', async () => {
