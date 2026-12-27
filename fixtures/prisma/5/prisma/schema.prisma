@@ -1,0 +1,43 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN // no "@map(" here: it keeps its name
+  MEMBER @map("member_role")
+
+  @@map("role_kind")
+}
+
+model User {
+  id        String   @id
+  email     String   @unique
+  name      String?
+  coins     Int      @default(50) @map("coin_balance")
+  price     Decimal  @default(12.50) @db.Decimal(10, 2)
+  big       BigInt   @default(9007199254740993)
+  role      Role     @default(MEMBER)
+  createdAt DateTime @default(now()) @map("created_at")
+  bio       String?
+  meta      Json?
+  photo     Bytes?
+  tags      String[]
+  orders    Order[]
+
+  @@map("users")
+}
+
+model Order {
+  id     Int     @id
+  total  Decimal @db.Decimal(10, 2)
+  userId String  @map("user_id")
+  user   User    @relation(fields: [userId], references: [id])
+
+  @@map("orders")
+}
