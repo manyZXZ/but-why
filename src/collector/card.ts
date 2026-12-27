@@ -1,24 +1,26 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableName, TableWrite } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite } from '../shared/protocol.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, onlyReads, pageOf, type Diagnosis } from './diagnose.js';
+import { cellId, diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, onlyReads, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
+  readAt: Site[];                                                                                              // every line with which the request of `read` got this value, in order: nobody can tell which of them the page shows
   requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
-  noQuery: boolean;                                                                                            // nothing was found, and the app has not used a database yet
+  noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
-export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[] }  // the last action, in the corner
+export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
+  noQuery: boolean }                                                                                           // the app has not used a database yet
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
-export interface Question { requestIds: string[]; shown: Shown; label: string | null; page: string; lang: Lang }
+export interface Question { requestIds: string[]; incomplete: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 const LONG = 8;                                              // letters of a secret that no ordinary text has by chance
@@ -67,6 +69,9 @@ const decoded = (part: string): string => {
 const isRandom = (part: string): boolean => part.length >= 16 && (part.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= 3;
 /** How the page shortens the words beside a value. */
 const asLabel = (text: string): string => text.replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})?!.%]+$/gu, '');
+
+/** A place in the code. The columns of a key may have these names too, but a key holds nothing but texts. */
+const isSite = (part: object): part is Site => 'file' in part && 'line' in part && typeof part.line === 'number';
 
 /** What the card is made of, besides the reads: `like` is a read of the cell that `writes` and `now` belong to. */
 interface Met { like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; evidence?: Shown['evidence'] }
@@ -225,7 +230,7 @@ class Mask {
     const walk = (part: unknown): unknown => {
       if (typeof part === 'string') return inside.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
       if (Array.isArray(part)) return part.map(walk);
-      if (!part || typeof part !== 'object' || ('file' in part && 'line' in part)) return part;
+      if (!part || typeof part !== 'object' || isSite(part)) return part;
       return Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, key === 'changedFiles' ? inner : walk(inner)]));
     };
     return inside.length ? walk(value) as T : value;
@@ -234,15 +239,18 @@ class Mask {
 
 /** The files that were saved again after a request ran them. A file that cannot be found says nothing. */
 async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sources: Sources): Promise<string[]> {
-  const changed = new Set<string>();
-  await Promise.all(seen.map(async ({ requestId, site, at }) => {
+  const files = new Map<string, { requestId: string | null; file: string; at: number }>();
+  for (const { requestId, site, at } of seen) {
+    const name = site && fileOfRequest(requestId, site.file);
+    if (name) files.set(name, { requestId, file: site.file, at: Math.min(at, files.get(name)?.at ?? at) });
+  }
+  const changed = await Promise.all([...files].map(async ([name, { requestId, file, at }]) => {
     const run = requestId === null ? undefined : sources.store.request(requestId)?.run;
     const folder = run === undefined ? null : sources.root(run);
-    if (!site || folder === null) return;
-    const file = await stat(path.resolve(folder, site.file)).catch(() => null);
-    if (file && file.mtimeMs > at) changed.add(fileOfRequest(requestId, site.file));
+    const found = folder === null ? null : await stat(path.resolve(folder, file)).catch(() => null);
+    return found && found.mtimeMs > at ? [name] : [];
   }));
-  return [...changed];
+  return changed.flat();
 }
 
 // ---- The card of a value
@@ -278,6 +286,21 @@ function isWriter(write: CellWrite | undefined, read: CellRead, tableWrites: Tab
   return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && other.how !== 'insert' && other.how !== 'delete');
 }
 
+/** Whether the data comes from a server that runs without the tool: the answers that hold the value do, or nothing the page asked for led to the database. */
+function isFromUnwatched(requests: RequestInfo[], evidence: Shown['evidence']): boolean {
+  const named = requests.filter(({ id }) => evidence.some(({ requestId }) => requestId === id));
+  return (named.length ? named : requests).every(({ queries }) => !queries.length)
+    && (named.length ? named.every(({ unwatched }) => unwatched) : requests.some(({ unwatched }) => unwatched));
+}
+
+/** Every line with which its request read this value from the cell, in order. */
+function linesOf(read: CellRead, store: History): Site[] {
+  const again = read.requestId === null ? [] : store.reads([read.requestId])
+    .filter((other) => other.requestId === read.requestId && !other.fromWrite && other.stored === read.stored && cellId(other.cell) === cellId(read.cell));
+  const lines = [read, ...again].sort((a, b) => a.at - b.at).flatMap(({ site }) => site ?? []);
+  return lines.filter(({ file, line }, i) => lines.findIndex((one) => one.file === file && one.line === line) === i);
+}
+
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
   const { source } = card;
   const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.suspect, ...card.writes, ...card.later, ...card.readRows,
@@ -286,16 +309,17 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
-  const { store } = sources, lacking = 'read' in source ? [] : pageOf(store, requestIds).requests;
-  const facts = { source, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
+export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, shown, label, page, lang }: Question): Promise<Card> {
+  const { store } = sources, isPicked = 'read' in source;
+  const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
-    truncated: lacking.some(({ truncated }) => truncated), incomplete: lacking.some(({ incomplete }) => incomplete), forgotWrites: store.forgotWrites,
-    noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root) };
+    truncated: !isPicked && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: !isPicked && incomplete, forgotWrites: store.forgotWrites,
+    noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
+    unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };
 
   if ('read' in source) {
     const { read } = source;
-    if (!read.fromWrite) facts.read = read;
+    if (!read.fromWrite) Object.assign(facts, { read, readAt: linesOf(read, store) });
     if (read.cell.key) {
       facts.now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const writes = store.writes(read.cell);                    // only now: a write may have arrived while the database was asked
@@ -315,7 +339,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
   const { suspect } = facts, writes = [...facts.writes, ...facts.later];
   const requests = requestsOf(facts, store);
   const counted = 'requestId' in source ? store.request(source.requestId) : undefined;
-  const changedFiles = await findChanged([...writes, ...(suspect ? [suspect] : []),
+  const changedFiles = await findChanged([...writes, ...facts.readRows, ...facts.readAt.map((site) => ({ ...facts.read!, site })), ...(suspect ? [suspect] : []),
     ...facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.readBefore] : [])),
     ...(counted ? [newestQuery(counted)] : [])], sources);
 
@@ -338,13 +362,14 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
 /** `sameClick` and `later` as in `diagnoseAction`, `requestIds`: what the page has asked for. */
 export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], requestIds: string[], page: string, lang: Lang): Promise<ActionCard | null> {
   const sent = sameClick.filter(({ method }) => !onlyReads(method)).sort((a, b) => a.at - b.at);
-  const found = diagnoseAction(sent, later);
+  const noQuery = !sources.store.queried([...requestIds, ...sameClick.map(({ id }) => id)], sources.root);
+  const found = noQuery ? null : diagnoseAction(sent, later);                   // nobody saw what became of it
   const shown = found?.kind === 'not-saved' ? found.request : sent.filter(({ writes }) => writes > 0).at(-1) ?? sent.at(-1);
   if (!shown) return null;
   const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: shown.tableWrites, addresses: [withoutQuery(page), withoutQuery(shown.path)] });
   const request = mask.request(shown);
-  const sites = [shown.rolledBack, ...shown.errors.map(({ site }) => site), ...shown.tableWrites.map(({ site }) => site)];
+  const sites = [shown.rolledBack, ...[...shown.errors, ...shown.tableWrites, ...shown.wrote].map(({ site }) => site)];
   const changedFiles = await findChanged(sites.map((site) => ({ requestId: shown.id, site, at: shown.at })), sources);
-  const action = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles });
-  return { ...action, line: actionLine(action.request, lang), prompt: actionPrompt(action, mask.address(page), lang) };
+  const action = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles, noQuery });
+  return { ...action, line: actionLine(action.request, lang, noQuery), prompt: actionPrompt(action, mask.address(page), lang) };
 }

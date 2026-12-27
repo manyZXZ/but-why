@@ -78,6 +78,7 @@ test('two buttons at once: the card, the text for the AI and the last action', a
   const tr = await card('20', PAGE, coinsOf('again'), { page: '/profile?tab=1', label: 'Paran', lang: 'tr' });
   assert.equal(tr.prompt, `Ekrandaki değer: 20 (sayfa /profile, "Paran" yazısının yanında)
 Kaynak: users.coins, id = u1 (güçlü eşleşme)
+Okundu: GET /api/me, app/api/me/route.ts:6
 Geçmiş, yeniden eskiye:
   20   POST /api/buy    app/api/buy/route.ts:31    (50 okumuştu: route.ts:24)
   150  POST /api/daily  app/api/daily/route.ts:18
@@ -86,6 +87,7 @@ Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.`)
   const en = await card('20', PAGE, coinsOf('again'), { label: 'Coins' });
   assert.equal(en.prompt, `Value on screen: 20 (page /profile, next to "Coins")
 Source: users.coins, id = u1 (strong match)
+Read: GET /api/me, app/api/me/route.ts:6
 History, newest first:
   20   POST /api/buy    app/api/buy/route.ts:31    (had read 50: route.ts:24)
   150  POST /api/daily  app/api/daily/route.ts:18

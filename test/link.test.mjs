@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { giveProof } from '../dist/shared/proof.js';
 import { stopTree, until } from './support/app.mjs';
 import { startCollector, startStranger } from './support/collector.mjs';
 import { freePort } from './support/postgres.mjs';
@@ -222,23 +225,26 @@ test('the collector reads values and asks for the catalog', async (t) => {
 test('delivered: what was sent before it has arrived, also what was on its way', async (t) => {
   const collector = await startCollector(t, { delay: 100 });
   const app = run(t, collector, `send(event(0)); await new Promise((resolve) => { setTimeout(resolve, 50); });
-    send(event(1)); await delivered(); say('delivered'); await word(); process.disconnect();`);
-  await app.says('delivered');
+    send(event(1)); say(await delivered() ? 'all has arrived' : 'something has not'); await word(); process.disconnect();`);
+  await app.says('all has arrived');
   assert.deepEqual(numbers(collector.events), [0, 1]);
   app.tell('end');
   await app.ended;
 });
 
 test('delivered: at once with nothing to wait for or without a collector, after half a second in any case', async (t) => {
-  const timed = 'const wait = async () => { const start = performance.now(); await delivered(); return performance.now() - start; };';
+  // It listens, so it does not end before it has said something.
+  const timed = `process.on('message', () => {}); const wait = async () => { const start = performance.now(), all = await delivered(); return [performance.now() - start, all]; };`;
   const slow = await startCollector(t, { delay: 3_000 });
   const patient = run(t, slow, `${timed} const idle = await wait(); send(event(0)); say(JSON.stringify([idle, await wait()])); process.disconnect();`);
-  const [idle, late] = JSON.parse((await patient.ended).out);
+  const [[idle, nothing], [late, all]] = JSON.parse((await patient.ended).out);
   assert.ok(idle < 250 && late > 450 && late < 2_000, `${idle} ms, ${late} ms`);
+  assert.deepEqual([nothing, all], [true, false], 'whether all has arrived');
   // The first wait lasts until it is known that nobody is there.
-  const alone = run(t, await nowhere(), `${timed} send(event(0)); await wait(); send(event(1)); say(String(await wait())); process.disconnect();`);
-  const { out } = await alone.ended;
-  assert.ok(Number(out) < 250, `${out} ms`);
+  const alone = run(t, await nowhere(), `${timed} send(event(0)); await wait(); send(event(1)); say(JSON.stringify(await wait())); process.disconnect();`);
+  const { out } = await alone.ended, [time, any] = JSON.parse(out);
+  assert.ok(time < 250, out);
+  assert.equal(any, false);
 });
 
 test('a script ends at once, its last events arrive and it does not notice the wait', async (t) => {
@@ -315,6 +321,25 @@ test('an answer that the web server of the collector gives by itself, as after a
   app.tell('go on');
   await until(() => numbers(collector.events).length === 2, 'the second event');
   assert.deepEqual([numbers(collector.events), late], [[1, 2], []]);
+  assert.equal((await app.ended).err, '');
+});
+
+test('the connection ends right after the proof: nothing goes out on the next one, which may lead to another program', async (t) => {
+  const asked = [], server = createServer((request, response) => {
+    asked.push(`${request.method} ${request.url}`);
+    giveProof('it', request, response);
+    response.writeHead(200, { connection: 'close' }).end();
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const app = run(t, { url: `http://127.0.0.1:${server.address().port}`, token: 'it' }, `${listening}
+    const { askCollector } = await import('./dist/preload/link.js');
+    send(event(1)); say(await askCollector({ url: process.env.BUT_WHY_URL, token: 'it' }, '/api/card', { method: 'POST' }).catch(({ code }) => code));
+    await word(); process.disconnect();`);
+  await app.says('ECONNRESET');
+  await until(() => asked.length > 6, 'several looks for each connection');
+  assert.deepEqual([...new Set(asked)], ['GET /health']);
+  app.tell('end');
   assert.equal((await app.ended).err, '');
 });
 
