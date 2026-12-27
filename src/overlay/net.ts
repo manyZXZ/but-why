@@ -1,3 +1,4 @@
+import { hostAt, MARK } from '../shared/page.js';
 import { mayAsk } from '../shared/policy.js';
 import type { AppEvent } from '../shared/protocol.js';
 
@@ -22,7 +23,6 @@ declare global {
 interface Action { id: string; element: Element; label: string | null; at: number; sure: boolean; enter: boolean }
 
 const ID = 'x-but-why-request';
-const MARK = 'x-but-why';                                    // on every answer of the tool's own part of the server
 const TAB = '__but-why-tab';
 const OWN = '/__but-why/';
 const SCRIPT = `${OWN}overlay.js`;
@@ -101,16 +101,21 @@ function barrier(): NoAnswer | null {
 /** Asks the collector. Never rejects: whatever goes wrong becomes a `NoAnswer`. */
 export async function ask(name: string, body: unknown): Promise<any> {
   if (barrier()) return barred;
-  let answer: Response;
+  let answer: Response, text: string;
   try {
     answer = await post(name, body);
+    text = await answer.text();
   } catch (error) {
     // If a policy did this that is not in the page, the browser says so right after the error.
     await new Promise((resolve) => { setTimeout(resolve, 50); });
     return barred ?? { error: String(error), why: 'silent' };
   }
-  if (!answer.headers.has(MARK)) return { error: `HTTP ${answer.status}`, why: 'silent' };
-  return answer.ok ? answer.json().catch((error: unknown) => ({ error: String(error) })) : { error: `HTTP ${answer.status}` };
+  if (!text.startsWith(MARK)) return { error: `HTTP ${answer.status}`, why: 'silent' };
+  try {
+    return answer.ok ? JSON.parse(text) : { error: `HTTP ${answer.status}` };
+  } catch (error) {
+    return { error: String(error) };
+  }
 }
 
 /** The browser says that a policy has stopped something. One that a server in front of the app has added is known only from here. */
@@ -411,7 +416,7 @@ function tabId(): string {
 /** Starts to watch the page. `id` is the request that the page itself came with, `host` the name that it called the server by. */
 export function startNet(id: string | null, host?: string): void {
   // A server in front of the app has changed the name. The tool answers no page of another server.
-  if (host && host !== location.host) barred = { error: host, why: 'address' };
+  if (host && hostAt(location.protocol, host) !== location.host) barred = { error: host, why: 'address' };
   window.__BUT_WHY_PAGE__ = { tab: tabId(), requests: [{ id, method: 'GET', path: location.pathname, status: null, running: false, clickId: null, label: null, json: null }] };
   listen('click', onClick);
   listen('submit', onSubmit);

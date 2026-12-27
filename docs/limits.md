@@ -10,6 +10,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.
 - No answers on a page with such a policy in a `<meta>` tag. The card says so.
 - No answers on a page opened through another server that changes the `Host` header. The card names the address that works.
+- No script on a page that your app's service worker requests in its own way instead of with `fetch(event.request)`.
+- A service worker that answers pages from its cache first keeps them with the script of But Why. Without But Why, such a page asks for a script that is not there. Clear the site's data then.
 - `next dev` with webpack is not supported. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
 - Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.

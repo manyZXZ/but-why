@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
-import { access, rm } from 'node:fs/promises';
+import { access, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -11,6 +12,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { mayAsk } from '../dist/shared/policy.js';
 import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
+import { cert, key } from './support/certificate.mjs';
 import { freePort } from './support/postgres.mjs';
 import { startRecorder } from './support/recorder.mjs';
 
@@ -77,6 +79,8 @@ const saves = (page, id, address, wait) => page.evaluate(([id, address, wait]) =
   const save = () => fetch(address, { method: 'POST' });
   document.getElementById(id).onclick = () => { if (wait === undefined) save(); else setTimeout(save, wait); };
 }, [id, address, wait]);
+/** One right after the other: on a busy machine a click of the mouse can take longer than the save that it has to come before. */
+const clicks = (page, ...ids) => page.evaluate((ids) => { for (const id of ids) document.getElementById(id).click(); }, ids);
 const requestOf = (address) => until(() => recorder.events.find((event) => event.t === 'request' && event.path === address), `the request ${address}`);
 /** Holds Alt, clicks the number and waits for this card. Returns what the corner said before the click. */
 async function askFor(page, title, note = '') {
@@ -99,15 +103,20 @@ async function violations(page) {
   });
   return () => page.evaluate(() => window.violations);
 }
-/** A server in front of the app, without the tool. `host`: the name it calls the app by, else the one it is called by itself. `policy`: what it adds to every page. */
-async function startFront(t, { host, policy }) {
-  const server = http.createServer((request, response) => {
+/**
+ * A server in front of the app, without the tool. `host`: the name it calls the app by, else the one it is called by itself. `policy`: what it adds to every page.
+ * `secure`: it speaks HTTPS. `drops`: it hands no header on that begins with "x-".
+ */
+async function startFront(t, { host, policy, secure, drops }) {
+  const hand = (request, response) => {
     const { method, url, headers } = request;
-    request.pipe(http.request(app.url + url, { method, headers: { ...headers, host: host ?? headers.host } }, (answer) => {
-      response.writeHead(answer.statusCode, { ...answer.headers, ...(policy && { 'content-security-policy': policy }) });
+    request.pipe(http.request(app.url + url, { method, headers: { ...headers, host: host ?? headers.host, ...(secure && { 'x-forwarded-proto': 'https' }) } }, (answer) => {
+      const known = Object.entries(answer.headers).filter(([name]) => !drops || !name.startsWith('x-'));
+      response.writeHead(answer.statusCode, { ...Object.fromEntries(known), ...(policy && { 'content-security-policy': policy }) });
       answer.pipe(response);
     }));
-  }).listen(0, '127.0.0.1');
+  };
+  const server = (secure ? https.createServer({ key, cert }, hand) : http.createServer(hand)).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   return `http://localhost:${server.address().port}`;
@@ -146,8 +155,7 @@ test('a request 1,500 ms after the click belongs to nobody', async () => {
 test('a request 450 ms after the click belongs to nobody if another button was pressed meanwhile', async () => {
   const { page, close } = await open();
   await saves(page, 'save', '/api/delayed-1', 450);
-  await page.click('#save');
-  await page.click('#other');
+  await clicks(page, 'save', 'other');
   const { clickId, label } = await answered(page, '/api/delayed-1');
   assert.deepEqual([clickId, label], [null, null]);
   await close();
@@ -156,9 +164,8 @@ test('a request 450 ms after the click belongs to nobody if another button was p
 test('a request 450 ms after two clicks on the same button has its name', async () => {
   const { page, close } = await open();
   await saves(page, 'save', '/api/delayed-2', 450);
-  await page.click('#save');
-  await page.evaluate(() => { document.getElementById('save').textContent = 'Saving'; });
-  await page.click('#save');
+  await page.evaluate(() => { document.getElementById('save').addEventListener('click', ({ currentTarget }) => { currentTarget.textContent = 'Saving'; }); });
+  await clicks(page, 'save', 'save');
   assert.equal((await answered(page, '/api/delayed-2')).label, 'Save now');
   await until(async () => (await requests(page)).filter((entry) => entry.path === '/api/delayed-2').length === 2, 'the second save');
   const twice = (await requests(page)).filter((entry) => entry.path === '/api/delayed-2');
@@ -575,6 +582,9 @@ test('a strict policy lets the script run, and a page without <head> keeps its l
   await messageAbout((await answered(strict.page, '/api/me')).id);
   assert.deepEqual(strict.said, []);
   await strict.close();
+  const two = await open(under("script-src 'nonce-a'; script-src-elem 'nonce-b'"));
+  assert.deepEqual([await two.page.evaluate(() => typeof window.__BUT_WHY_PAGE__), two.said], ['object', []]);
+  await two.close();
 
   const { page, said, close } = await open(`${app.url}/no-head`);
   assert.deepEqual(await page.evaluate(() => [!!window.__BUT_WHY_PAGE__.requests[0].id, document.documentElement.lang, document.documentElement.className, document.compatMode, document.body.innerText]),
@@ -662,6 +672,51 @@ test('a page that is open at another address than its server knows, through a se
   await answered(page, '/api/through-a-front');
   assert.equal(await askFor(page, ...sentences), sentences.join(' '));
   assert.deepEqual([said, recorder.calls.length], [[], calls]);
+  await close();
+});
+
+test('a click is answered through a server in front of the app', async (t) => {
+  recorder.answer = ({ url }) => ({ '/api/xray': [], '/api/card': { error: 'as the collector said' } })[url] ?? null;
+  t.after(() => { recorder.answer = () => ({}); });
+  const [usual, secure, strict] = await Promise.all([startFront(t, { host: 'shop.localhost:80' }), startFront(t, { host: 'shop.localhost:443', secure: true }), startFront(t, { drops: true })]);
+  const ports = [[80, usual], [443, secure]].map(([port, front]) => `MAP shop.localhost:${port} 127.0.0.1:${new URL(front).port}`);
+  const own = await chromium.launch({ channel: 'chrome', headless: true, args: [`--host-resolver-rules=${ports}`] });
+  t.after(() => own.close());
+  for (const [name, address] of [
+    ['that adds the port to the name which a browser leaves out', 'http://shop.localhost/'],
+    ['the same under policies that name this server', under('default-src shop.localhost:80; connect-src shop.localhost', 'connect-src shop.localhost:80').replace(app.url, 'http://shop.localhost')],
+    ['that speaks HTTPS, under a policy that asks for it', under('default-src https:').replace(app.url, 'https://shop.localhost')],
+    ['that drops the headers it does not know', strict],
+  ]) {
+    await t.test(name, async () => {
+      const { page, said, close } = await open(address, await own.newContext({ locale: 'en-US', ignoreHTTPSErrors: true }));
+      await askFor(page, 'But Why could not answer: as the collector said');
+      assert.deepEqual(said, []);
+      await close();
+    });
+  }
+});
+
+test('a service worker of the app that hands page loads on: the page has the script, also after a reload', async () => {
+  const { page, said, close } = await open();
+  await page.evaluate(async () => {
+    const { serviceWorker } = navigator, controlled = new Promise((resolve) => { serviceWorker.addEventListener('controllerchange', resolve, { once: true }); });
+    await serviceWorker.register('/worker.js');
+    await controlled;
+  });
+  const [first] = await requests(page);
+  await page.reload();
+  const [controlled, second] = await page.evaluate(() => [!!navigator.serviceWorker.controller, window.__BUT_WHY_PAGE__?.requests[0]]);
+  assert.ok(controlled);
+  assert.ok(second?.id && second.id !== first.id, 'no script');
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('a page that the browser saves as a file is in there as the app has sent it', async () => {
+  const { page, close } = await open();
+  const [saved] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => Object.assign(document.createElement('a'), { href: '/no-head', download: '' }).click())]);
+  assert.equal(await readFile(await saved.path(), 'utf8'), await (await fetch(`${plain.url}/no-head`)).text());
   await close();
 });
 

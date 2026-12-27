@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import { MARK } from '../../dist/shared/page.js';
 import { actionLine, actionPrompt, cardPrompt } from '../../dist/shared/sentences.js';
 
 /**
@@ -17,7 +18,7 @@ export async function startPage(body, answers = {}, headers = {}, head = '') {
       for await (const part of request) parts.push(part);
       const sent = JSON.parse(Buffer.concat(parts).toString());
       asked.push({ name, body: sent });
-      return response.setHeader('content-type', 'application/json').setHeader('x-but-why', '1').end(JSON.stringify(await answers[name]?.(sent) ?? null));
+      return response.setHeader('content-type', 'application/json').end(MARK + JSON.stringify(await answers[name]?.(sent) ?? null));
     }
     if (pathname.startsWith('/api/')) return pathname === '/api/never' ? undefined : response.setHeader('x-but-why-request', pathname).end('{}');
     if (pathname.startsWith('/file')) return response.end('a file');
