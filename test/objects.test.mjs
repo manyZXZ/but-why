@@ -503,6 +503,12 @@ test('an update that gives the row another key: the one in where is no longer it
   assert.deepEqual([rows('update', { where, data }, null, missing), rows('updateMany', { where, data }, { count: 0 })], Array(2).fill([['mails', ['mail'], 0, { mail: '5' }]]));
   const nested = (changes) => toRows(run('User.update', { where: { id: 'u1' }, data: { mails: { update: { where, data: changes } } } }, { id: 'u1' }, more));
   assert.deepEqual([nested(data), nested({ n: 5 })], [[['mails', ['mail'], null, null]], [['mails', ['n'], null, { mail: '5' }]]]);
+  // The same if the key is computed from what was set.
+  const computed = { ...more, catalog: catalogOf({ ...TABLES, mails: { mail: 'int4*=n', n: 'int4' } }) };
+  const update = (result) => run('Mail.update', { where, data: { n: 6 } }, result, computed);
+  assert.deepEqual([update({ n: 6 }), update({ n: 6, mail: 12 })].map((changes) => [changes.writes.map(({ cell }) => [cell.column, cell.key.mail]), toRows(changes), changes.reads.map(({ cell }) => cell.key)]),
+    [[[], [['mails', ['n', 'mail'], 1, null]], [null]], [[['n', '12'], ['mail', '12']], [], [{ mail: '12' }, { mail: '12' }]]]);
+  assert.deepEqual(toRows(run('Mail.updateMany', { where, data: { n: 6 } }, { count: 1 }, computed)), [['mails', ['n', 'mail'], 1, null]]);
 });
 test('a trigger can keep a row that a delete wants to remove, and change it: 0 rows are normal', () => {
   const change = (where, more) => [run('User.delete', { where }, null, { ...missing, ...more }), run('User.deleteMany', { where }, { count: 0 }, more)]

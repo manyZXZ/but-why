@@ -291,13 +291,13 @@ class ObjectCells {
 
   /** The key of a row: from the result, else from the values it was given, else from `where`. A trigger may have written another text than the one in `data`. */
   private key(place: Place, row: Row | null, { data, where }: Row, rounded = false): RowKey | null {
-    const key: RowKey = {};
+    const key: RowKey = {}, written = isRow(data) ? this.written(place, data) : [];
     for (const column of place.table?.key ?? []) {
       const field = fieldOf(place, column);
       if (!field) return null;
       const back = row?.[field.name];
       const text = isScalar(back) ? this.back(back, field, column, rounded)
-        : !isRow(data) || !names(data, field.name) ? this.asked(equal(place, where, field.name), field, column)
+        : !isRow(data) || !written.includes(column.column) ? this.asked(equal(place, where, field.name), field, column)
         : column.triggered && isText(column.type) ? undefined : this.held(given(data, field).value, field, column);
       if (text === null || text === undefined) return null;
       key[column.column] = text;
@@ -344,8 +344,8 @@ class ObjectCells {
 
   /** The key of the row that `where` names, unless the write has given it another one. */
   private keyInWhere(place: Place, { where, data }: Row, rows: number | null): RowKey | null {
-    const isMoved = rows !== 0 && isRow(data) && this.sets(place, data).some(({ column }) => column.primaryKey);
-    return isMoved ? null : this.key(place, null, { where });
+    const written = rows !== 0 && isRow(data) ? this.written(place, data) : [];
+    return place.table?.key.some(({ column }) => written.includes(column)) ? null : this.key(place, null, { where });
   }
 
   private toUnknownTable(how: How, rows: number | null): void {
