@@ -22,6 +22,7 @@ export interface History {
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
+  outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
 }
@@ -167,6 +168,12 @@ export class HistoryStore implements History {
     };
     this.infos.set(id, info);
     return info;
+  }
+
+  outermost(id: string): string {
+    let owner = this.requests.get(id);
+    while (owner?.parent) owner = owner.parent;
+    return owner?.id ?? id;
   }
 
   action(tab: string): RequestInfo[] {

@@ -1,10 +1,10 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
+import type { CellRead, CellWrite, Failure, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { diagnoseAction, diagnoseValue, holds, isLater, onlyReads, type Diagnosis } from './diagnose.js';
+import { diagnoseAction, diagnoseValue, holds, isLater, onlyReads, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
@@ -20,7 +20,6 @@ export interface Question { requestIds: string[]; shown: Shown; label: string | 
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 
-export const cellId = ({ db, schema, table, key, column }: Cell): string => JSON.stringify([db, schema, table, key && Object.entries(key).sort(), column]);
 const withoutQuery = (address: string): string => address.replace(/^https?:\/\/[^/?#]*/i, '').replace(/[?#].*$/s, '') || '/';
 
 // ---- Values that must not be shown
@@ -156,23 +155,12 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
   return requests;
 }
 
-export function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
-  const byCell = new Map<string, CellRead[]>();
-  for (const read of reads) {
-    const id = cellId(read.cell), same = byCell.get(id);
-    if (same) same.push(read);
-    else byCell.set(id, [read]);
-  }
-  return (cell) => byCell.get(cellId(cell)) ?? [];
-}
-
 export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
   const { store } = sources;
-  const pageRequests = requestIds.flatMap((id) => store.request(id) ?? []);
   const mask = new Mask();
   const facts = { source, page: withoutQuery(page), label, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
-    truncated: !('read' in source) && pageRequests.some(({ truncated }) => truncated), forgotWrites: store.forgotWrites };
+    truncated: !('read' in source) && pageOf(store, requestIds).requests.some(({ truncated }) => truncated), forgotWrites: store.forgotWrites };
 
   if ('read' in source) {
     const { read } = source;
@@ -181,12 +169,11 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
       facts.now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const writes = store.writes(read.cell);                    // only now: a write may have arrived while the database was asked
       const older = writes.filter((write) => !isLater(write, read));
-      const writer = older[0], winner = writes[0]?.requestId;
+      const writer = older[0];
       facts.writes = older.slice(0, MOST_WRITES);
       facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
       facts.writerSeen = writer !== undefined && writer.how !== 'deleted' && (writer.stored === undefined || holds(writer.stored, read.stored));
-      facts.diagnoses = diagnoseValue({ shown, source, read, writes, pageRequests, now: facts.now, request: (id) => store.request(id),
-        writerReads: winner ? readsByCell(store.reads([winner]))(read.cell) : [], pageReads: readsByCell(store.reads(requestIds))(read.cell) });
+      facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
       Object.assign(facts, explain(facts.now, read, writes[0], store.tableWrites(read.cell)));
     }
   } else {
