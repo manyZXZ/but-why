@@ -227,6 +227,32 @@ test('what was read does not outlive the task: a later question sees the new sta
   assert.deepEqual([old, late].map((shown) => counted(shown).map(({ siblings }) => siblings.coins)), [[50], [40]]);
 });
 
+test('labelFor: what a person would call the value', async () => {
+  const long = 'The number of coins that this player has collected so far';
+  const pages = [
+    ['<p>Coins <b data-t="x">20</b></p>', 'Coins'], ['<p>Coins:\n  <b data-t="x">20</b></p>', 'Coins'], ['<p data-t="x">Coins: 20</p>', 'Coins'], ['<li>Ada Lovelace - <b data-t="x">20</b></li>', 'Ada Lovelace'],
+    ['<p>Coins <b data-t="x" aria-label="Balance">20</b></p>', 'Balance'], ['<p>Coins <b aria-label="Balance"><i data-t="x">20</i></b></p>', 'Balance'],
+    ['<label for="out">Total</label><p>Coins <output id="out" data-t="x">20</output></p>', 'Total'], ['<label>Total <output data-t="x">20</output></label>', 'Total'], ['<label><b data-t="x">20</b> points left</label>', 'points left'],
+    ['<table><thead><tr><th>Name</th><th>Coins</th></tr></thead><tbody><tr><td>Ada</td><td data-t="x">20</td></tr></tbody></table>', 'Coins'],
+    ['<table><thead><tr><th colspan="2">Player</th><th>Coins</th></tr></thead><tbody><tr><td>1</td><td>Ada</td><td><b data-t="x">20</b></td></tr></tbody></table>', 'Coins'],
+    ['<table><tr><th>Name</th><th>Coins</th></tr><tr><td>Ada</td><td data-t="x">20</td></tr></table>', 'Coins'], ['<table><tr><th>Coins</th><td data-t="x">20</td></tr></table>', 'Coins'],
+    ['<table><tr><td>Coins</td><td data-t="x">20</td></tr></table>', 'Coins'], ['<dl><dt>Level</dt><dd>7</dd><dt>Coins</dt><dd data-t="x">20</dd></dl>', 'Coins'],
+    ['<div><h3>Coins</h3><div><p><b data-t="x">20</b></p></div></div>', 'Coins'], ['<li><b>Ada</b> <i>7</i> <b data-t="x">20</b></li>', 'Ada'], [`<p>${long} <b data-t="x">20</b></p>`, long.slice(0, 40)],
+    // The value stands over its label. The text before it belongs to the card before it.
+    ['<div><div><b>7</b><i>Level</i></div><div><b data-t="x">20</b><i>Coins</i></div></div>', null], ['<b data-t="x">20</b>', null], ['<p>7 <b data-t="x">20</b></p>', null],
+  ];
+  const page = await open('19', 'cases', 'OwnBalance');
+  try {
+    const labels = await page.evaluate((all) => all.map((html) => {
+      document.body.innerHTML = html;
+      return collector.labelFor(window.textIn('x'));
+    }), pages.map(([html]) => html));
+    assert.deepEqual(labels.map((label, i) => [pages[i][0], label]), pages);
+  } finally {
+    await page.close();
+  }
+});
+
 // ---- 348 texts of ordinary pages, to the end: which cell does the collector name?
 
 /** What the history knows after the requests of this page. */
@@ -243,6 +269,7 @@ function historyOf({ reads, data }) {
     known: {
       request: (id) => (requests.has(id) ? { id, run: 'run', method: 'GET', path: id.slice(4), status: 200, at: 1, tab: null, clickId: null, label: null, writes: 0, tableWrites: [], rolledBack: null,
         queries: [{ file: 'api.ts', line: 1 }], errors: [], truncated: false, unanswered: false } : undefined),
+      reads: (ids) => reads.filter(({ requestId }) => ids.includes(requestId)),
       rowsWithKey: (value) => [...rows.values()].filter(({ key }) => Object.values(key).includes(value)),
     },
   };
@@ -256,7 +283,7 @@ function verdict(source, truth) {
 /** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */
 const UNSEEN = ['order-plain row-u2', 'Profile static', 'F9 sum-1', 'H5 pct', 'H5 left', 'ProductPage avg', 'Usage mb'];
 
-for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at most 7 wrong strong matches and none that is not known`, async () => {
+for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at most 7 wrong strong matches and none that is not known`, async (t) => {
   const queue = [...first.map((page) => ({ ...page, early: true })), ...rest], results = [];
   await Promise.all(Array.from({ length: 6 }, async () => {
     const tab = await browser.newPage();
@@ -274,6 +301,7 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: 348 texts, at
     }
   }));
   const count = (list, kind) => list.filter((result) => result.verdict === kind).length, early = results.filter((result) => result.early);
+  t.diagnostic(`strong: ${count(results, 'right strong')} right, ${count(results, 'wrong strong')} wrong; of the first 117: ${count(early, 'right strong')} right, ${count(early, 'wrong strong')} wrong`);
   assert.deepEqual([early.length, results.length], [117, 348]);
   assert.deepEqual(results.filter((result) => result.verdict === 'wrong strong').map(({ name }) => name).filter((name) => !UNSEEN.includes(name)), [], 'a new wrong strong match');
   assert.ok(count(early, 'wrong strong') <= 5 && count(early, 'right strong') >= 55, `the first 117: ${count(early, 'wrong strong')} wrong, ${count(early, 'right strong')} right`);
