@@ -602,13 +602,12 @@ test('words in a column called key name a feature, a page or a right, and are sh
     }
     hides([card, last], '•••');
   }
-  const elsewhere = await checkout('permissions', { id: 'int4!', key: 'text' }, []).card(shownAs('checkout', { evidence: [inReact('key', { key: 'checkout', on: true })] }), ['start']);
-  assert.equal(elsewhere.text, 'checkout', 'it came from no database');
 });
 
 test('everything else in a column called key is hidden', async () => {
   const flags = { key: 'text!', enabled: 'bool' };
-  for (const key of ['K7P2QX', 'sk_live_51Hq8ZbXyz', 'checkout2', 'Checkout', 'abcd efgh ijkl mnop', 'reset_password', 'abcdefghijklmnopqrstuvwxyz', 'cart-']) {
+  for (const key of ['K7P2QX', 'sk_live_51Hq8ZbXyz', 'checkout2', 'Checkout', 'newCheckout', 'NEW_CHECKOUT', 'abcd efgh ijkl mnop', 'reset_password', 'cart-',
+    'abcdefghijklmnop', 'abcd-efgh-ijkl-mnop', 'correct-horse-battery-staple']) {
     const w = checkout('feature_flags', flags, [{ key, enabled: true }]);
     const card = await w.card(shownAs(key, { evidence: [inAnswer('start', 'key', { key, enabled: true })] }), ['start'], key, { page: `/features/${encodeURIComponent(key)}` });
     assert.deepEqual([card.source.kind, card.text, card.now, card.page], ['strong', '•••', { stored: '•••' }, '/features/•••'], key);
@@ -617,6 +616,43 @@ test('everything else in a column called key is hidden', async () => {
   for (const [column, as] of [['api_key', {}], ['key', { key: 'secretKey' }]]) {
     const w = world({ apps: { id: 'int4!', [column]: 'text' } }).request('list', 'GET /api/apps').sql('list', 'app/api/apps/route.ts:4', `SELECT id, ${column} FROM apps`, [], { table: 'apps', rows: [{ id: 1, [column]: 'checkout' }], as }).response('list');
     assert.equal((await w.card(shownAs('checkout', { evidence: [inAnswer('list', as.key ?? column, { id: 1 })] }), ['list'], 'checkout')).text, '•••', as.key ?? column);
+  }
+});
+
+test('a plain word in a column called key is hidden too if the table is one of keys, invites or sessions', async () => {
+  const tables = ['api_keys', 'license_keys', 'licenses', 'Licence', 'invites', 'team_invites', 'TeamInvite', 'invitations', 'coupons', 'voucher_codes', 'credentials', 'userSessions', 'tokens',
+    'app_secrets', 'webhooks', 'davetler', 'LİSANSLAR', 'kupon'];
+  // With a value beside it the table looks like one of settings: a coupon and what it is worth.
+  for (const table of tables) for (const columns of [{ id: 'int4!', key: 'text', uses: 'int4' }, { key: 'text!', value: 'int4' }]) for (const key of ['checkout', 'quiet-river-lamp', 'quietRiverLamp']) {
+    const row = 'uses' in columns ? { id: 1, key, uses: 40 } : { key, value: 40 }, [number] = Object.keys(row).slice(-1), w = checkout(table, columns, [row]), name = `${table}(${Object.keys(columns)}): ${key}`;
+    const value = await w.card(shownAs(key, { evidence: [inAnswer('start', 'key', row)] }), ['start'], key);
+    assert.deepEqual([value.source.kind, value.text, value.now], ['strong', '•••', { stored: '•••' }], name);
+    const beside = await w.card(shownAs('40', { evidence: [inAnswer('start', number, row)] }), ['start'], 40, { label: key, page: `/join/${key}` });
+    assert.deepEqual([beside.source.kind, beside.label, beside.page], ['strong', '•••', '/join/•••'], name);
+    // A folder may be called like the key. Files are never hidden.
+    for (const card of [value, beside]) hides(key === 'checkout' ? { ...card, writes: [], requests: {}, prompt: card.prompt.replaceAll('app/checkout/', '') } : card, key);
+  }
+});
+
+test('a row that was not read has no table, which may be one of keys: only the name of a setting beside its value is shown, and only if the page read no table of keys', async () => {
+  for (const [table, siblings, key, isShown] of [['coupons', { on: true }, 'quiet-river-lamp'], ['coupons', { value: 40 }, 'quiet-river-lamp'], ['settings', { on: true }, 'quiet-river-lamp'],
+    ['settings', { value: 40 }, 'abcdefghijklmnop'], ['settings', { value: 40 }, 'siteName'], ['settings', { value: 40 }, 'quiet-river-lamp', true]]) {
+    const w = world({ [table]: { key: 'text!', value: 'int4' } }).request('list', 'GET /api/list').sql('list', 'app/api/list/route.ts:4', `SELECT * FROM ${table}`, [], { table, rows: [{ key: 'theme', value: 1 }], truncated: true }).response('list');
+    const card = await w.card(shownAs(key, { evidence: [inAnswer('list', 'key', { key, ...siblings })] }), ['list']);
+    assert.deepEqual([card.source.kind, card.text], ['missing', isShown ? key : '•••'], `${table}: ${key}`);
+    if (!isShown) hides(card, key);
+  }
+  const elsewhere = await checkout('permissions', { id: 'int4!', key: 'text' }, []).card(shownAs('checkout', { evidence: [inReact('key', { key: 'checkout', on: true })] }), ['start']);
+  assert.equal(elsewhere.text, '•••');
+});
+
+test('a value beside it does not make a key a name: the same words are shown in a table of settings as in any other', async () => {
+  for (const [key, isShown] of [['theme', true], ['hero.title.size', true], ['stripe_secret_key', true], ['a.b.c.d', false], ['siteName', false], ['SMTP_HOST', false], ['abCdEfGhIjKl', false],
+    ['abcdefghijklmnop', false], ['correct-horse-battery-staple', false], ['ABCDE-FGHIJ-KLMNO', false], ['K7P2QX', false]]) for (const as of [{}, { key: 'setting_key' }]) {
+    const w = world({ settings: { key: 'text!', value: 'text' } }).request('list', 'GET /api/settings').sql('list', 'app/api/settings/route.ts:4', 'SELECT * FROM settings', [], { table: 'settings', rows: [{ key, value: 'dark' }], as }).response('list');
+    const name = as.key ?? 'key', card = await w.card(shownAs(key, { evidence: [inAnswer('list', name, { [name]: key, value: 'dark' })] }), ['list'], key);
+    assert.deepEqual([card.source.kind, card.text, card.now], ['strong', isShown ? key : '•••', { stored: isShown ? key : '•••' }], `${name}: ${key}`);
+    if (!isShown) hides(card, key);
   }
 });
 
