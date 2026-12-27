@@ -1,7 +1,9 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from './generated/prisma/index.js';
+import runtime from './generated/prisma/runtime/client.js';
 
 export { Prisma };
+export const { makeTypedQueryFactory: typed } = runtime;
 
 const { DATABASE_URL: connectionString, ADAPTER_SCHEMA: schema, ADAPTER_NAME: name } = process.env;
 const pg = new PrismaPg({ connectionString }, schema ? { schema } : undefined);

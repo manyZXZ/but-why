@@ -2,7 +2,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { open, Prisma } from './client.mjs';
+import { open, Prisma, typed } from './client.mjs';
 
 const seven = Prisma.prismaVersion.client.startsWith('7');
 const prisma = open();
@@ -179,6 +179,7 @@ if (prisma.$use) {
   middleware.$use((params, next) => next(params.action === 'delete' ? { ...params, action: 'update', args: { ...params.args, data: { name: 'deleted' } } } : params));
 }
 
+const nameById = typed('SELECT name FROM users WHERE id = $1');
 const beforeAnyRequest = prisma.user.findUnique({ where: { id: 'u1' } }); // early
 const worker = new AsyncResource('worker');
 
@@ -209,6 +210,8 @@ const routes = {
     prisma.user.findUnique({ where: { id } }),
     prisma.$executeRaw`UPDATE users SET name = 'raw' WHERE id = ${id}`, // rawBatch
   ]),
+  typed: ({ id }) => prisma.$queryRawTyped(nameById(id)), // typed
+  unsafe: ({ id }) => prisma.$queryRawUnsafe('SELECT name FROM users WHERE id = $1', id), // unsafe
   minimal: ({ id }) => viaMinimal(id),
   method: ({ id }) => new Users(prisma).first(id),
   stored: async () => {
@@ -231,6 +234,7 @@ const routes = {
   chained: () => prisma.order.findUnique({ where: { id: 1 } }).user(),
   chainedList: ({ id }) => prisma.user.findUnique({ where: { id } }).orders({ where: { id: { lt: 4 } }, select: { id: true } }),
   many: () => prisma.order.findMany({ orderBy: { id: 'asc' } }),
+  noArguments: () => prisma.user.findMany(),
   nested: () => prisma.user.findMany({ where: { id: { in: ['u0', 'u1'] } }, include: { orders: true }, orderBy: { id: 'asc' } }),
   manyIds: () => prisma.order.findMany({ where: { id: { in: Array.from({ length: 1000 }, (_, i) => i + 1) } }, take: 1 }),
   write: ({ id }) => prisma.user.update({ where: { id }, select: { id: true },
@@ -277,6 +281,7 @@ if (seven) {
     same: async ({ id, how }) => {
       await together(6);
       if (how === 'outside') return sameText(prisma, id);
+      if (how === 'array') return prisma.$transaction([sameText(prisma, id)]);
       return prisma.$transaction(async (tx) => {
         await sameText(tx, id);
         await sameText(tx, id);
