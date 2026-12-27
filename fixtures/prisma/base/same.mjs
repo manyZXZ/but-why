@@ -44,7 +44,8 @@ for (const errorFormat of ['colorless', 'minimal']) {
   };
 
   await prisma.user.findFirst();
-  await count('20 at once', () => Promise.all(Array.from({ length: 20 }, (_, n) => prisma.user.findUnique({ where: { id: `u${n}` }, select: { id: true } }))));
+  await count('20 at once', () => Promise.all(Array.from({ length: 20 }, (_, n) =>
+    prisma.user.findUnique({ where: { id: `u${n}` }, select: { id: true } }))));
   await count('Decimal, BigInt, Date', () => prisma.user.findUnique({ where: { id: 'u8' }, select: { price: true, big: true, createdAt: true } }));
   await count('raw', () => prisma.$queryRaw`SELECT big, price, created_at FROM users WHERE id = ${'u8'}`);
   await count('never awaited', async () => void prisma.user.update({ where: { id: 'u8' }, data: { name: 'never' } }));
@@ -53,7 +54,10 @@ for (const errorFormat of ['colorless', 'minimal']) {
     return [await query, await query, Object.prototype.toString.call(query), Object.keys(query)];
   });
   await count('$transaction([..])', () => prisma.$transaction([
-    prisma.user.update({ where: { id: 'u8' }, data: { coins: { increment: 1 } }, select: { id: true } }), prisma.$executeRaw`UPDATE users SET name = 'x' WHERE id = 'u9'`, prisma.order.count()]));
+    prisma.user.update({ where: { id: 'u8' }, data: { coins: { increment: 1 } }, select: { id: true } }),
+    prisma.$executeRaw`UPDATE users SET name = 'x' WHERE id = 'u9'`,
+    prisma.order.count(),
+  ]));
 
   await fails('P2002', () => prisma.user.create({ data: { id: 'u8', email: 'x' } }));
   await fails('P2025', async () => { await prisma.user.update({ where: { id: 'nobody' }, data: { coins: 1 } }); });

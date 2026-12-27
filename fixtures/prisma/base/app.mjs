@@ -7,6 +7,7 @@ import { open, Prisma, typed } from './client.mjs';
 const seven = Prisma.prismaVersion.client.startsWith('7');
 const prisma = open();
 const minimal = open({ errorFormat: 'minimal' });
+const pretty = open({ errorFormat: 'pretty' });
 
 const setName = (client, id, name) => client.user.update({ where: { id }, data: { name } });
 const setNameRaw = (client, id, name) => client.$executeRaw`UPDATE users SET name = ${name} WHERE id = ${id}`;
@@ -48,12 +49,19 @@ const cases = {
   'too slow, then more work': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    await setName(tx, 'u2', name);
+    await Promise.all([setName(tx, 'u2', name), setName(tx, 'u3', name)]);
   }, { timeout: 100 }),
   'too slow': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await new Promise((resolve) => setTimeout(resolve, 300));
   }, { timeout: 100 }),
+  'a write after the end': async (name) => {
+    const ended = await prisma.$transaction(async (tx) => {
+      await setName(tx, 'u1', name);
+      return { tx };
+    });
+    await swallow(setName(ended.tx, 'u2', name));
+  },
   'savepoint by hand': (name) => prisma.$transaction(async (tx) => {
     await setName(tx, 'u1', name);
     await tx.$executeRawUnsafe('SAVEPOINT "My ""point"');
@@ -71,7 +79,8 @@ const cases = {
   'array, last one fails': (name) => prisma.$transaction([setName(prisma, 'u1', name), setName(prisma, 'u2', name), taken(prisma)]),
   'array, one in the middle fails': (name) => prisma.$transaction([setName(prisma, 'u1', name), taken(prisma), setName(prisma, 'u2', name)]),
   'array, a missing row': (name) => prisma.$transaction([setName(prisma, 'u1', name), setName(prisma, 'nobody', name)]),
-  'array, a wrong field': (name) => prisma.$transaction([setName(prisma, 'u1', name), prisma.user.update({ where: { id: 'u2' }, data: { nofield: 1 } })]),
+  'array, a wrong field': (name) => prisma.$transaction([
+    setName(prisma, 'u1', name), prisma.user.update({ where: { id: 'u2' }, data: { nofield: 1 } })]),
   'array behind a slow extension': (name) => {
     const slow = prisma.$extends({ query: { user: { async update({ args, query }) {
       await new Promise((resolve) => setTimeout(resolve, 15));
@@ -176,7 +185,8 @@ const inCents = prisma.$extends({ query: { user: { update: ({ args, query }) => 
 let middleware;
 if (prisma.$use) {
   middleware = open();
-  middleware.$use((params, next) => next(params.action === 'delete' ? { ...params, action: 'update', args: { ...params.args, data: { name: 'deleted' } } } : params));
+  middleware.$use(({ action, args, ...rest }, next) =>
+    next({ ...rest, ...(action === 'delete' ? { action: 'update', args: { ...args, data: { name: 'deleted' } } } : { action, args }) }));
 }
 
 const nameById = typed('SELECT name FROM users WHERE id = $1');
@@ -241,11 +251,13 @@ const routes = {
     data: { price: new Prisma.Decimal('19.90'), big: 5n, createdAt: new Date('2026-01-02T03:04:05.006Z'), role: 'ADMIN',
       meta: { set: { increment: 1 } }, tags: ['z'], photo: Buffer.from([1]), bio: 'y'.repeat(3000), coins: { decrement: 30 } } }),
   fieldNamedData: async ({ id }) => {
-    const orders = { createMany: { data: [{ id: 901, total: 1, data: { b: 1 } }] }, update: { where: { id: 901 }, data: { data: { c: 1 }, total: 2 } } };
+    const orders = { createMany: { data: [{ id: 901, total: 1, data: { b: 1 } }] },
+      update: { where: { id: 901 }, data: { data: { c: 1 }, total: 2 } } };
     await prisma.order.update({ where: { id: 300 }, data: { data: { a: 1 }, total: 3 } });
     return prisma.user.update({ where: { id }, data: { orders }, select: { orders: { where: { id: 901 }, select: { data: true, total: true } } } });
   },
   rawObject: ({ id }) => prisma.$queryRaw`SELECT ${{ __proto__: null, id, big: 5n }}::jsonb AS "value"`,
+  wrongField: () => swallow(pretty.user.findMany({ where: { nofield: 1 } })),
   invalidDate: () => swallow(prisma.user.findFirst({ where: { createdAt: new Date('nonsense') } })).then(() => 'fine'),
   raw: ({ id }) => prisma.$queryRaw`SELECT id, coin_balance FROM users WHERE id = ${id}`,
 };
@@ -281,7 +293,7 @@ if (seven) {
     same: async ({ id, how }) => {
       await together(6);
       if (how === 'outside') return sameText(prisma, id);
-      if (how === 'array') return prisma.$transaction([sameText(prisma, id)]);
+      if (how === 'array') return prisma.$transaction([sameText(prisma, id), prisma.user.count()]);   // for one query alone, Prisma sends no BEGIN
       return prisma.$transaction(async (tx) => {
         await sameText(tx, id);
         await sameText(tx, id);
