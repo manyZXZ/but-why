@@ -1,7 +1,10 @@
 import type { AppEvent } from '../shared/protocol.js';
 
 /** A request of this page. The first one in the list is the page itself. */
-export interface PageRequest { id: string | null; method: string; path: string; status: number | null; clickId: string | null; label: string | null; json: unknown }  // id null: no answer came
+export interface PageRequest { id: string | null;            // null: no answer, or one from a server without the tool
+  method: string; path: string; status: number | null;       // null: no answer. The page itself has one, but does not know it
+  running: boolean;                                          // false once the answer or the failure is known
+  clickId: string | null; label: string | null; json: unknown }
 
 declare global {
   interface Window { __BUT_WHY_PAGE__: { tab: string; requests: PageRequest[] } }
@@ -178,14 +181,14 @@ function pathOf(address: string): string | null {
 
 function record(method: string, path: string): PageRequest {
   const { requests } = window.__BUT_WHY_PAGE__;
-  const entry: PageRequest = { id: null, method: method.toUpperCase(), path, status: null, ...starter(), json: null };
+  const entry: PageRequest = { id: null, method: method.toUpperCase(), path, status: null, running: true, ...starter(), json: null };
   requests.push(entry);
   if (requests.length > REQUESTS + 1) requests.splice(1, requests.length - REQUESTS - 1);
   return entry;
 }
 
 function answered(entry: PageRequest, id: string | null, status: number): void {
-  Object.assign(entry, { id, status });
+  Object.assign(entry, { id, status, running: false });
   announce(entry);
 }
 
@@ -238,6 +241,9 @@ function watchFetch(): void {
         if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
       });
       return response;
+    }, (error: unknown) => {
+      entry.running = false;
+      throw error;
     });
   };
   window.fetch = watched;
@@ -251,7 +257,9 @@ function watchXhr(): void {
 
   const changed = (xhr: XMLHttpRequest): void => {
     const { entry, size } = calls.get(xhr)!;
-    if (!entry || xhr.readyState < 2 || !xhr.status) return;
+    if (!entry || xhr.readyState < 2) return;
+    entry.running = false;
+    if (!xhr.status) return;                                 // it failed, or the app gave it up
     // All headers at once: asking for one that another origin does not show writes to the console.
     const headers = xhr.getAllResponseHeaders();
     const header = (name: string): string | null => new RegExp(`^${name}:\\s*(.*?)\\s*$`, 'im').exec(headers)?.[1] ?? null;
@@ -272,16 +280,25 @@ function watchXhr(): void {
         this.addEventListener('readystatechange', () => quietly(() => changed(this)));
         this.addEventListener('progress', ({ loaded }) => quietly(() => { calls.get(this)!.size = loaded; }));
       }
+      const { entry } = calls.get(this) ?? {};
+      if (entry) entry.running = false;                      // one that is still open ends here, without an event
       calls.set(this, { method: String(args[0]), path: pathOf(String(args[1])), entry: null, size: 0 });
     });
     return open.apply(this, args);
   };
   const watchedSend = function (this: XMLHttpRequest, ...args: Parameters<typeof send>): void {
-    quietly(() => {
+    const entry = quietly(() => {
       const call = calls.get(this);
-      if (call && call.path !== null) call.entry = record(call.method, call.path);
+      // A second `send` without `open` is an error of the app and no request.
+      if (!call || call.path === null || call.entry) return null;
+      return call.entry = record(call.method, call.path);
     });
-    return send.apply(this, args);
+    try {
+      return send.apply(this, args);
+    } catch (error) {
+      if (entry) entry.running = false;                      // one that the app waits for tells of its failure only here
+      throw error;
+    }
   };
   prototype.open = watchedOpen as typeof open;
   prototype.send = watchedSend;
@@ -307,7 +324,7 @@ function tabId(): string {
 
 /** Starts to watch the page. `id` is the request that the page itself came with. */
 export function startNet(id: string | null): void {
-  window.__BUT_WHY_PAGE__ = { tab: tabId(), requests: [{ id, method: 'GET', path: location.pathname, status: null, clickId: null, label: null, json: null }] };
+  window.__BUT_WHY_PAGE__ = { tab: tabId(), requests: [{ id, method: 'GET', path: location.pathname, status: null, running: false, clickId: null, label: null, json: null }] };
   listen('click', onClick);
   listen('submit', onSubmit);
   watchFetch();

@@ -27,7 +27,7 @@ after(() => Promise.all([app?.stop(), back?.stop(), plain?.stop(), recorder?.sto
 /** One request with exactly these headers. */
 function send(address, { method = 'GET', headers = {}, content } = {}) {
   return new Promise((resolve, reject) => {
-    http.request(address, { method, headers, agent: false }, (answer) => {
+    http.request(address, { method, headers, agent: false, signal: AbortSignal.timeout(15_000) }, (answer) => {
       const parts = [];
       answer.on('data', (part) => parts.push(part)).on('error', reject)
         .on('end', () => resolve({ status: answer.statusCode, message: answer.statusMessage, headers: answer.headers, body: Buffer.concat(parts) }));
@@ -35,7 +35,8 @@ function send(address, { method = 'GET', headers = {}, content } = {}) {
   });
 }
 
-const id = ({ headers }) => headers['x-but-why-request'];
+/** Without an id the tool has switched itself off. It says why, and nobody waits for events that never come. */
+const id = ({ headers }) => headers['x-but-why-request'] ?? assert.fail(`no id: ${app.output.join('')}`);
 const html = (answer) => answer.body.toString().replace(TAG, '[script]');
 const events = (t) => recorder.events.filter((event) => event.t === t);
 /** Every event of the requests before this one has arrived: a process sends them in order. */
