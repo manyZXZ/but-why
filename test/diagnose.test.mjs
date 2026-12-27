@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { storedText } from '../dist/collector/cells.js';
 import { diagnoseAction, diagnoseValue } from '../dist/collector/diagnose.js';
 import { cellOf, shownAs, story } from './support/history.mjs';
 
@@ -109,6 +110,28 @@ for (const [name, build, options, expected] of screens) test(`${name}: ${expecte
   assert.equal(kinds(look(build(), options)), expected);
   assert.equal(kinds(look(build(), { ...options, now: null })), expected, 'without the current value');
   assert.equal(kinds(look(build(), { ...options, now: 'unreadable' })), expected, 'the current value could not be read');
+});
+
+/** Type, what Postgres says about the cell, and what each library gives the app for it. */
+const unchanged = [
+  ['numeric', '12.50', { pg: '12.50', Drizzle: '12.50', Prisma: '12.5' }],
+  ['timestamp', '2026-12-27 09:00:00', { pg: '2026-12-27T09:00:00.000+03:00', Drizzle: '2026-12-27 09:00:00', Prisma: '2026-12-27T09:00:00.000Z' }],
+  ['date', '2026-12-27', { pg: '2026-12-27T00:00:00.000+03:00', Drizzle: '2026-12-27', Prisma: '2026-12-27T00:00:00.000Z' }],
+  ['bpchar', 'ab', { pg: 'ab   ', Drizzle: 'ab   ', Prisma: 'ab   ' }],
+  ['timestamptz', '2026-12-27 12:00:00+03', { pg: '2026-12-27T12:00:00.000+03:00', Drizzle: '2026-12-27 12:00:00+03', Prisma: '2026-12-27T09:00:00.000Z' }],
+];
+for (const [type, text, seen] of unchanged) for (const [library, value] of Object.entries(seen)) test(`${type} read through ${library} has not changed: none`, () => {
+  const store = page(price, value, { stored: storedText(value, type) });
+  const judge = (now) => kinds(look(store, { by: 'open', cell: price, text: 'as the page writes it', now }));
+  assert.equal(judge(storedText(text, type)), 'none');
+  for (const same of Object.values(seen)) later(store, price, same, { stored: storedText(same, type) });
+  assert.deepEqual([judge(storedText(text, type)), judge(null)], ['none', 'none'], 'the same value was written again');
+});
+
+test('a timestamptz that moved by three hours, as pg and Postgres write it: stale', () => {
+  const stored = (text) => storedText(text, 'timestamptz');
+  const store = page(price, '2026-12-27T12:00:00.000+03:00', { stored: stored('2026-12-27T12:00:00.000+03:00') });
+  assert.equal(kinds(look(store, { by: 'open', cell: price, text: 'Dec 27, 2026, 9:00', now: stored('2026-12-27 15:00:00+03') })), 'stale');
 });
 
 test('changed without a write that was seen: stale with the current value, without a writer', () => {
