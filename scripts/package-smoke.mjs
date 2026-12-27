@@ -40,7 +40,15 @@ const git = (...args) => run('git', ['-c', 'user.name=smoke', '-c', 'user.email=
 
 try {
   await mkdir(temp);
-  await shell(`npm pack --pack-destination "${work}"`, repo);
+  const { stdout: report } = await shell(`npm pack --json --pack-destination "${work}"`, repo);
+  const [{ files }] = JSON.parse(report.slice(report.indexOf('[\n')));
+  const unwanted = files.map((file) => file.path).filter((file) => !/^(dist\/|LICENSE$|README\.md$|docs\/README\.tr\.md$|package\.json$)/.test(file));
+  assert.deepEqual(unwanted, [], 'files that do not belong in the package');
+  // Every source map carries its sources: src/ is not in the package.
+  for (const { path: file } of files.filter((entry) => entry.path.endsWith('.map'))) {
+    const map = JSON.parse(await readFile(path.join(repo, file), 'utf8'));
+    assert.ok(map.sources.every((_, at) => map.sourcesContent?.[at]), `${file} points at a source that is not there`);
+  }
   const packed = (await readdir(work)).find((name) => name.endsWith('.tgz'));
   assert.ok(packed, 'npm pack made no tarball');
   const tarball = path.join(work, packed);
