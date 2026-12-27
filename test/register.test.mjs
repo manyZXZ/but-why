@@ -109,9 +109,10 @@ test('it says which libraries it cannot watch, and that stays the last word', as
     'node_modules/pg-native/index.js': '',
     'node_modules/drizzle-orm/package.json': '{ "version": "9.8.7" }',
     'node_modules/drizzle-orm/good.js': 'exports.A = class { [Symbol.toStringTag] = "QueryPromise"; };',
+    'node_modules/drizzle-orm/node-postgres/session.js': 'const { entityKind } = {}; exports.C = class { static [entityKind] = "NodePgSession"; };',
     'node_modules/drizzle-orm/query-promise.js': '// a version that looks different',
     'node_modules/drizzle-orm/later.js': 'exports.B = class { [Symbol.toStringTag] = "QueryPromise"; };',
-    'app.cjs': "for (const name of ['mysql2', 'pg/lib/native', 'drizzle-orm/good.js', 'drizzle-orm/query-promise.js', 'drizzle-orm/later.js']) require(name); console.log('[]');",
+    'app.cjs': "for (const name of ['mysql2', 'pg/lib/native', 'drizzle-orm/good.js', 'drizzle-orm/node-postgres/session.js', 'drizzle-orm/query-promise.js', 'drizzle-orm/later.js']) require(name); console.log('[]');",
   };
   for (const [name, text] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(folder, name)), { recursive: true });
@@ -120,6 +121,33 @@ test('it says which libraries it cannot watch, and that stays the last word', as
   const events = [];
   await runScript(path.join(folder, 'app.cjs'), { watch: true, events });
   assert.deepEqual(events.filter(isWatching).map(({ name, known }) => [name, known]), [['mysql2', false], ['pg-native', false], ['Drizzle 9.8.7', true], ['Drizzle', false]]);
+});
+
+test('Drizzle counts as watched where its driver for `pg` is loaded, and one on something else is named', async () => {
+  const { version } = JSON.parse(await readFile(new URL('../node_modules/drizzle-orm/package.json', import.meta.url), 'utf8'));
+  const said = async (driver) => {
+    const events = [];
+    assert.deepEqual(await runScript('drizzle-drivers.mjs', { watch: true, env: { DRIVER: driver }, events }), [{ id: 1 }]);
+    return events.filter(isWatching).map(({ name, known }) => [name, known]).sort();
+  };
+  assert.deepEqual(await said('node-postgres'), [[`Drizzle ${version}`, true], [`pg ${createRequire(import.meta.url)('pg/package.json').version}`, true]]);
+  for (const driver of ['postgres-js', 'sqlite-proxy', 'mysql-proxy']) assert.deepEqual(await said(driver), [['Drizzle without pg', false]], driver);
+  assert.deepEqual(await said('pg-proxy'), [], 'a function of the app runs the queries, perhaps with `pg`');
+});
+
+test('in production a process only tells the command, and only once it opens a server', async () => {
+  const said = async (start, env) => {
+    const events = [], code = `${start}; require('net').createServer().listen(0, '127.0.0.1', function () { setTimeout(() => { this.close(); console.log('[]'); }, 300); })`;
+    await writeFile(path.join(folder, 'opens.cjs'), code);
+    await runScript(path.join(folder, 'opens.cjs'), { watch: true, env, events });
+    return events.map(({ t, name, known }) => [t, name, known]);
+  };
+  assert.deepEqual(await said('', { NODE_ENV: 'production' }), [['watching', 'production', false]]);
+  assert.deepEqual(await said("process.env.NODE_ENV = 'production'", { NODE_ENV: '' }), [['watching', 'switched off', false]], 'as `next start`, which says itself that the tool is off');
+  assert.deepEqual(await said('', { NODE_ENV: 'development' }), []);
+  const events = [];
+  await runScript('entry.cjs', { watch: true, env: { NODE_ENV: 'production' }, events });
+  assert.deepEqual(events, []);
 });
 
 test('Next.js with webpack: only its server process says that this is not watched', async () => {

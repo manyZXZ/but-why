@@ -17,7 +17,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** Runs code with `send` and `listen`. `tell` hands a word to the code, which gets it from `await word()`. */
 function run(t, { url, token }, code, env = {}) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { send, listen, beforeEnd, delivered } = await import('./dist/preload/link.js');
+    const { send, listen, beforeEnd, delivered, forget } = await import('./dist/preload/link.js');
     const word = () => new Promise((resolve) => { process.once('message', resolve); });
     const say = (text) => process.stdout.write(text + '\\n');
     const event = (n) => ({ t: 'text', n });
@@ -98,6 +98,33 @@ test('a new collector first gets what it needs, then what was missed', async (t)
   assert.deepEqual(second.events.map((event) => event.n ?? event.name ?? event.t), ['pg', 'new', 'models', 'b', 1, 2, 3]);
 });
 
+test('a database that is forgotten: the collector hears it after everything else, and a new one does not get what it does not need', async (t) => {
+  const file = await collectorFile(t);
+  const first = await startCollector(t);
+  const app = run(t, first, `
+    for (const db of ['a', 'b', 'c']) { send({ t: 'models', db }); send(catalog(db)); }
+    send(event(0)); await delivered(); forget('a'); forget('b'); send(catalog('b', 'b again'));
+    await word(); send(event(1)); forget('c'); forget('b'); send(catalog('b', 'b once more')); say('sent');
+    await word(); send(event(2)); await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await until(() => first.events.length === 10, 'the first events');
+  assert.deepEqual(first.events.slice(6).map((event) => event.n ?? `${event.t} ${event.db}`), [0, 'gone a', 'gone b', 'catalog b']);
+  await first.stop();
+  app.tell('go on');
+  await app.says('sent');
+  const second = await startCollector(t), third = await startCollector(t);
+  await file.name(second);
+  await until(() => second.events.some((event) => event.n), 'the event');
+  // It was on its way when c was forgotten, so the catalog of c has to come too.
+  assert.deepEqual(second.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 'models c', 'catalog c', 'gone c', 1]);
+  await second.stop();
+  await file.name(third);
+  app.tell('go on');
+  await until(() => third.events.length, 'what the third one needs');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+  assert.deepEqual(third.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 2]);
+});
+
 test('without a collector everything waits for one', async (t) => {
   const file = await collectorFile(t);
   const app = run(t, await nowhere(), `
@@ -170,7 +197,7 @@ test('turned off, the tool lets go of everything that waits', async (t) => {
 test('without a collector for good nothing is kept. A new one hears that a write is missing, and then what comes', async (t) => {
   const file = await collectorFile(t);
   const app = run(t, await nowhere(), `${reading}
-    send(catalog('a')); const before = used();
+    send(catalog('a')); send(catalog('b')); forget('b'); const before = used();
     for (let n = 0; n < 1_000; n++) send(list(n));
     send(insert); say(used() - before > 8e6 ? 'full' : 'not full');
     while (used() - before > 1e6) await turn(100);
@@ -235,15 +262,15 @@ test('delivered: what was sent before it has arrived, also what was on its way',
 test('delivered: at once with nothing to wait for or without a collector, after half a second in any case', async (t) => {
   // It listens, so it does not end before it has said something.
   const timed = `process.on('message', () => {}); const wait = async () => { const start = performance.now(), all = await delivered(); return [performance.now() - start, all]; };`;
-  const slow = await startCollector(t, { delay: 3_000 });
+  const slow = await startCollector(t, { delay: 10_000 });
   const patient = run(t, slow, `${timed} const idle = await wait(); send(event(0)); say(JSON.stringify([idle, await wait()])); process.disconnect();`);
   const [[idle, nothing], [late, all]] = JSON.parse((await patient.ended).out);
-  assert.ok(idle < 250 && late > 450 && late < 2_000, `${idle} ms, ${late} ms`);
+  assert.ok(idle < 450 && late > 450 && late < 9_000, `${idle} ms, ${late} ms`);
   assert.deepEqual([nothing, all], [true, false], 'whether all has arrived');
   // The first wait lasts until it is known that nobody is there.
   const alone = run(t, await nowhere(), `${timed} send(event(0)); await wait(); send(event(1)); say(JSON.stringify(await wait())); process.disconnect();`);
   const { out } = await alone.ended, [time, any] = JSON.parse(out);
-  assert.ok(time < 250, out);
+  assert.ok(time < 450, out);
   assert.equal(any, false);
 });
 

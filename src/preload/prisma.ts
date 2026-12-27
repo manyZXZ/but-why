@@ -1,12 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { isDate } from 'node:util/types';
 import type { AppEvent, Models } from '../shared/protocol.js';
-import { current, runWithCall, tick, type Call } from './context.js';
+import { current, originOf, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
-import { claimQueries, txWord, type Claim } from './pg.js';
-import { CHANGED, prismaReached, readWithPrisma } from './reader.js';
+import { claimQueries, defaultsOfPg, txWord, type Claim } from './pg.js';
+import { CHANGED, forgetReader, prismaReached, readWithPrisma, tryAgain } from './reader.js';
 import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './site.js';
 
 // What the tool uses of Prisma's own objects. None of it has public types; it is the same in 5, 6 and 7 where nothing is said.
@@ -14,8 +14,9 @@ interface Field { name: string; dbName?: string | null; kind: string; type: stri
 interface Model { dbName: string | null; schema?: string | null; fields: Field[] }              // 5 has no schema
 interface Enum { values: { name: string; dbName: string | null }[] }
 interface DataModel { models: Record<string, Model>; enums: Record<string, Enum> }               // `enums` is empty in 7
+interface Adapter { adapterName?: string; config?: { password?: unknown; ssl?: { key?: unknown } }; options?: { schema?: string } }
 interface EngineConfig {
-  adapter?: { adapterName?: string; config?: object; options?: { schema?: string } };
+  adapter?: Adapter;
   inlineSchema?: string;
   inlineDatasources?: Record<string, { url: { value?: string | null; fromEnvVar?: string | null } }>;       // not in 7
   overrideDatasources?: Record<string, { url?: string }>;
@@ -23,6 +24,7 @@ interface EngineConfig {
 }
 interface Engine {
   transaction(action: 'start' | 'commit' | 'rollback', headers: unknown, info: { id: string; newTxId?: string }): Promise<{ id: string }>;
+  stop?(...args: unknown[]): Promise<void>;                                                       // `$disconnect`, also of an extended client
 }
 interface Client {
   _originalClient: Client;
@@ -53,7 +55,7 @@ let born: { requestId: string | null; frames: Frame[] } | null = null;       // 
 
 /** The variables that held the address of a database when a client was made. Nothing of it leaves this process. */
 type Made = Record<string, string>;
-let made: Made | undefined;                               // of the client that sends a query right now
+let made: Made | undefined;                               // the last answer to `askMade`
 const askMade = (): void => {};
 
 /** A client of Prisma 5 or 6 is being made. Its function for new queries hands over what this returns, each time. */
@@ -90,7 +92,6 @@ export function watchPrisma(client: object, params: object): Promise<unknown> | 
 function callOf(client: Client, params: object): Call | undefined {
   if (seen.has(params) || current().owner === 'tool') return undefined;
   seen.add(params);
-  client._originalClient._createPrismaPromise(askMade);      // not the client of a transaction: that one is made when the transaction begins
   const db = nameOf(client._originalClient);
   if (!db) return undefined;
   const { requestId, frames } = born ?? { requestId: null, frames: framesOf() };
@@ -100,30 +101,112 @@ function callOf(client: Client, params: object): Call | undefined {
 
 // ---- Clients
 
-const names = new WeakMap<Client, string | null>();       // the `db` of a client; null: it cannot be watched
+type Address = ReturnType<typeof addressOf>;
+/** What all clients with one address and the same models share. `clients`: how many of them the app has. `live`: the collector can ask about it. */
+interface Place { db: string; address: Address; clients: number; live: boolean }
+/** `place` null: this client cannot be watched. `here` false: the app has disconnected it, or not used it yet. */
+interface Member { place: Place | null; here: boolean }
+
+const SPARE = 5;                                          // places that can be asked without a client: an app with one for each request has none when a card asks
+const members = new WeakMap<Client, Member>();
+const places = new Map<string, Place>();                  // by address and models, for good: whoever comes next gets the same name
+const deserted = new Set<Place>();                        // the oldest first
+const collected = new FinalizationRegistry<Member>((member) => void quietly(() => leave(member)));
 const told = new Set<string>();
 const wrapped = new WeakSet<object>();
 
+/** The `db` of a client that is about to be used. */
 function nameOf(client: Client): string | null {
-  const name = names.get(client);
-  return name === undefined ? introduce(client) : name;
+  const member = members.get(client) ?? introduce(client), { place } = member;
+  if (place && !member.here) {
+    member.here = true;
+    enter(client, place);
+  }
+  return place && place.db;
 }
 
-function introduce(client: Client): string | null {
+function enter(client: Client, place: Place): void {
+  place.clients++;
+  deserted.delete(place);
+  if (place.live) {
+    if (!client._engineConfig.adapter) tryAgain(place.db);  // the engine opens a connection now. With an adapter `pg` tells it
+    return;
+  }
+  place.live = true;
+  send({ t: 'models', db: place.db, models: modelsOf(client, place.address) });
+  readWithPrisma(place.db, client, place.address, reasonOf);
+}
+
+function leave(member: Member): void {
+  const { place, here } = member;
+  if (!place || !here) return;
+  member.here = false;
+  if (--place.clients) return;
+  deserted.add(place);
+  const [oldest] = deserted;
+  if (!oldest || deserted.size <= SPARE) return;
+  deserted.delete(oldest);
+  oldest.live = false;
+  forgetReader(oldest.db);
+}
+
+function placeOf(client: Client): Place {
+  const address = addressOf(client), key = keyOf(client, address), known = key && places.get(key);
+  if (known) return known;
+  const place = { db: `prisma:${randomUUID()}`, address, clients: 0, live: false };
+  if (key) places.set(key, place);
+  return place;
+}
+
+const modelKeys = new WeakMap<DataModel, string>();       // all clients of one class have the same models
+
+/** Everything that says where a client goes and what it finds there. Null: that is not known. */
+function keyOf({ _runtimeDataModel: data, _engineConfig: { adapter, inlineSchema } }: Client, address: Address): string | null {
+  if (!adapter && !URL.canParse(address[1])) return null;
+  let models = modelKeys.get(data);
+  if (!models) modelKeys.set(data, models = hashOf(JSON.stringify([data, inlineSchema])));
+  try {
+    return hashOf(JSON.stringify([models, address, adapter && placeInSettings(adapter)], onlyPlaces));
+  } catch {
+    return null;                                          // something in the settings holds itself, as a socket does
+  }
+}
+
+/** `pg` hides the two secrets from a copy, and takes what the settings leave out from its variables and its defaults. */
+const placeInSettings = ({ config, options }: Adapter): unknown[] => [config, { password: config?.password, key: config?.ssl?.key }, options?.schema,
+  Object.entries(process.env).filter(([name]) => /^pg/i.test(name)).sort(), defaultsOfPg()];
+
+/** Settings that say nothing about the place, our own connection has others. An app may write them anew for each client. */
+const elsewhere = new Set(['max', 'min', 'idleTimeoutMillis', 'connectionTimeoutMillis', 'query_timeout', 'allowExitOnIdle', 'application_name',
+  'types', 'log', 'onConnect', 'verify', 'checkServerIdentity']);
+const ways = new WeakMap<object, string>();               // an id for each function or socket: with the same settings it can lead to another place
+
+function onlyPlaces(name: string, part: unknown): unknown {
+  if (elsewhere.has(name)) return undefined;
+  if (typeof part !== 'function' && (name !== 'stream' || !part)) return part;
+  if (name === 'password') return 'function';
+  if (!ways.has(part as object)) ways.set(part as object, randomUUID());
+  return ways.get(part as object);
+}
+
+/** Not the text itself, there are passwords in it. */
+const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+function introduce(client: Client): Member {
   const { adapter } = client._engineConfig;
   let owner = Object.getPrototypeOf(client);
   while (owner && !Object.hasOwn(owner, '_executeRequest')) owner = Object.getPrototypeOf(owner);
   // The adapter of 5.22 keeps no config, so the tool could not open a connection of its own.
   const known = client._activeProvider === 'postgresql' && (!adapter || (adapter.adapterName === '@prisma/adapter-pg' && !!adapter.config))
     && !!owner && typeof client._engine.transaction === 'function';
-  const db = known ? `prisma:${randomUUID()}` : null;
-  names.set(client, db);
+  const member: Member = { place: known ? placeOf(client) : null, here: false };
+  members.set(client, member);
   hasAdapter ||= !!adapter;
 
   const watching = { t: 'watching', name: `Prisma ${client._clientVersion}`, known } as const;
   if (!told.has(JSON.stringify(watching))) send(watching);
   told.add(JSON.stringify(watching));
-  if (!db) return null;
+  if (!known) return member;
 
   if (!wrapped.has(owner)) {
     wrapped.add(owner);
@@ -133,14 +216,23 @@ function introduce(client: Client): string | null {
     };
   }
   watchTransactions(client._engine);
-  send({ t: 'models', db, models: modelsOf(client) });
-  readWithPrisma(db, client, addressOf(client._engineConfig), reasonOf);
-  return db;
+  watchEnd(client, member);
+  return member;
 }
 
-function modelsOf({ _runtimeDataModel: { models, enums }, _engineConfig: config }: Client): Models {
+/** A client is gone when the app lets go of it or disconnects it. After that it can still be used again. */
+function watchEnd(client: Client, member: Member): void {
+  collected.register(client, member);
+  const { _engine: engine } = client, { stop } = engine;
+  if (stop) engine.stop = function (this: Engine, ...args) {
+    quietly(() => leave(member));
+    return stop.apply(this, args);
+  };
+}
+
+function modelsOf({ _runtimeDataModel: { models, enums }, _engineConfig: config }: Client, address: Address): Models {
   const blocks = blocksOf(config.inlineSchema ?? '');
-  const usual = config.adapter ? config.adapter.options?.schema ?? 'public' : schemaOfConnection(config);
+  const usual = config.adapter ? config.adapter.options?.schema ?? 'public' : schemaIn(address);
   const labelsOf = (type: string): Record<string, string> => Object.fromEntries(enums[type]
     ? enums[type].values.map(({ name, dbName }) => [name, dbName ?? name])
     : [...(blocks.get(type) ?? '').matchAll(/^[ \t]*(\w+)(?:[^\n]*@map\(\s*(?:name\s*:\s*)?("(?:[^"\\]|\\.)*"))?/gm)]
@@ -164,18 +256,19 @@ function blocksOf(schema: string): Map<string, string> {
 }
 
 /** Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one. */
-function addressOf({ inlineDatasources = {}, overrideDatasources = {}, env }: EngineConfig): [source: string, address: string] {
+function addressOf(client: Client): [source: string, address: string] {
+  const { inlineDatasources = {}, overrideDatasources = {}, env } = client._engineConfig;
   const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
   const written = overrideDatasources[name]?.url ?? source?.url.value, variable = source?.url.fromEnvVar ?? '';
   const address = written ?? { ...env, ...process.env }[variable] ?? '';
+  client._createPrismaPromise(askMade);                      // a query that never runs
   // The engine read the variable at some time after the client was made. `env`: from a file that Prisma itself read when it was made.
   const changed = !written && made && (made[variable] ?? env?.[variable] ?? '') !== address;
   return [name, changed ? CHANGED : address];
 }
 
 /** Prisma 5 and 6 do not follow the `search_path` of the database, only this parameter of the address. */
-function schemaOfConnection(config: EngineConfig): string {
-  const [, address] = addressOf(config);
+function schemaIn([, address]: Address): string {
   return (URL.canParse(address) && new URL(address).searchParams.get('schema')) || 'public';
 }
 
@@ -289,7 +382,7 @@ function observe(client: Client, operation: Operation, run: () => Promise<unknow
 
 function begin(client: Client, operation: Operation): Finish | undefined {
   const { call, owner } = current();
-  const db = names.get(client._originalClient);
+  const db = members.get(client._originalClient)?.place?.db;
   if (!db || !call || owner !== 'prisma') return undefined;
 
   const { transaction, action } = operation;
@@ -319,7 +412,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
         error: own ? { code: error?.code ?? null, message: reasonOf(error) } : null,
-        requestId: call.requestId, site: call.site, at: tick() });
+        ...originOf(call), at: tick() });
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
     else if (inside && failed) inside.aborted ||= refused(error);

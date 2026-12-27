@@ -3,6 +3,7 @@ import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, Obj
 import { onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
@@ -27,6 +28,7 @@ export interface History {
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
+  heardOf(id: string): boolean | null;                       // whether this request ever came here. Null: too many were forgotten to tell
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
@@ -40,6 +42,7 @@ type Change = Extract<AppEvent, { t: 'tx' }>;
 /** A database under the name that the events of one command give it. */
 export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
   processes: Set<string>;                                    // that use this name
+  gone: boolean;                                             // nobody can be asked under it before its next catalog
   names: Map<string, string>;                                // by column: what the code called it last
   askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
   arrived: () => void }                                      // ends the wait for the first one
@@ -69,12 +72,13 @@ class Owner {
   request: { method: string; path: string; at: number } | null = null;            // null: only others have named it so far
   status: number | null = null;
   click: { tab: string; clickId: string | null; label: string | null } | null = null;
+  asset = false;                                             // no page knows its id
   parent: Owner | null = null;
   readonly children: Owner[] = [];
   readonly reads = new Set<KeptRead>();                      // the oldest first
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
-  readonly wrote: (RequestInfo['wrote'][number] & { line: string; at: number })[] = [];                      // line: names the table and the place. It stays when the cells are forgotten
+  readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
@@ -88,6 +92,9 @@ class Owner {
 
   constructor(readonly id: string | null, public run: string) {}
 }
+
+/** What is left of a request that was forgotten. `site`: the line of its last query, which may still change in place. */
+interface Gone { address: string; site: Site | null | undefined; hadRead: boolean }
 
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
@@ -112,7 +119,8 @@ export class HistoryStore implements History {
   private readonly requests = new Map<string, Owner>();
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
-  private readonly gone = new Map<string, string>();         // the forgotten ones that had read something, with their kind: a page may still show it
+  private readonly gone = new Map<string, Gone>();           // the forgotten ones that a page may still name
+  private isUnsure = false;                                  // there were too many of those
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
   private readonly writers = new Set<Owner>();
@@ -121,6 +129,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
+  private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
   private held = new Set<Owner>();                           // who has read something that still waits
@@ -203,7 +212,7 @@ export class HistoryStore implements History {
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
         ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
-      wrote: wrote.filter(({ line }, i) => wrote.findIndex((one) => one.line === line) === i).map(({ table, site }) => ({ table, site })),
+      wrote: wrote.filter(({ id, site }, i) => wrote.findIndex((one) => one.id === id && isSameLine(one.site, site)) === i).map(({ table, site }) => ({ table, site })),
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
       truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
@@ -215,10 +224,14 @@ export class HistoryStore implements History {
   forgot(requestIds: string[]): boolean {
     const last = new Map<string, string>();
     for (const id of requestIds) {
-      const owner = this.requests.get(id), kind = owner ? kindOf(owner) : this.gone.get(id);
-      if (kind !== undefined) last.set(kind, id);
+      const one = this.requests.get(id) ?? this.gone.get(id);
+      if (one) last.set(kindOf(one), id);
     }
-    return [...last.values()].some((id) => this.gone.has(id));
+    return [...last.values()].some((id) => this.gone.get(id)?.hadRead);
+  }
+
+  heardOf(id: string): boolean | null {
+    return this.gone.has(id) || !!this.requests.get(id)?.request || (this.isUnsure ? null : false);
   }
 
   outermost(id: string): string {
@@ -245,7 +258,7 @@ export class HistoryStore implements History {
 
   /** Every name under which the app's processes know this database. */
   known(identity: string): Database[] {
-    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && this.isUsed(one));
+    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && !one.gone && this.isUsed(one));
   }
 
   /** Whether one of its processes is still there, or ended less than `late` ms ago. */
@@ -259,7 +272,7 @@ export class HistoryStore implements History {
   /** Asks for a new catalog, at most every five seconds. Null: not now. */
   refresh(database: Database): Promise<void> | null {
     if (database.answer) return database.answer;
-    if (Date.now() - database.askedAt < REFRESH) return null;
+    if (database.gone || Date.now() - database.askedAt < REFRESH) return null;
     const answer = this.askCatalog(database.run, database.db)?.then(() => {}, () => {});
     if (!answer) return null;
     database.askedAt = Date.now();
@@ -285,11 +298,13 @@ export class HistoryStore implements History {
   // ---- What comes in
 
   private async take(event: AppEvent, run: string, from: string): Promise<void> {
+    if (event.t === 'sql' || event.t === 'objects') event = await this.lines.place(event);
     this.changed();
     switch (event.t) {
       case 'request': {
-        const { id, method, path, at } = event;
-        this.ownerOf(id, run).request = { method, path, at };
+        const { id, method, path, at, asset = false } = event, owner = this.ownerOf(id, run);
+        owner.request = { method, path, at };
+        owner.asset = asset;
         return;
       }
       case 'response':
@@ -312,10 +327,18 @@ export class HistoryStore implements History {
         if (event.t === 'models') database.models = event.models;
         else {
           database.catalog = this.sameCatalog(event) ?? event;
+          database.gone = false;
           database.answer = null;
           database.arrived();
         }
         learnNames(database);
+        return;
+      }
+      case 'gone': {
+        const database = this.databaseOf(run, event.db, from);
+        database.gone = true;
+        database.answer = null;                              // there will be none
+        database.arrived();
         return;
       }
       case 'dropped': {
@@ -387,7 +410,7 @@ export class HistoryStore implements History {
         arrived = resolve;
         setTimeout(resolve, FIRST).unref();
       });
-      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer, arrived });
+      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, gone: false, names: new Map(), askedAt: -Infinity, answer, arrived });
     }
     database.processes.add(from);
     return database;
@@ -395,7 +418,7 @@ export class HistoryStore implements History {
 
   /** Every start of an app with Prisma brings the same catalog under a new name. It is kept once. */
   private sameCatalog({ identity, searchPath, timeZone, columns }: Catalog): Catalog | undefined {
-    return this.known(identity).map(({ catalog }) => catalog!).find((known) => known.timeZone === timeZone
+    return [...this.databases.values()].flatMap(({ catalog }) => catalog ?? []).find((known) => known.identity === identity && known.timeZone === timeZone
       && isDeepStrictEqual(known.searchPath, searchPath) && isDeepStrictEqual(known.columns, columns));
   }
 
@@ -544,8 +567,9 @@ export class HistoryStore implements History {
       tables.set(write.table ? `${write.table.schema}.${write.table.table}` : '', write.table);
     }
     for (const table of tables.values()) {
-      const line = JSON.stringify([table && tableIdOf(table), site?.file, site?.line]);
-      if (!owner.wrote.some((one) => one.line === line)) owner.wrote.push({ line, table, site, at });
+      const id = table && tableIdOf(table);
+      // Not by what the line is now: `Lines` may still change it.
+      if (!owner.wrote.some((one) => one.id === id && one.site === site)) owner.wrote.push({ id, table, site, at });
     }
     for (const read of reads) this.keepRead(read, owner, database);
   }
@@ -639,17 +663,17 @@ export class HistoryStore implements History {
       this.missIn([...this.withChildren(old.map(({ id }) => id!))].filter(({ reads }) => reads.size));
       for (const owner of old) this.forgetRequest(owner);
     }
-    const ids = this.gone.size > requests * MOST_GONE ? [...this.gone] : [];
-    for (const [id] of [...new Set([...repeated(ids, ([, kind]) => kind), ...ids])].slice(0, ids.length - Math.floor(requests * MOST_GONE * 0.9))) this.gone.delete(id);
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
+    const most = requests * MOST_GONE, ids = this.gone.size > most ? [...this.gone] : [];
+    if (ids.length) this.isUnsure = true;
+    for (const [id] of [...new Set([...repeated(ids, ([, one]) => kindOf(one)), ...ids])].slice(0, ids.length - Math.floor(most * 0.9))) this.gone.delete(id);
   }
 
   private forgetRequest(owner: Owner): void {
     this.changed();
-    if (hasRead(owner)) {
-      if (owner.parent) owner.parent.incomplete = true;
-      else this.gone.set(owner.id!, kindOf(owner));
-    }
+    const hadRead = hasRead(owner);
+    if (!owner.asset && (owner.request || hadRead)) this.gone.set(owner.id!, { address: addressOf(owner), site: owner.queries.at(-1)?.site, hadRead });
+    if (hadRead && owner.parent) owner.parent.incomplete = true;
     this.requests.delete(owner.id!);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
     this.forgetReads([...owner.reads]);
@@ -762,7 +786,7 @@ const timeOf = ({ request }: Owner): number => request?.at ?? 0;
 const addressOf = ({ id, run, click, request, parent }: Owner): string =>
   JSON.stringify([run, click?.tab, request ? [request.method, request.path] : id, parent && addressOf(parent)]);
 /** Requests to one address that end with the same query. With GraphQL everything has one address. */
-const kindOf = (owner: Owner): string => addressOf(owner) + JSON.stringify(owner.queries.at(-1)?.site);
+const kindOf = (one: Owner | Gone): string => ('address' in one ? one.address + JSON.stringify(one.site) : addressOf(one) + JSON.stringify(one.queries.at(-1)?.site));
 /** Whether it, or a request it led to, asked a database for something. */
 const hasRead = ({ queries, incomplete, children }: Owner): boolean => queries.length > 0 || incomplete || children.some(hasRead);
 /** By time. The writes of one transaction got their time together, at its end. */

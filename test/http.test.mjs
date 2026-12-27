@@ -280,6 +280,38 @@ test('a page of another origin may read the id of the request', async () => {
   assert.equal((await send(`${app.url}/api/exposing`, { headers })).headers['access-control-expose-headers'], 'X-Total, x-but-why-request');
 });
 
+test('a process says what the terminal needs to know: a page with the script, one without it, and that the page of another server asks for data', async (t) => {
+  const own = await startApp(command);
+  t.after(own.stop);
+  const said = async (address, headers, method) => {
+    const before = own.events.length, sent = await send(own.url + address, { headers, method });
+    await until(() => own.events.some((event) => event.t === 'response' && event.id === sent.headers['x-but-why-request']), 'the last event');
+    return own.events.slice(before).filter((event) => event.t === 'watching').map(({ name, known }) => [name, known]);
+  };
+  const fetched = { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }, vite = { ...fetched, Referer: 'http://localhost:5173/shop?id=1' };
+  await until(() => own.events.length, 'the server');
+  // A health check, an address opened in the browser, an answer to a click that leads on, what the page is made of, a frame.
+  for (const [address, headers, method] of [['/json'], ['/json', { ...PAGE, 'sec-fetch-mode': 'navigate' }], ['/policy?status=302', PAGE], ['/json', { ...fetched, 'sec-fetch-dest': 'script' }],
+    ['/json', { 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'no-cors' }], ['/one-end', { 'sec-fetch-dest': 'iframe' }], ['/one-end', PAGE, 'HEAD'], ['/one-end', { accept: '*/*' }]]) {
+    assert.deepEqual(await said(address, headers, method), [], JSON.stringify([address, headers]));
+  }
+  assert.deepEqual(await said('/json', { 'sec-fetch-mode': 'cors' }), [], '`fetch` in a script or a test');
+  assert.deepEqual(await said('/json', fetched), [], 'nobody knows which page');
+  assert.deepEqual(await said('/json', { ...fetched, Referer: `${own.url}/shop` }), [], 'a page of this server, still open from before it was started again');
+  assert.deepEqual(await said('/one-end', { ...PAGE, Host: 'shop.test' }), [['other page', false]], 'not opened at localhost');
+  assert.deepEqual(await said('/json', vite), [['call', true]], 'as it comes through the proxy of Vite');
+  assert.deepEqual(await said('/one-end', PAGE), [['page', true]]);
+  for (const [address, headers] of [['/one-end', PAGE], ['/json', vite]]) assert.deepEqual(await said(address, headers), [], 'each once');
+
+  const other = await startApp(command);
+  t.after(other.stop);
+  await send(`${other.url}/policy?status=500`, { headers: PAGE });
+  await send(`${other.url}/policy?is=script-src%20'none'`, { headers: PAGE });
+  await send(`${other.url}/json`, { headers: { ...fetched, Referer: 'https://shop.localhost/' } });
+  await until(() => other.events.some(({ name }) => name === 'call'), 'the last of them');
+  assert.deepEqual(other.events.filter((event) => event.t === 'watching').map(({ name }) => name), ['http', 'other page', 'call'], 'an error page, and one whose policy keeps the script out');
+});
+
 test('behind a proxy the browser gets the id of the proxy, and `child` leads to the server behind it', async () => {
   const answer = await send(`${app.url}/proxy?to=${encodeURIComponent(`${back.url}/api/behind`)}`);
   const inner = await until(() => back.events.find((event) => event.t === 'request' && event.path === '/api/behind'), 'the inner request');
@@ -433,6 +465,16 @@ test('relay: the page asks while the app is busy, then the collector goes and an
   await send(`${busy.url}/json`);                             // what comes after it
   assert.deepEqual([...new Set(asked)], ['GET /health x-but-why-question']);
   assert.deepEqual(busy.output, []);
+});
+
+test('the browser asks for a script, a style or a picture: the event says so, because no page knows the id of that', async () => {
+  const told = [];
+  for (const target of [undefined, 'document', 'empty', 'script', 'style', 'image']) {
+    const answer = await send(`${app.url}/one-end`, { headers: target ? { 'sec-fetch-dest': target } : {} });
+    const { asset } = await until(() => events('request').find((event) => event.id === id(answer)), 'the request');
+    told.push([target, asset]);
+  }
+  assert.deepEqual(told, [[undefined, undefined], ['document', undefined], ['empty', undefined], ['script', true], ['style', true], ['image', true]]);
 });
 
 test('relay: what the app has sent before has not arrived after half a second: the question goes on, and says so', async () => {

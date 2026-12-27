@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
 import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
-import { bindContext, current, runInRequest, takeCall, tick, type Call } from './context.js';
+import { bindContext, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
-import { hearGreeting, prismaReached, readWithPg, wayOf } from './reader.js';
+import { hearGreeting, prismaReached, readWithPg, tryAgain, wayOf } from './reader.js';
 import { mayChangePath, SearchPath } from './search-path.js';
 import { framesOf, type Frame } from './site.js';
 
@@ -27,7 +27,7 @@ type Method = (this: unknown, ...args: unknown[]) => unknown;
 
 /** What is known when the app calls `pg`, before Postgres has answered. */
 interface Asked { text: string; params: Stored[]; call: Call; via: SqlEvent['via']; claim: Claim | 'hidden' | null }
-interface Connection { db: string; tx: string | null; heard: boolean; path: SearchPath }
+interface Connection { db: string; tx: string | null; heard: boolean; answered: boolean; path: SearchPath }
 
 const MAX_ROWS = 200;
 const MAX_TEXT = 2_000;
@@ -101,6 +101,9 @@ function reached(pool: object, asked: Asked | null, error: unknown, client: Clie
   if (client) toClient = { client, asked };
   else if (databases.has(pool)) report(asked, databases.get(pool)!, null, error, []);
 }
+
+/** What `pg` takes where the settings of a client say nothing. */
+export const defaultsOfPg = (): object => settings;
 
 export function watchClient(Client: Function, defaults: object = {}): void {
   settings = defaults;
@@ -193,10 +196,15 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   const { text, params, claim } = asked;
   const { options = '' } = client.connectionParameters;
   if (!error || typeof (error as { severity?: unknown }).severity === 'string') {      // only now is it sure that somebody listens at that address
-    if (claim) prismaReached(claim === 'hidden' ? current().call?.db : claim.db, client);
+    const reached = claim === 'hidden' ? current().call?.db : claim ? claim.db : db;
+    if (claim) prismaReached(reached, client);
     else if (!introduced.has(db)) {
       introduced.set(db, options);
       readWithPg(db, client);
+    }
+    if (reached && !connection.answered) {
+      connection.answered = true;
+      tryAgain(reached);
     }
   }
 
@@ -251,7 +259,7 @@ function report({ text, params, call, via }: Asked, db: string, tx: string | nul
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
   if (ownPath && result?.rows) astray.add(result.rows);
   send({
-    t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
+    t: 'sql', ...originOf(call), at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
     rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
   });
 }
@@ -275,7 +283,7 @@ function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEven
 
 function connectionOf(client: Client): Connection {
   let connection = connections.get(client);
-  if (!connection) connections.set(client, connection = { db: nameOf(client), tx: null, heard: false, path: new SearchPath() });
+  if (!connection) connections.set(client, connection = { db: nameOf(client), tx: null, heard: false, answered: false, path: new SearchPath() });
   return connection;
 }
 
