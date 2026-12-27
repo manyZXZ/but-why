@@ -93,15 +93,17 @@ test('words of a transaction', () => {
   const words = { 'start transaction isolation level serializable': 'begin', ' -- why\n COMMIT;': 'commit', End: 'commit', 'abort work': 'rollback', 'ROLLBACK': 'rollback',
     'release a': 'release', 'commit prepared \'x\'': undefined, 'rollback prepared \'x\'': undefined, 'select 1': undefined, 'begins': undefined, 'update t set a = \'commit\'': undefined };
   for (const [text, state] of Object.entries(words)) assert.equal(txWord(text)?.state, state, text);
+  const names = { 'savepoint A': 'a', 'release a': 'a', 'RELEASE SAVEPOINT "My ""Point";': 'My "Point', 'rollback to savepoint B': 'b', 'rollback work to b;': 'b', 'commit': null };
+  for (const [text, name] of Object.entries(names)) assert.equal(txWord(text).savepoint, name, text);
 });
 
 test('a connection with a search path of its own: known as well as Postgres knows it', async () => {
   const { sql } = await visit('/search-path');
   const start = '"$user", public';
-  const asked = sql.flatMap(({ text, fields, rows, ownPath }, i) => (fields[0]?.name === 'path' ? [{ after: i && sql[i - 1].text, text, path: rows[0][0], own: ownPath === true }] : []));
-  assert.ok(asked.length > 40);
-  assert.ok(asked.filter(({ path }) => path !== start).length > 12);
-  for (const { path, own, ...where } of asked) assert.equal(own, path !== start, JSON.stringify(where));
+  const asked = sql.flatMap(({ text, fields, rows, ownPath }) => (fields[0]?.name === 'path' ? [{ text, path: rows[0][0], own: ownPath === true }] : []));
+  assert.ok(asked.length > 90);
+  assert.ok(asked.filter(({ path }) => path !== start).length > 35);
+  assert.deepEqual(asked.filter(({ path, own }) => own !== (path !== start)), []);
 
   const other = await visit('/path-of-its-own');
   assert.deepEqual(other.sql.filter(({ fields }) => fields.length).map(({ rows, ownPath }) => [rows[0][0], ownPath]), [['a', true], ['a', true]], 'set where it connects');

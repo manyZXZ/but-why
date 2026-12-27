@@ -193,7 +193,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   const statements = results.length > 1 || (error && txWord(text)) || moves ? statementsOf(text) : [text];
   let words = statements.map(txWord);
   if (error && words.length > 1) {                           // how far it came is not known
-    if (moves && words.some((word) => word && word.state !== 'begin')) path.lose();
+    if (words.some((word) => word && word.state !== 'begin')) path.lose(moves);
     words = [];
   }
   const seen = introduced.get(db) ?? options;
@@ -206,25 +206,26 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   for (const [i, word] of words.entries()) {
     if (moves && !error) path.follow(statements[i]!, params);
     ownPath ||= path.own;
-    if (!word || word.state === 'release') continue;
+    if (!word) continue;
     if (word.state === 'begin') {
       if (!error) open(client, connection);
       tx ??= connection.tx;
       continue;
     }
     const { state, savepoint } = word;
-    const end = state === 'savepoint' ? null : ends.shift();
+    const end = state === 'savepoint' || state === 'release' ? null : ends.shift();
     if (!connection.tx) continue;
-    if (state === 'savepoint' || state === 'rollback-to') {
-      if (error) continue;
-      changes.push({ tx: connection.tx, state, savepoint });
-      if (state === 'savepoint') path.savepoint(savepoint);
-      else path.rollbackTo(savepoint);
+    if (state === 'commit' || state === 'rollback') {
+      changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
+      path.end(end === 'COMMIT');
+      connection.tx = word.chain && !error ? randomUUID() : null;
       continue;
     }
-    changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
-    path.end(end === 'COMMIT');
-    connection.tx = word.chain && !error ? randomUUID() : null;
+    if (error) continue;
+    if (state === 'savepoint') path.savepoint(savepoint);
+    else if (state === 'release') path.release(savepoint);
+    else path.rollbackTo(savepoint);
+    if (state !== 'release') changes.push({ tx: connection.tx, state, savepoint });
   }
   if (!connection.tx) path.end(!error);
 
@@ -284,19 +285,19 @@ export interface TxWord { state: 'begin' | 'commit' | 'rollback' | 'savepoint' |
   chain: boolean }                                           // chain: the next transaction starts at once
 
 const START = String.raw`^(?:\s|--.*\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
-const mark = new RegExp(String.raw`${START}(savepoint|rollback\s+(?:(?:work|transaction)\s+)?to(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)`, 'i');
-const block = new RegExp(String.raw`${START}(begin|start\s+transaction|commit|end|rollback|abort|release)\b(?!\s+prepared\b)`, 'i');
+const mark = new RegExp(String.raw`${START}(savepoint|(?:rollback\s+(?:(?:work|transaction)\s+)?to|release)(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)`, 'i');
+const block = new RegExp(String.raw`${START}(begin|start\s+transaction|commit|end|rollback|abort)\b(?!\s+prepared\b)`, 'i');
 
 /** What this statement does to the transaction. Null: it is none of the words for that. */
 export function txWord(text: string): TxWord | null {
   const [, how, name] = mark.exec(text) ?? [];
   if (how && name) {
     const savepoint = name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name.toLowerCase();
-    return { state: /^s/i.test(how) ? 'savepoint' : 'rollback-to', savepoint, chain: false };
+    return { state: /^s/i.test(how) ? 'savepoint' : /^re/i.test(how) ? 'release' : 'rollback-to', savepoint, chain: false };
   }
   const word = block.exec(text)?.[1]?.toLowerCase();
   if (!word) return null;
-  const state = /^[bs]/.test(word) ? 'begin' : /^[ce]/.test(word) ? 'commit' : word === 'release' ? 'release' : 'rollback';
+  const state = /^[bs]/.test(word) ? 'begin' : /^[ce]/.test(word) ? 'commit' : 'rollback';
   return { state, savepoint: null, chain: /\band\s+chain\b/i.test(text) };
 }
 

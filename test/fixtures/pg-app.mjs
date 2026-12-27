@@ -71,15 +71,24 @@ const pathChanges = [
   ["select set_config('search_path', coalesce(current_setting('app.none', true), 'a'), false)"], ['reset search_path'],
   ['begin'], ["select set_config('search_path', quote_ident(concat('a', 'b')), true)"], ['commit'],
   ['begin'], ['set search_path to a; savepoint s; select nope'], ['rollback to s'], ['commit'], ['reset search_path'],
+  // Two savepoints of one name: the newest that is left counts.
+  ['begin'], ['set local search_path to a'], ['savepoint s'], ['reset search_path'], ['savepoint s'], ['release savepoint s'], ['rollback to s'], ['commit'],
+  ['begin'], ['set local search_path to a'], ['savepoint s'], ['reset search_path'], ['savepoint t'], ['savepoint S'], ['release T'], ['rollback to s'], ['commit'],
+  ['begin'], ['set local search_path to a'], ['savepoint s'], ['reset search_path'], ['savepoint t'], ['savepoint s'], ['rollback to t'], ['rollback to s'], ['commit'],
+  // One of them, or the only one, comes from a text that has failed.
+  ['begin'], ['savepoint s'], ['set search_path to a; savepoint s; select nope'], ['rollback to s'], ['reset search_path'], ['rollback to s'], ['commit'], ['reset search_path'],
+  ['begin'], ['set search_path to a; savepoint t; select nope'], ['rollback to t'], ['reset search_path'], ['rollback to t'], ['commit'], ['reset search_path'],
+  ['begin'], ['savepoint s'], ['set search_path to a'], ['savepoint s; select nope'], ['rollback to s'], ['commit'], ['reset search_path'],
+  ['begin'], ['savepoint s; select nope'], ['rollback to s'], ['commit'],
   ["select set_config('app.tenant', 'search_path', false)"], ["set app.tenant to 'search_path'"], [`begin; set local search_path to a; ${PATH}; commit`],
 ];
 
 const routes = {
   '/search-path': async () => {
     const client = await pool.connect();
-    for (const [text, values] of pathChanges) {
+    for (const [i, [text, values]] of pathChanges.entries()) {
       await client.query(text, values).catch(() => {});
-      await client.query(PATH).catch(() => {});              // refused in a transaction that has failed
+      await client.query(`${PATH} -- ${i}, after ${text}`).catch(() => {});       // refused in a transaction that has failed
     }
     client.release();
   },
