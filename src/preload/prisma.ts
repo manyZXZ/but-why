@@ -55,7 +55,7 @@ let born: { requestId: string | null; frames: Frame[] } | null = null;       // 
 
 /** The variables that held the address of a database when a client was made. Nothing of it leaves this process. */
 type Made = Record<string, string>;
-let made: Made | undefined;                               // of the client that sends a query right now
+let made: Made | undefined;                               // the last answer to `askMade`
 const askMade = (): void => {};
 
 /** A client of Prisma 5 or 6 is being made. Its function for new queries hands over what this returns, each time. */
@@ -92,7 +92,6 @@ export function watchPrisma(client: object, params: object): Promise<unknown> | 
 function callOf(client: Client, params: object): Call | undefined {
   if (seen.has(params) || current().owner === 'tool') return undefined;
   seen.add(params);
-  client._originalClient._createPrismaPromise(askMade);      // not the client of a transaction: that one is made when the transaction begins
   const db = nameOf(client._originalClient);
   if (!db) return undefined;
   const { requestId, frames } = born ?? { requestId: null, frames: framesOf() };
@@ -152,7 +151,7 @@ function leave(member: Member): void {
 }
 
 function placeOf(client: Client): Place {
-  const address = addressOf(client._engineConfig), key = keyOf(client, address), known = key && places.get(key);
+  const address = addressOf(client), key = keyOf(client, address), known = key && places.get(key);
   if (known) return known;
   const place = { db: `prisma:${randomUUID()}`, address, clients: 0, live: false };
   if (key) places.set(key, place);
@@ -257,10 +256,12 @@ function blocksOf(schema: string): Map<string, string> {
 }
 
 /** Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one. */
-function addressOf({ inlineDatasources = {}, overrideDatasources = {}, env }: EngineConfig): [source: string, address: string] {
+function addressOf(client: Client): [source: string, address: string] {
+  const { inlineDatasources = {}, overrideDatasources = {}, env } = client._engineConfig;
   const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
   const written = overrideDatasources[name]?.url ?? source?.url.value, variable = source?.url.fromEnvVar ?? '';
   const address = written ?? { ...env, ...process.env }[variable] ?? '';
+  client._createPrismaPromise(askMade);                      // a query that never runs
   // The engine read the variable at some time after the client was made. `env`: from a file that Prisma itself read when it was made.
   const changed = !written && made && (made[variable] ?? env?.[variable] ?? '') !== address;
   return [name, changed ? CHANGED : address];
