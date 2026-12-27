@@ -58,11 +58,14 @@ export function run<T>(query: object, execute: () => T): T | undefined {
   if (kindOf(query) !== 'PgRaw') return undefined;
   // Nothing leads from raw SQL to its session, so it runs in here. An error keeps ten frames, and the app's own line can be the tenth.
   const { stackTraceLimit } = Error;
-  if (stackTraceLimit > 0) Error.stackTraceLimit = stackTraceLimit + ROOM;
+  const wider = stackTraceLimit + ROOM;
+  quietly(() => {                                            // it throws in a process with --frozen-intrinsics
+    if (stackTraceLimit > 0) Error.stackTraceLimit = wider;
+  });
   try {
     return runAs(query, execute);
   } finally {
-    if (Error.stackTraceLimit === stackTraceLimit + ROOM) Error.stackTraceLimit = stackTraceLimit;
+    if (Error.stackTraceLimit === wider) Error.stackTraceLimit = stackTraceLimit;
   }
 }
 

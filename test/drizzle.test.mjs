@@ -1,6 +1,6 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp, until } from './support/app.mjs';
+import { runScript, startApp, until, watchedEnv } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
 
 const file = 'test/fixtures/drizzle-app.mjs';
@@ -125,6 +125,11 @@ test('a relational query on a connection with a search path of its own says so',
   assert.equal(both.length, 2);
   for (const { result, ownPath } of both) assert.equal(ownPath, result.some(({ body }) => body === 'of tenant b') || undefined);
   assert.equal(both.filter(({ ownPath }) => ownPath).length, 1);
+});
+
+test('raw SQL works where the tool cannot: in a process with frozen built-in objects', async () => {
+  const NODE_OPTIONS = `${watchedEnv({}, '').NODE_OPTIONS} --frozen-intrinsics`;
+  assert.deepEqual(await runScript('frozen.mjs', { watch: true, env: { DATABASE_URL: postgres.url, NODE_OPTIONS } }), [{ n: 1 }]);
 });
 
 test('a client class of the app is used once for each connection', async () => {
