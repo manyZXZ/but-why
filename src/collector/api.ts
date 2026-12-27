@@ -14,7 +14,6 @@ const sentBy = new WeakMap<History, Map<string, string[]>>();
 const MOST_SENT = 500, MOST_TABS = 100;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
-const isScalar = (value: unknown): value is Scalar => value === null || ['string', 'number', 'boolean'].includes(typeof value);
 const orNull = (value: unknown): string | null => (isText(value) ? value : null);
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const isScalar = (value: unknown): value is Scalar => value === null || /^(?:string|number|boolean)$/.test(typeof value);
