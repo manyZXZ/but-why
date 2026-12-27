@@ -55,6 +55,10 @@ const routes = {
     response.setHeader('Content-Type', 'text/html');
     response.end(page);
   },
+  '/policy': (request, response, url) => {
+    response.setHeader('Content-Security-Policy', url.searchParams.getAll('is'));
+    response.writeHead(Number(url.searchParams.get('status') ?? 200), { 'Content-Type': 'text/html' }).end(page);
+  },
   '/json': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.end('{"html":"<head>"}'); },
   '/json-head': (request, response) => { response.writeHead(201, 'Made', Object.entries({ 'Content-Type': 'application/json', 'X-Case': '1', 'Set-Cookie': 'a=1' })).end('{}'); },
   '/json-parts': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.write('{"a":'); response.end('1}'); },

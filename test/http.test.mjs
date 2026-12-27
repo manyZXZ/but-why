@@ -116,6 +116,23 @@ test('the script carries the nonce of the page', async () => {
   assert.match((await send(`${app.url}/csp`, { headers: PAGE })).body.toString(), /<head><script src="\/__but-why\/overlay\.js" data-request="[^"]+" nonce="abc"><\/script>/);
 });
 
+test('a page whose policy stops the script stays as it is, and the terminal says so once', async () => {
+  const { host, port } = new URL(app.url);
+  const seen = async (policies, status = 200) => html(await send(`${app.url}/policy?${new URLSearchParams([['status', status], ...policies.map((is) => ['is', is])])}`, { headers: PAGE }));
+  const said = () => app.output.join('').split('\n').filter((line) => line.includes('Content-Security-Policy'));
+  const lets = ["script-src 'self'", "SCRIPT-SRC 'Self'", "default-src 'none'; script-src 'nonce-abc' 'strict-dynamic'; connect-src 'self'", `script-src ${host}; connect-src http://localhost:*`,
+    'default-src *', 'default-src http:', `script-src https://cdn.example.com http://*:${port}`, "img-src 'none'", "script-src-elem 'self'; script-src 'none'"];
+  const stops = ["default-src 'none'", "script-src 'sha256-abc='", "script-src 'self' 'strict-dynamic'", "script-src 'unsafe-inline' https://cdn.example.com", "script-src-elem 'none'; script-src 'self'",
+    "default-src 'self'; connect-src https://api.example.com", `connect-src http://localhost:${Number(port) + 1}`];
+  assert.equal(await seen(["default-src 'none'"], 404), `<!doctype html><html lang="en"><head>${body}`);
+  assert.deepEqual(said(), [], 'nobody looks for the tool on an error page, as Express sends it');
+  for (const policy of lets) assert.equal(await seen([policy]), `<!doctype html><html lang="en"><head>[script]${body}`, policy);
+  for (const policies of [...stops.map((policy) => [policy]), ["script-src 'self'", "default-src 'none'"]]) assert.equal(await seen(policies), `<!doctype html><html lang="en"><head>${body}`, policies.join());
+  await until(() => said().length > 0, 'the line in the terminal');
+  assert.equal(said().length, 1);
+  assert.match(said()[0], /^but-why: .*\/policy/);
+});
+
 test('an answer that is no page is the same with and without the tool', async () => {
   const seen = async (url, options) => {
     const { status, message, headers, body } = await send(url, options);

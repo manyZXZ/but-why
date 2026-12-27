@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { currentCollector, delivered, nextCollector, send } from './link.js';
+import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
@@ -105,12 +106,12 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   const foreign = !ownForm && isForeign(request);
   const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && isLocal(request) && !foreign;
   if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
-  const addScript = page ? scriptFor(id, response) : null;
-  onHead(response, () => {
+  const addScript = page ? scriptFor(id, request, response) : null;
+  onHead(response, (status) => {
     // Always the own id, also over one that a proxy has copied from the server behind it.
     response.setHeader(ID, id);
     if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
-    addScript?.();
+    addScript?.(status);
   });
 }
 
@@ -137,7 +138,7 @@ function forget(request: IncomingMessage, names: string[]): void {
 }
 
 /** Runs `change` right before the head of the answer is written: only then is it known what the app passes to `writeHead` itself. */
-function onHead(response: ServerResponse, change: () => void): void {
+function onHead(response: ServerResponse, change: (status: number) => void): void {
   const { writeHead } = response;
   response.writeHead = function (this: ServerResponse, ...args: unknown[]): ServerResponse {
     const line = response.headersSent ? undefined : quietly(() => {
@@ -147,7 +148,7 @@ function onHead(response: ServerResponse, change: () => void): void {
       // As Node does it: what `writeHead` gets replaces what was set before, and one name may come twice.
       for (const [name] of pairs) response.removeHeader(name);
       for (const [name, value] of pairs) response.appendHeader(name, value);
-      change();
+      change(Number(status));
       return message === undefined ? [status] : [status, message];
     });
     return (writeHead as (...list: unknown[]) => ServerResponse).apply(this, line ?? args);
@@ -171,7 +172,7 @@ function validPairs(status: unknown, message: unknown, headers: unknown): [name:
 }
 
 /** Puts the page's script into the answer, if it turns out to be a page. What it returns runs when the head is written. */
-function scriptFor(id: string, response: ServerResponse): () => void {
+function scriptFor(id: string, request: IncomingMessage, response: ServerResponse): (status: number) => void {
   const { write, end } = response;
   let tag = '';
   let held: Buffer | null = null;                            // the start of the page, until it is clear where the script goes. Null: nothing to add (any more)
@@ -210,16 +211,42 @@ function scriptFor(id: string, response: ServerResponse): () => void {
     return (end as (...list: unknown[]) => ServerResponse).apply(this, list);
   } as typeof response.end;
 
-  return () => {
+  return (status) => {
     held = null;
     if (begun || !isPage(response)) return;
-    held = Buffer.alloc(0);
     const policy = String(response.getHeader('content-security-policy') ?? '');
+    if (!letsIn(policy, request.headers.host!.toLowerCase())) {
+      if (status < 400) sayStopped(pathOf(request));         // nobody looks for the tool on an error page
+      return;
+    }
+    held = Buffer.alloc(0);
     const nonce = (/script-src(?:-elem)?\s[^;]*?'nonce-([\w+/=-]+)'/i.exec(policy) ?? /'nonce-([\w+/=-]+)'/i.exec(policy))?.[1];
     tag = `<script src="${OWN}overlay.js" data-request="${id}"${nonce ? ` nonce="${nonce}"` : ''}></script>`;
     for (const name of ['content-length', 'etag', 'last-modified']) response.removeHeader(name);
     response.setHeader('cache-control', 'no-store');
   };
+}
+
+/** Whether the policies of a page let the script run and talk to its server `host`. One that they stop only adds errors to the console, and reports. */
+function letsIn(policies: string, host: string): boolean {
+  const [, name, port] = /^(.*?)(?::(\d+))?$/.exec(host)!;
+  const isOwn = (source: string): boolean => {
+    const [, server, itsPort = '*'] = /^(?:https?:\/\/)?(.*?)(?::(\d+|\*))?\/?$/.exec(source)!;
+    return /^(?:'self'|https?:)$/.test(source) || ((server === '*' || server === name) && (itsPort === '*' || itsPort === port));
+  };
+  return policies.toLowerCase().split(',').every((policy) => {
+    const rules = new Map(policy.split(';').map((rule) => rule.trim().split(/\s+/)).map(([rule, ...sources]) => [rule, sources]));
+    const scripts = rules.get('script-src-elem') ?? rules.get('script-src') ?? rules.get('default-src') ?? ['*'];
+    const calls = rules.get('connect-src') ?? rules.get('default-src') ?? ['*'];
+    return (scripts.some((source) => source.startsWith("'nonce-")) || (scripts.some(isOwn) && !scripts.includes("'strict-dynamic'"))) && calls.some(isOwn);
+  });
+}
+
+let saidStopped = false;
+
+function sayStopped(path: string): void {
+  if (!saidStopped) process.stderr.write(`but-why: ${systemTexts().tool.noScript(path)}\n`);
+  saidStopped = true;
 }
 
 function isPage(response: ServerResponse): boolean {
