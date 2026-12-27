@@ -117,6 +117,16 @@ test('the number as a child is handed on like a prop', async () => {
   const [badge] = await askBoth('AsChild', ['badge']);
   assert.deepEqual(brief(badge), ['u1.coins at 1: passed none']);
 });
+test('a column called `children` is one like any other, but what React shows in a component or an element is no field', async () => {
+  const rooms = [{ id: 'r1', guest: 'Ada', children: 3 }, { id: 'r2', guest: 'Bo', children: 20 }, { id: 'r3', guest: 'Cem', children: 'none' }], key = { id: 'r2' };
+  const requests = [{ id: 'GET /api/rooms', method: 'GET', path: '/api/rooms', status: 200, clickId: null, label: null, json: rooms }];
+  const [two, three, own, element, mixed] = await askBoth('Rooms', [['r2', '20', requests], ['r3', 'none', requests], ['own', '7', requests], ['element', '8', requests], ['mixed', '9', requests]], undefined, rooms);
+  const said = ({ evidence }) => evidence.map((one) => [one.from, one.key, one.siblings, one.row]), record = (room) => ['react', 'json'].map((from) => [from, 'children', room, 'bound']);
+  assert.deepEqual([two, three, own, element, mixed].map(said), [record(rooms[1]), record(rooms[2]), [['react', 'level', { level: 7 }, 'none']], [], []]);
+  const { ids, store } = await historyOf({ reads: Object.entries(rooms[1]).map(([column, value]) => ({ requestId: 'GET /api/rooms', table: 'bookings', key, column, value })), data: { '/api/rooms': rooms } });
+  const { fed, older } = store.find('20', LOCALES, ids), { kind, read } = findSource(two, fed, older, ids, store);
+  assert.deepEqual([kind, read.cell.table, read.cell.column, read.cell.key], ['strong', 'bookings', 'children', key]);
+});
 test('props with the id of an order and the coins of its user: asProp', async () => {
   const [card] = await askBoth('Orders', ['u1']);
   assert.deepEqual(brief(card), ['u1.coins at 1: asProp none', 'u2.coins at 2: bound']);

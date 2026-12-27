@@ -467,15 +467,15 @@ class Search {
         const root = isProps && object === start, step = path.at(-1), inArray = step?.object === object;
         const held: Held = { object: object as Record<string, unknown>, path, root, deep: depth > DEPTH, ids: inArray ? step.ids : [] };
         for (const field of Object.keys(object)) {
-          const value = read(object, field);
-          if (field === 'children') {
+          const value = read(object, field), single = scalar(value);
+          // What React shows in a component, or an element of it in an object of the app. A single value in a record is a field: there may be a column of this name.
+          if (field === 'children' && (root || single === undefined)) {
             if (root) for (const child of [value].flat(9)) {
-              const single = scalar(child);
-              if (single !== undefined) this.keep(single, walk.children);
+              const one = scalar(child);
+              if (one !== undefined) this.keep(one, walk.children);
             }
             continue;
           }
-          const single = scalar(value);
           if (single === undefined) {
             if (!isPlain(value)) continue;
             if (!path.length && depth < DEPTH && (Array.isArray(value) ? value : Object.keys(value)).length >= BIG) join(walks, this.walk(value, depth + 1));
@@ -532,7 +532,7 @@ function siblingsOf(held: Held): Record<string, Scalar> {
   if (held.siblings) return held.siblings;
   held.siblings = {};
   for (const field of Object.keys(held.object)) {
-    const single = field === 'children' ? undefined : scalar(read(held.object, field));
+    const single = field === 'children' && held.root ? undefined : scalar(read(held.object, field));
     if (single !== undefined && !(typeof single === 'string' && single.length > BESIDE)) held.siblings[field] = single;
   }
   return held.siblings;
