@@ -31,6 +31,7 @@ type Change = Extract<AppEvent, { t: 'tx' }>;
 
 /** A database under the name that the events of one command give it. */
 export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
+  processes: Set<string>;                                    // that use this name
   names: Map<string, string>;                                // by column: what the code called it last
   askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
   arrived: () => void }                                      // ends the wait for the first one
@@ -79,6 +80,8 @@ const MOST_OPEN = 1_000;                                     // transactions: a 
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
+const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
+const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
 
 /** What the app did, in memory. */
 export class HistoryStore implements History {
@@ -87,6 +90,7 @@ export class HistoryStore implements History {
   askCatalog: (run: string, db: string) => Promise<unknown> | null = () => null;
 
   private readonly databases = new Map<string, Database>();
+  private readonly ended = new Map<string, number>();        // processes, with the time of their end
   private readonly requests = new Map<string, Owner>();
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
@@ -112,9 +116,9 @@ export class HistoryStore implements History {
   constructor(private readonly limits: { requests: number; cells: number } = { requests: 2_000, cells: 100_000 }) {}
 
   /** Calls are processed one after the other. A query without its catalog waits, the promise does not wait for it. */
-  add(events: AppEvent[], run = ''): Promise<void> {
+  add(events: AppEvent[], run = '', from = ''): Promise<void> {
     return this.next(async () => {
-      for (const event of events) await this.take(event, run);
+      for (const event of events) await this.take(event, run, from);
       await this.goOn();
       this.forgetRequests();
     });
@@ -123,8 +127,15 @@ export class HistoryStore implements History {
   /** Resolves when all that was added is in the history, also what waits for a catalog that is on its way. */
   async settled(): Promise<void> {
     await this.add([]);
-    await Promise.all([...this.databases.values()].map(({ answer }) => answer));
+    await Promise.all([...this.databases.values()].filter((one) => this.isUsed(one))
+      .map(({ answer, catalog }) => (answer && catalog ? Promise.race([answer, new Promise((resolve) => { setTimeout(resolve, NEWER).unref(); })]) : answer)));
     await this.add([]);
+  }
+
+  /** A process that has ended is not asked any more. What it told stays. */
+  connected(process: string, is: boolean): void {
+    if (is) this.ended.delete(process);
+    else this.ended.set(process, Date.now());
   }
 
   reads(requestIds: string[]): CellRead[] {
@@ -183,7 +194,15 @@ export class HistoryStore implements History {
 
   /** Every name under which the app's processes know this database. */
   known(identity: string): Database[] {
-    return [...this.databases.values()].filter(({ catalog }) => catalog?.identity === identity);
+    return [...this.databases.values()].filter((one) => one.catalog?.identity === identity && this.isUsed(one));
+  }
+
+  /** Whether one of its processes is still there, or ended less than `late` ms ago. */
+  private isUsed({ processes }: Database, late = 0): boolean {
+    return [...processes].some((process) => {
+      const end = this.ended.get(process);
+      return end === undefined || Date.now() - end < late;
+    });
   }
 
   /** Asks for a new catalog, at most every five seconds. Null: not now. */
@@ -214,7 +233,7 @@ export class HistoryStore implements History {
 
   // ---- What comes in
 
-  private async take(event: AppEvent, run: string): Promise<void> {
+  private async take(event: AppEvent, run: string, from: string): Promise<void> {
     this.changed();
     switch (event.t) {
       case 'request': {
@@ -235,7 +254,7 @@ export class HistoryStore implements History {
         return;
       }
       case 'catalog': case 'models': {
-        const database = this.databaseOf(run, event.db);
+        const database = this.databaseOf(run, event.db, from);
         if (event.t === 'models') database.models = event.models;
         else {
           database.catalog = this.sameCatalog(event) ?? event;
@@ -250,7 +269,7 @@ export class HistoryStore implements History {
         return;
       case 'sql': case 'objects': {
         const { site, at, error, tx } = event, owner = this.ownerOf(event.requestId, run), line = JSON.stringify([event.requestId, run, event.db]);
-        this.waiting.push({ event, database: this.databaseOf(run, event.db), owner, asked: false, size: 0, lines: tx === null ? [line] : [tx, line] });
+        this.waiting.push({ event, database: this.databaseOf(run, event.db, from), owner, asked: false, size: 0, lines: tx === null ? [line] : [tx, line] });
         this.keep(owner);
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
@@ -294,17 +313,20 @@ export class HistoryStore implements History {
     if (child.matters) this.keep(parent);
   }
 
-  private databaseOf(run: string, db: string): Database {
+  private databaseOf(run: string, db: string, from: string): Database {
     const id = JSON.stringify([run, db]);
     let database = this.databases.get(id);
     if (!database) {
+      // An app with Prisma names its database anew at every start.
+      for (const [other, its] of this.databases) if (!this.isUsed(its, LATE)) this.databases.delete(other);
       let arrived = (): void => {};
       const answer = new Promise<void>((resolve) => {
         arrived = resolve;
         setTimeout(resolve, FIRST).unref();
       });
-      this.databases.set(id, database = { run, db, catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer, arrived });
+      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, names: new Map(), askedAt: -Infinity, answer, arrived });
     }
+    database.processes.add(from);
     return database;
   }
 

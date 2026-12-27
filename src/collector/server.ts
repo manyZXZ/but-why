@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
+import { oneLine } from '../shared/sentences.js';
 import { answerPage } from './api.js';
 import { storedText, tablesOf } from './cells.js';
 import { HistoryStore, type Database, type Now } from './store.js';
@@ -22,7 +23,7 @@ export async function startCollector(): Promise<Collector> {
   const store = new HistoryStore();
   const token = randomBytes(32).toString('hex');
   const roots = new Map<string, string>();
-  const processes = new Map<ServerResponse, string>();       // the open answers to `GET /commands`, with their run
+  const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
   const questions = new Map<string, (answer: Answer | null) => void>();
   const queried = new Map<string, Set<string>>();            // by root: the libraries whose queries came
   const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
@@ -31,7 +32,7 @@ export async function startCollector(): Promise<Collector> {
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
   const ask = (run: string, question: Question): Promise<Answer | null> | null => {
-    const asked = [...processes].filter(([, its]) => its === run);
+    const asked = [...processes].filter(([, its]) => its.run === run);
     if (!asked.length) return null;
     const id = randomUUID();
     return new Promise((resolve) => {
@@ -95,20 +96,26 @@ export async function startCollector(): Promise<Collector> {
 
   /** An app whose call timed out, as at a breakpoint, sends the same batch again. Until its body is complete a batch does not count. */
   const takeOnce = async (request: IncomingMessage): Promise<void> => {
-    const process = headerOf(request, 'process'), no = Number(headerOf(request, 'batch'));
-    const events = await bodyOf(request), last = batches.get(process);
+    const from = headerOf(request, 'process'), no = Number(headerOf(request, 'batch'));
+    const text = await textOf(request), last = batches.get(from);
     if (last && no && no <= last.no) return last.taken;
-    const taken = take(events, headerOf(request, 'run'), decodeURIComponent(headerOf(request, 'root')));
-    if (no) batches.set(process, { no, taken });
+    const taken = take(text, headerOf(request, 'run'), headerOf(request, 'root'), from).catch((error: Error) => {
+      // The app does not send it again, it would only fail again. The message of JSON.parse shows a part of the text.
+      store.forgotWrites = true;
+      process.emitWarning(`could not read events of the app, a write may be missing (${error instanceof SyntaxError ? 'not a list in JSON' : oneLine(error.message)})`, 'But Why');
+      throw error;
+    });
+    if (no) batches.set(from, { no, taken });
     return taken;
   };
 
-  const take = async (events: unknown, run: string, root: string): Promise<void> => {
-    if (!isList(events)) throw new SyntaxError('Not a list of events');
+  const take = async (text: string, run: string, rootHeader: string, from: string): Promise<void> => {
+    const events = JSON.parse(text) as AppEvent[], root = decodeURIComponent(rootHeader);
+    if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
     if (root) roots.set(run, root);
     for (const event of events) if (event.t === 'watching') hear(run, event);
     notice(run, root, events);
-    await store.add(events.filter(({ t }) => t !== 'watching'), run);
+    await store.add(events.filter(({ t }) => t !== 'watching'), run, from);
   };
 
   /** An answer that stays open and gets a line now and then. */
@@ -128,10 +135,16 @@ export async function startCollector(): Promise<Collector> {
         await taken.finally(() => taking.delete(taken));
         return void response.end();
       }
-      case 'GET /commands':
-        stream(response, () => processes.delete(response));
-        processes.set(response, headerOf(request, 'run'));
+      case 'GET /commands': {
+        const its = { run: headerOf(request, 'run'), process: headerOf(request, 'process') };
+        stream(response, () => {
+          processes.delete(response);
+          if (![...processes.values()].some(({ process }) => process === its.process)) store.connected(its.process, false);
+        });
+        processes.set(response, its);
+        store.connected(its.process, true);
         return;
+      }
       case 'POST /answers': {
         const reply = await bodyOf(request) as Answer;
         questions.get(reply.id)?.(reply);
@@ -184,10 +197,11 @@ export async function startCollector(): Promise<Collector> {
 
 const lineOf = (value: unknown): string => `${JSON.stringify(value)}\n`;
 const headerOf = (request: IncomingMessage, name: string): string => String(request.headers[`x-but-why-${name}`] ?? '');
-const isList = (value: unknown): value is AppEvent[] => Array.isArray(value);
 
-async function bodyOf(request: IncomingMessage): Promise<unknown> {
+async function textOf(request: IncomingMessage): Promise<string> {
   const parts: Buffer[] = [];
   for await (const part of request) parts.push(part as Buffer);
-  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  return Buffer.concat(parts).toString('utf8');
 }
+
+const bodyOf = async (request: IncomingMessage): Promise<unknown> => JSON.parse(await textOf(request));

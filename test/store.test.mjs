@@ -189,6 +189,31 @@ test('what stays unknown waits for one answer and is asked for every five second
   assert.deepEqual([asked, seen().length], [2, 4]);
 });
 
+test('the names that ended processes gave a database are forgotten when a new one comes, their events stay', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  store = new HistoryStore();
+  const start = async (no) => {
+    const db = `prisma:${no}`;
+    await store.add([catalogOf({ db }), { ...models, db }, write(no, { db, at: no })], 'run1', `process ${no}`);
+    return { end: () => store.connected(`process ${no}`, false), last: () => store.add([write(no, { db, at: no + 0.5 })], 'run1', `process ${no}`) };
+  };
+  const names = () => [...store.databases.values()].map(({ db }) => db);
+  const [one, two] = [await start(1), await start(2)];
+  one.end();
+  await start(3);
+  await one.last();                                          // came late: it can still be read
+  assert.deepEqual([names(), stored()], [['prisma:1', 'prisma:2', 'prisma:3'], ['3', '2', '1', '1']]);
+  assert.deepEqual(store.known('shop:5:1').map(({ db }) => db), ['prisma:2', 'prisma:3']);
+  t.mock.timers.tick(5_000);
+  two.end();
+  await start(4);
+  assert.deepEqual(names(), ['prisma:2', 'prisma:3', 'prisma:4']);
+  t.mock.timers.tick(5_000);
+  store.connected('process 2', true);                        // only its connection had been lost
+  await start(5);
+  assert.deepEqual([names(), stored()], [['prisma:2', 'prisma:3', 'prisma:4', 'prisma:5'], ['5', '4', '3', '2', '1', '1']]);
+});
+
 test('nobody can be asked for a catalog: the query is processed at once', async () => {
   await store.add([select([{ id: 'u1', level: 7 }])], 'run1');
   assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);
