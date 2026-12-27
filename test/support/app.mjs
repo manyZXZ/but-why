@@ -6,7 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { proofOf } from '../../dist/shared/proof.js';
+import { giveProof } from '../../dist/shared/proof.js';
 import { freePort } from './postgres.mjs';
 
 const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
@@ -19,8 +19,8 @@ export async function startReceiver(events = []) {
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
-      if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
-      response.setHeader('x-but-why-proof', proofOf(token));
+      if (request.url !== '/health' && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      giveProof(token, request, response);
       // Left open, as the real collector does: when it ends, the tool asks again twice a second.
       if (request.url === '/commands') return response.writeHead(200).flushHeaders();
       if (request.url === '/events') events.push(...JSON.parse(body));
