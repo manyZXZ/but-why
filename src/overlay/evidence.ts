@@ -208,6 +208,13 @@ class Search {
     return box;
   }
 
+  /** Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19): most likely both were written by the same component. */
+  private writerOf(item: Fiber): Maker | null {
+    const writer = item._debugOwner ?? null, around = item.tag === FRAGMENT ? this.parent(item) : null;
+    if (!around || (writer && !isSame(writer, around))) return writer;
+    return MAKERS.has(around.tag) ? around : this.writerOf(around);
+  }
+
   /** Whether a kit inside of what the owner wrote took this key from its props, as in `<Tabs items={[{ key: pack.id, children: <Price /> }]} />`. One like "cell-0" it made up. */
   private isFromKit(item: Fiber, owner: Maker): boolean {
     const kit = item._debugOwner, key = writtenKey(item.key);
@@ -228,7 +235,7 @@ class Search {
     // A number may be a place. What a server component returned has its key, and there its neighbours are to be seen.
     if (isNumber(own)) for (let at = fiber; owner && at && !isSame(at, owner) && !isSame(at._debugOwner, owner); at = this.parent(at)) if (writtenKey(at.key) === own) itself = at;
     for (let at = isServer ? fiber : maker; owner && at && found === null && !isSame(at, owner); at = this.parent(at)) {
-      const key = at === itself || isSame(at._debugOwner, owner) || this.isFromKit(at, owner) ? writtenKey(at.key) : null;
+      const key = at === itself || isSame(this.writerOf(at), owner) || this.isFromKit(at, owner) ? writtenKey(at.key) : null;
       if (key === null) continue;
       const box = this.boxOf(at, owner), parent = this.parent(box), { size, counted } = this.listIn(parent), props = parent?.memoizedProps, children = Array.isArray(props) ? props : props?.children;
       // An address on one element alone only starts a page transition or a question anew. React freezes the children that stand side by side in the JSX, a list of one it does not.

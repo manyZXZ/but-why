@@ -396,9 +396,9 @@ async function onUser(shown) {
   return [kind, read.cell.table, read.cell.column, read.cell.key.id].join(' ');
 }
 for (const [asked, pages] of Object.entries({ 'Small pack': [
-  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
+  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['KitFragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
   ['Grouped', 'starter', 'weak'], ['InBoxes', 'small', 'weak'], ['NewKeys', 'small', 'weak'], ['TwoKits', 'small', 'weak'], ['Numbers', '2', 'weak'], ['KitNumbers', '2', 'weak'],
-  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
+  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
   ['Items', 'small', 'weak'], ['ItemNumbers', '4', 'weak'], ['Names', 'small', 'weak'],
   ['Places', null, 'strong'], ['ItemPlaces', null, 'strong'], ['Unnamed', null, 'strong'],
 ], stat: [
