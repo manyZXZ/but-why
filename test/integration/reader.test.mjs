@@ -116,6 +116,38 @@ async function fullPooler(t, url) {
   return Object.assign(new URL(url), { port: String(pooler.address().port) }).href;
 }
 
+/**
+ * Prisma's service in front of a database: a client of 5 or 6 asks it over HTTP, with `queryRaw` for the tool and `findUnique` for the app here.
+ * The first question of the tool is answered late, as by a service that has to start first. `silent`: the tool gets no answer at all.
+ */
+async function startService(t, db, late) {
+  const service = { silent: false, unanswered: 0, asked: [] };
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const part of request.setEncoding('utf8')) body += part;
+    const { batch, ...single } = JSON.parse(body), answers = [];
+    const raw = (batch ?? [single]).every(({ action }) => action === 'queryRaw');
+    if (raw && !service.asked.length) await new Promise((resolve) => { setTimeout(resolve, late); });
+    if (raw && service.silent) {
+      service.unanswered++;
+      return response.on('close', () => { service.unanswered--; });
+    }
+    for (const { query } of batch ?? [single]) {
+      if (!raw) answers.push({ data: { findUniqueUser: { coins: 50 } } });
+      else {
+        const { query: text, parameters } = query.arguments;
+        service.asked.push(text);
+        const { rows, fields } = await db.query({ text, values: JSON.parse(parameters), rowMode: 'array' });
+        answers.push({ data: { queryRaw: { columns: fields.map(({ name }) => name), types: fields.map(() => 'string'), rows } } });
+      }
+    }
+    response.setHeader('content-type', 'application/json').end(JSON.stringify(batch ? { batchResult: answers } : answers[0]));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  return Object.assign(service, { url: `http://127.0.0.1:${server.address().port}` });
+}
+
 describe('the reader', { concurrency: 3 }, () => {
   for (const version of [5, 6, 7]) describe(`with Prisma ${version}`, { concurrency: 1 }, () => {
     let folder, schema, databases = 0;
@@ -139,7 +171,7 @@ describe('the reader', { concurrency: 3 }, () => {
       await client.query(schema);
       // From another connection: inside a transaction Postgres repeats its first answer.
       const others = async (which = 'true') => (await postgres.sql(`select from pg_stat_activity where datname = $1 and pid <> $2 and ${which}`, [name, client.processID])).rows.length;
-      return { name, url, others, close: () => client.end(), sql: async (text, params) => (await client.query(text, params)).rows };
+      return { name, url, others, client, close: () => client.end(), sql: async (text, params) => (await client.query(text, params)).rows };
     }
 
     async function start(t, url, env = {}) {
@@ -338,6 +370,27 @@ describe('the reader', { concurrency: 3 }, () => {
       const { nothing, pglite } = systemTexts().tool;
       assert.ok(app.output.includes(`but-why: ${nothing(pglite)}\n`), app.output.join(''));
       assert.equal(asked.length, 1, asked.join('\n'));
+    });
+
+    if (version !== 7) test('reads through the service of Prisma, and an unanswered question does not keep the app alive', async (t) => {
+      const { client } = await database(t);
+      const service = await startService(t, client, 2_500);
+      const { NODE_OPTIONS } = watchedEnv({}, folder);
+      const toService = 'const{fetch}=globalThis;globalThis.fetch=(url,init)=>fetch(String(url).replace(/^https:..[^/]+/,process.env.SERVICE),init)';
+      const app = await start(t, 'prisma+postgres://service.test/?api_key=key', { SERVICE: service.url, NODE_OPTIONS: `${NODE_OPTIONS} --import "data:text/javascript,${toService}"` });
+      assert.equal((await app.get('/coins')).body, '50');
+      assert.deepEqual(await app.read(), { value: '50' });
+      assert.equal(service.asked[0], 'select 1');
+      assert.doesNotMatch(app.output.join(''), /^but-why/m);
+
+      service.silent = true;
+      const { error } = await app.read();
+      assert.match(error.message, /did not answer/);
+      await until(() => !service.unanswered, 'the end of the question');
+      void app.read().catch(() => {});
+      await until(() => service.unanswered, 'the next question');
+      assert.equal((await app.get('/end')).status, 200);
+      await until(() => app.output.includes('ended\n'), 'the end of the app', 15_000);              // Node itself would wait five minutes for the answer
     });
 
     // A Prisma 7 client is handed its address, and the pool of `pg` lets go of its connections by itself.
