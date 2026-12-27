@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isSqlWrite, sqlCells, storedText } from '../dist/collector/cells.js';
+import { isSqlWrite, sqlCells, sqlIsKnown, storedText } from '../dist/collector/cells.js';
 
 /** A catalog from lines like `users: id text*, coins int4`; `*` marks the primary key. */
 function catalogOf(tables, more = {}) {
@@ -77,6 +77,7 @@ const same = [
   ['float4', 13 / 3, '4.3333335'], ['float4', 0.1, '0.1'], ['inet', '10.0.0.1', '10.0.0.1/32'], ['inet', '2001:DB8::1', '2001:db8::1/128'],
   ['uuid', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{a0eebc999c0b4ef8bb6d6bb9bd380a11}'],
   ['int4', 20, '20'], ['int8', '9007199254740993', '9007199254740993'], ['enum', 'member_role', 'member_role'], ['money', '$12.50', '$12.50'],
+  ['time', '09:05:00', '09:05:00.000', '09:05:00.0004', '1970-01-01T09:05:00.000Z'], ['time', '09:05:00.12', '09:05:00.120456', '1970-01-01T09:05:00.120Z'],
 ];
 for (const [type, ...values] of same) test(`storedText, ${type}: ${values.join(' = ')}`, () => {
   const [first, ...rest] = values.map((value) => storedText(value, type));
@@ -89,7 +90,7 @@ const different = [['int4', 20, 200], ['timestamptz', '2026-12-27T09:00:00.000Z'
 for (const [type, a, b] of different) test(`storedText, ${type}: ${a} is not ${b}`, () => assert.notEqual(storedText(a, type), storedText(b, type)));
 
 const unknown = [['date', '0044-03-15 BC'], ['timestamp', '0044-03-15 00:00:00 BC'], ['timestamptz', '2026-12-27 09:00:00'], ['timestamptz', '27.12.2026'], ['timestamp', '2026-13-45 09:00:00'],
-  ['timestamptz', '2026-12-27T09:00:00.000Z', 'Mars/Olympus'], ['numeric', ''], ['numeric', 'abc'], ['numeric', '1e999999999'], ['float8', ''], ['uuid', 'x'], ['bool', 'maybe'], ['int4', '12.7']];
+  ['timestamptz', '2026-12-27T09:00:00.000Z', 'Mars/Olympus'], ['numeric', ''], ['numeric', 'abc'], ['numeric', '1e999999999'], ['float8', ''], ['uuid', 'x'], ['bool', 'maybe'], ['int4', '12.7'], ['jsonb', '"a"']];
 for (const [type, value, zone] of unknown) test(`storedText, ${type}: '${value}'${zone ? ` in ${zone}` : ''} cannot be told`, () => assert.equal(storedText(value, type, zone), undefined));
 
 test('storedText: null stays null in every type', () => {
@@ -402,4 +403,13 @@ test('keys have the stored form too', async () => {
 test('isSqlWrite: also for a query that failed', async () => {
   for (const sql of ['insert into users values ($1)', 'WITH x AS (DELETE FROM users) SELECT 1', 'SELECT 1; UPDATE users SET coins = 1', 'update users sett coins = 1']) assert.equal(await isSqlWrite(sql), true, sql);
   for (const sql of ['select * from users for update', 'begin', '', 'selec 1']) assert.equal(await isSqlWrite(sql), false, sql);
+});
+test('sqlIsKnown: a table or a column that is newer than the catalog', async () => {
+  const known = (text, options) => sqlIsKnown(eventOf(text, [], options), catalog);
+  const field = (tableId, columnId) => ({ fields: [{ name: 'x', codeName: null, tableId, columnId }] });
+  for (const [text, options] of [['SELECT coins FROM users', { columns: 'users.coins', rows: [[1]] }], ['SELECT 1', {}], ['SELECT count(*) FROM drafts', { columns: 'count', rows: [[1]] }],
+    ['UPDATE users SET coins = 1', {}], ['INSERT INTO users (id, coins) VALUES (1, 2)', {}], ['DELETE FROM users', {}], ['CALL pay()', {}], ['SELECT relname FROM pg_class', field(1259, 2)],
+    ['UPDATE drafts SET body = 1', { error: { code: '42P01', message: 'relation "drafts" does not exist' } }]]) assert.equal(await known(text, options), true, text);
+  for (const [text, options] of [['SELECT * FROM drafts', field(30_000, 1)], ['SELECT * FROM users', field(20_000, 99)], ['UPDATE drafts SET body = 1', {}], ['UPDATE users SET nickname = 1', {}],
+    ['INSERT INTO users (id, nickname) VALUES (1, 2)', {}], ['DELETE FROM drafts', {}], ['WITH x AS (DELETE FROM drafts) SELECT 1', {}]]) assert.equal(await known(text, options), false, text);
 });
