@@ -1,0 +1,219 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { UNWATCHED, transformSource, unwatched } from '../dist/preload/transform.js';
+
+const places = (s) => s.split('__BUT_WHY__').length - 1;
+const lines = (s) => s.split('\n').length;
+
+function isModule(file) {
+  if (!file.endsWith('.js')) return file.endsWith('.mjs');
+  let folder = path.dirname(file);
+  while (!existsSync(path.join(folder, 'package.json'))) folder = path.dirname(folder);
+  return JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8')).type === 'module';
+}
+
+function assertParses(file, source) {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'but-why-parse-'));
+  try {
+    const copy = path.join(folder, isModule(file) ? 'copy.mjs' : 'copy.cjs');
+    writeFileSync(copy, source);
+    const { status, stderr } = spawnSync(process.execPath, ['--check', copy], { encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
+  'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
+  'prisma-5/runtime/library.js': 2, 'prisma-6/runtime/library.js': 2, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
+for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, () => {
+  const file = path.resolve('node_modules', name), source = readFileSync(file, 'utf8');
+  const out = transformSource(file, source);
+  assert.equal(places(out), expected);
+  assert.equal(lines(out), lines(source));
+  assert.equal(transformSource(file, out), out);
+  assertParses(file, out);
+});
+
+for (const [version, count] of [[5, 6], [6, 13], [7, 4]]) test(`Prisma ${version}: all ${count} runtime files that hold a client get both places`, () => {
+  const folder = path.resolve(`node_modules/prisma-${version}/runtime`);
+  const clients = readdirSync(folder).filter((name) => /\.m?js$/.test(name))
+    .map((name) => ({ name, source: readFileSync(path.join(folder, name), 'utf8') }))
+    .filter(({ source }) => source.includes('_request('));
+  assert.equal(clients.length, count);
+  for (const { name, source } of clients) assert.equal(places(transformSource(path.join(folder, name), source)), 2, name);
+});
+
+const chunk = '/p/.next/dev/server/chunks/a.js';
+const runtime = '/p/.next/dev/server/chunks/[turbopack]_runtime.js';
+const table = [
+  ['the end of pg\'s client', '/p/node_modules/pg/lib/client.js',
+    'module.exports = Client\n',
+    'module.exports = Client\n;globalThis.__BUT_WHY__?.pgClient(module.exports);'],
+  ['the end of pg-pool', '/p/node_modules/pg-pool/index.js',
+    'module.exports = Pool\n',
+    'module.exports = Pool\n;globalThis.__BUT_WHY__?.pgPool(module.exports);'],
+  ['a new Drizzle query', chunk,
+    'class Q { [Symbol.toStringTag] = "QueryPromise"; }',
+    'class Q { [Symbol.toStringTag] = (globalThis.__BUT_WHY__?.born(this), "QueryPromise"); }'],
+  ['a new Drizzle select, ES module', chunk,
+    'class S { static [entityKind] = "PgSelect"; a = 1; }',
+    'class S { static [entityKind] = "PgSelect"; #butWhy = globalThis.__BUT_WHY__?.born(this); a = 1; }'],
+  ['a new Drizzle select, CommonJS', chunk,
+    'class S { static [import_entity.entityKind] = "PgSelect"; a = 1; }',
+    'class S { static [import_entity.entityKind] = "PgSelect"; #butWhy = globalThis.__BUT_WHY__?.born(this); a = 1; }'],
+  ['a new Drizzle select, bundled', chunk,
+    'class S { static [$a__["entityKind"]] = "PgSelect"; a = 1; }',
+    'class S { static [$a__["entityKind"]] = "PgSelect"; #butWhy = globalThis.__BUT_WHY__?.born(this); a = 1; }'],
+  ['a Drizzle query that runs', chunk,
+    'class Q { then(onFulfilled, onRejected) { return this.execute().then(onFulfilled, onRejected); } }',
+    'class Q { then(onFulfilled, onRejected) { return (globalThis.__BUT_WHY__?.run(this, () => this.execute()) ?? this.execute()).then(onFulfilled, onRejected); } }'],
+  ['a Prisma query that runs', chunk,
+    'class C{_request(n){n.otelParentCtx=this._tracingHelper.getActiveContext();let i=1}}',
+    'class C{_request(n){{const bw=globalThis.__BUT_WHY__?.prisma(this,n);if(bw)return bw;}n.otelParentCtx=this._tracingHelper.getActiveContext();let i=1}}'],
+  ['a new Prisma query, Prisma 5', chunk,
+    'function f(e){return function(r){let n,i=(o=e)=>{try{return o===void 0||o?.kind==="itx"?1:2}catch{}}}}',
+    'function f(e){return function(r){r=globalThis.__BUT_WHY__?.prismaBorn(r)??r;let n,i=(o=e)=>{try{return o===void 0||o?.kind==="itx"?1:2}catch{}}}}'],
+  ['a new Prisma query, Prisma 6 and 7', chunk,
+    'function f(e){return function($r,n){let i,o=(s=e)=>{try{return s===void 0||s?.kind==="itx"?1:2}catch{}}}}',
+    'function f(e){return function($r,n){$r=globalThis.__BUT_WHY__?.prismaBorn($r)??$r;let i,o=(s=e)=>{try{return s===void 0||s?.kind==="itx"?1:2}catch{}}}}'],
+  ['a hot update of Next.js', runtime,
+    'return (0, eval)(`(require) => ${code}`)(require);',
+    'return (0, eval)(`(require) => ${globalThis.__BUT_WHY__?.hot(code) ?? code}`)(require);'],
+];
+
+for (const [name, file, before, after] of table) test(`added text: ${name}`, () => assert.equal(transformSource(file, before), after));
+
+for (const [name, file, before] of table) test(`white space does not matter: ${name}`, () => {
+  const tokens = before.match(/"[^"]*"|`[^`]*`|===|\|\||\?\.|=>|[\w$]+|\S/g);
+  const spread = tokens.join('\n\t').replaceAll('return\n\t', 'return  ');
+  const tight = tokens.join(' ').replace(/(?<![\w$]) | (?![\w$])/g, '');
+  for (const text of [spread, tight]) {
+    const out = transformSource(file, text);
+    assert.equal(places(out), 1, text);
+    assert.equal(lines(out), lines(text));
+  }
+});
+
+test('two copies in one file both get the text', () => {
+  for (const [, file, before, after] of table.slice(2)) assert.equal(transformSource(file, `${before}\n${before}`), `${after}\n${after}`);
+});
+
+test('code at the end does not become part of a comment there', () => {
+  // Compilers leave such an end behind. Only here a line is added, below all others.
+  const compiled = 'module.exports = Client\n//# sourceMappingURL=data:application/json;base64,e30=';
+  const patched = `${compiled}\n;globalThis.__BUT_WHY__?.pgClient(module.exports);`;
+  assert.equal(transformSource('/p/node_modules/pg/lib/client.js', compiled), patched);
+  assert.equal(transformSource('/p/node_modules/pg/lib/client.js', `${compiled}\n`), patched);
+});
+
+test('found in the form Next.js bundles it', () => {
+  const chunk = 'class A { static [__TURBOPACK__m__["entityKind"]] = "PgSelect"; }\nclass B { _request(n) {\n  n.otelParentCtx = this._tracingHelper.getActiveContext();\n} }';
+  assert.equal(places(transformSource('/p/.next/dev/server/chunks/a.js', chunk)), 2);
+});
+
+test('the hot update text passes through hot()', () => {
+  const runtime = 'return (0, eval)(`(require) => ${code}`)(require);';
+  assert.equal(places(transformSource('/p/.next/dev/server/chunks/[turbopack]_runtime.js', runtime)), 1);
+  assert.equal(transformSource('/p/a.js', runtime), runtime);
+});
+
+test('Windows paths are understood', () => {
+  for (const [file, text] of [
+    ['C:\\p\\node_modules\\pg\\lib\\client.js', 'module.exports = Client'],
+    ['C:\\p\\node_modules\\pg-pool\\index.js', 'module.exports = Pool'],
+    ['C:\\p\\.next\\dev\\server\\chunks\\ssr\\[turbopack]_runtime.js', '(0, eval)(`(require) => ${code}`)(require)'],
+  ]) assert.equal(places(transformSource(file, text)), 1, file);
+});
+
+test('an unrelated file comes back unchanged', () => assert.equal(transformSource('/p/a.js', 'let a = 1'), 'let a = 1'));
+
+test('a similar text is left alone', () => {
+  for (const text of [
+    'class A { [Symbol.toStringTag] = "Promise"; }',
+    'class A { static [entityKind] = "PgSelectBuilder"; }',
+    'class A { static [entityKind] = "MySqlSelect"; }',
+    'class A { then(onFulfilled, onRejected) { return this.run().then(onFulfilled, onRejected); } }',
+    'class A { _request(n) { n.otelParentCtx = 1; } }',
+    'class A { _request(n) { m.otelParentCtx = this._tracingHelper.getActiveContext(); } }',
+    'return function(r){let n,i=(o=e)=>{try{return n===void 0||n?.kind==="itx"',
+  ]) assert.equal(transformSource('/p/a.js', text), text);
+});
+
+test('an ES module at the path of a pg file is left alone: it has no `module`', () => {
+  const own = 'export default class Client {}\n';
+  assert.equal(transformSource('/p/packages/pg/lib/client.js', own), own);
+  assert.equal(transformSource('/p/packages/pg-pool/index.js', own), own);
+});
+
+test('a file that already holds the text is not touched', () => {
+  for (const [file, text] of [
+    ['/p/a.js', 'class A { static [entityKind] = "PgSelect"; } // __BUT_WHY__'],
+    ['/p/node_modules/pg/lib/client.js', 'module.exports = 1; // __BUT_WHY__'],
+  ]) assert.equal(transformSource(file, text), text);
+});
+
+test('Prisma asks the tool first and goes on alone when it has no answer', () => {
+  const code = transformSource('/p/node_modules/@prisma/client/runtime/library.js', [
+    'function bw() { return "own request"; }',      // a name of the file itself that is also the name of the added variable
+    'class C { _tracingHelper = { getActiveContext() {} }; _request(n) { n.otelParentCtx = this._tracingHelper.getActiveContext(); return bw(); } }',
+    'function make(e) { return function(r, n) { let i, o = (s = e) => { try { return s === void 0 || s?.kind === "itx" ? r() : 0 } catch (t) { throw t } }; return o(); } }',
+    '[new C()._request({}), make()(() => "own query")].join()',
+  ].join('\n'));
+  assert.equal(places(code), 2);
+  const run = (tool) => vm.runInNewContext(code, { __BUT_WHY__: tool });
+  assert.equal(run(undefined), 'own request,own query');
+  assert.equal(run({ prisma: () => undefined, prismaBorn: () => undefined }), 'own request,own query');
+  assert.equal(run({ prisma: () => 'tool request', prismaBorn: () => () => 'tool query' }), 'tool request,tool query');
+});
+
+test('a library that cannot be watched is named', () => {
+  assert.equal(unwatched('/p/node_modules/@prisma/client/runtime/client.js', 'class A {}'), 'Prisma');
+  assert.equal(unwatched('/p/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js', ''), null);
+  assert.equal(unwatched('C:\\p\\node_modules\\mongodb\\lib\\index.js', ''), 'mongodb');
+  assert.equal(unwatched('/p/node_modules/pg/lib/client.js', ''), null);
+});
+
+test('the packages that cannot be watched', () => {
+  assert.deepEqual([...UNWATCHED].sort(), ['@libsql/client', '@neondatabase/serverless', '@supabase/supabase-js', 'better-sqlite3',
+    'ioredis', 'mongodb', 'mongoose', 'mysql2', 'postgres', 'redis']);
+  for (const name of UNWATCHED) {
+    assert.equal(unwatched(`/p/node_modules/${name}/lib/index.js`, ''), name);
+    assert.equal(unwatched(`/p/node_modules/.pnpm/${name.replace('/', '+')}@1.0.0/node_modules/${name}/index.js`, ''), name);
+    assert.equal(unwatched(`/p/node_modules/${name}-extra/index.js`, ''), null);
+    assert.equal(unwatched(`/p/src/${name}/index.js`, ''), null, 'a folder of the app itself');
+    assert.equal(unwatched(`/p/node_modules/${name}/node_modules/ms/index.js`, ''), null, 'a dependency of the package');
+  }
+});
+
+test('a known file is named when any text it should hold is missing', () => {
+  const read = (name) => readFileSync(path.resolve('node_modules', name), 'utf8');
+  const prisma = read('prisma-6/runtime/library.js');
+  const promise = read('drizzle-orm/query-promise.js');
+  const select = read('drizzle-orm/pg-core/query-builders/select.js');
+  for (const name of ['library.js', 'library.mjs', 'binary.js', 'binary.mjs', 'client.js', 'client.mjs']) {
+    const file = `/p/node_modules/@prisma/client/runtime/${name}`;
+    assert.equal(unwatched(file, prisma), null);
+    assert.equal(unwatched(file, prisma.replaceAll('otelParentCtx', 'other')), 'Prisma');
+    assert.equal(unwatched(file, prisma.replaceAll('"itx"', '"other"')), 'Prisma');
+    assert.equal(unwatched(file, transformSource(file, prisma)), null, 'a text that is already patched');
+  }
+  for (const end of ['js', 'cjs']) {
+    const promiseFile = `/p/node_modules/drizzle-orm/query-promise.${end}`;
+    assert.equal(unwatched(promiseFile, promise), null);
+    assert.equal(unwatched(promiseFile, promise.replace('onFulfilled', 'done')), 'Drizzle');
+    assert.equal(unwatched(promiseFile, promise.replace('toStringTag', 'other')), 'Drizzle');
+    const selectFile = `C:\\p\\node_modules\\drizzle-orm\\pg-core\\query-builders\\select.${end}`;
+    assert.equal(unwatched(selectFile, select), null);
+    assert.equal(unwatched(selectFile, select.replace('"PgSelect"', '"Other"')), 'Drizzle');
+  }
+  assert.equal(unwatched('/p/node_modules/drizzle-orm/pg-core/query-builders/insert.js', ''), null);
+  assert.equal(unwatched('/p/node_modules/drizzle-orm/mysql-core/query-builders/select.js', ''), null);
+  assert.equal(unwatched('/p/node_modules/drizzle-orm/query-promise.d.ts', ''), null);
+});

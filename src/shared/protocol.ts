@@ -1,0 +1,48 @@
+export type Scalar = string | number | boolean | null;     // dates are ISO text: with the local offset for `pg`, with Z for Prisma; bigint and decimal are text
+export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
+export interface Failure { code: string | null; message: string }
+export interface Site { file: string; line: number }        // relative to the project root, with "/"
+export interface TableName { db: string; schema: string; table: string }
+export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
+export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
+export interface Seen { requestId: string | null; site: Site | null; at: number }  // at: when the result or the error arrived, from tick()
+export interface CellRead extends Seen { cell: Cell;
+  codeName: string; keyNames: Record<string, string>;        // what the code calls the column and the key columns
+  value: Scalar; stored: string | null;                      // what the app saw; what Postgres holds (storedText)
+  fromWrite: boolean;                                        // the value came back from a write, or the request itself wrote it
+  no?: number }                                              // sequence number in the history; the page picks a candidate by it
+export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
+  how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
+export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known
+  rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
+  key: RowKey | null }                                       // the primary key when WHERE gives exactly that
+export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
+
+export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean }  // type: pg_type.typname, 'enum' for an enum
+export type Models = Record<string, { schema: string | null; table: string;
+  fields: { name: string; column: string; kind: 'scalar' | 'enum' | 'object'; type: string; labels: Record<string, string> | null }[] }>;  // labels: enum name -> its name in the database
+
+export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; text: string; params: Stored[];
+  fields: { name: string; codeName: string | null; tableId: number; columnId: number }[]; rows: Stored[][];
+  truncated: boolean; rowCount: number | null; error: Failure | null }             // truncated: only when rows were dropped
+export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
+  action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null }
+export type AppEvent = SqlEvent | ObjectsEvent
+  | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
+  | { t: 'response'; id: string; status: number; at: number }
+  | { t: 'child'; parent: string; id: string | null; at: number }                  // parent led to another watched request; null: no answer came from the local server
+  | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
+  | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null; at: number }
+  | { t: 'catalog'; db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[] }
+  | { t: 'models'; db: string; models: Models }
+  | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
+
+export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
+  pgClient(Client: Function): void;
+  pgPool(Pool: Function): void;
+  born(query: object): undefined;                           // a Drizzle query was created in the code
+  run<T>(query: object, execute: () => T): T;               // a Drizzle query runs
+  prismaBorn(execute: Function): Function;                  // a Prisma query was created in the code; the returned function gives that line back when it runs
+  prisma(client: object, params: object): Promise<unknown> | undefined;
+  hot(code: string): string;                                // the text of a module that Next.js replaces while it runs
+}

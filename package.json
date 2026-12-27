@@ -1,0 +1,34 @@
+{
+  "name": "but-why",
+  "version": "0.1.0",
+  "description": "Alt+click a wrong value in your running app to see where it came from, which line of code wrote it and the likely cause.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Ataberk Koç",
+  "engines": { "node": ">=22.15.0" },
+  "packageManager": "npm@11.21.3",
+  "bin": { "but-why": "./dist/cli.js" },
+  "files": ["dist", "docs/README.tr.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:integration": "npm run build && node --test --test-concurrency=1 test/integration/*.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": { "libpg-query": "18.3.0" },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "drizzle-orm": "0.45.4",
+    "embedded-postgres": "19.0.0-beta.20",
+    "esbuild": "0.28.2",
+    "pg": "8.23.1",
+    "playwright": "1.66.1",
+    "prisma-5": "npm:@prisma/client@5.22.0",
+    "prisma-6": "npm:@prisma/client@6.19.3",
+    "prisma-7": "npm:@prisma/client@7.10.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3"
+  },
+  "keywords": ["debugging", "devtools", "postgres", "drizzle", "prisma", "nextjs", "vite"]
+}

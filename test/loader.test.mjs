@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { initialize, load } from '../dist/preload/esm-loader.js';
+import { hooksRunInThread, replaceText } from '../dist/preload/loader.js';
+import { transformSource } from '../dist/preload/transform.js';
+
+const fixture = (name) => path.resolve('test/fixtures/loader', name);
+const library = (name) => path.resolve('node_modules', name);
+const inThread = hooksRunInThread(process.versions.node);
+
+async function run(entry, { hooks = true, env = {} } = {}) {
+  const args = hooks ? ['--require', fixture('hooks.cjs'), entry] : [entry];
+  return promisify(execFile)(process.execPath, args, { env: { ...process.env, ...env }, timeout: 30_000 });
+}
+
+const report = async (entry, options) => JSON.parse((await run(entry, options)).stdout);
+
+const pg = { file: library('pg/lib/client.js'), calls: ['pgClient Client', 'pgPool Pool'] };
+const drizzle = { file: library('drizzle-orm/query-promise.js'), calls: ['born', 'run', 'execute'] };
+const ways = [
+  { way: 'require', entry: 'require.cjs', ...pg, user: 'user.cjs' },
+  { way: 'import', entry: 'import.mjs', ...drizzle, user: 'user.mjs' },
+  { way: 'import of a CommonJS file', entry: 'import-cjs.mjs', ...pg, user: 'user.cjs' },
+  { way: 'require of an ES module', entry: 'require-esm.cjs', ...drizzle, user: 'user.mjs' },
+  { way: 'a loader that reads the file itself', entry: 'own-loader.cjs', ...pg, user: 'user.cjs', compiled: '\n// compiled' },
+];
+
+for (const { way, entry, file, calls, user, compiled = '' } of ways) test(way, async (t) => {
+  const seen = await report(fixture(entry));
+
+  await t.test('the added code runs exactly once', () => assert.deepEqual(seen.calls, calls));
+
+  await t.test('the file is reported exactly once', () => {
+    assert.deepEqual(seen.loaded.filter((info) => info.file === file), [{ file, patched: true, unwatched: null }]);
+    assert.equal(new Set(seen.loaded.map((info) => info.file)).size, seen.loaded.length);
+  });
+
+  await t.test('the text of the app\'s own file is given before it runs', () => {
+    const [{ file: ran, before }, ...others] = seen.users;
+    assert.equal(ran, fixture(user));
+    assert.deepEqual(others, []);
+    // Older Node versions load imported ES modules on another thread: their text never reaches this one.
+    const expected = way === 'import' && !inThread ? [] : [readFileSync(fixture(user), 'utf8') + compiled];
+    // An imported CommonJS file is linked first and compiled later, with other files in between: it may be given twice.
+    assert.deepEqual(way === 'import of a CommonJS file' ? [...new Set(before)] : before, expected);
+  });
+
+  await t.test('files in node_modules are not given', () => {
+    assert.deepEqual(seen.sources.filter((source) => source.file.includes('node_modules')), []);
+  });
+});
+
+test('libraries work as before when the tool is not there', async () => {
+  const seen = await report(fixture('import.mjs'), { env: { NO_TOOL: '1' } });
+  assert.deepEqual(seen.calls, ['execute']);
+  assert.equal(seen.result, 'rows');
+  assert.deepEqual((await report(fixture('require.cjs'), { env: { NO_TOOL: '1' } })).calls, []);
+});
+
+test('a library that cannot be watched is reported once', async (t) => {
+  const folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'but-why Çağrı #1 ')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const write = (name, text) => {
+    const file = path.join(folder, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  const esm = '{ "type": "module", "exports": "./index.js" }';
+  write('node_modules/postgres/package.json', esm);
+  write('node_modules/other/package.json', esm);
+  write('node_modules/other/index.js', 'export default 1;');
+  const expected = [
+    [write('node_modules/postgres/index.js', 'export default 1;'), false, 'postgres'],
+    [write('node_modules/mongodb/index.js', 'exports.a = 1;'), false, 'mongodb'],
+    [write('node_modules/@prisma/client/runtime/library.js', 'exports.a = 1;'), false, 'Prisma'],
+    [write('node_modules/drizzle-orm/query-promise.cjs', 'exports.Q = class { [Symbol.toStringTag] = "QueryPromise"; };'), true, 'Drizzle'],
+  ].map(([file, patched, unwatched]) => ({ file, patched, unwatched }));
+  const entry = write('app.mjs', `
+    import 'postgres';
+    import 'other';
+    import 'mongodb';
+    import './node_modules/@prisma/client/runtime/library.js';
+    import './node_modules/drizzle-orm/query-promise.cjs';
+    await finish();
+  `);
+  const seen = await report(entry);
+  const byFile = (a, b) => a.file.localeCompare(b.file);
+  assert.deepEqual(seen.loaded.filter(({ file }) => file.startsWith(folder)).sort(byFile), expected.sort(byFile));
+});
+
+test('a short script ends by itself', async () => {
+  const { stdout } = await run(fixture('short.mjs'));
+  assert.equal(stdout.trim(), 'done');
+});
+
+test('other kinds of files and loading errors stay the same', async () => {
+  const { stdout } = await run(fixture('odd.mjs'));
+  assert.equal(stdout, (await run(fixture('odd.mjs'), { hooks: false })).stdout);
+  assert.match(stdout, /^import json "but-why"$/m);
+});
+
+test('a load result without a text of a file on disk passes through', () => {
+  const see = () => assert.fail('must not be read');
+  for (const [url, format, source] of [
+    ['node:fs', 'builtin', null],
+    ['data:text/javascript,1', 'module', '1'],
+    ['file:///C:/a%2Fb.js', 'module', '1'],
+    ['file:///C:/p/a.js', 'commonjs', null],
+    ['file:///C:/p/a.js', 'commonjs', undefined],
+    ['file:///C:/p/a.json', 'json', '{}'],
+    ['file:///C:/p/a.wasm', 'wasm', new Uint8Array(4)],
+  ]) {
+    const result = { format, source };
+    assert.equal(replaceText(url, result, see), result);
+  }
+});
+
+test('the half on the other thread changes ES modules only', async (t) => {
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => port1.close());
+  initialize({ port: port2 });
+  const url = pathToFileURL(drizzle.file).href;
+  const source = readFileSync(drizzle.file, 'utf8');
+  for (const format of ['commonjs', 'json', 'builtin', null, undefined]) {
+    const result = { format, source };
+    assert.equal(await load(url, {}, async () => result), result);
+  }
+  assert.equal(receiveMessageOnPort(port1), undefined);
+  assert.deepEqual(await load(url, {}, async () => ({ format: 'module', source: Buffer.from(source), responseURL: url })),
+    { format: 'module', source: transformSource(drizzle.file, source), responseURL: url });
+  assert.deepEqual(receiveMessageOnPort(port1), { message: { file: drizzle.file, patched: true, unwatched: null } });
+});
+
+test('Node versions whose load hooks run in the app\'s thread', () => {
+  const versions = { '22.15.0': false, '22.22.2': false, '22.22.3': true, '22.23.0': true, '22.24.0': true, '23.11.1': false,
+    '24.0.0': false, '24.11.0': false, '24.11.1': true, '24.12.0': true, '24.24.0': true, '25.0.0': false, '25.0.9': false,
+    '25.1.0': true, '25.9.0': true, '26.0.0': true, '26.15.1': true, '27.0.0': true };
+  for (const [version, expected] of Object.entries(versions)) assert.equal(hooksRunInThread(version), expected, version);
+});
