@@ -53,7 +53,7 @@ function introduce(db: string, wait = 5_000): void {
   const first = refreshCatalog(db);
   beforeEnd(first);
   first.catch((error: Error) => {
-    if (wait === 5_000) process.stderr.write(`but-why: ${systemTexts().tool.noReader(error.message)}\n`);
+    if (wait === 5_000) process.stderr.write(`but-why: ${systemTexts().tool.noReader(error.message.trim().split('\n').at(-1)!)}\n`);
     setTimeout(() => introduce(db, Math.min(wait * 2, 60_000)), wait).unref();
   });
 }
@@ -108,7 +108,7 @@ export function readWithPg(db: string, client: object): void {
 
 /** The same for a Prisma client. */
 export function readWithPrisma(db: string, client: object): void {
-  addReader(db, askPrisma(client), Boolean((client as PrismaClient)._engineConfig.adapter));
+  addReader(db, askPrisma(client), Boolean((client as PrismaClient)._originalClient._engineConfig.adapter));
 }
 
 /** One query after the other over one connection. It opens when it is needed and closes after five quiet seconds or an error. */
@@ -183,6 +183,7 @@ export function askPg(app: object): Ask {
   });
 }
 
+interface PrismaError extends Error { meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
 interface PrismaAdapter { constructor: Function; config: { password?: unknown }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter; overrideDatasources?: object } }
 
@@ -192,7 +193,11 @@ export function askPrisma(app: object): Ask {
   return overOneLine(async () => {
     client ??= secondClient((app as PrismaClient)._originalClient);
     return {
-      ask: async (sql, params) => (await client.$queryRawUnsafe(sql, ...params)).map((row: object) => Object.values(row)),
+      ask: async (sql, params) => (await client.$queryRawUnsafe(sql, ...params).catch((error: PrismaError) => {
+        // What Postgres said: Prisma 5 and 6 keep it in one place, 7 in another.
+        const cause = error.meta?.driverAdapterError?.cause;
+        throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? error.message), { code: cause?.originalCode ?? error.meta?.code });
+      })).map((row: object) => Object.values(row)),
       isOpen: () => true,
       close: () => client.$disconnect(),
     };
