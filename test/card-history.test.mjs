@@ -627,7 +627,7 @@ test('a secret as the label of the value', async () => {
     .sql('list', 'app/api/keys/route.ts:5', 'SELECT id, key, uses FROM api_keys', [], { table: 'api_keys', rows: [{ id: 1, key, uses: 20 }] }).response('list');
   // The page cuts a label after 40 characters.
   for (const [key, label, safe] of [[LIVE, LIVE, '•••'], ['K7P2QX', 'K7P2QX', '•••'], [LONG, LONG.slice(0, 40), '•••'], [LIVE, `Key ${LIVE} (old)`, 'Key ••• (old)'],
-    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', 'K7P2QX-B, second door'],
+    [LONG, `Production ${LONG}`.slice(0, 40), 'Production •••'], [LIVE, 'Requests today', 'Requests today'], ['K7P2QX', 'K7P2QX-B, second door', '•••, second door'],
     // Nothing but words: only the database says that these are secrets.
     [PHRASE, PHRASE.slice(0, 40), '•••'], [PHRASE, `Production ${PHRASE}`.slice(0, 40), 'Production •••'], [PHRASE, `correct hat? ${PHRASE}`.slice(0, 40), 'correct hat? •••']]) {
     const card = await list(key).card(shownAs('20', { evidence: [inAnswer('list', 'uses', { id: 1, key, uses: 20 })] }), ['list'], 20, { label, page: '/keys' });
@@ -690,6 +690,116 @@ test('what looks like a key is hidden in a label, wherever it comes from', async
   }
 });
 
+const people = (row, columns = 'id, name, pin, visits') => world({ people: { id: 'int4!', name: 'text', pin: 'text', visits: 'int4' } }).request('list', 'GET /api/people')
+  .sql('list', 'app/api/people/route.ts:5', `SELECT ${columns} FROM people`, [], { table: 'people', rows: [{ id: 1, name: 'Ali', visits: 20, ...row }] }).response('list');
+const visits = (w, more, now = 20) => w.card(shownAs('20', { evidence: [inAnswer('list', 'visits', { id: 1, visits: 20 })] }), ['list'], now, more);
+
+test('a secret that a query read is hidden in the words of the page at any length and wherever it stands', async () => {
+  const cut = 'The secret word that opens the door is swordfish'.slice(0, 40);
+  assert.ok(cut.endsWith(' s') && 'The bridges of this town and their names'.length === 40);
+  for (const [secret, text, safe = text] of [
+    ['hunter2', 'Password: hunter2', 'Password: •••'], ['hunter2', 'Copy hunter2', 'Copy •••'], ['hunter2', '(hunter2)', '(•••)'], ['hunter2', 'hunter2, hunter2!', '•••, •••!'],
+    ['4821', 'Ali, PIN 4821', 'Ali, PIN •••'], ['ABC-123', 'Code ABC-123', 'Code •••'], ['7Q', 'Door 7Q', 'Door •••'],
+    // Two elements side by side make one word. What is left of a word would tell the rest.
+    ['hunter2', 'Copyhunter2', '•••'], ['hunter2', 'hunter2hunter', '•••'], ['dragon', 'Copydragon now', '••• now'],
+    // The page writes it in another way.
+    ['abc-123x', 'Code ABC-123X of Ali', 'Code ••• of Ali'], ['4242424242424242', 'Card 4242 4242 4242 4242 of Ali', 'Card ••• of Ali'], ['TR33 0006 1005 1978', 'To TR33000610051978', 'To •••'],
+    ['quiet  river\nlamp', 'Phrase quiet river lamp', 'Phrase •••'], ['ab+c/d', 'https://a.com/?t=ab%2Bc%2Fd', 'https://a.com/?t=•••'], ['a"b\\c9', 'JSON {"pin":"a\\"b\\\\c9"}', 'JSON {"pin":"•••"}'], ['!Tr0ub4dor&3!', 'Password: !Tr0ub4dor&3', 'Password: •••'],
+    // The page cuts a label after 40 letters.
+    ['swordfish', cut, cut.replace(/s$/, '•••')], ['hunter2', 'The password of this account is: hunter2'.slice(0, 40), 'The password of this account is: •••'], ['hunter2', 'The password of the new account: hunter2'.slice(0, 37), 'The password of the new account: hunt'],
+    ['swordfish', 'The bridges of this town and their names'],
+    // Nothing of these is the secret.
+    ['7Q', '7Quarters, room 17Q'], ['hunter2', 'Hunters'], ['4821', 'Room 482, 1 bed'], ['swordfish', 'Fresh swords'], ['', 'Visits'], ['true', 'It is true, 1 of 1'], ['1', 'Visits of floor 1']]) {
+    const w = people({ pin: secret }).request('save', 'POST /api/visits', { click: text }).sql('save', 'app/api/visits/route.ts:9', 'UPDATE people SET visits = 20 WHERE id = $1', [1], { rowCount: 1 }).response('save');
+    const card = await visits(w, { label: text }), last = await w.last(['list', 'save'], '/');
+    assert.deepEqual([card.source.kind, card.label, last.request.label], ['strong', safe, safe], `${secret} in ${text}`);
+    assert.ok(card.prompt.includes(`next to "${safe}"`) && last.prompt.includes(`"${safe}", POST`) && last.line.startsWith(`"${safe}", POST`), card.prompt + last.prompt);
+  }
+});
+
+test('a key or a password that stands beside the value is hidden everywhere, whatever its length', async () => {
+  for (const [name, secret, text, safe] of [['password', 'hunter2', 'Password: hunter2', 'Password: •••'], ['pin', 4821, 'PIN 4821', 'PIN •••'], ['access_code', 'ABC-123', 'Code ABC-123', 'Code •••'], ['pin', 1, 'Floor 1', 'Floor 1']]) {
+    const w = people({ pin: 'v1.aesgcm.9f8e7d6c5b4a' }), siblings = { id: 1, visits: 20, [name]: secret };
+    const card = await w.card(shownAs('20', { evidence: [inAnswer('list', 'visits', siblings)] }), ['list'], { error: `no row for ${text}` }, { label: text, page: `/people/${secret}` });
+    assert.deepEqual([card.label, card.now.error, card.page], [safe, `no row for ${safe}`, secret === 1 ? '/people/1' : '/people/•••'], name);
+  }
+});
+
+test('no text of the card and of the text for the AI holds a secret, wherever it comes from', async () => {
+  for (const secret of ['hunter2', '4821', LIVE]) {
+    const row = { id: 1, name: 'Ali', pin: secret, visits: 20 };
+    /** Every string that the page, the app or the database chooses, one after the other. */
+    const places = {
+      label: (w) => visits(w, { label: `Of ${secret}` }),
+      page: (w) => visits(w, { page: `/people/${secret}` }),
+      'part of the page': (w) => visits(w, { page: `/people/of-${secret}` }),
+      path: (w) => visits(w.request('list', `GET /api/people/${secret}`).sql('list', 'app/api/people/route.ts:5', 'SELECT id, pin, visits FROM people', [], { table: 'people', rows: [{ id: 1, pin: secret, visits: 20 }] }).response('list')),
+      'the error of the reader': (w) => visits(w, {}, { error: `no connection as ${secret}` }),
+      'the text on screen': (w) => w.card(shownAs(`PIN: ${secret}`), ['list']),
+      'a name in an answer': (w) => w.card(shownAs('88', { evidence: [inAnswer('list', secret, { [secret]: 88 })] }), ['list']),
+      'another cell': (w) => w.sql('list', 'app/api/people/route.ts:6', 'SELECT id, name, visits FROM people', [], { table: 'people', rows: [{ id: 2, name: `Ayse ${secret}`, visits: 3 }] }).card(shownAs('77'), ['list']),
+      button: (w) => w.request('save', 'POST /api/visits', { click: `Copy ${secret}` }).response('save').last(['list', 'save'], `/${secret}`),
+      'an error': (w) => w.request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = $1', [secret], { error: { code: '22P02', message: `invalid input syntax for type integer: "${secret}"` } }).response('save', 500).last(['list', 'save']),
+      'an error that is cut after 200 letters': (w) => w.request('save', 'POST /api/visits', { click: 'Save' })
+        .sql('save', 'b.ts:9', 'UPDATE people SET visits = $1', [secret], { error: { code: '22P02', message: `${'x '.repeat(98)}${secret}` } }).response('save', 500).last(['list', 'save']),
+      'a text that is cut after 200 letters': (w) => w.card(shownAs(`${'x '.repeat(98)}${secret}`), ['list']),
+    };
+    for (const [place, ask] of Object.entries(places)) {
+      const answer = await ask(people(row)), all = JSON.stringify([answer, answer.prompt, answer.line ? actionView(answer, 'en') : cardView(answer, 'en')]);
+      for (let length = secret.length; length > 2; length--) assert.ok(!all.includes(secret.slice(0, length)), `${place}: ${secret.slice(0, length)} in ${all}`);
+      assert.ok(all.includes('•••'), `${place}: ${all}`);
+    }
+  }
+});
+
+test('what the database gave from another column stays readable, although it is as short as a secret', async () => {
+  const w = people({ id: 12, pin: '12', visits: 12 }).request('open', 'GET /api/people/3').sql('open', 'app/api/people/route.ts:7', 'SELECT id, visits FROM people WHERE id = 3', [], { table: 'people', rows: [{ id: 3, visits: 12 }] }).response('open');
+  const card = await w.card(shownAs('12', { evidence: [inAnswer('list', 'visits', { id: 12, visits: 12 })] }), ['list'], 12);
+  assert.deepEqual([card.source.kind, card.text, card.source.read.cell.key, card.source.read.value, card.now], ['strong', '12', { id: '12' }, 12, { stored: '12' }]);
+  // Three letters are no accident any more. A number is one too.
+  const longer = await people({ id: 482, pin: '482', visits: 4482 }).card(shownAs('4482', { evidence: [inAnswer('list', 'visits', { id: 482, visits: 4482 })] }), ['list'], 4482);
+  assert.deepEqual([longer.source.read.cell.key, longer.text, longer.source.read.value], [{ id: '•••' }, '4482', 4482]);
+  const same = await people({ pin: '4482', visits: 4482 }).card(shownAs('4,482', { evidence: [inAnswer('list', 'visits', { id: 1, visits: 4482 })] }), ['list'], 4482);
+  assert.deepEqual([same.source.kind, same.source.read.value, same.source.read.stored, same.now], ['strong', '•••', '•••', { stored: '•••' }]);
+  // What the database, the code and the tool call something is no value.
+  const names = await world({ strong: { id: 'int4!', password: 'text', local: 'int4' } }).request('list', 'GET /api/list').sql('list', 'app/api/list/route.ts:5', 'SELECT id, password, local FROM strong', [], { table: 'strong', rows: ['strong', 'local', 'list', 'public', 'GET'].map((password, id) => ({ id, password, local: 20 + id })) }).response('list')
+    .card(shownAs('20', { evidence: [inAnswer('list', 'local', { id: 0, local: 20 })] }), ['list'], 20);
+  assert.deepEqual([names.source.kind, names.source.read.cell.table, names.source.read.cell.column, names.requests.list.method, names.requests.list.path], ['strong', 'strong', 'local', 'GET', '/api/•••']);
+  assert.match(names.prompt, /^Source: strong\.local, id = 0 \(strong match\)$/m);
+});
+
+test('the number of a row is no secret, although its column is called like one', async () => {
+  for (const [column, number, isShown] of [['session_id', 12, true], ['customer_key', 482, true], ['key', 3, true], ['pin', 12, false], ['session_id', 4821, false], ['access_code', 482, false]]) {
+    const row = { id: 7, [column]: number, visits: 20 }, w = world({ bookings: { id: 'int4!', [column]: 'int4', visits: 'int4' } }).request('list', 'GET /api/list');
+    for (const [source, read] of [['strong', w.sql('list', 'app/api/list/route.ts:5', `SELECT id, ${column}, visits FROM bookings`, [], { table: 'bookings', rows: [row] }).response('list')], ['missing', world({ bookings: { id: 'int4!' } }).request('list', 'GET /api/list').response('list')]]) {
+      const card = await read.card(shownAs('20', { evidence: [inAnswer('list', 'visits', row)] }), ['list'], 20, { label: `Room ${number}`, page: `/rooms/${number}` });
+      assert.deepEqual([card.source.kind, card.label, card.page], [source, ...(isShown ? [`Room ${number}`, `/rooms/${number}`] : ['Room •••', '/rooms/•••'])], column);
+    }
+  }
+  // Tables of components want a `key` in every row: often the id again, as a text.
+  const w = world({ users: { id: 'int4!', visits: 'int4' } }).request('list', 'GET /api/users').sql('list', 'app/api/users/route.ts:5', 'SELECT id, visits FROM users', [], { table: 'users', rows: [{ id: 1042, visits: 20 }] }).response('list');
+  const card = await w.card(shownAs('20', { evidence: [inReact('visits', { key: '1042', id: 1042, visits: 20 })] }), ['list'], 20, { label: 'User 1042', page: '/users/1042' });
+  assert.deepEqual([card.label, card.page, card.source.read.cell.key], ['User 1042', '/users/1042', { id: '1042' }]);
+});
+
+test('a key, a token that somebody typed and the password in an address are hidden in every error and label', async () => {
+  for (const [message, safe = message] of [
+    [`invalid input syntax for type integer: "${LIVE}"`, 'invalid input syntax for type integer: "•••"'], ['permission denied for ghp_abcdefghijklmnop1234', 'permission denied for •••'],
+    [`invalid input syntax for type uuid: "${TOKEN}"`, 'invalid input syntax for type uuid: "•••"'], ['cannot reach postgres://app:quiet-river@db.local/shop', 'cannot reach postgres://app:•••@db.local/shop'],
+    ['invalid input syntax for type integer: "twelve"'], ['duplicate key value violates unique constraint "UQ_97672ac88f789774dd47f7c8be3"'], ['null value in column "password" of relation "users" violates not-null constraint'],
+    ['Task-1234567890 and highs_and_lows']]) {
+    const w = people({ pin: 'zz9' }).request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = $1', ['x'], { error: { code: '22P02', message } }).response('save', 500);
+    const last = await w.last(['list', 'save']);
+    assert.equal(last.request.errors[0].message, safe);
+    assert.ok(last.prompt.includes(safe), last.prompt);
+  }
+  // A key that the page has cut, or that stands right behind a word.
+  for (const [text, safe] of [['The key that this server uses is now sk_live_51Hq8ZbXyzAb'.slice(0, 40), 'The key that this server uses is now sk_'], ['This is the key of the shop: sk_live_51Hq8ZbXyzAb'.slice(0, 40), 'This is the key of the shop: •••'],
+    ['To reset the password, open: 8f3b2c1d9e4a7f608f3b'.slice(0, 40), 'To reset the password, open: •••'], ['Copysk-live-4f9a8b7c6d5e', 'Copy•••'], ['iPhone 15 Pro Max 256GB Space Grey 12', 'iPhone 15 Pro Max 256GB Space Grey 12']]) {
+    assert.equal((await visits(people({ pin: 'x9' }, 'id, name, visits'), { label: text })).label, safe);
+  }
+});
+
 test('a value that is written like a key is hidden, whatever its column is called, and also where the database never gave it', async () => {
   const w = world({ integrations: { id: 'int4!', provider: 'text', setup: 'text' } }).request('list', 'GET /api/integrations')
     .sql('list', 'app/api/integrations/route.ts:4', 'SELECT id, provider, setup FROM integrations', [], { table: 'integrations', rows: [{ id: 1, provider: 'stripe', setup: 'sk_live_51Hq8ZbXyz' }] }).response('list');
@@ -718,6 +828,10 @@ test('a secret in the address of the page and of its requests', async () => {
   assert.deepEqual([card.text, card.page, card.requests.page.path], ['ali@example.com', '/invite/•••', '/api/invites/•••']);
   const encoded = await invited(invites('ab+/cd12==', undefined, 'ab%2B%2Fcd12%3D%3D'), '/invite/ab%2B%2Fcd12%3D%3D');
   assert.deepEqual([encoded.page, encoded.requests.page.path], ['/invite/•••', '/api/invites/•••'], 'written for an address');
+  const mixed = await invited(invites('ab+/cd12==', undefined, 'ab%2b%2Fcd12=='), '/invite/file.ab%2b%2Fcd12==.pdf');
+  assert.deepEqual([mixed.page, mixed.requests.page.path], ['/invite/•••', '/api/invites/•••'], 'written in another way, with something around it');
+  const word = await invited(invites('hunter2', undefined, 'hunter2/mail?again=1'), '/of/a.hunter2/b?pin=hunter2#hunter2');
+  assert.deepEqual([word.page, word.requests.page.path], ['/of/•••/b', '/api/invites/•••/mail'], 'a part of the address goes as a whole');
   const short = await invited(invites('4839'), '/verify/4839');
   assert.deepEqual([short.page, short.requests.page.path], ['/verify/•••', '/api/invites/•••'], 'four digits');
 });

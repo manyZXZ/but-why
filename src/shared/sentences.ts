@@ -257,7 +257,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 export function cardPrompt(card: Card, lang: Lang): string {
   const t = texts[lang].card;
   const { source, diagnoses } = card;
-  const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, 40))];
+  const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, ON_CARD))];
 
   if ('read' in source) {
     const { cell } = source.read;

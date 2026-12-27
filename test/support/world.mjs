@@ -33,7 +33,7 @@ export function world(tables, models = {}, limits = undefined) {
   ];
   const tell = (event) => { waiting.push({ at: ++at, ...event }); return steps; };
   const arrive = async () => { const events = waiting; waiting = []; await store.add(events, 'run'); };
-  const sources = (now) => ({ store, root: () => null, readNow: async () => (now === undefined ? { error: 'timeout' } : now === 'gone' ? { gone: true } : { stored: now === null ? null : String(now) }) });
+  const sources = (now) => ({ store, root: () => null, readNow: async () => (now === undefined ? { error: 'timeout' } : now === 'gone' ? { gone: true } : now?.error ? now : { stored: now === null ? null : String(now) }) });
   const ask = async (name, body, now) => { await arrive(); return json(await answerPage(sources(now), name, json(body))); };
 
   const steps = {
