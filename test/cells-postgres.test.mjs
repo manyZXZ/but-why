@@ -130,6 +130,8 @@ const statements = [
   ['update shop.users set coins = 5 where shop.users.id = $1', ['u1'], 1, 0],
   ['update members set role = $1 where team_id = $2 returning user_id', ['x', 't1'], 2, 2],
   ['update orders set total = $1 where id = $2 returning total', ['12.345', 1], 1, 1],
+  ['update orders set total = $1 where id = $2', [19.99 * 3 + 1e-14, 2], 1, 0],
+  ['insert into orders (id, user_id, total) values (60, $1, $2)', ['u1', '0.125'], 3, 0],
   ['update notes set read_at = now(), seen = true where not seen and id = $1 returning id, read_at', [1], 2, 2],
   ['insert into items (name) values ($1) returning id', ['Pen'], 3, 1],
   ['insert into items values (100, default), (101, $1)', ['Ink'], 6, 0],
@@ -177,9 +179,9 @@ const kinds = pgTable('kinds', { id: integer('id').primaryKey(), price: numeric(
 
 test('written and read by pg and Drizzle: the stored form equals what the table holds', async () => {
   let id = 0;
-  const compare = async (count) => {
+  const compare = async (written, count) => {
     const [write, read] = [await sqlCells(events.at(-2), catalog), await sqlCells(events.at(-1), catalog)];
-    assert.deepEqual([write.writes.filter((one) => one.stored !== undefined).length, read.reads.length], [count, count]);
+    assert.deepEqual([write.writes.filter((one) => one.stored !== undefined).length, read.reads.length], [written, count]);
     for (const { cell, stored } of [...write.writes.filter((one) => one.stored !== undefined), ...read.reads]) assert.equal(stored, await now(cell), JSON.stringify(cell));
   };
   for (const iso of ['2026-12-27T09:00:00.000Z', '2026-12-27T22:30:00.123Z', '2026-07-01T00:00:00.000Z', '2026-03-29T01:30:00.570Z']) for (const [price, f8, done] of [['12.5', 1e-7, true], ['30', 0.1, false], ['100.00', 1e21, true]]) {
@@ -187,11 +189,11 @@ test('written and read by pg and Drizzle: the stored form equals what the table 
     await client.query('insert into kinds values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
       [++id, price, f8 === 0.1 ? 1e-7 : price, '9007199254740993', f8, 13 / 3, done, 'TR', '192.168.1.1', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', when, when, when, 'sad', 'Ali']);
     await client.query('select * from kinds where id = $1', [id]);
-    await compare(15);
+    await compare(f8 === 0.1 ? 14 : 15, 15);               // a column of `numeric` may have rounded 0.0000001
     const db = drizzle(client);
     await db.insert(kinds).values({ id: ++id, price, big: price, f4: 0.1, done, code: 'TR', made: when, madeTz: when, day: '2026-12-27', name: 'Ali' });
     await db.select().from(kinds).where(eq(kinds.id, id));
-    await compare(10);
+    await compare(10, 10);
   }
   assert.equal(id, 24);
 });
