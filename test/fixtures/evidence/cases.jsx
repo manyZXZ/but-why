@@ -1,0 +1,184 @@
+// One page per rule. In each, a second record carries the same number as the one that is asked about.
+import React, { createContext, Fragment, useContext, useEffect, useRef, useState } from 'react';
+import { show } from './page.jsx';
+
+const users = [{ id: 'u1', name: 'Ada', coins: 20 }, { id: 'u2', name: 'Bo', coins: 20 }], me = users[0];
+const Me = createContext(null);
+
+function Inline() {
+  const [list] = useState(users);
+  return <ul>{list.map((user) => <li key={user.id}>{user.name}: <b data-t={user.id}>{user.coins}</b></li>)}</ul>;
+}
+function Row({ user }) {
+  return <li>{user.name}: <b data-t={user.id}>{user.coins}</b></li>;
+}
+function Rows() {
+  const [list] = useState(users);
+  return <ul>{list.map((user) => <Row key={user.id} user={user} />)}</ul>;
+}
+
+function Layout({ children }) {
+  const [user] = useState(me);
+  return <main title={user.name}>{children}</main>;
+}
+function InLayout() {
+  const [list] = useState(users);
+  return <Layout><ul>{list.map((user) => <li key={user.id}><b data-t={user.id}>{user.coins}</b></li>)}</ul></Layout>;
+}
+
+function PlainRow({ id, coins }) {
+  const user = useContext(Me);
+  return <li title={user.name}><b data-t={id}>{coins}</b></li>;
+}
+function WithContext() {
+  const [list] = useState(users);
+  return <Me.Provider value={me}><ul>{list.map((user) => <PlainRow key={user.id} coins={user.coins} id={user.id} />)}</ul></Me.Provider>;
+}
+function Badge({ children }) {
+  const user = useContext(Me);
+  return <i title={user.name} data-t="badge">{children}</i>;
+}
+const AsChild = () => <Me.Provider value={me}><Badge>{users[1].coins}</Badge></Me.Provider>;
+
+function Card({ id, coins }) {
+  return <li>order {id}: <b data-t={id}>{coins}</b></li>;
+}
+function Orders() {
+  const [orders] = useState([{ id: 'u1', user: users[1] }]);
+  return <ul>{orders.map((order) => <Card key={order.id} id={order.id} coins={order.user.coins} />)}</ul>;
+}
+
+const Coins = ({ user }) => user.coins;
+function BareText() {
+  const [list] = useState(users), [mine] = useState(me);
+  return <ul title={mine.name}>{list.map((user, i) => <li key={i}><b data-t={user.id}><Coins user={user} /></b></li>)}</ul>;
+}
+const Consumer = () => <Me.Provider value={me}><b data-t="mine"><Me.Consumer>{(user) => user.coins}</Me.Consumer></b></Me.Provider>;
+
+function IndexKeys() {
+  const [list] = useState(users);
+  return <ul>{list.map((user, i) => <li key={i}><b data-t={user.id}>{user.coins}</b></li>)}</ul>;
+}
+function SameNumbers() {
+  const [orders] = useState([{ id: 1, total: 5 }, { id: 2, total: 7 }]);
+  const [people] = useState([{ id: 1, coins: 20 }, { id: 2, coins: 20 }, { id: 3, coins: 20 }]);
+  return <ul title={orders.length}>{people.map((user) => <li key={user.id}><b data-t={user.id}>{user.coins}</b></li>)}</ul>;
+}
+function Nested() {
+  const [orders] = useState([{ id: 1, lines: [{ id: 2, quantity: 12 }] }, { id: 2, lines: [{ id: 1, quantity: 12 }] }]);
+  return <div>{orders.map((order) => <ul key={order.id}>{order.lines.map((line) => <li key={line.id}><b data-t={`${order.id}-${line.id}`}>{line.quantity}</b></li>)}</ul>)}</div>;
+}
+
+// Each of these numbers is also the coins of some user, and nothing but the one thing in its name makes it a rival.
+function Length() {
+  const [list] = useState([{ id: 'u1', coins: 3 }, { id: 'u2', coins: 50 }, { id: 'u3', coins: 60 }]);
+  return <div><b data-t="length">{list.length}</b><b data-t="other">{list[1].coins}</b></div>;
+}
+function Page() {
+  const [list] = useState([{ id: 'u1', coins: 5 }, { id: 'u2', coins: 50 }]), [page] = useState(5);
+  return <div><b data-t="page">{page}</b><b data-t="other">{list[1].coins}</b></div>;
+}
+function Numbered() {
+  const [list] = useState([7, 8, 3, 1, 4].map((coins, i) => ({ id: `u${i + 1}`, coins })));
+  return <ol>{list.map((user, i) => <li key={user.id}><i data-t={`from-0-${user.id}`}>{i}</i> <i data-t={`from-1-${user.id}`}>{i + 1}</i> <b data-t={user.id}>{user.coins}</b></li>)}</ol>;
+}
+function Basket() {
+  const [cart] = useState({ items: [{ id: 1, price: 30, quantity: 1, sum: 30 }, { id: 2, price: 12, quantity: 3, sum: 36 }] });
+  return <ul>{cart.items.map((item) => <li key={item.id}><b data-t={`sum-${item.id}`}>{item.sum}</b></li>)}</ul>;
+}
+function Sizes() {
+  const [user] = useState(me);
+  return <p title={user.name}>{[10, 20, 50].map((size) => <button key={size} data-t={size}>{size}</button>)}</p>;
+}
+function OwnBalance() {
+  const [user] = useState(me);
+  return <b data-t="mine">{user.coins}</b>;
+}
+
+const PRICE = 20;
+function Buttons() {
+  const [user] = useState(me);
+  return <p title={user.name}>
+    <button data-t="written">20 coins pack</button> <button data-t="number">{PRICE} coins pack</button> <b data-t="string">{'20'}</b> <b data-t="value">{user.coins}</b>
+    <span data-t="beside">{'20'} for all</span> <Fragment>{'20'}<i data-t="words">20 or 50</i></Fragment>
+  </p>;
+}
+
+function Shop() {
+  const [user, setUser] = useState({ id: 'u1', coins: 50 });
+  const [prices] = useState([{ id: 'p1', coins: 40 }, { id: 'p2', coins: 30 }, { id: 'p3', coins: 20 }]);
+  return <div title={prices.length}><b data-t="coins">{user.coins}</b><button onClick={() => setUser({ ...user, coins: user.coins - 10 })}>Buy</button></div>;
+}
+
+function Doubled({ user }) {
+  return <b data-t="doubled">{user.coins * 2}</b>;
+}
+function Stops() {
+  const [list] = useState([{ id: 'u1', coins: 20 }, { id: 'u2', coins: 40 }]);
+  return <p title={list[1].id}><Doubled user={list[0]} /></p>;
+}
+const Passed = ({ coins, left }) => (left ? <Passed coins={coins} left={left - 1} /> : <b data-t="coins">{coins}</b>);
+function Far() {
+  const [user] = useState(me);
+  return <Passed coins={user.coins} left={14} />;
+}
+function Near() {
+  const [user] = useState(me);
+  return <Passed coins={user.coins} left={10} />;
+}
+
+class Wallet extends React.Component {
+  state = { user: me };
+  render() {
+    return <b data-t="mine">{this.state.user.coins}</b>;
+  }
+}
+function Hooks() {
+  const seen = useRef(users[1]);
+  useEffect(() => { seen.current ??= null; }, [users[1]]);
+  return <b data-t="ref">{seen.current.coins}</b>;
+}
+
+// What must not be touched: Next.js reports every look into `params`, a getter may do anything.
+window.touched = [];
+const touchy = (what, target = Promise.resolve({ id: 'u2', coins: 20 })) => new Proxy(target, {
+  get(of, name) { window.touched.push(`${what}.${String(name)}`); return Reflect.get(of, name); },
+  ownKeys(of) { window.touched.push(`keys of ${what}`); return Reflect.ownKeys(of); },
+  getOwnPropertyDescriptor(of, name) { window.touched.push(`field ${String(name)} of ${what}`); return Reflect.getOwnPropertyDescriptor(of, name); },
+});
+class Model { id = 'u2'; coins = 20; }
+const params = touchy('params'), lazy = { id: 'u2', get coins() { window.touched.push('getter'); return 20; } };
+function Touchy({ params, lazy, model, link, user }) {
+  return <p title={[params, lazy, model, link].length}><b data-t="mine">{user.coins}</b></p>;
+}
+const Untouched = () => <Touchy key="one" params={params} lazy={lazy} model={new Model()} link={<a href="/" data-coins={20}>20</a>} user={me} />;
+
+function Kinds() {
+  const [row] = useState({ id: 12n, at: new Date(Date.UTC(2026, 11, 27, 9)), big: 9007199254740993n, note: 'x'.repeat(2001), bad: new Date(NaN), none: null, list: [1], ok: true });
+  return <p><b data-t="big">{String(row.big)}</b><b data-t="at">{row.at.toISOString()}</b><b data-t="ok">{String(row.ok)}</b></p>;
+}
+function Keyed() {
+  const [user] = useState(me);
+  return <section key="outer">{[0].map((at) => <div key={at}>{['a', 'b'].map((name) => <p key={name}><b data-t={name}>{user.coins}</b></p>)}</div>)}</section>;
+}
+
+function Many() {
+  const [rows] = useState(() => Array.from({ length: 100_001 }, (_, i) => ({ id: i, coins: i % 50 ? 0 : 20 })));
+  return <b data-t="many">{rows[50].coins}</b>;
+}
+function Deep() {
+  const nest = (inner, depth) => (depth ? { inner: nest(inner, depth - 1) } : inner);
+  const [near] = useState(nest({ id: 'near', coins: 20, gems: 7 }, 5)), [far] = useState(nest({ id: 'far', coins: 20, gems: 8 }, 6));
+  return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
+}
+
+// For test/speed. The page shows 300 of 10,000 rows, as a virtual list does, and the answer holds them all.
+function Big() {
+  const [rows] = useState(window.data.rows);
+  return <table><tbody>{rows.slice(-300).map((row, i) => <tr key={window.data.keys === 'index' ? i : row.id}><td>{row.name}</td><td data-t={i}>{row.coins}</td></tr>)}</tbody></table>;
+}
+const BigGroup = () => <section key="1"><Big /></section>;
+
+const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
+  Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep, Big, BigGroup };
+show(Pages);
