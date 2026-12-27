@@ -167,6 +167,13 @@ function Deep() {
   return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
 }
 
+// For test/speed. The page shows 300 of 10,000 rows, as a virtual list does, and the answer holds them all.
+function Big() {
+  const [rows] = useState(window.data.rows);
+  return <table><tbody>{rows.slice(-300).map((row, i) => <tr key={window.data.keys === 'index' ? i : row.id}><td>{row.name}</td><td data-t={i}>{row.coins}</td></tr>)}</tbody></table>;
+}
+const BigGroup = () => <section key="1"><Big /></section>;
+
 const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Counts, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
-  Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep };
+  Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep, Big, BigGroup };
 show(Pages);
