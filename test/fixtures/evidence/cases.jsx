@@ -221,6 +221,12 @@ function Asked({ address, init, name }) {
   return <p>Coins <b data-t={name}>{coins}</b></p>;
 }
 const AskedTwice = () => <div>{window.data.map(([address, init], i) => <Asked key={`ask ${i}`} name={`ask ${i}`} address={address} init={init} />)}</div>;
+function Whole({ address, name }) {
+  const [user, setUser] = useState(null);
+  useEffect(() => { fetch(address).then((answer) => answer.json()).then(setUser); }, []);
+  return <p>Coins <b data-t={name}>{user?.coins}</b></p>;
+}
+const AskedWhole = () => <div>{window.data.map(([address], i) => <Whole key={`ask ${i}`} name={`ask ${i}`} address={address} />)}</div>;
 
 // Where does the value live? The order was pending when the page loaded it. A click on "shipped" changes the state, the old answer stays.
 function useOrder() {
@@ -305,6 +311,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { AskedTwice, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

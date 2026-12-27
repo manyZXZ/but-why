@@ -286,6 +286,7 @@ const playerPage = (page, list = players, url = '/api/players') => inGroups(page
 const squad = [{ id: 7, teamId: 1, name: 'Ada', coins: 20 }, { id: 8, teamId: 1, name: 'Bo', coins: 20 }, { id: 9, teamId: 2, name: 'Cem', coins: 5 }];
 const ranked = [{ id: 2, name: 'Bo', coins: 20 }, { id: 1, name: 'Ada', coins: 20 }];
 export const counting = [playerPage('RankedByServer', ranked, '/api/ranking'), playerPage('OnlyNumbers', ranked, '/api/ranking'), playerPage('WithTotal', ranked, '/api/ranking'), playerPage('WithHead', ranked, '/api/ranking'), playerPage('RankedHere'),
+  { ...playerPage('RankedHere', players.map(({ id, name, coins }) => ({ id, name: `${'A name that is longer than any label can be, '.repeat(2)}${name}`, coins }))), title: 'RankedHere, long names' },
   inGroups('Teams', { '/api/members': squad }, rows('members', squad, '/api/members'), Object.fromEntries(squad.map(({ id }) => [id, `members.coins[${id}]`]))),
   { ...playerPage('Window'), truth: Object.fromEntries([3, 4, 5].map((id) => [id, `players.coins[${id}]`])) }];
 const newest = [4, 1, 3, 5, 2].map((id) => players[id - 1]);
