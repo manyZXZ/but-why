@@ -23,7 +23,9 @@ const prismaCreated = patch(
 const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` \) \( require \))/,
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
-const anywhere = [queryCreated, queryRuns, selectCreated, prismaRuns, prismaCreated];
+const anywhere: [library: string, patch: Patch][] = [
+  ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns], ['Prisma', prismaCreated],
+];
 
 const atEnd: [path: string, code: string][] = [
   ['/pg/lib/client.js', ';globalThis.__BUT_WHY__?.pgClient(module.exports);'],
@@ -40,21 +42,30 @@ const known: { file: RegExp; name: string; needs: Patch[] }[] = [
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');
 const slashes = (file: string): string => file.replaceAll('\\', '/');
 
-/** The source with the tool's calls added; the same text when there is nothing to add. */
-export function transformSource(file: string, source: string): string {
-  if (isPatched(source)) return source;
+/** The source with the tool's calls added, and the libraries they watch. The same text when there is nothing to add. */
+export function patchSource(file: string, source: string): { text: string; libraries: string[] } {
+  // Half a patch would miss queries without a word, so a library that cannot be watched stays as it is.
+  if (isPatched(source) || unwatched(file, source)) return { text: source, libraries: [] };
   const path = slashes(file);
+  const libraries = new Set<string>();
   let text = source;
-  for (const { find, put } of anywhere) text = text.replace(find, put);
+  for (const [library, { find, put }] of anywhere) {
+    const before = text;
+    text = text.replace(find, put);
+    if (text !== before) libraries.add(library);
+  }
   if (path.endsWith('/[turbopack]_runtime.js')) text = text.replace(hotUpdate.find, hotUpdate.put);
   const end = atEnd.find(([name]) => path.endsWith(name));
   // An ES module at such a path is not the library, and has no `module`.
   if (end && /\bmodule\s*\.\s*exports\b/.test(source)) {
     const endsInComment = /\/\/.*$/.test(text);      // compilers leave one there, with a source map
     text += endsInComment ? `\n${end[1]}` : end[1];
+    libraries.add('pg');
   }
-  return text;
+  return { text, libraries: [...libraries] };
 }
+
+export const transformSource = (file: string, source: string): string => patchSource(file, source).text;
 
 /** The library this file belongs to, if the tool cannot watch it. */
 export function unwatched(file: string, source: string): string | null {
