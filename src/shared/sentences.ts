@@ -190,7 +190,10 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 
 const isSingle = (source: Card['source']): boolean => source.kind === 'candidates' && source.reads.length === 1;
 
-const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : isSingle(source) ? t.candidate : t[source.kind]);
+/** A key or a position that has the number, in a few words: "orders 1042". */
+const rowText = ({ cell: { key, ...table } }: CellRead): string => [tableText(table), Object.entries(key ?? {}).map(([column, value]) => onlyIds(value, column)).join(', ')].join(' ').trim();
+
+const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : isSingle(source) ? t.candidate : 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
