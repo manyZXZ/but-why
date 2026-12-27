@@ -199,6 +199,8 @@ class Reader {
     if (constant.boolval) return { value: constant.boolval.boolval ?? false, casts };
     if (constant.sval) return { value: constant.sval.sval ?? '', casts };
     const number = constant.fval?.fval;
+    // As a text it has no exponent: 1e3 becomes 1000.
+    if (/e/i.test(number ?? '')) casts.unshift('numeric');
     return number === undefined ? null : { value: String(Number(number)) === number ? Number(number) : number, casts };
   }
 

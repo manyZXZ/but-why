@@ -362,7 +362,7 @@ class SqlCells {
   private held(term: Term, { type, modifier }: CatalogColumn, asked = modifier): Text {
     if (!isGiven(term) || term.value === undefined) return undefined;
     const { value, casts } = term;
-    return casts.every((cast) => isPlainCast(cast, value, type)) ? heldText(value, { type, modifier: asked }, this.timeZone) : undefined;
+    return casts.every((cast, index) => isPlainCast(cast, value, casts[index + 1] ?? type)) ? heldText(value, { type, modifier: asked }, this.timeZone) : undefined;
   }
 }
 

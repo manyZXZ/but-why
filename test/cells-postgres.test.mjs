@@ -186,6 +186,8 @@ const statements = [
   ['insert into measures (id, one) values ($1, $2) on conflict (id) do update set one = excluded.one', [1, 4.449], 1, 0, 1],
   ['update measures set clock = $1, clock0 = $1, short = $2, ip = $3 where id = 1', ['9:05', 'TR  ', '10.0.0.1/32'], 4, 0, 4],
   ['update measures set clock = $1, clock0 = $1, ip = $2 where id = 1', ['23:59:59.9999', '2001:DB8:0:0:0:0:0:1'], 3, 0, 2],
+  ["update measures set plain = 0.1::float4::float8, one = '4.25'::text::numeric, whole = 1e3 where id = 1", [], 3, 0, 2],
+  ["update users set name = 1e3, email = 12.50 where id = 'u1'", [], 2, 0, 1],
   ['update measures set plain = 12.7::int, one = $1::float4, whole = $2::numeric(10, 1) where id = 1', ['0.1234567', '2.449'], 3, 0, 0],
   // A trigger changes what is written, and other columns.
   ['insert into accounts (id, email, coins) values ($1, $2, $3)', ['a1', 'Ada@X.Y', 5], 4, 0, 0],

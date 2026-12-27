@@ -421,6 +421,7 @@ test('the column rounds what it gets', async () => {
 test('a cast on the way into the column: only one that surely changes nothing is followed', async () => {
   assert.deepEqual(await held('free = 12.7::int, one = $1::float4, whole = $2::numeric(10, 1), made = $3::date', '0.1234567', '2.449', '2026-12-27T09:00:00'), Array(4).fill(undefined));
   assert.deepEqual(await held('free = 12::int, one = $1::float8, whole = $2::numeric, short = $3::text', '2.25', '2.5', 'TR'), ['12', '2.3', '3', 'TR']);
+  assert.deepEqual(await held("free = 0.1::float4::float8, one = '4.25'::text::numeric, whole = 1e3, short = 1e1"), [undefined, '4.3', '1000', undefined]);
 });
 test('an address: Postgres writes IPv6 in a way of its own', async () => {
   for (const [given, is] of [['10.0.0.1/32', '10.0.0.1'], ['10.0.0.0/8', '10.0.0.0/8'], ['2001:DB8:0:0:0:0:0:1', undefined], ['::ffff:10.0.0.1', undefined]])
