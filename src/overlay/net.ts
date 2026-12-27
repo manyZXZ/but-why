@@ -15,12 +15,15 @@ interface Action { id: string; element: Element; label: string | null; at: numbe
 
 const ID = 'x-but-why-request';
 const TAB = '__but-why-tab';
+const SCRIPT = '/__but-why/overlay.js';
 const LABEL_LENGTH = 40;
 const TEXT_LENGTH = 1_000;
 const GUESS_MS = 1_000;
 const REQUESTS = 300;
 const JSON_BYTES = 2_000_000;
 const ALL_JSON_BYTES = 20_000_000;
+const JSON_MS = 1_000;
+const BODY_LENGTH = 100_000;                                 // a longer one is not compared with others
 
 const JSON_TYPE = /^application\/(?:[^\s;]+\+)?json\s*(?:;|$)/i;
 // What the development servers ask for themselves. A `basePath` can stand in front.
@@ -169,21 +172,34 @@ function starter(): { clickId: string | null; label: string | null } {
   return { clickId: recent.at(-1)!.id, label: first.label };   // the first name: a pressed button may say "Saving" by now
 }
 
-/** The path of an address of the app. Null: not to be recorded. An address that is none is the app's own error. */
-function pathOf(address: string): string | null {
+/** An address of the app. Null: not to be recorded. One that is no address is the app's own error. */
+function addressOf(text: string): URL | null {
   try {
-    const { protocol, pathname } = new URL(address, document.baseURI);
-    return /^https?:$/.test(protocol) && !NOT_THE_APP.test(pathname) ? pathname : null;
+    const address = new URL(text, document.baseURI);
+    return /^https?:$/.test(address.protocol) && !NOT_THE_APP.test(address.pathname) ? address : null;
   } catch {
     return null;
   }
 }
 
-function record(method: string, path: string): PageRequest {
+const asked = new WeakMap<PageRequest, string>();
+
+/**
+ * All that this request asked for: two with the same text wanted the same thing. There may be a password in it, so it stays in the
+ * page: it is not in the list, and must not go into a question to the collector.
+ */
+export function askedOf(request: PageRequest): string {
+  return asked.get(request) ?? `${request.method} ${request.path}`;
+}
+
+function record(method: string, { href, pathname }: URL, body: unknown): PageRequest {
   const { requests } = window.__BUT_WHY_PAGE__;
-  const entry: PageRequest = { id: null, method: method.toUpperCase(), path, status: null, running: true, ...starter(), json: null };
+  const entry: PageRequest = { id: null, method: method.toUpperCase(), path: pathname, status: null, running: true, ...starter(), json: null };
+  // A body that cannot be compared makes its request different from every other.
+  const text = typeof body === 'string' && body.length <= BODY_LENGTH ? body : crypto.randomUUID();
+  asked.set(entry, `${entry.method} ${href.split('#')[0]} ${body == null ? '' : text}`);
   requests.push(entry);
-  if (requests.length > REQUESTS + 1) requests.splice(1, requests.length - REQUESTS - 1);
+  for (const gone of requests.splice(1, requests.length - REQUESTS - 1)) sizes.delete(gone);
   return entry;
 }
 
@@ -192,16 +208,18 @@ function answered(entry: PageRequest, id: string | null, status: number): void {
   announce(entry);
 }
 
-let kept: { entry: PageRequest; size: number }[] = [];
+const sizes = new Map<PageRequest, number>();                // of the JSON in the list, the oldest first
 
 function keepJson(entry: PageRequest, json: unknown, size: number): void {
+  if (!window.__BUT_WHY_PAGE__.requests.includes(entry)) return;        // newer ones have pushed it out
   entry.json = json;
-  kept.push({ entry, size });
-  let all = kept.reduce((sum, one) => sum + one.size, 0);
-  while (all > ALL_JSON_BYTES) {
-    const oldest = kept.shift()!;
-    oldest.entry.json = null;
-    all -= oldest.size;
+  sizes.set(entry, size);
+  let all = [...sizes.values()].reduce((sum, one) => sum + one, 0);
+  for (const [oldest, one] of sizes) {
+    if (all <= ALL_JSON_BYTES) break;
+    oldest.json = null;
+    sizes.delete(oldest);
+    all -= one;
   }
 }
 
@@ -212,14 +230,35 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   const decoder = new TextDecoder();
   let text = '';
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > JSON_BYTES) return void reader.cancel().catch(() => {});      // not awaited: it ends only when the app is done too
-    text += decoder.decode(value, { stream: true });
+  let stopped = false;
+  const stop = (): void => {
+    stopped = true;
+    void reader.cancel().catch(() => {});                    // not awaited: it ends only when the app is done too
+  };
+  // Until then the app cannot end the answer: the server hears of it when both readers have stopped.
+  const timer = setTimeout(stop, JSON_MS);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (stopped) return;
+      if (done) break;
+      size += value.length;
+      if (size > JSON_BYTES) return stop();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    clearTimeout(timer);
   }
   keepJson(entry, JSON.parse(text + decoder.decode()), size);
+}
+
+/** Takes the lines of this script out of an error that the app gets: the first line is where people look for the mistake. */
+function withoutTool(error: unknown): unknown {
+  quietly(() => {
+    const { stack } = error instanceof Error ? error : {};
+    if (stack?.includes(SCRIPT)) Reflect.set(error as Error, 'stack', stack.split('\n').filter((line) => !line.includes(SCRIPT)).join('\n'));
+  });
+  return error;
 }
 
 function watchFetch(): void {
@@ -228,22 +267,22 @@ function watchFetch(): void {
     const entry = quietly(() => {
       const [input, init] = args;
       const request = input instanceof Request ? input : null;
-      const path = pathOf(request ? request.url : String(input));
-      return path === null ? null : record(String(init?.method ?? request?.method ?? 'GET'), path);
+      const address = addressOf(request ? request.url : String(input));
+      // What is in a `Request` can only be read by using it up.
+      const body = init?.body ?? (request && !/^(?:GET|HEAD)$/.test(request.method) ? request : null);
+      return address && record(String(init?.method ?? request?.method ?? 'GET'), address, body);
     });
-    const answer = fetch.apply(this as Window, args);
-    if (!entry) return answer;
     // The app gets this promise and no other: with a second branch beside it an error that nobody handles would no longer show.
-    return answer.then((response) => {
-      quietly(() => {
+    return fetch.apply(this as Window, args).then((response) => {
+      if (entry) quietly(() => {
         answered(entry, response.headers.get(ID), response.status);
         // An answer that breaks off or is no JSON says nothing about the tool.
         if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
       });
       return response;
     }, (error: unknown) => {
-      entry.running = false;
-      throw error;
+      if (entry) entry.running = false;
+      throw withoutTool(error);
     });
   };
   window.fetch = watched;
@@ -253,7 +292,7 @@ function watchFetch(): void {
 function watchXhr(): void {
   const { prototype } = XMLHttpRequest;
   const { open, send } = prototype;
-  const calls = new WeakMap<XMLHttpRequest, { method: string; path: string | null; entry: PageRequest | null; size: number }>();
+  const calls = new WeakMap<XMLHttpRequest, { method: string; address: URL | null; entry: PageRequest | null; size: number }>();
 
   const changed = (xhr: XMLHttpRequest): void => {
     const { entry, size } = calls.get(xhr)!;
@@ -282,22 +321,26 @@ function watchXhr(): void {
       }
       const { entry } = calls.get(this) ?? {};
       if (entry) entry.running = false;                      // one that is still open ends here, without an event
-      calls.set(this, { method: String(args[0]), path: pathOf(String(args[1])), entry: null, size: 0 });
+      calls.set(this, { method: String(args[0]), address: addressOf(String(args[1])), entry: null, size: 0 });
     });
-    return open.apply(this, args);
+    try {
+      return open.apply(this, args);
+    } catch (error) {
+      throw withoutTool(error);
+    }
   };
   const watchedSend = function (this: XMLHttpRequest, ...args: Parameters<typeof send>): void {
     const entry = quietly(() => {
       const call = calls.get(this);
       // A second `send` without `open` is an error of the app and no request.
-      if (!call || call.path === null || call.entry) return null;
-      return call.entry = record(call.method, call.path);
+      if (!call?.address || call.entry) return null;
+      return call.entry = record(call.method, call.address, args[0]);
     });
     try {
       return send.apply(this, args);
     } catch (error) {
       if (entry) entry.running = false;                      // one that the app waits for tells of its failure only here
-      throw error;
+      throw withoutTool(error);
     }
   };
   prototype.open = watchedOpen as typeof open;
