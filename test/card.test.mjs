@@ -274,6 +274,13 @@ test('a secret that was there before is hidden too', async () => {
   }
 });
 
+test('how long ago', () => {
+  const at = 1_000_000_000_000, told = (seconds, lang) => lineOf(cardView({ source: { kind: 'weak', read: { cell: { ...coins, key: null } } }, read: { at, requestId: null, site: null }, readAt: [], text: '20', later: [], writes: [], diagnoses: [], now: null }, lang, at + seconds * 1000), lang === 'en' ? 'Read' : 'Okundu').split(', ')[0];
+  const times = [0, 1, 59, 60, 119, 150, 3599, 3600, 7199, 9000];
+  assert.deepEqual(times.map((seconds) => told(seconds, 'en')), ['just now', '1 s ago', '59 s ago', '1 min ago', '1 min ago', '2 min ago', '59 min ago', '1 h ago', '1 h ago', '2 h ago']);
+  assert.deepEqual(times.map((seconds) => told(seconds, 'tr')), ['az önce', '1 sn önce', '59 sn önce', '1 dk önce', '1 dk önce', '2 dk önce', '59 dk önce', '1 sa önce', '1 sa önce', '2 sa önce']);
+});
+
 test('the history was full', async () => {
   const store = Object.assign(readBy(story()), { forgotWrites: true });
   assert.equal(lineOf(viewOf(await cardOf(store, '500', MINE)), 'Written'), 'The history was full, so I dropped older writes.');

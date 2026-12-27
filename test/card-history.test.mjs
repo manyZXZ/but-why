@@ -981,6 +981,16 @@ test('the last action after an import that failed is small, and names the same l
     ['Not saved: the request returned 500, I saw no write.', `Database error: No record was found for an update. (${SYNC})`], 'the others only found no row');
 });
 
+test('of other rows no long number goes to the AI, whatever its column is called: it may be a phone, a card or an account', async () => {
+  const said = async (value, type = 'text') => {
+    const w = world({ people: { id: 'int4!', note: type, points: 'int4' } }).request('list', 'GET /api/people')
+      .sql('list', 'app/api/people/route.ts:5', 'SELECT id, note, points FROM people', [], { table: 'people', rows: [{ id: 1, note: value, points: 3 }] }).response('list');
+    return Promise.all(['en', 'tr'].map(async (lang) => /note = (.*?), points/.exec((await w.card(shownAs('25', { evidence: [inAnswer('list', 'total', { total: 25 })] }), ['list'], undefined, { lang })).prompt)[1]));
+  };
+  for (const value of ['5321234567', '05321234567', '-1234567890', '4242424242424242', '0123']) assert.deepEqual(await said(value), ['…', '…'], value);
+  for (const value of ['123456789', '-20', '12.50', '0', '2026-12-27']) assert.deepEqual(await said(value), [value, value], value);
+});
+
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows
 
 const cents = (value) => `€${(value / 100).toFixed(2)}`;
