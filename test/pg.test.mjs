@@ -49,7 +49,7 @@ test('the app sees the same with and without the tool', async () => {
   assert.equal(plain['the same key again'].code, '23505');
   assert.match(plain['the same key again'].stack, /pg-behaviour\.mjs/);
   assert.deepEqual(events.filter(({ text }) => /^insert into "?things/.test(text)).map(({ rowCount, error }) => rowCount ?? error?.code ?? 'several').join(' '),
-    `${'1 '.repeat(11)}several 23505 23505 23505 08P01 1 1 1 1`, 'each insert once; the query object is left alone');
+    `${'1 '.repeat(14)}several 23505 23505 23505 08P01 1 1 1 1`, 'each insert once; the query object is left alone');
 });
 
 test('the end of a transaction is reported correctly', async () => {
@@ -129,6 +129,26 @@ test('20 requests at once over one connection: every query keeps its line and it
   // The pool's `connect` runs it between a query of the pool and the client's: it must not take that call.
   const own = app.events.filter((event) => event.t === 'sql' && isListener(event));
   assert.deepEqual(own.map(({ site }) => site), [{ file: fixture, line: app.lineOf('listener') }]);
+});
+
+for (const by of ['pg', 'drizzle']) test(`a connection that ${by} opened for one request does not give that request to later queries`, async () => {
+  const opener = await visit(`/open?id=${by}`);
+  const siteOf = (name) => ({ file: fixture, line: app.lineOf(name) });
+  const listener = opener.sql.find(({ text }) => text.startsWith('set application_name'));
+  assert.deepEqual([listener?.site, listener?.via], [siteOf('opened'), null], 'what a listener of the pool sends has its own line');
+  await visit(`/events?id=${by}`);
+  const find = (name) => app.events.filter(({ t, text }) => t === 'sql' && text.includes(name)).slice(-1).map(({ requestId, site, via }) => [requestId, site, via]);
+  assert.deepEqual(find('after_end'), [[null, siteOf('after the end'), null]]);
+  assert.deepEqual(find('when_told'), [[null, siteOf('when told'), null]]);
+});
+
+test('a client that sends a statement of its own first: each answer goes to its own text', async () => {
+  const { body, sql } = await visit('/tenant');
+  assert.equal(JSON.parse(body), '23505');
+  const own = ["select set_config('app.tenant', '1', false) as name", 1, null];
+  const insert = "insert into notes values (10, 'ten') returning name";
+  assert.deepEqual(sql.map(({ text, rowCount, error }) => [text, rowCount, error?.code ?? null]), [own, [insert, 1, null], own, [insert, null, '23505']]);
+  for (const { site } of sql) assert.deepEqual(site, { file: fixture, line: app.lineOf('insert') });
 });
 
 test('every kind of value', async () => {
