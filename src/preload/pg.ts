@@ -187,7 +187,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   const statements = results.length > 1 || (error && txWord(text)) || moves ? statementsOf(text) : [text];
   let words = statements.map(txWord);
   if (error && words.length > 1) {                           // how far it came is not known
-    if (moves && words.some((word) => word?.state === 'commit')) path.lose();
+    if (moves && words.some((word) => word && word.state !== 'begin')) path.lose();
     words = [];
   }
   const seen = introduced.get(db) ?? options;

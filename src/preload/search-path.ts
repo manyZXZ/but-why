@@ -2,8 +2,10 @@ import type { Stored } from '../shared/protocol.js';
 
 const SET = /^\s*set\s+(?:(local|session)\s+)?(?:schema\s|"?search_path"?\s*(?:=|to\b)\s*(default\b)?)/i;
 const RESET = /^\s*(?:reset\s+(?:"?search_path\b|all\b)|discard\s+all\b)/i;
+/** An argument, perhaps with calls in it, one inside another. */
+const ANY = String.raw`(?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*?`;
 /** The first argument is the name, the third says whether it is only for this transaction. Each may be a parameter. */
-const SET_CONFIG = /\bset_config\s*\(\s*(?:'search_path'|\$(\d+))(?:\s*::\s*\w+)?\s*,(?:[\s\S]*?,\s*(?:'?(\w+)'?|\$(\d+))(?:\s*::\s*\w+)?\s*\))?/gi;
+const SET_CONFIG = new RegExp(String.raw`\bset_config\s*\(\s*(?:'search_path'|\$(\d+))(?:\s*::\s*\w+)?\s*,(?:${ANY},\s*(?:'?(\w+)'?|\$(\d+))(?:\s*::\s*\w+)?\s*\))?`, 'gi');
 const YES = /^(?:true|t|yes|y|on|1)$/i;
 
 /** False: no statement in this text changes a search path. */

@@ -68,6 +68,9 @@ const pathChanges = [
   ['begin'], ['set local search_path to a'], ['savepoint s'], ['reset search_path'], ['rollback to s'], ['commit'],
   ['begin'], ["select set_config('search_path', $1, true), set_config('app.tenant', '1', false)", ['a']], ['commit and chain'], ['set local search_path to a'], ['end'],
   ['begin'], ['set local search_path to a'], ['set search_path to b'], ['commit'], ['set search_path to nowhere; begin'], ['reset search_path'], ['rollback'], ['reset search_path'],
+  ["select set_config('search_path', coalesce(current_setting('app.none', true), 'a'), false)"], ['reset search_path'],
+  ['begin'], ["select set_config('search_path', quote_ident(concat('a', 'b')), true)"], ['commit'],
+  ['begin'], ['set search_path to a; savepoint s; select nope'], ['rollback to s'], ['commit'], ['reset search_path'],
   ["select set_config('app.tenant', 'search_path', false)"], ["set app.tenant to 'search_path'"], [`begin; set local search_path to a; ${PATH}; commit`],
 ];
 
@@ -76,7 +79,7 @@ const routes = {
     const client = await pool.connect();
     for (const [text, values] of pathChanges) {
       await client.query(text, values).catch(() => {});
-      await client.query(PATH);
+      await client.query(PATH).catch(() => {});              // refused in a transaction that has failed
     }
     client.release();
   },
