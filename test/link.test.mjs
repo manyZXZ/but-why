@@ -58,6 +58,24 @@ test('events arrive in order, one request at a time, and say where they come fro
   assert.match(collector.headers['x-but-why-process'], /^[0-9a-f-]{36}$/);
 });
 
+test('a batch without an answer goes again as it was, under its number: the collector may have it already', async (t) => {
+  // The second batch goes over a kept connection, so it is tried again at once, and then once more after a pause.
+  const collector = await startCollector(t, { silent: [2, 3] });
+  const app = run(t, collector, `send(event(0)); await word(); send(event(1)); await word(); send(event(2)); say('sent'); await word(); process.disconnect();`);
+  await until(() => collector.batches.length === 1, 'the first batch');
+  app.tell('go on');
+  await until(() => collector.batches.length === 3, 'the second batch, twice');
+  app.tell('go on');
+  await app.says('sent');
+  await until(() => numbers(collector.events).includes(2), 'the last batch');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+  assert.deepEqual(collector.batches.map(numbers), [[0], [1], [1], [1], [2]]);
+  const [first, second, , , last] = collector.numbers.map(Number);
+  assert.deepEqual(collector.numbers.map(Number), [first, second, second, second, last]);
+  assert.ok(first < second && second < last, collector.numbers.join());
+});
+
 test('a new collector first gets what it needs, then what was missed', async (t) => {
   const file = await collectorFile(t);
   const first = await startCollector(t);
@@ -182,6 +200,28 @@ test('without a collector a script ends within a second and prints nothing', asy
     send(event(1)); const end = performance.now(); process.disconnect();`).ended;
   assert.deepEqual([status, err], [0, '']);
   assert.ok(Number(out) < 1_000, out);
+});
+
+test('an address file that belongs to another user is not read: it would lead every event to them', async (t) => {
+  const { isForeign } = await import('../dist/shared/own-file.js');
+  const cases = [[1001, 1000, true], [0, 1000, true], [1000, 0, true], [1000, 1000, false], [0, 0, false], [0, undefined, false]];       // the last one is Windows
+  for (const [uid, user, foreign] of cases) assert.equal(isForeign({ uid }, user), foreign, `a file of ${uid}, read by ${user}`);
+
+  const file = await collectorFile(t), theirs = await startCollector(t);
+  await file.name(theirs);
+  const app = run(t, await nowhere(), `
+    const { statSync } = await import('node:fs');
+    let looks = 0, user = 4711;
+    process.getuid = () => { if (++looks === 2) say('looked twice'); return user; };
+    send(event(1));
+    await word(); user = statSync(process.env.BUT_WHY_FILE).uid;
+    await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await app.says('looked twice');
+  assert.deepEqual(theirs.events, []);
+  app.tell('it is mine');
+  await until(() => numbers(theirs.events).length, 'the event');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
 });
 
 test('nothing goes to another address than 127.0.0.1', async (t) => {

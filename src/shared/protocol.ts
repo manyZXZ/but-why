@@ -52,7 +52,7 @@ export interface ButWhyGlobal {                             // globalThis.__BUT_
   pgClient(Client: Function): void;
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
-  run<T>(query: object, execute: () => T): T;               // a Drizzle query runs
+  run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
   prismaBorn(execute: Function): Function;                  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;
   hot(code: string): string;                                // the text of a module that Next.js replaces while it runs

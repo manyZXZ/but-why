@@ -76,11 +76,11 @@ function whoAndWhere(card: Card, seen: Seen, t: Texts): string {
 
 // ---- The current value
 
-/** The write that may have changed the value, although its row or table is not known. */
+/** The write that may have changed the value: its table, its row or its effect is not known. */
 function suspectText(card: Card, t: Texts): string {
   const suspect = card.suspect!;
   const place = placeText(suspect, card.changedFiles, t) ?? (suspect.requestId === null ? null : requestText(card, suspect.requestId, t));
-  return suspect.table === null ? t.unknownTable(place) : t.unknownRow(place);
+  return suspect.table === null ? t.unknownTable(place) : suspect.key ? t.unknownChange(place) : t.unknownRow(place);
 }
 
 /** What the current value says about changes that the history does not explain. */
@@ -111,23 +111,25 @@ export function rowsOf(reads: CellRead[]): CellRead[][] {
 }
 
 /** `keyValue` and `value` decide what of another row may be written down. */
-function rowTexts(reads: CellRead[], t: Texts, keyValue: (value: string) => string, value: (value: Scalar) => string): string[] {
+function rowTexts(reads: CellRead[], t: Texts, keyValue: (value: string, column: string) => string, value: (value: Scalar) => string): string[] {
   return rowsOf(reads).map((cells) => {
     const { cell } = cells[0]!;
     return `${tableText(cell)}, ${keyText(cell.key, t, keyValue)}: ${cells.map((read) => `${read.cell.column} = ${value(read.value)}`).join(', ')}`;
   });
 }
 
-const keyText = (key: RowKey | null, t: Texts, value: (value: string) => string = valueText): string =>
-  key ? Object.entries(key).map(([column, part]) => `${column} = ${value(part)}`).join(', ') : t.rowUnknown;
+const keyText = (key: RowKey | null, t: Texts, value: (value: string, column: string) => string = (part) => valueText(part)): string =>
+  key ? Object.entries(key).map(([column, part]) => `${column} = ${value(part, column)}`).join(', ') : t.rowUnknown;
 
 // Nothing tells a text column of digits from a number, so long ones (phone and card numbers) stay out too.
 const NUMBER_OR_DATE = /^(-?(0|[1-9]\d{0,8})(\.\d+)?|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?)?)$/;
-const ID = /^(?=.*\d)[\w-]{1,64}$/;
+const PLAIN_ID = /^(\d{1,9}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$/i;
+const GENERATED_ID = /^(?=.*\d)(c[\da-z]{24}|[a-z][\da-z]{23}|[0-7][\dA-HJKMNP-TV-Z]{25}|[\w-]{21})$/;       // cuid, cuid2, ulid, nanoid
 
 /** Of other rows only numbers, dates and true or false leave this computer. */
 const withoutTexts = (value: Scalar): string => (typeof value !== 'string' || value === HIDDEN || NUMBER_OR_DATE.test(value) ? valueText(value) : '…');
-const onlyIds = (value: string): string => (value === HIDDEN || ID.test(value) ? value : '…');
+/** A user name can be as long as a generated id. So the column has to be called like one, too. */
+const onlyIds = (value: string, column: string): string => (value === HIDDEN || PLAIN_ID.test(value) || (/id$/i.test(column) && GENERATED_ID.test(value)) ? value : '…');
 
 // ---- The causes
 
@@ -159,7 +161,7 @@ function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): stri
   const read = (card.source as { read: CellRead }).read, from = requestText(card, read.requestId, t);
   const parts = [read.fromWrite ? t.pageGot(from) : t.pageRead(from)];
   if (writer) {
-    const by = requestText(card, writer.requestId, t);
+    const by = writer.requestId === null ? t.outsideCode : requestText(card, writer.requestId, t);
     parts.push(writer.how === 'deleted' ? t.thenDeleted(by) : t.thenWrote(by, knownValue(writer, t)));
   } else if (now && 'gone' in now) parts.push(card.unseen === 'yes' ? t.goneUnseen : card.unseen === 'maybe' ? `${t.gone} ${suspectText(card, t)}.` : t.gone);
   else if (now && 'stored' in now) {
@@ -280,11 +282,15 @@ function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): st
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
 }
 
-function endingText({ status, writes, rolledBack, errors, tableWrites }: RequestInfo, t: Texts): string {
+/** P2025 says that a row was not there: that write is among those that changed 0 rows. */
+const hasFailedWrite = ({ errors }: RequestInfo): boolean => errors.some(({ write, code }) => write && code !== 'P2025');
+
+function endingText(request: RequestInfo, t: Texts): string {
+  const { status, writes, rolledBack, tableWrites } = request;
   if (status === null) return t.running;
   if (writes > 0) return t.writesSeen(writes);
   if (rolledBack) return t.rolledBack;
-  if (status < 400 && errors.some(({ write, code }) => write && code !== 'P2025')) return t.writeFailed;
+  if (hasFailedWrite(request)) return status < 400 ? t.writeFailed : t.writesSeen(0);
   return tableWrites.some(({ rows }) => rows === 0) ? t.noRows : t.writesSeen(0);
 }
 
@@ -302,10 +308,11 @@ export function openLine(request: Pick<RequestInfo, 'method' | 'path' | 'label'>
 function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): string {
   const place = (site: Seen['site']): string | null => placeText({ requestId: request.id, site }, changedFiles, t);
   const { reason } = diagnosis as Extract<Diagnosis, { kind: 'not-saved' }>;
-  const status = request.status!, unchanged = request.tableWrites.find(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine);
+  // A request ends with an error at its last write. The ones before it may have had nothing to change.
+  const status = request.status!, unchanged = request.tableWrites.filter(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine).at(reason === 'error' ? -1 : 0);
   if (reason === 'rejected') return t.notSavedFailed(status);
   if (reason === 'error' && request.rolledBack) return t.notSavedRolledBack(status, place(request.rolledBack)!);
-  return unchanged ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
+  return unchanged && (reason === 'zero-rows' || !hasFailedWrite(request)) ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
 }
 
 /** The first failed write explains the others: they only say that the transaction is over. */

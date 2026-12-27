@@ -16,6 +16,17 @@ test('columns that hold a secret', () => {
   assert.deepEqual(open.filter(isSecret), []);
 });
 
+test('names of columns and whether their value is hidden, in snake_case and camelCase', () => {
+  const secret = `pass user_pass passcode pincode pin_code pw cvc cvv totp otp jwt cookie session_id sid connection_string dsn iban card_number recovery_code recovery_codes
+    backup_code backup_codes verification_code reset_code auth_code security_code access_tokens refresh_tokens session_tokens auth_tokens api_tokens device_tokens push_tokens
+    reset_tokens stripe_key password_hash session_token two_factor_backup_codes user_session_id api_key2 APIkey used_token`;
+  const open = `tokens input_tokens output_tokens total_tokens max_tokens token_price sort_key s3_key object_key storage_key file_key image_key cache_key translation_key content_hash
+    file_hash commit_hash pin_count secretary anahtar_kelime country_code zip_code code status_code error_code token_count api_tokens_used passenger_count compass passed_at`;
+  const wrong = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/)
+    .flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())]).filter((name) => isSecret(name) !== hidden));
+  assert.deepEqual(wrong, []);
+});
+
 const at = '2026-12-07T09:05:00.000Z';                       // 12:05 in the page
 const rows = [
   // text, languages, value, whether it is the same
@@ -152,6 +163,16 @@ test('days and times as Intl writes them in 35 languages', () => {
   }
   assert.deepEqual(missed, []);
   assert.deepEqual(wrong, []);
+});
+
+test('a text that is longer than any date takes no time', () => {
+  const longest = 'Montag, 7. Dezember 2026 um 12:05:00 Osteurop\u00e4ische Normalzeit';
+  assert.ok(sameValue(longest, at, ['de']));
+  const start = performance.now(), hours = 'Mon 09:30 - 18:00, '.repeat(1_000);
+  assert.ok(!sameValue(hours, at, ['en-US']));
+  assert.ok(sameValue(hours, hours, ['en-US']));
+  const time = performance.now() - start;
+  assert.ok(time < 500, `${time} ms`);
 });
 
 test('the index finds what looking at every value finds, also after values were taken out', () => {

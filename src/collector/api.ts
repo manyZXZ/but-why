@@ -1,8 +1,8 @@
 import type { AppEvent } from '../shared/protocol.js';
 import type { Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
-import { actionCardFor, cardFor, cellId, readsByCell, type Card, type Sources } from './card.js';
-import { diagnoseValue, onlyReads } from './diagnose.js';
+import { actionCardFor, cardFor, type Card, type Sources } from './card.js';
+import { cellId, diagnoseValue, onlyReads, pageOf, type Page } from './diagnose.js';
 import { findSource, type Source } from './match.js';
 import type { History, RequestInfo } from './store.js';
 
@@ -39,26 +39,23 @@ async function remember({ store }: Sources, events: Initiator[]): Promise<void> 
 }
 
 function shownOf(value: unknown): Shown {
-  const { text, locales, evidence, rowHints, rival, literal, cut } = (value ?? {}) as Record<string, unknown>;
+  const { text, locales, evidence, rowHints, rival, literal, cut, origin } = (value ?? {}) as Record<string, unknown>;
   return { text: orNull(text) ?? '', locales: listOf(locales).filter(isText), evidence: listOf(evidence) as Shown['evidence'],
-    rowHints: listOf(rowHints).filter(isText), rival: rival === true, literal: literal === true, cut: cut === true };
+    rowHints: listOf(rowHints).filter(isText), rival: rival === true, literal: literal === true, cut: cut === true,
+    origin: origin === 'server' || origin === null ? origin : 'state' };   // not told: nothing speaks against a state
 }
 
-/** The page that asks. */
-interface Page { store: History; requestIds: string[]; requests: RequestInfo[] }
 type Found = ReturnType<History['find']>;
 
 const lookUp = (shown: Shown, { store, requestIds }: Page): Found => store.find(shown.text, shown.locales, requestIds);
-const addressOf = (request: RequestInfo | undefined): string | undefined => request && `${request.method} ${request.path}`;
 
 function sourceOf(shown: Shown, page: Page, { fed, older }: Found): Source {
-  const { store, requestIds, requests } = page;
-  const source = findSource(shown, fed, older, requestIds, store);
+  const source = findSource(shown, fed, older, page.requestIds, page.store);
   if (source.kind !== 'cache' || source.confirmed) return source;
 
   // Any old request may have read this value. The one that filled the cache went to an address the page asks for too.
-  const addresses = new Set(requests.map(addressOf)), cell = cellId(source.read.cell);
-  const read = older.filter((other) => cellId(other.cell) === cell && other.stored === source.read.stored && other.requestId !== null && addresses.has(addressOf(store.request(other.requestId))))
+  const cell = cellId(source.read.cell);
+  const read = older.filter((other) => cellId(other.cell) === cell && other.stored === source.read.stored && other.requestId !== null && page.asksFor(other.requestId))
     .sort((a, b) => b.at - a.at)[0];
   return read ? { ...source, read } : source;
 }
@@ -75,14 +72,10 @@ function once<Q, A>(answer: (question: Q) => A, nameOf: (question: Q) => string)
 
 /** What X-ray shows under every text. It does not ask the database. */
 function xray(page: Page, items: Shown[]): { kind: Source['kind']; stale: boolean }[] {
-  const { store, requestIds, requests } = page, pageReads = readsByCell(store.reads(requestIds));
   const found = once((shown: Shown) => lookUp(shown, page), ({ text, locales }) => JSON.stringify([text, locales]));
   const mark = once((shown: Shown) => {
     const source = sourceOf(shown, page, found(shown));
-    if (!('read' in source) || !source.read.cell.key) return { kind: source.kind, stale: false };
-    const diagnoses = diagnoseValue({ shown, source, read: source.read, writes: store.writes(source.read.cell), writerReads: [],
-      pageReads: pageReads(source.read.cell), pageRequests: requests, now: null, request: (id) => store.request(id) });
-    return { kind: source.kind, stale: diagnoses.some(({ kind }) => kind === 'stale') };
+    return { kind: source.kind, stale: diagnoseValue(page, shown, source, null).some(({ kind }) => kind === 'stale') };
   }, (shown) => JSON.stringify(shown));
   return items.map((shown) => mark(shown));
 }
@@ -94,14 +87,13 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
     { requestIds: page.requestIds, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
-function last(sources: Sources, tab: string, page: string, lang: Lang): ReturnType<typeof actionCardFor> {
-  const { store } = sources;
+function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string, lang: Lang): ReturnType<typeof actionCardFor> {
   const sameClick = store.action(tab), ids = new Set(sameClick.map(({ id }) => id)), start = Math.min(...sameClick.map(({ at }) => at));
   const later = (sentBy.get(store)?.get(tab) ?? []).flatMap((id): RequestInfo[] => {
     const request = ids.has(id) ? undefined : store.request(id);
     return request && request.at > start && !onlyReads(request.method) ? [request] : [];
   });
-  return actionCardFor(sources, sameClick, later, page, lang);
+  return actionCardFor(sources, sameClick, later, requestIds, address, lang);
 }
 
 /** Answers `POST /api/<name>` from the page. An error in here becomes `{ error }` with status 200. */
@@ -109,10 +101,9 @@ export async function answerPage(collector: Sources, name: string, body: unknown
   if (name === 'page') return remember(collector, initiators(body));
 
   const asked = (body ?? {}) as Record<string, unknown>, lang: Lang = asked.lang === 'tr' ? 'tr' : 'en';
-  const { store } = collector, requestIds = listOf(asked.requestIds).filter(isText);
-  const page: Page = { store, requestIds, requests: requestIds.flatMap((id) => store.request(id) ?? []) };
+  const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText));
   if (name === 'xray') return xray(page, listOf(asked.items).map(shownOf));
   if (name === 'card') return card(collector, page, asked, lang);
-  if (name === 'last') return last(collector, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);
+  if (name === 'last') return last(collector, page, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);
   throw new Error(`Unknown request: ${name}`);
 }

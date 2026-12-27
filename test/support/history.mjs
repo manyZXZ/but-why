@@ -76,6 +76,7 @@ export function story() {
     writes: (cell) => newestFirst(writes.filter((write) => same(write.cell, cell))),
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
+    outermost: (id) => id,
     action(tab) {
       const sent = newestFirst([...requests.values()].filter((request) => request.tab !== null && request.tab === tab));
       const click = sent.find(({ clickId, method }) => clickId && !onlyReads(method))?.clickId;

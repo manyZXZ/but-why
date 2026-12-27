@@ -26,6 +26,6 @@ test('an unknown player is not found', async () => {
   assert.equal((await fetch(new URL('/api/me?id=nobody', base))).status, 404);
 });
 
-test('both pages are served', async () => {
-  for (const path of ['/client', '/server']) assert.equal((await fetch(new URL(path, base))).status, 200);
+test('every page is served', async () => {
+  for (const path of ['/client', '/server', '/players/2?size=5']) assert.equal((await fetch(new URL(path, base))).status, 200);
 });

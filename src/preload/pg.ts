@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
 import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
-import { bindContext, current, takeCall, tick, type Call } from './context.js';
+import { bindContext, current, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { readWithPg } from './reader.js';
@@ -32,11 +32,12 @@ const MAX_TEXT = 2_000;
 
 let claimer: Claimer | null = null;
 const connections = new WeakMap<object, Connection>();
-const dbOfPool = new WeakMap<object, string>();
+const databases = new WeakMap<object, string>();             // of the pools that had a connection
 const introduced = new Set<string>();
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
 // and these two hand it over: first to `connect`, then to `query` of the client. Both steps are synchronous.
+// The second one stands until the pool is done: a client class of the app may send statements of its own around the query.
 let toConnect: Asked | null = null;
 let toClient: { client: unknown; asked: Asked } | null = null;
 
@@ -45,10 +46,10 @@ export function claimQueries(claim: Claimer): void {
 }
 
 export function watchPool(Pool: Function): void {
-  const pool = Pool.prototype as { query: Method; connect: Method };
-  const { query, connect } = pool;
+  const prototype = Pool.prototype as { query: Method; connect: Method };
+  const { query, connect } = prototype;
 
-  pool.query = function (...args) {
+  prototype.query = function (...args) {
     toConnect = isOn() ? quietly(() => ask(args)) ?? null : null;
     try {
       return query.apply(this, args);
@@ -57,46 +58,49 @@ export function watchPool(Pool: Function): void {
     }
   };
 
-  pool.connect = function (...args) {
+  prototype.connect = function (...args) {
     const asked = toConnect;
     const [callback] = args;
     toConnect = null;
     if (typeof callback !== 'function' || !isOn()) return connect.apply(this, args);
-    const pool = this as object;
-    return connect.call(this, bindContext(function (this: unknown, ...results: unknown[]) {
-      const [error, client] = results;
-      if (asked) quietly(() => reached(pool, asked, error, client as Client | undefined));
-      try {
-        return callback.apply(this, results);
-      } finally {
-        toClient = null;
-      }
+    return connect.call(this, bindContext(callback as Method, ([error, client]) => {
+      quietly(() => reached(this as object, asked, error, client as Client | undefined));
+    }, () => {
+      toClient = null;
     }));
   };
 }
 
-/** The pool has a connection for the query, or none. */
-function reached(pool: object, asked: Asked, error: unknown, client: Client | undefined): void {
-  if (client) {
-    dbOfPool.set(pool, connectionOf(client).db);
-    toClient = { client, asked };
-    return;
-  }
-  const db = dbOfPool.get(pool);
-  if (db) report(asked, db, null, error, []);
+/** The database of a pool. Null: it had no connection yet. */
+export function dbOfPool(pool: object): string | null {
+  return databases.get(pool) ?? null;
+}
+
+/** The pool has a connection for the app's callback, or none. `asked`: for a query of the pool. */
+function reached(pool: object, asked: Asked | null, error: unknown, client: Client | undefined): void {
+  if (client) databases.set(pool, connectionOf(client).db);
+  if (!asked) return;
+  if (client) toClient = { client, asked };
+  else if (databases.has(pool)) report(asked, databases.get(pool)!, null, error, []);
 }
 
 export function watchClient(Client: Function): void {
-  const prototype = Client.prototype as { query: Method };
-  const { query } = prototype;
+  const prototype = Client.prototype as { query: Method; connect: Method };
+  const { query, connect } = prototype;
+
+  // Every later event of a connection runs in the context its socket was made in: notifications, the events of a query
+  // object. They belong to no request, and to no line of Drizzle.
+  prototype.connect = function (...args) {
+    const { requestId, owner } = current();
+    if (owner === 'tool' || !isOn()) return connect.apply(this, args);
+    const [callback, ...rest] = args;
+    if (typeof callback === 'function') args = [runInRequest(requestId, () => bindContext(callback as Method)), ...rest];
+    return runInRequest(null, () => connect.apply(this, args));
+  };
 
   prototype.query = function (...args) {
-    let asked: Asked | null | undefined;
-    if (toClient && toClient.client === this) {
-      asked = toClient.asked;
-      toClient = null;
-    }
-    if (isOn()) asked ??= quietly(() => ask(args));
+    const given = toClient && toClient.client === this ? toClient.asked : null;
+    const asked = isOn() ? quietly(() => (given ? askInPool(given, args) : ask(args))) : null;
     const callback = callbackOf(args);
     if (!asked || (callback && typeof callback !== 'function')) return query.apply(this, args);
 
@@ -105,11 +109,12 @@ export function watchClient(Client: Function): void {
       quietly(() => answered(client, asked, error, result as Result | Result[] | undefined));
     };
     if (callback) {
-      const goOn = bindContext(callback as Method);
-      return query.call(this, args[0], args[1], function (this: unknown, ...results: unknown[]) {
-        answer(results[0], results[1]);
-        return goOn.apply(this, results);
-      });
+      const [config, values] = args;
+      const goOn = bindContext(callback as Method, ([error, result]) => answer(error, result));
+      if (callback !== (config as Config).callback) return query.call(this, config, values, goOn);
+      // As a third argument it would be written into the app's own object, by versions of `pg` that do not copy it.
+      return query.call(this, Object.create(Object.getPrototypeOf(config), { ...Object.getOwnPropertyDescriptors(config as Config),
+        callback: { value: goOn, writable: true, enumerable: true, configurable: true } }), values);
     }
     const result = query.apply(this, args) as Promise<unknown> | undefined;
     if (typeof result?.then !== 'function') return result;
@@ -143,6 +148,14 @@ function ask([config, second]: unknown[]): Asked | null {
   if (claim === 'hidden') return { text, params: [], call: { requestId, site: null }, via: null, claim };
   const call = claim?.call ?? known ?? takeCall(frames);
   return { text, params: list.map((value) => stored(value)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
+}
+
+/** What reaches the client while the pool hands it `given`: that query, or a statement that the client sends for it. */
+function askInPool(given: Asked, args: unknown[]): Asked | null {
+  const [config] = args;
+  if ((typeof config === 'string' ? config : (config as Config | null)?.text) === given.text) return given;
+  const own = ask(args);
+  return own && { ...own, call: { requestId: given.call.requestId, site: given.call.site } };
 }
 
 function answered(client: Client, asked: Asked, error: unknown, result: Result | Result[] | undefined): void {

@@ -33,6 +33,9 @@ export class Lines {
     else if (name === 'http2') {
       this.serverSeen = true;
       this.say(this.text.http2);
+    } else if (name.startsWith('Node ')) {
+      this.serverSeen = true;                                // it may well run in there
+      this.say(this.text.oldNode(name.slice(5)));
     } else if (name === 'request') {
       if (!this.pageSeen) this.later(() => this.missing());
       this.pageSeen = true;

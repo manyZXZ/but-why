@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Collector } from '../collector/server.js';
+import { readOwnFile } from '../shared/own-file.js';
+import { proofOf } from '../shared/proof.js';
 
 export interface Watching { name: string; known: boolean }
 interface Place { url: string; token: string; pid: number }
@@ -101,8 +104,9 @@ async function findRunning(file: string): Promise<Place | null> {
     const entry = read(file);
     if (entry === null) return null;
     const place = parse(entry);                              // null: another command is writing it right now
-    if (place && await answers(place)) return place;
-    if (Date.now() > end || (place && !isAlive(place.pid))) {
+    const dead = place && !isAlive(place.pid);
+    if (place && !dead && await answers(place)) return place;
+    if (dead || Date.now() > end) {
       discard(file, entry);
       return null;
     }
@@ -111,18 +115,12 @@ async function findRunning(file: string): Promise<Place | null> {
 }
 
 function read(file: string): string | null {
-  let open: number | null = null;
   try {
-    open = openSync(file, 'r');
-    // Where all users share one temp folder, somebody else may have put it there to get this app's data.
-    if (process.getuid && fstatSync(open).uid !== process.getuid()) throw new Error(`${file} belongs to another user`);
-    return readFileSync(open, 'utf8');
+    return readOwnFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     if (isBusy(error)) return '';
     throw error;
-  } finally {
-    if (open !== null) closeSync(open);
   }
 }
 
@@ -164,11 +162,11 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** Whether the collector itself answers: by now its port may belong to a program that says yes to everything. */
 function answers(place: Place): Promise<boolean> {
   return new Promise((resolve) => {
     const request = ask(place, '/health', (response) => {
-      response.resume();
-      resolve(response.statusCode === 200);
+      text(response).then((answer) => resolve(answer === proofOf(place.token)), () => resolve(false));
     }, AbortSignal.timeout(300));
     request.on('error', () => resolve(false));
   });

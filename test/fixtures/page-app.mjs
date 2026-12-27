@@ -24,7 +24,7 @@ const html = (response, text, headers = {}) => response.writeHead(200, { 'Conten
 const json = (response, value, type = 'application/json') => response.writeHead(200, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' }).end(typeof value === 'string' ? value : JSON.stringify(value));
 const every = (response, ms, step) => {
   const timer = setInterval(step, ms);
-  response.on('close', () => clearInterval(timer));
+  response.on('close', () => { clearInterval(timer); closed += 1; });
 };
 
 const routes = {
@@ -47,13 +47,13 @@ const routes = {
   '/api/broken': (request, response) => json(response, '<html>'),
   '/api/late': (request, response) => { setTimeout(() => json(response, { late: true }), 300); },
   '/api/big': (request, response, url) => json(response, { text: 'x'.repeat(Number(url.searchParams.get('size'))) }),
+  // JSON that never ends. Digits: what has arrived of it can be read at any time.
   '/api/drip': (request, response) => {
-    response.writeHead(200, { 'Content-Type': 'application/json' }).write('[0');
-    every(response, 30, () => response.write(',1'));
+    response.writeHead(200, { 'Content-Type': 'application/json' }).write('1');
+    every(response, 30, () => response.write('1'));
   },
   '/api/events': (request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.on('close', () => { closed += 1; });
     every(response, 20, () => response.write('data: {"a":1}\n\n'));
   },
   '/api/counts': (request, response) => json(response, { closed, unchanged }),

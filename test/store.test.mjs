@@ -75,6 +75,17 @@ test('rollback and savepoint', async () => {
   assert.deepEqual([store.request('r1').writes, store.request('r1').rolledBack], [3, site(9)]);
 });
 
+test('going back to a savepoint that the history does not have undoes everything it has', async () => {
+  const back = [tx('rollback-to', 8, { savepoint: 'a' }), tx('commit', 9)];
+  await store.add([request('r1', { method: 'POST' }), write(20, { tx: 'tx1', at: 5, line: 5 }), ...back], 'run1');       // another collector saw the mark
+  assert.deepEqual([stored(), store.request('r1').writes, store.request('r1').rolledBack, store.forgotWrites], [[], 0, site(5), true]);
+
+  store = new HistoryStore({ requests: 2_000, cells: 10 });  // the mark was dropped with the oldest writes of a long transaction
+  await store.add([catalogOf(), request('r1', { method: 'POST' }), write(1, { tx: 'tx1' }), tx('savepoint', 2, { savepoint: 'a' }),
+    ...Array.from({ length: 12 }, (_, i) => write(100 + i, { tx: 'tx1', at: 3 })), ...back], 'run1');
+  assert.deepEqual([stored(), store.request('r1').writes, store.forgotWrites], [[], 0, true]);
+});
+
 test('events of two processes are ordered by time', async () => {
   await store.add([write(3, { at: 30 })], 'run1');
   await store.add([write(1, { at: 10 }), write(2, { at: 20 })], 'run1');
@@ -123,6 +134,17 @@ test('an operation of an ORM waits for its models too, and what the same request
   assert.deepEqual(store.reads(['r1']).map(({ codeName }) => codeName), ['id', 'balance', 'balance']);
 });
 
+test('a database whose catalog never comes holds up nothing of the others, and the request says that something is missing', async () => {
+  const elsewhere = (more) => sql('insert into events (kind) values ($1)', ['x'], { db: 'analytics', ...more });
+  await store.add([request('r1', { method: 'POST' }), elsewhere({ at: 1 }), write(7, { at: 2 }), elsewhere({ requestId: null, at: 3 }), write(8, { requestId: null, at: 4 }),
+    request('page'), { t: 'child', parent: 'page', id: 'r1', at: 5 }, request('r2'), select([{ id: 'u1' }], { requestId: 'r2', at: 6 })], 'run1');
+  assert.deepEqual(stored(), ['8', '7']);
+  const known = (id) => [store.request(id).writes, store.request(id).truncated];
+  assert.deepEqual([known('r1'), known('page'), known('r2')], [[1, true], [1, true], [0, false]]);
+  await store.add([catalogOf({ db: 'analytics', identity: 'other:6:1' })], 'run1');
+  assert.deepEqual([known('r1'), known('page')], [[2, false], [2, false]]);
+});
+
 test('a relational query of Drizzle comes twice: it is one query, and every read is listed once', async () => {
   const both = (at) => [select([{ id: 'u1', coins: 20 }], { via: 'drizzle', names: { id: 'id', coins: 'balance' }, at }),
     objects([{ id: 'u1', balance: 20, orders: [{ id: 'o1', total: 5 }] }], { via: 'drizzle', at: at + 1 })];
@@ -165,6 +187,31 @@ test('what stays unknown waits for one answer and is asked for every five second
   await store.add([unknown(4)], 'run1');
   await settled(4);
   assert.deepEqual([asked, seen().length], [2, 4]);
+});
+
+test('the names that ended processes gave a database are forgotten when a new one comes, their events stay', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  store = new HistoryStore();
+  const start = async (no) => {
+    const db = `prisma:${no}`;
+    await store.add([catalogOf({ db }), { ...models, db }, write(no, { db, at: no })], 'run1', `process ${no}`);
+    return { end: () => store.connected(`process ${no}`, false), last: () => store.add([write(no, { db, at: no + 0.5 })], 'run1', `process ${no}`) };
+  };
+  const names = () => [...store.databases.values()].map(({ db }) => db);
+  const [one, two] = [await start(1), await start(2)];
+  one.end();
+  await start(3);
+  await one.last();                                          // came late: it can still be read
+  assert.deepEqual([names(), stored()], [['prisma:1', 'prisma:2', 'prisma:3'], ['3', '2', '1', '1']]);
+  assert.deepEqual(store.known('shop:5:1').map(({ db }) => db), ['prisma:2', 'prisma:3']);
+  t.mock.timers.tick(5_000);
+  two.end();
+  await start(4);
+  assert.deepEqual(names(), ['prisma:2', 'prisma:3', 'prisma:4']);
+  t.mock.timers.tick(5_000);
+  store.connected('process 2', true);                        // only its connection had been lost
+  await start(5);
+  assert.deepEqual([names(), stored()], [['prisma:2', 'prisma:3', 'prisma:4', 'prisma:5'], ['5', '4', '3', '2', '1', '1']]);
 });
 
 test('nobody can be asked for a catalog: the query is processed at once', async () => {
@@ -268,6 +315,18 @@ test('a delete of 0 rows is fine only if the row was seen deleted', async () => 
   assert.deepEqual([fine('twice'), fine('wrong'), fine('save')], [[false], [false], [false]]);
   await store.add([remove('u1', { requestId: 'first', at: 4 }), remove('u2', { requestId: 'later', at: 6 })], 'run1');       // the report of another process comes late
   assert.deepEqual([fine('twice'), fine('wrong'), fine('save')], [[true], [false], [false]]);
+});
+
+test('a delete of 0 rows is not fine if the row was there again', async () => {
+  const twice = async (id, ...between) => {
+    await store.add([remove(id, { requestId: 'first', at: 1 }), ...between, request(`not ${id}`, { method: 'POST' }), remove(id, { requestId: `not ${id}`, at: 9, rowCount: 0 })], 'run1');
+    return store.request(`not ${id}`).tableWrites.map(({ zeroIsFine }) => zeroIsFine);
+  };
+  const create = (id, more) => sql('insert into users (id, coins) values ($1, $2)', [id, 5], { requestId: 'again', at: 3, ...more });
+  assert.deepEqual(await twice('u1', create('u1')), [false]);
+  assert.deepEqual(await twice('u2', write(7, { id: 'u2', at: 3 })), [false]);                   // nobody saw who created it, but it was changed
+  assert.deepEqual(await twice('u3', remove('u3', { tx: 'tx1', at: 3 }), create('u3', { tx: 'tx1', at: 4 }), tx('commit', 5)), [false]);
+  assert.deepEqual(await twice('u4', create('u4'), remove('u4', { requestId: 'second', at: 6 })), [true]);
 });
 
 test('rows are found by any part of their key, with the values last seen', async () => {
