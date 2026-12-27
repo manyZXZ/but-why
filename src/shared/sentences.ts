@@ -35,7 +35,7 @@ const valueText = (value: Scalar, longest?: number): string => (value === '' ? '
 const ON_CARD = 60;
 const shortText = (value: Scalar): string => valueText(value, ON_CARD);
 const tableText = ({ schema, table }: TableName): string => (schema === 'public' ? table : `${schema}.${table}`);
-const route = ({ method, path }: RequestInfo): string => `${method} ${path}`;
+const route = ({ method, path }: Pick<RequestInfo, 'method' | 'path'>): string => `${method} ${path}`;
 
 function writeText({ how, value }: CellWrite, t: Texts, longest?: number): string {
   if (how === 'deleted') return t.deleted;
@@ -276,7 +276,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
 
 type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles'>;
 
-function actionName(request: RequestInfo): string {
+function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): string {
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
 }
 
@@ -291,6 +291,12 @@ function endingText({ status, writes, rolledBack, errors, tableWrites }: Request
 /** `"Save", POST /api/items, 500, no write seen` */
 export function actionLine(request: RequestInfo, lang: Lang): string {
   return [actionName(request), request.status, endingText(request, texts[lang].card)].filter((part) => part !== null).join(', ');
+}
+
+/** The same for a request without an answer. Only the page knows that its click led to it: `"Save", POST /api/items, still running` */
+export function openLine(request: Pick<RequestInfo, 'method' | 'path' | 'label'> & { running: boolean }, lang: Lang): string {
+  const { card, page } = texts[lang];
+  return `${actionName(request)}, ${request.running ? card.running : page.noAnswer}`;
 }
 
 function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): string {

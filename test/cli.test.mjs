@@ -1,0 +1,549 @@
+import { after, before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { cp, rm } from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { commandLine } from '../dist/command/run.js';
+import { stopTree, until } from './support/app.mjs';
+import { pressCtrlC, startInTerminal } from './support/console.mjs';
+import { freePort, startPostgres } from './support/postgres.mjs';
+
+const windows = process.platform === 'win32';
+const dist = fileURLToPath(new URL('../dist/', import.meta.url));
+const cli = path.join(dist, 'cli.js');
+const pgModule = import.meta.resolve('pg');
+
+/** Runs inside the command: the tool's timers of 30 seconds wait until the test says that the time has passed. */
+const HOLD = `const held = [], real = setTimeout;
+globalThis.setTimeout = (step, ms, ...rest) => (ms === 30_000 ? held.push(step) : real(step, ms, ...rest));
+process.on('message', async (count) => {
+  while (held.length < count) await new Promise((resolve) => real(resolve, 10));
+  for (const step of held.splice(0)) step();
+  process.stderr.write('30 seconds later\\n');
+});`;
+
+/** A project in a folder of its own, with a temp folder of its own, so that no other collector is found. */
+async function project(t, files = {}, name = 'app') {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bw-cli-'));
+  const [folder, temp] = [path.join(home, name), path.join(home, 'temp')];
+  const running = [];
+  t.after(async () => {
+    await Promise.all(running.map(stopTree));
+    await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  mkdirSync(temp);
+  for (const [file, content] of Object.entries({ 'package.json': {}, ...files })) {
+    mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+    writeFileSync(path.join(folder, file), typeof content === 'string' ? content : JSON.stringify(content));
+  }
+  const environment = (env) => ({ ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8',
+    NEXT_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1', ...env });
+  const follow = (child) => {
+    running.push(child);
+    const terminal = { child, out: '', err: '', code: null };
+    child.stdout.setEncoding('utf8').on('data', (part) => { terminal.out += part; });
+    child.stderr.setEncoding('utf8').on('data', (part) => { terminal.err += part; });
+    terminal.ended = new Promise((resolve) => child.on('close', (code) => { terminal.code = code; resolve(code); }));
+    /** The tool's own lines. */
+    terminal.lines = () => terminal.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice(9));
+    /** What the app printed after \`word\`, for example the port behind "listening". */
+    terminal.said = (word) => until(() => {
+      const found = new RegExp(`^${word} (.*)$`, 'm').exec(terminal.out);
+      if (!found && terminal.code !== null) throw new Error(`Ended with ${terminal.code}:\n${terminal.out}${terminal.err}`);
+      return found?.[1].trim();
+    }, word);
+    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things: 1 a server, 2 also a query since the first page. */
+    terminal.later = (count = 1) => {
+      child.send(count);
+      return until(() => terminal.err.includes('30 seconds later'), 'the 30 seconds');
+    };
+    return terminal;
+  };
+  const entry = path.join(temp, `but-why-${os.userInfo().username}.json`);
+  return {
+    folder, temp, entry,
+    collector: () => JSON.parse(readFileSync(entry, 'utf8')),
+    line: (file, mark) => readFileSync(path.join(folder, file), 'utf8').split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1,
+    /** Runs the command in a terminal. `inside`: code that runs in the same process before it. */
+    run(args, { env = {}, command = cli, inside } = {}) {
+      const start = inside ? ['-e', `${inside}
+import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(async ({ main }) => process.exit(await main(process.argv.slice(1), process.env)));`, '--'] : [command];
+      return follow(spawn(process.execPath, [...start, ...args], { cwd: folder, env: environment(env), detached: !windows, stdio: ['ignore', 'pipe', 'pipe', ...(inside ? ['ipc'] : [])] }));
+    },
+    type: (line) => follow(startInTerminal(line, { cwd: folder, env: environment({}) })),
+  };
+}
+
+/** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. */
+async function otherTerminal(t, { entry }) {
+  const token = randomUUID();
+  const events = [];
+  const streams = [];
+  const server = http.createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+    if (request.url.startsWith('/watching')) streams.push(response);
+    if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
+    let body = '';
+    request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
+      if (request.url === '/events') events.push(...JSON.parse(body));
+      response.end();
+    });
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  writeFileSync(entry, JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, token, pid: process.pid }));
+  const tell = async (...heard) => {
+    await until(() => streams.length, 'the command to listen');
+    for (const [name, known] of heard) streams[0].write(`${JSON.stringify({ name, known })}\n`);
+  };
+  return { events, tell };
+}
+
+const server = (answer, before = '') => `import http from 'node:http';
+${before}
+http.createServer(async (request, response) => {
+  ${answer}
+}).listen(Number(process.env.PORT ?? 0), '127.0.0.1', function () { console.log('listening ' + this.address().port); });
+`;
+const page = `response.setHeader('content-type', 'text/html').end('<!doctype html><head></head><b>Coins</b>');`;
+const answers = (port) => new Promise((resolve) => {
+  const socket = net.connect(port, '127.0.0.1').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
+});
+
+const isAlive = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+/** The number of a process that has ended. */
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => child.on('exit', resolve));
+  return child.pid;
+}
+
+describe('but-why', { concurrency: 4 }, () => {
+  let postgres;
+  before(async () => {
+    postgres = await startPostgres();
+    await postgres.sql('CREATE TABLE users (id text PRIMARY KEY, coins integer)');
+    await postgres.sql("INSERT INTO users VALUES ('u1', 50)");
+  });
+  after(() => postgres.stop());
+
+  test('without a command: the usage and exit code 1', async (t) => {
+    const app = await project(t);
+    for (const args of [[], ['--help']]) {
+      const terminal = app.run(args);
+      assert.equal(await terminal.ended, 1);
+      assert.equal(terminal.err, 'Usage: but-why <command>, for example: but-why npm run dev\n');
+      assert.equal(terminal.out, '');
+    }
+  });
+
+  test('gives the exit code of the command and leaves no file', async (t) => {
+    const app = await project(t);
+    assert.equal(await app.run(['node', '-e', 'process.exit(7)']).ended, 7);
+    assert.deepEqual(readdirSync(app.temp).filter((name) => name.startsWith('but-why')), []);
+  });
+
+  test('a command that does not exist', async (t) => {
+    const terminal = (await project(t)).run(['no-such-program', 'x']);
+    assert.notEqual(await terminal.ended, 0);
+    assert.match(terminal.err, /no-such-program/);
+  });
+
+  test('arguments arrive as they were given, also through a batch file', async (t) => {
+    const odd = ['two words', 'say "hi"', 'back\\slash\\', 'dir with space\\', '100%', '%PATH%', 'a&b|c>d<e', '^', '"&echo x', '(x)', '', 'x;y,z=1', '*?', 'Çağrı', '--flag=a b'];
+    const print = 'print.cjs';
+    const app = await project(t, { [print]: 'console.log("args " + JSON.stringify(process.argv.slice(2)))',
+      'shim.cmd': '@node "%~dp0print.cjs" %*\r\n', 'sub dir/shim.cmd': '@node "%~dp0..\\print.cjs" %*\r\n' });
+    const commands = windows ? [['node', print], ['shim'], ['./shim.cmd'], ['sub dir/shim'], [process.execPath, print]] : [['node', print]];
+    const PATH = app.folder + path.delimiter + process.env.PATH;
+    await Promise.all(commands.map(async (command) => {
+      const terminal = app.run([...command, ...odd], { env: { PATH } });
+      assert.deepEqual(JSON.parse(await terminal.said('args')), odd, command.join(' '));
+    }));
+    // Plain words stay as they are: some programs, cmd.exe among them, do not take "/c" for /c.
+    assert.equal(commandLine('npm', ['run', 'dev', '--', '--port=3000', '/c'], process.env), 'npm run dev -- --port=3000 /c');
+  });
+
+  test('NODE_OPTIONS of the user stay', async (t) => {
+    const app = await project(t);
+    const terminal = app.run(['node', '-e', 'console.log("options " + process.env.NODE_OPTIONS); console.log("limit " + v8.getHeapStatistics().heap_size_limit / 2 ** 20)'],
+      { env: { NODE_OPTIONS: '--max-old-space-size=512' } });
+    assert.match(await terminal.said('options'), /^--require="[^"\\]+\/dist\/preload\/register\.cjs" --max-old-space-size=512$/);
+    assert.ok(Number(await terminal.said('limit')) < 700);
+  });
+
+  test('every process gets the address of the collector, the root and an id of this run', async (t) => {
+    const app = await project(t, { '.git/HEAD': '', 'packages/web/package.json': {} });
+    const print = 'console.log("env " + JSON.stringify(process.env)); setInterval(() => {}, 1000)';
+    const [first, second] = [app.run(['node', '-e', print]), app.run(['node', '-e', print], { env: {} })];
+    const [a, b] = [JSON.parse(await first.said('env')), JSON.parse(await second.said('env'))];
+    const { url, token, pid } = app.collector();
+    for (const env of [a, b]) {
+      assert.deepEqual([env.BUT_WHY_URL, env.BUT_WHY_TOKEN, env.BUT_WHY_FILE, env.BUT_WHY_ROOT], [url, token, app.entry, app.folder]);
+      assert.match(env.BUT_WHY_RUN, /^[\da-f-]{36}$/);
+    }
+    assert.notEqual(a.BUT_WHY_RUN, b.BUT_WHY_RUN);
+    assert.ok([first.child.pid, second.child.pid].includes(pid));
+    if (!windows) assert.equal(statSync(app.entry).mode & 0o777, 0o600);
+  });
+
+  test('the root is the git root above, or the folder itself', async (t) => {
+    const app = await project(t, { '.git/HEAD': '', 'packages/web/package.json': {} });
+    const inside = await project(t);
+    const print = ['node', '-e', 'console.log("root " + process.env.BUT_WHY_ROOT)'];
+    const web = app.run(['node', '-e', `process.chdir('packages/web'); console.log(require('node:child_process').execFileSync(process.execPath, [${JSON.stringify(cli)}, ...${JSON.stringify(print)}], { encoding: 'utf8' }))`]);
+    assert.equal(await web.said('root'), app.folder);
+    assert.equal(await inside.run(print).said('root'), inside.folder);
+  });
+
+  const stay = ['node', '-e', 'console.log("collector " + process.env.BUT_WHY_URL); setInterval(() => {}, 1000)'];
+
+  test('commands that start at the same moment share one collector, also when a dead one left its file', async (t) => {
+    for (const old of [null, { url: `http://127.0.0.1:${await freePort()}`, token: 'x', pid: await deadPid() }, 'half a fi']) {
+      const app = await project(t);
+      if (old) writeFileSync(app.entry, typeof old === 'string' ? old : JSON.stringify(old));
+      const terminals = Array.from({ length: 4 }, () => app.run(stay));
+      const urls = await Promise.all(terminals.map((terminal) => terminal.said('collector')));
+      assert.deepEqual(urls, Array(4).fill(app.collector().url));
+      assert.equal(terminals.filter(({ child }) => child.pid === app.collector().pid).length, 1);
+      assert.deepEqual(readdirSync(app.temp).filter((name) => name.startsWith('but-why')), [path.basename(app.entry)]);
+      await Promise.all(terminals.map(({ child }) => stopTree(child)));
+    }
+  });
+
+  test('a collector that hangs is asked for 2 seconds, then replaced', async (t) => {
+    const app = await project(t);
+    const hanging = http.createServer(() => {}).listen(0, '127.0.0.1');
+    t.after(() => { hanging.close(); hanging.closeAllConnections(); });
+    await new Promise((resolve) => hanging.once('listening', resolve));
+    const url = `http://127.0.0.1:${hanging.address().port}`;
+    writeFileSync(app.entry, JSON.stringify({ url, token: 'x', pid: process.pid }));
+    const start = Date.now();
+    assert.notEqual(await app.run(stay).said('collector'), url);
+    const waited = Date.now() - start;
+    assert.ok(waited > 2_000 && waited < 6_000, `${waited} ms`);
+  });
+
+  test('a program that took over the port of a dead collector is not one', async (t) => {
+    const app = await project(t);
+    const { events } = await otherTerminal(t, app);
+    writeFileSync(app.entry, JSON.stringify({ ...app.collector(), token: 'wrong', pid: await deadPid() }));
+    const url = await app.run(stay).said('collector');
+    assert.equal(url, app.collector().url);
+    assert.deepEqual(events, []);
+  });
+
+  test('the terminal with the collector closes: another one starts its own within 2 seconds', async (t) => {
+    const app = await project(t);
+    const first = app.run(stay);
+    await first.said('collector');
+    const others = [app.run(stay), app.run(stay)];
+    await Promise.all(others.map((terminal) => terminal.said('collector')));
+    const before = app.collector();
+    assert.equal(before.pid, first.child.pid);
+    const start = Date.now();
+    await stopTree(first.child);                             // as when its window is closed: nothing is tidied up
+    const now = await until(() => {
+      const found = existsSync(app.entry) && readFileSync(app.entry, 'utf8');
+      return found && JSON.parse(found).pid !== before.pid && JSON.parse(found);
+    }, 'a new collector');
+    assert.ok(Date.now() - start < 2_000, `${Date.now() - start} ms`);
+    assert.ok(others.some(({ child }) => child.pid === now.pid));
+    const answer = await fetch(`${now.url}/health`, { headers: { authorization: `Bearer ${now.token}` } });
+    assert.equal(answer.status, 200);
+  });
+
+  test('the command with the collector ends while another one listens to it: it returns at once, and the other one goes on', async (t) => {
+    const app = await project(t, { 'until.cjs': "console.log('collector ' + process.env.BUT_WHY_URL); setInterval(() => { if (require('fs').existsSync('stop')) process.exit(5); }, 20);" });
+    const first = app.run(['node', 'until.cjs']);
+    await first.said('collector');
+    const second = app.run(stay);
+    await second.said('collector');
+    writeFileSync(path.join(app.folder, 'stop'), '');
+    const asked = Date.now();
+    assert.equal(await first.ended, 5);
+    assert.ok(Date.now() - asked < 1_500, `${Date.now() - asked} ms`);
+    await until(() => existsSync(app.entry) && app.collector().pid === second.child.pid, 'a new collector', 2_000);
+    assert.deepEqual([...first.lines(), ...second.lines()], []);
+  });
+
+  test('Ctrl+C ends every process of the app, and the terminal does not have to answer anything', async (t) => {
+    const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs' } },
+      'server.mjs': server('response.end();', 'import { fork } from "node:child_process"; import { writeFileSync } from "node:fs";\nif (process.argv[2]) { setInterval(() => {}, 1000); } else console.log("pids " + process.pid + " " + fork("server.mjs", ["child"]).pid);') });
+    const terminal = app.type(`node "${cli}" npm run dev`);
+    const port = Number(await terminal.said('listening'));
+    const pids = (await terminal.said('pids')).split(' ').map(Number);
+    assert.equal(await answers(port), true);
+    await pressCtrlC(terminal.child);
+    await until(() => terminal.code !== null, 'the end of the command', 10_000);
+    await until(() => !pids.some(isAlive), 'the end of the app', 5_000);
+    assert.equal(await answers(port), false);
+    assert.equal(existsSync(app.entry), false);
+  });
+
+  const wait = ['node', '-e', 'setInterval(() => {}, 1000)'];
+
+  test('says what is watched and what is not, every line once, in the language of the terminal', async (t) => {
+    const packages = { dependencies: { pg: '8', '@prisma/client': '7', react: '19' }, devDependencies: { mongodb: '6', 'drizzle-orm': '1' } };
+    for (const [language, lines] of [
+      ['tr_TR.UTF-8', ['izlenecek: pg, Drizzle, Prisma', 'mongodb izlenmiyor', 'pg 8.23.1 izleniyor', 'Prisma izlenmiyor', 'HTTPS (HTTP/2) sunucusu izlenmiyor']],
+      ['en_US.UTF-8', ['will watch: pg, Drizzle, Prisma', 'mongodb is not watched', 'pg 8.23.1 is watched', 'Prisma is not watched', 'the HTTPS (HTTP/2) server is not watched']],
+    ]) {
+      const app = await project(t, { 'package.json': packages });
+      const { tell } = await otherTerminal(t, app);
+      const terminal = app.run(wait, { env: { LC_ALL: language } });
+      await tell(['pg 8.23.1', true], ['http', true], ['mongodb', false], ['pg 8.23.1', true], ['Prisma', false], ['http2', false]);
+      await until(() => terminal.lines().length >= lines.length, 'the lines');
+      assert.deepEqual(terminal.lines(), lines);
+      assert.equal(terminal.out, '');
+    }
+  });
+
+  test('nothing to say about a project without these packages, or with a broken package.json', async (t) => {
+    for (const content of [{ dependencies: { react: '19' } }, 'not json']) {
+      const terminal = (await project(t, { 'package.json': content })).run(['node', '-e', '']);
+      await terminal.ended;
+      assert.deepEqual(terminal.lines(), []);
+    }
+  });
+
+  test('no server was seen: one line; an HTTP/2 server counts as seen', async (t) => {
+    const app = await project(t);
+    const { tell } = await otherTerminal(t, app);
+    const unseen = app.run(wait, { inside: HOLD, env: { LC_ALL: 'tr_TR.UTF-8' } });
+    await tell(['pg 8.23.1', true]);
+    await until(() => unseen.lines().length, 'a line');
+    await unseen.later();
+    assert.deepEqual(unseen.lines(), ['pg 8.23.1 izleniyor', "sunucuyu göremedim; package.json NODE_OPTIONS'ı yeniden yazıyor olabilir"]);
+
+    const other = await project(t);
+    const collector = await otherTerminal(t, other);
+    const seen = other.run(wait, { inside: HOLD });
+    await collector.tell(['http2', false]);
+    await until(() => seen.lines().length, 'the line');
+    await seen.later();
+    assert.deepEqual(seen.lines(), ['the HTTPS (HTTP/2) server is not watched']);
+  });
+
+  test('a library of the project without a query some time after the first page', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { 'drizzle-orm': '1', '@prisma/client': '7' } } });
+    const { tell } = await otherTerminal(t, app);
+    const terminal = app.run(wait, { inside: HOLD, env: { LC_ALL: 'tr_TR.UTF-8' } });
+    await tell(['http', true], ['request', true], ['request', true], ['Drizzle query', true], ['pg 8.23.1', true]);
+    await until(() => terminal.lines().length > 1, 'the last of them');
+    await terminal.later(2);
+    assert.deepEqual(terminal.lines(), ['izlenecek: Drizzle, Prisma', 'pg 8.23.1 izleniyor', 'Prisma projede var, henüz bir sorgusunu görmedim']);
+  });
+
+  test('a query in another terminal of the project counts, whichever came first; one of another project does not', async (t) => {
+    const query = { db: 'p:1', tx: null, truncated: false, error: null, requestId: null, site: null };
+    const events = { http: { t: 'watching', name: 'http', known: true }, request: { t: 'request', id: 'r', method: 'GET', path: '/' },
+      drizzle: { ...query, t: 'sql', via: 'drizzle', text: 'SELECT 1', params: [], fields: [], rows: [], rowCount: 1 },
+      prisma: { ...query, t: 'objects', via: 'prisma', model: 'User', action: 'findMany', args: {}, result: [] } };
+    const files = { 'package.json': { dependencies: { 'drizzle-orm': '1', '@prisma/client': '7' } }, 'tell.mjs': `import { existsSync } from 'node:fs';
+const events = ${JSON.stringify(events)};
+const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_RUN, BUT_WHY_ROOT } = process.env;
+const headers = { authorization: 'Bearer ' + BUT_WHY_TOKEN, 'x-but-why-run': BUT_WHY_RUN, 'x-but-why-root': encodeURIComponent(BUT_WHY_ROOT), 'x-but-why-process': 'p' };
+for (const name of process.argv.slice(2)) {
+  while (name === 'go' && !existsSync('go')) await new Promise((resolve) => setTimeout(resolve, 10));
+  if (events[name]) await fetch(BUT_WHY_URL + '/events', { method: 'POST', headers, body: JSON.stringify([{ at: 1, ...events[name] }]) });
+  console.log(name + ' told');
+}
+setInterval(() => {}, 1000);` };
+    const [app, elsewhere] = [await project(t, files), await project(t, files)];
+    const tell = async ({ run }, ...names) => {
+      const terminal = run(['node', 'tell.mjs', ...names], { inside: HOLD, env: { TEMP: app.temp, TMP: app.temp, TMPDIR: app.temp } });
+      await terminal.said(names.at(names.includes('go') ? 0 : -1));
+      return terminal;
+    };
+    await tell(app, 'http', 'drizzle');
+    const pages = await tell(app, 'http', 'go', 'request');
+    await tell(app, 'http', 'prisma');
+    const other = await tell(elsewhere, 'http', 'request');
+    writeFileSync(path.join(app.folder, 'go'), '');
+    await pages.later(2);
+    await other.later(2);                                    // after everything that the collector told the first project
+    const start = 'will watch: Drizzle, Prisma';
+    assert.deepEqual(pages.lines(), [start]);
+    assert.deepEqual(other.lines(), [start, ...['Drizzle', 'Prisma'].map((name) => `${name} is in the project, but I have not seen a query of it yet`)]);
+  });
+
+  test('the tool cannot start: one line, and the command runs as without it', async (t) => {
+    const app = await project(t);
+    await cp(dist, path.join(app.temp, 'dist'), { recursive: true, filter: (file) => path.basename(file) !== 'collector' });
+    writeFileSync(path.join(app.temp, 'package.json'), '{ "type": "module" }');
+    const terminal = app.run(['node', '-e', 'console.log("options " + JSON.stringify(process.env.NODE_OPTIONS)); process.exit(3)'], { command: path.join(app.temp, 'dist/cli.js') });
+    assert.equal(await terminal.ended, 3);
+    assert.equal(await terminal.said('options'), '""');
+    assert.equal(terminal.lines().length, 1);
+    assert.match(terminal.lines()[0], /^switched off, your app goes on without it \(/);
+  });
+
+  test('an error of the tool while the app runs: one line, and the app goes on', async (t) => {
+    const app = await project(t, { 'server.mjs': server('response.end("fine");') });
+    const terminal = app.run(['node', 'server.mjs'], { inside: 'process.on("message", (text) => { throw new Error(text); });' });
+    const port = Number(await terminal.said('listening'));
+    for (const text of ['broken', 'again']) terminal.child.send(text);
+    await until(() => terminal.lines().length, 'the line');
+    assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), 'fine');
+    await until(() => !existsSync(app.entry), 'the end of the collector');
+    assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (broken)']);
+    assert.equal(terminal.code, null);
+  });
+
+  const get = (port, address = '/', options) => fetch(`http://localhost:${port}${address}`, { headers: { 'sec-fetch-dest': 'document' }, ...options });
+
+  test('NODE_ENV=production: a warning, no script and no event', async (t) => {
+    const app = await project(t, { 'server.mjs': server(page) });
+    const { events } = await otherTerminal(t, app);
+    for (const [language, line] of [['tr_TR.UTF-8', 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum'], ['en_US.UTF-8', 'NODE_ENV is production, so I watch nothing']]) {
+      const terminal = app.run(['node', 'server.mjs'], { env: { NODE_ENV: 'production', LC_ALL: language } });
+      const response = await get(await terminal.said('listening'));
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+      assert.deepEqual(terminal.lines(), [line]);
+      await stopTree(terminal.child);
+    }
+    assert.deepEqual(events, []);
+  });
+
+  test('a process that becomes production: the first request turns the tool off, one line', async (t) => {
+    const app = await project(t, { 'server.mjs': server(page, "process.env.NODE_ENV = 'production';") });
+    const { events } = await otherTerminal(t, app);
+    const terminal = app.run(['node', 'server.mjs']);
+    const port = await terminal.said('listening');
+    for (let n = 0; n < 3; n += 1) {
+      const response = await get(port);
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+    }
+    await until(() => terminal.lines().length, 'the line');
+    assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (NODE_ENV is production)']);
+    assert.deepEqual(events.filter(({ t }) => t !== 'watching'), []);
+  });
+
+  test('a script in package.json that sets NODE_OPTIONS again: the tool says it did not see the server', async (t) => {
+    const set = windows ? 'set NODE_OPTIONS=--no-warnings&& node server.mjs' : 'NODE_OPTIONS=--no-warnings node server.mjs';
+    const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs', set } }, 'server.mjs': server(page) });
+    const [seen, unseen] = [app.run(['npm', 'run', 'dev'], { inside: HOLD }), app.run(['npm', 'run', 'set'], { inside: HOLD })];
+    assert.match(await (await get(await seen.said('listening'))).text(), /overlay\.js/);
+    assert.doesNotMatch(await (await get(await unseen.said('listening'))).text(), /overlay\.js/);
+    await Promise.all([seen.later(2), unseen.later()]);
+    assert.deepEqual(seen.lines(), []);
+    assert.deepEqual(unseen.lines(), ['I did not see the server; package.json may be setting NODE_OPTIONS again']);
+  });
+
+  test('a library that only a package further down loads is named too, once', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { mongoose: '8' } },
+      'packages/api/node_modules/mongodb/index.js': 'module.exports = {};', 'packages/api/node_modules/mongoose/index.js': 'module.exports = {};',
+      'packages/api/server.cjs': "require('mongodb'); require('mongoose'); console.log('loaded yes'); setInterval(() => {}, 1000);" });
+    const terminal = app.run(['node', '-e', "for (const _ of [1, 2]) child_process.fork('packages/api/server.cjs')"]);
+    await terminal.said('loaded');
+    await until(() => terminal.lines().length > 1, 'the lines');
+    assert.deepEqual(terminal.lines(), ['mongoose is not watched', 'mongodb is not watched']);
+  });
+
+  test('an HTTP/2 server, imported by name as Vite does: one line, and it counts as seen', async (t) => {
+    const app = await project(t, { 'server.mjs': "import { createSecureServer } from 'node:http2';\nfor (const _ of [1, 2]) createSecureServer({ allowHTTP1: true }).listen(0, '127.0.0.1', () => console.log('listening yes'));" });
+    const terminal = app.run(['node', 'server.mjs'], { inside: HOLD });
+    await terminal.said('listening');
+    await until(() => terminal.lines().length, 'the line');
+    await terminal.later();
+    assert.deepEqual(terminal.lines(), ['the HTTPS (HTTP/2) server is not watched']);
+  });
+
+  /** The API of an app: `users.coins` of u1 is read at /api/me and set at /api/set/<n>. */
+  const api = () => server(`if (request.url === '/api/me') {
+    const { rows } = await pool.query('SELECT id, coins FROM users WHERE id = $1', ['u1']); // read
+    response.setHeader('content-type', 'application/json').end(JSON.stringify(rows[0]));
+  } else {
+    await pool.query('UPDATE users SET coins = $1 WHERE id = $2', [Number(request.url.split('/').pop()), 'u1']); // write
+    response.end();
+  }`, `import pg from ${JSON.stringify(pgModule)};
+const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, max: 2 });`);
+
+  test('a folder with a space and Turkish letters, the tool in its node_modules: right line, right arguments', async (t) => {
+    const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs' } } }, 'Çağrı My App');
+    writeFileSync(path.join(app.folder, 'server.mjs'), `console.log('args ' + JSON.stringify(process.argv.slice(2)));\n${api()}`);
+    const home = path.join(app.folder, 'node_modules/but-why');
+    await cp(dist, path.join(home, 'dist'), { recursive: true });
+    writeFileSync(path.join(home, 'package.json'), '{ "type": "module" }');
+    const { events } = await otherTerminal(t, app);
+    const terminal = app.run(['npm', 'run', 'dev', '--', 'two words', 'say "hi"'], { command: path.join(home, 'dist/cli.js') });
+    assert.deepEqual(JSON.parse(await terminal.said('args')), ['two words', 'say "hi"']);
+    assert.equal((await get(await terminal.said('listening'), '/api/me')).status, 200);
+    const sql = await until(() => events.find((event) => event.t === 'sql' && event.text.startsWith('SELECT id')), 'the query');
+    assert.deepEqual(sql.site, { file: 'server.mjs', line: app.line('server.mjs', 'read') });
+  });
+
+  const web = server(`if (request.url === '/') {
+    ${page}
+  } else {
+    request.pipe(http.request(\`http://127.0.0.1:\${process.env.API}\${request.url}\`, { method: request.method, headers: request.headers }, (answer) => {
+      response.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(response);
+    }));
+  }`);
+  const idOf = (response) => response.headers.get('x-but-why-request');
+
+  /** The card a page of this server gets for a number that came as JSON with the last of these requests. */
+  const cardOf = async (port, requestIds, text) => {
+    const shown = { text, locales: ['en-US'], rowHints: [], rival: false, literal: false, cut: false, evidence: [{ from: 'json', requestId: requestIds.at(-1),
+      key: 'coins', siblings: { id: 'u1', coins: Number(text) }, distance: 99, row: 'none', passed: false, asProp: false }] };
+    const response = await get(port, '/__but-why/api/card', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestIds, shown, label: 'Coins', page: '/', lang: 'en' }) });
+    return response.json();
+  };
+
+  test('page and API in two terminals, then the first one closes', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': api() });
+    const port = await freePort();
+    const pages = app.run(['node', 'web.mjs'], { env: { API: String(port) }, inside: HOLD });
+    const webPort = await pages.said('listening');
+    const apis = app.run(['node', 'api.mjs'], { env: { PORT: String(port) }, inside: HOLD });
+    await apis.said('listening');
+
+    const opened = await get(webPort);
+    await get(webPort, '/api/set/20', { method: 'POST' });
+    const read = await get(webPort, '/api/me');
+    assert.deepEqual(await read.json(), { id: 'u1', coins: 20 });
+    assert.equal(app.collector().pid, pages.child.pid);
+    const write = { file: 'api.mjs', line: app.line('api.mjs', 'write') };
+    // Each process sends its own events, so for a moment the read may not belong to the page's request yet.
+    const strong = (ask) => until(async () => {
+      const found = await ask();
+      return found.source?.kind === 'strong' && found.writes.length && found;
+    }, 'a strong match with a write');
+    const card = await strong(() => cardOf(webPort, [idOf(opened), idOf(read)], '20'));
+    assert.deepEqual([card.writes[0].value, card.writes[0].site], [20, write]);
+    assert.equal(card.requests[card.writes[0].requestId].path, '/api/set/20');
+
+    await Promise.all([pages.later(2), apis.later(2)]);
+    assert.deepEqual(pages.lines(), ['will watch: pg']);
+    assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
+
+    const closed = Date.now();
+    await stopTree(pages.child);
+    assert.equal((await cardOf(port, [randomUUID()], '20')).error, undefined);          // a question that comes right then is answered too
+    assert.equal(app.collector().pid, apis.child.pid);
+    assert.ok(Date.now() - closed < 2_000);
+    await get(port, '/api/set/30', { method: 'POST' });
+    const again = await get(port, '/api/me');
+    const later = await strong(() => cardOf(port, [idOf(again)], '30'));
+    assert.deepEqual(later.writes.map(({ value, site }) => [value, site]), [[30, write]]);       // the history starts again
+    assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
+  });
+});
