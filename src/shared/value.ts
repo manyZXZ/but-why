@@ -28,12 +28,16 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
   held: Scalar[] }
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
-const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation)_key|(?:content|file|commit)_hash|pin_count|anahtar_kelime)$/;
-// Anywhere in the name without its separators, which may be in the wrong place: APIkey, siFRE.
-const SECRET = /password|passwd|pwd|passphrase|passcode|pincode|parola|sifre|secret(?!ary)|apikey|credential/;
+const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign)_key|(?:content|file|commit)_hash|pin_count|pass_rate|boarding_pass|token_name|anahtar_kelime)$/;
+// Anywhere in the name without its separators, which may be in the wrong place: APIkey.
+const SECRET = new RegExp([
+  /password|passwd|pwd|pwhash|passphrase|passcode|pincode|secret(?!ary)|apikey|credential|bearer|[cx]srf|seedphrase|walletseed|mnemonic|magiclink/,
+  /parola|sifre|gizli(?:soru|ceva[pb])|(?:dogrulama|guvenlik|onay|davet|kurtarma)kod/,
+].map(({ source }) => source).join('|'));
 const SECRET_WORDS = new RegExp([
-  /(?:^|_)(?:pass|pw|pin|cv[cv]2?|t?otp|jwt|cookies?|sid|session_?id|connection_?string|dsn|iban|card_?number|hash|salt|keys?|anahtar)(?:_|$)/,
-  /(?:^|_)(?:recovery|backup|verification|reset|o?auth|security)_?codes?(?:_|$)/,
+  /(?:^|_)(?:pass|pw|pin|cv[cv]2?|t?otp|jwt|cookies?|sid|session_?id|connection_?string|dsn|iban|card_?number|hash|salt|nonce|signature|pem|keys?|anahtar)(?:_|$)/,
+  /(?:^|_)(?:(?:recovery|backup|verification|confirmation|access|invite|reset|o?auth|security)_?code|security_?answer)s?(?:_|$)/,
+  /(?:^|_)(?:database|db|redis|mongo(?:db)?|amqp|webhook)_?ur[li]s?(?:_|$)/,             // often with a password in it
   /(?:^|_)(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth)[^_]*keys?(?:_|$)/,
   // Tokens in the plural are something to count, unless one of these words comes before them. So is token_count.
   /(?:(?:access|refresh|session|auth|api|device|push|reset)_?tokens|token(?!s(?:_|$)))(?!_?(?:count|used|usage|limit|max|total|left|balance|price)(?:_|$))/,
@@ -41,7 +45,7 @@ const SECRET_WORDS = new RegExp([
 
 /** Whether this column holds something that must not be shown. */
 export function isSecret(column: string): boolean {
-  const name = column.replace(/[şŞ]/g, 's').replace(/[ıİ]/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
+  const name = column.normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
     .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_');
   return !HARMLESS.test(name) && (SECRET.test(name.replaceAll('_', '')) || SECRET_WORDS.test(name));
 }

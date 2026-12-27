@@ -1,22 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
-import { proofOf } from '../../dist/shared/proof.js';
+import { giveProof } from '../../dist/shared/proof.js';
 import { until } from './app.mjs';
 
 /**
  * A collector with everything link.ts talks to. It answers each `/events` after `delay` ms. `ask` sends a command and waits for the answer.
- * `silent`: which batches, counted from 1, it takes without an answer: the connection breaks.
+ * `silent`: which batches, counted from 1, it takes without an answer: the connection breaks. `late`: the first request to each of these
+ * addresses comes too late for its web server, which then answers by itself.
  */
-export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent = [] } = {}) {
+export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent = [], late = [] } = {}) {
   const token = randomUUID();
   const it = { token, events: [], batches: [], numbers: [], headers: null, atOnce: 0, answers: [], streams: [], done: [] };
   let open = 0;
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
-      if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
-      response.setHeader('x-but-why-proof', proofOf(token));
-      if (request.url === '/health') return response.end();
+      const isHealth = request.url === '/health';
+      if (late.includes(request.url)) {
+        late.splice(late.indexOf(request.url), 1);
+        return request.socket.end('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n');
+      }
+      if (!isHealth && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      giveProof(token, request, response);
+      if (isHealth) return response.end();
       if (request.url === '/commands') {
         response.writeHead(200).flushHeaders();
         return it.streams.push(response);
@@ -51,4 +57,17 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
     return answer;
   };
   return Object.assign(it, { url: `http://${host}:${server.address().port}` });
+}
+
+/** Another program on this port. It has an answer for everything, even one that looks like a command. `proof`: what it has heard from the collector before. */
+export async function startStranger(t, { port = 0, proof = '', status = 200 } = {}) {
+  const asked = [];
+  const server = http.createServer(({ method, url, headers }, response) => {
+    asked.push([method, url, ...Object.keys(headers).filter((name) => !/^(?:host|connection)$/.test(name))].join(' '));
+    response.writeHead(status, { 'x-but-why-proof': proof });
+    response.end(`${JSON.stringify({ id: '1', do: 'read', db: 'a', cell: { column: 'coins' } })}\n`);
+  }).listen(port, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
+  return { asked, url: `http://127.0.0.1:${server.address().port}` };
 }

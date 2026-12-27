@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { proofOf } from '../shared/proof.js';
+import { giveProof } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
 import { answerPage } from './api.js';
@@ -20,10 +20,10 @@ export interface Collector { url: string; token: string; store: HistoryStore; re
 const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
 const ARRIVAL = 2_000;                                       // ms for events that are on their way
 
-/** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it, and only with the token. */
+/** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it, and without the token it neither takes nor tells anything. */
 export async function startCollector(): Promise<Collector> {
   const store = new HistoryStore();
-  const token = randomBytes(32).toString('hex'), proof = proofOf(token);
+  const token = randomBytes(32).toString('hex');
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
   const questions = new Map<string, (answer: Answer | null) => void>();
@@ -127,11 +127,15 @@ export async function startCollector(): Promise<Collector> {
   };
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    if (request.headers.authorization !== `Bearer ${token}`) return void response.writeHead(401).end();
-    response.setHeader('x-but-why-proof', proof);
-    const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1');
-    switch (`${request.method} ${pathname}`) {
-      case 'GET /health': return void response.end(proof);
+    const { method, headers } = request;
+    // The page of another website can reach this port under a name of its own.
+    if (!/^127\.0\.0\.1(?::\d+)?$/.test(headers.host ?? '')) return void response.writeHead(403).end();
+    const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), endpoint = `${method} ${pathname}`;
+    // Who asks for `/health` keeps the token back: another program may have this port by now.
+    if (endpoint !== 'GET /health' && headers.authorization !== `Bearer ${token}`) return void response.writeHead(401).end();
+    giveProof(token, request, response);
+    switch (endpoint) {
+      case 'GET /health': return void response.end();
       case 'POST /events': {
         const taken = takeOnce(request);
         taking.add(taken);
@@ -160,7 +164,7 @@ export async function startCollector(): Promise<Collector> {
         return;
       }
     }
-    const name = request.method === 'POST' ? /^\/api\/([\w-]+)$/.exec(pathname)?.[1] : undefined;
+    const name = method === 'POST' ? /^\/api\/([\w-]+)$/.exec(pathname)?.[1] : undefined;
     if (!name) return void response.writeHead(404).end();
     const result = await (async () => {
       // The answer knows everything that was sent before the question. An app that stands at a breakpoint may never finish its batch.
@@ -180,6 +184,7 @@ export async function startCollector(): Promise<Collector> {
     });
   });
   server.keepAliveTimeout = 0;                               // else a batch may be sent on a connection that is just being closed
+  server.headersTimeout = server.requestTimeout = 0;         // an app may stand at a breakpoint in the middle of a request
   await new Promise<void>((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
 
   const collector: Collector = {
