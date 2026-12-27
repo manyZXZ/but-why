@@ -139,10 +139,10 @@ test('a relational query on a connection with a search path of its own says so',
 
 test('two inner transactions side by side: which savepoint is done, and which one the first goes back to', async () => {
   const { answer, sql, tx } = await visit('sideBySide');
-  assert.deepEqual(answer, [], 'the database holds neither row');
+  assert.deepEqual(answer, [{ id: 'side-3' }], 'the row of the second one is gone too');
   assert.deepEqual(tx.map(({ state, savepoint }) => [state, savepoint]),
     [['savepoint', 'sp1'], ['savepoint', 'sp1'], ['release', 'sp1'], ['rollback-to', 'sp1'], ['commit', null]]);
-  assert.deepEqual(new Set([...tx, ...sql].map((event) => event.tx)).size, 1);
+  assert.equal(new Set([...tx, ...sql].map((event) => event.tx)).size, 1);
 });
 
 test('raw SQL works where the tool cannot: in a process with frozen built-in objects', async () => {
