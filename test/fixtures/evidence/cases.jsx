@@ -1,6 +1,6 @@
 // One page per rule. In each, a second record carries the same number as the one that is asked about.
-import React, { createContext, Fragment, useContext, useEffect, useRef, useState } from 'react';
-import { show } from './page.jsx';
+import React, { createContext, Fragment, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { load, show } from './page.jsx';
 
 const users = [{ id: 'u1', name: 'Ada', coins: 20 }, { id: 'u2', name: 'Bo', coins: 20 }], me = users[0];
 const Me = createContext(null);
@@ -176,6 +176,68 @@ function Deep() {
   return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
 }
 
+// Where does the value live? The order was pending when the page loaded it. A click on "shipped" changes the state, the old answer stays.
+function useOrder() {
+  const [order, setOrder] = useState(null);
+  useEffect(() => { load('/api/order').then(setOrder); }, []);
+  return [order, (change) => setOrder({ ...order, ...change })];
+}
+const STATUSES = ['pending', 'shipped', 'delivered'];
+function StatusMap() {
+  const [order, change] = useOrder();
+  return order && <p>{STATUSES.map((status) => <button key={status} data-t={status} onClick={() => change({ status })}>{status}</button>)}</p>;
+}
+function StatusPlain() {
+  const [order, change] = useOrder();
+  return order && <p><button data-t="pending" onClick={() => change({ status: 'pending' })}>pending</button><button data-t="shipped" onClick={() => change({ status: 'shipped' })}>shipped</button></p>;
+}
+const StatusButton = ({ status, onClick }) => <button data-t={status} onClick={onClick}>{status}</button>;
+function StatusProps() {
+  const [order, change] = useOrder();
+  return order && <p><StatusButton status="pending" onClick={() => change({ status: 'pending' })} /><StatusButton status="shipped" onClick={() => change({ status: 'shipped' })} /></p>;
+}
+function StatusMemo() {
+  const [order, change] = useOrder(), options = useMemo(() => STATUSES.map((status) => ({ status })), []), first = useRef('pending');
+  return order && <p>{options.map(({ status }) => <StatusButton key={status} status={status} onClick={() => change({ status })} />)}<i data-t="ref">{first.current}</i></p>;
+}
+function Stars() {
+  const [order, change] = useOrder();
+  return order && <p>{[1, 2, 3, 4, 5].map((n) => <button key={n} data-t={`star-${n}`} onClick={() => change({ rating: n })}>{n}</button>)}</p>;
+}
+
+function Fetched() {
+  const [coins, setCoins] = useState(null);
+  useEffect(() => { load('/api/me').then((data) => setCoins(data.coins)); }, []);
+  return <b data-t="mine">{coins}</b>;
+}
+const Leaf = ({ user }) => <b data-t="mine">{user.coins}</b>, Middle = ({ user }) => <p><Leaf user={user} /></p>;
+function Down() {
+  const [user] = useState(me);
+  return <Middle user={user} />;
+}
+const store = { state: { user: me, coins: 20 }, get: () => store.state, subscribe: () => () => {} };
+const useStore = (select) => useSyncExternalStore(store.subscribe, () => select(store.get()));
+function Stores() {
+  const coins = useStore((state) => state.coins), user = useStore((state) => state.user), [reduced] = useReducer((state) => state, { coins: 20 });
+  return <p title={reduced.coins}><b data-t="bare">{coins}</b><b data-t="object">{user.coins}</b></p>;
+}
+const Tag = ({ name }) => <i data-t={name}>{name}</i>, TagList = ({ names }) => <p>{names.map((name) => <Tag key={name} name={name} />)}</p>;
+function Tags() {
+  const [names] = useState(['red', 'blue']);
+  return <TagList names={names} />;
+}
+const FixedTags = () => <TagList names={['red', 'blue']} />;
+const Handed20 = ({ coins }) => <b data-t="handed">{coins}</b>;
+const FromServer = () => <Handed20 coins={20} />;
+// Like the Pages Router of Next.js: the data of the page comes with the props the whole app is rendered with.
+const PageApp = ({ Component, pageProps }) => <Component {...pageProps} />;
+const PageWithProps = ({ coins, user }) => <p><b data-t="bare">{coins}</b><b data-t="object">{user.coins}</b><Handed20 coins={user.coins} /><i data-t="constant">pending</i></p>;
+const Around = ({ children }) => <main>{children}</main>;
+const Given = <Fragment><Around>{false}<PageApp Component={PageWithProps} pageProps={{ coins: 20, user: me }} /></Around></Fragment>;
+// Like the table of a router: no component made this element either, but its prop is written in the code.
+const route = <Handed20 coins={20} />;
+const Route = () => route;
+
 /** A list long enough to be walked on its own. Every row gets it twice. */
 function Handed() {
   const [rows] = useState(() => Array.from({ length: 60 }, (_, i) => ({ id: `u${i}`, coins: i ? 100 + i % 30 : 60 })));
@@ -198,5 +260,5 @@ function BigRows() {
 }
 
 const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
-  Wallet, Hooks, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
+  Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);
