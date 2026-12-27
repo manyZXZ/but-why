@@ -42,7 +42,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Reads outside a request are dropped then without a hint.
 - A script that calls `process.exit()` right after its first write never shows that write.
 - With Prisma 5 and 6 a finished script can stay up to 2 s (first query unanswered) or 5 s (server silent at login).
+- With many databases, an app that has finished can end up to a second later.
 - Prisma 5 and 6: nothing is shown of a client when `DATABASE_URL` changes between `new PrismaClient()` and its first query. The terminal says so.
+- Prisma 5 and 6: if the variable is back at its old value before that query, nobody notices, and values can be shown from the wrong database.
 - Nothing is shown of a database on PGlite, such as the one `prisma dev` starts: a second connection can make queries of your app fail there. The terminal says so.
 - A database that does not answer the tool is asked five times, then not again until your app has a new connection to it.
 - `select f()` where `f` writes leaves no trace.

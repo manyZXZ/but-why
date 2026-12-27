@@ -5,7 +5,7 @@ import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
 import { bindContext, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
-import { hearGreeting, prismaReached, readWithPg, tryAgain, wayOf } from './reader.js';
+import { hearGreeting, isMixed, prismaReached, readWithPg, tryAgain, wayOf } from './reader.js';
 import { mayChangePath, SearchPath } from './search-path.js';
 import { framesOf, type Frame } from './site.js';
 
@@ -197,7 +197,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   const { options = '' } = client.connectionParameters;
   if (!error || typeof (error as { severity?: unknown }).severity === 'string') {      // only now is it sure that somebody listens at that address
     const reached = claim === 'hidden' ? current().call?.db : claim ? claim.db : db;
-    if (claim) prismaReached(reached, client);
+    if (claim) prismaReached(reached, client, db);
     else if (!introduced.has(db)) {
       introduced.set(db, options);
       readWithPg(db, client);
@@ -251,7 +251,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
 
   // What these words did is told by their `tx` events.
   const onlyWords = !error && words.every((word) => word);
-  if (claim !== 'hidden' && !onlyWords) report(asked, claim?.db ?? db, tx, error, results, ownPath);
+  if (claim !== 'hidden' && !onlyWords && !(claim && isMixed(claim.db))) report(asked, claim?.db ?? db, tx, error, results, ownPath);
   for (const change of changes) send({ t: 'tx', ...change, at: tick() });
 }
 

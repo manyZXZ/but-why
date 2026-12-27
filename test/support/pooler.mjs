@@ -30,9 +30,9 @@ export const FAST_CLOCK = `--import "data:text/javascript,${`
   import { syncBuiltinESMExports } from 'node:module';
   const { setTimeout } = timers;
   timers.setTimeout = (run, ms, ...rest) => {
-    if (ms > 5000) console.log('waits ' + ms);
+    if (ms > 7000) console.log('waits ' + ms);
     return setTimeout(() => {
-      if (ms > 5000) console.log('waited ' + ms);
+      if (ms > 7000) console.log('waited ' + ms);
       run(...rest);
     }, ms / 100);
   };

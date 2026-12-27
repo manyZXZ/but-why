@@ -6,7 +6,7 @@ import { current, originOf, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { claimQueries, defaultsOfPg, txWord, type Claim } from './pg.js';
-import { CHANGED, forgetReader, prismaReached, readWithPrisma, tryAgain } from './reader.js';
+import { CHANGED, connectsItself, forgetReader, isMixed, prismaReached, readWithPrisma, tryAgain } from './reader.js';
 import { framesOf, mapFrame, projectRoot, siteFromFrames, type Frame } from './site.js';
 
 // What the tool uses of Prisma's own objects. None of it has public types; it is the same in 5, 6 and 7 where nothing is said.
@@ -14,7 +14,7 @@ interface Field { name: string; dbName?: string | null; kind: string; type: stri
 interface Model { dbName: string | null; schema?: string | null; fields: Field[] }              // 5 has no schema
 interface Enum { values: { name: string; dbName: string | null }[] }
 interface DataModel { models: Record<string, Model>; enums: Record<string, Enum> }               // `enums` is empty in 7
-interface Adapter { adapterName?: string; config?: { password?: unknown; ssl?: { key?: unknown } }; options?: { schema?: string } }
+interface Adapter { adapterName?: string; connect?: Function; config?: { password?: unknown; ssl?: { key?: unknown } }; options?: { schema?: string } }
 interface EngineConfig {
   adapter?: Adapter;
   inlineSchema?: string;
@@ -23,6 +23,7 @@ interface EngineConfig {
   env?: Record<string, string>;
 }
 interface Engine {
+  engine?: object;                                                                                // only in 5 and 6
   transaction(action: 'start' | 'commit' | 'rollback', headers: unknown, info: { id: string; newTxId?: string }): Promise<{ id: string }>;
   stop?(...args: unknown[]): Promise<void>;                                                       // `$disconnect`, also of an extended client
 }
@@ -104,8 +105,8 @@ function callOf(client: Client, params: object): Call | undefined {
 type Address = ReturnType<typeof addressOf>;
 /** What all clients with one address and the same models share. `clients`: how many of them the app has. `live`: the collector can ask about it. */
 interface Place { db: string; address: Address; clients: number; live: boolean }
-/** `place` null: this client cannot be watched. `here` false: the app has disconnected it, or not used it yet. */
-interface Member { place: Place | null; here: boolean }
+/** `known` false: this client cannot be watched. `here` false: the app has disconnected it, or not used it yet. */
+interface Member { known: boolean; place: Place | null; here: boolean }
 
 const SPARE = 5;                                          // places that can be asked without a client: an app with one for each request has none when a card asks
 const members = new WeakMap<Client, Member>();
@@ -117,12 +118,16 @@ const wrapped = new WeakSet<object>();
 
 /** The `db` of a client that is about to be used. */
 function nameOf(client: Client): string | null {
-  const member = members.get(client) ?? introduce(client), { place } = member;
-  if (place && !member.here) {
+  const member = members.get(client) ?? introduce(client);
+  if (!member.known) return null;
+  // Whoever connects again looks for the address again. Only the engine of 5 stays, and with it the address.
+  if (!member.here && !(member.place && client._engine.engine)) member.place = placeOf(client, !!member.place);
+  const place = member.place!;
+  if (!member.here) {
     member.here = true;
     enter(client, place);
   }
-  return place && place.db;
+  return place.db;
 }
 
 function enter(client: Client, place: Place): void {
@@ -150,8 +155,9 @@ function leave(member: Member): void {
   forgetReader(oldest.db);
 }
 
-function placeOf(client: Client): Place {
-  const address = addressOf(client), key = keyOf(client, address), known = key && places.get(key);
+/** `again`: it was disconnected. */
+function placeOf(client: Client, again: boolean): Place {
+  const address = addressOf(client, again), key = keyOf(client, address), known = key && places.get(key);
   if (known) return known;
   const place = { db: `prisma:${randomUUID()}`, address, clients: 0, live: false };
   if (key) places.set(key, place);
@@ -162,7 +168,7 @@ const modelKeys = new WeakMap<DataModel, string>();       // all clients of one 
 
 /** Everything that says where a client goes and what it finds there. Null: that is not known. */
 function keyOf({ _runtimeDataModel: data, _engineConfig: { adapter, inlineSchema } }: Client, address: Address): string | null {
-  if (!adapter && !URL.canParse(address[1])) return null;
+  if (adapter ? connectsItself(adapter) : !URL.canParse(address[1])) return null;
   let models = modelKeys.get(data);
   if (!models) modelKeys.set(data, models = hashOf(JSON.stringify([data, inlineSchema])));
   try {
@@ -199,7 +205,7 @@ function introduce(client: Client): Member {
   // The adapter of 5.22 keeps no config, so the tool could not open a connection of its own.
   const known = client._activeProvider === 'postgresql' && (!adapter || (adapter.adapterName === '@prisma/adapter-pg' && !!adapter.config))
     && !!owner && typeof client._engine.transaction === 'function';
-  const member: Member = { place: known ? placeOf(client) : null, here: false };
+  const member: Member = { known, place: null, here: false };
   members.set(client, member);
   hasAdapter ||= !!adapter;
 
@@ -256,14 +262,14 @@ function blocksOf(schema: string): Map<string, string> {
 }
 
 /** Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one. */
-function addressOf(client: Client): [source: string, address: string] {
+function addressOf(client: Client, again: boolean): [source: string, address: string] {
   const { inlineDatasources = {}, overrideDatasources = {}, env } = client._engineConfig;
   const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
   const written = overrideDatasources[name]?.url ?? source?.url.value, variable = source?.url.fromEnvVar ?? '';
   const address = written ?? { ...env, ...process.env }[variable] ?? '';
   client._createPrismaPromise(askMade);                      // a query that never runs
-  // The engine read the variable at some time after the client was made. `env`: from a file that Prisma itself read when it was made.
-  const changed = !written && made && (made[variable] ?? env?.[variable] ?? '') !== address;
+  // The engine read the variable at some time after the client was made, or reads it now. `env`: from a file that Prisma itself read when it was made.
+  const changed = !again && !written && made && (made[variable] ?? env?.[variable] ?? '') !== address;
   return [name, changed ? CHANGED : address];
 }
 
@@ -407,7 +413,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     const own = failed && (transaction?.kind !== 'batch' || at === undefined || at === transaction.index);
     if (!failed && !isEmpty(outcome.result)) prismaReached(db);
     if (raw) waiting.delete(raw);
-    else {
+    else if (!isMixed(db)) {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
@@ -545,13 +551,14 @@ const inAdapter = (file: string): boolean => /[\\/]@prisma[\\/]adapter-pg[\\/]/.
 const fromAdapter = (frame: Frame): boolean => inAdapter(frame.file) || (hasAdapter && inAdapter(mapFrame(frame).file));
 
 // Prisma sends the transactions of one moment, and the reads it can join, in the context of the first query. So the stack says
-// whether a query is Prisma's, and text and parameters say which raw call it belongs to. The context only decides between equal ones.
+// whether a query is Prisma's, and text and parameters say which raw call it belongs to. The context only decides between equal ones, but it is
+// always one of the same client: the tenants of an app often send the same query at the same moment.
 claimQueries((text, values, frames) => {
   if (!frames.some(fromAdapter)) return null;
   const { call } = current();
   const fits = (raw: Raw): boolean => raw.values.length === values.length && raw.values.every((value, i) => written(value) === written(values[i]));
   const rank = (raw: Raw): number => (fits(raw) ? 2 : 0) + (raw.call === call ? 1 : 0);
-  const same = [...waiting].filter((raw) => text === raw.text || text.startsWith(`${raw.text} /*`));
+  const same = [...waiting].filter((raw) => (!call?.db || raw.db === call.db) && (text === raw.text || text.startsWith(`${raw.text} /*`)));
   const [found] = same.sort((a, b) => rank(b) - rank(a));
   if (!found) return 'hidden';
   waiting.delete(found);
