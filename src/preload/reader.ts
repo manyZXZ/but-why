@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { Cell, Scalar } from '../shared/protocol.js';
@@ -199,7 +200,7 @@ function classOf(object: object, method: string): new (options: object) => any {
 /** What an app can give `pg` as `stream`, as with a connector or an SSH tunnel: `pg` calls it for each connection. */
 type Stream = (this: unknown, ...args: unknown[]) => Socket;
 /** `used`: a client of the app has got a socket from this function. */
-interface Way { used: Promise<void>; use(): void }
+interface Way { id: string; used: Promise<void>; use(): void }
 
 const streams = new WeakMap<object, Stream>();               // by connection
 const ways = new WeakMap<Stream, Way>();
@@ -210,9 +211,20 @@ function wayThrough(stream: Stream): Way {
   if (!way) {
     let use = (): void => {};
     const used = new Promise<void>((resolve) => { use = resolve; });
-    ways.set(stream, way = { used, use });
+    ways.set(stream, way = { id: randomUUID(), used, use });
   }
   return way;
+}
+
+/**
+ * A part of the database's name, for a client whose settings do not say where it goes. Each function has one of its own: with the
+ * same settings it can lead to another database. Two names of the same database meet again in its `identity`.
+ */
+export function wayOf(client: object): string {
+  const { connection } = client as Partial<PgClient>;        // a native client has none
+  const stream = connection && streams.get(connection);
+  if (stream) return ` through ${wayThrough(stream).id}`;
+  return connection?.stream && goesElsewhere(client as PgClient) ? ' elsewhere' : '';
 }
 
 /**

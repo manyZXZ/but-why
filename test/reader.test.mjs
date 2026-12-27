@@ -7,11 +7,13 @@ import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import pg from 'pg';
 import { parse } from 'pg-connection-string';
+import { startCollector as startRealCollector } from '../dist/collector/server.js';
 import { askPg, readCell, readWithPg, watchConnection } from '../dist/preload/reader.js';
 import { systemTexts } from '../dist/shared/text.js';
-import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
+import { runScript, startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
 import { startGate } from './support/gate.mjs';
+import { shownAs } from './support/history.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
 
 watchConnection(pg.Connection);                              // for the clients in this file; in an app the tool does it when `pg` loads
@@ -185,6 +187,52 @@ describe('the reader', { concurrency: 4 }, () => {
     assert.match(stderr, TOO_SLOW);
   });
 
+  test('two databases behind connectors and one without, all with the same settings: each value has its own writer', async (t) => {
+    const other = await startPostgres();
+    t.after(() => other.stop());
+    for (const { sql } of [postgres, other]) await sql(`create table users (id text primary key, coins int not null)`).then(() => sql(`insert into users values ('u1', 50)`));
+    const collector = await startRealCollector();
+    t.after(() => collector.close());
+    const instances = [await startGate(t, postgres.url), await startGate(t, other.url)];
+    const app = await startBehind(t, collector, instances);
+    for (const name of ['first', 'second']) assert.equal((await app.get(`/write-${name}`)).status, 200);
+
+    const cardOf = async (name) => {
+      const { requestId, body } = await app.get(`/read-${name}`);
+      const evidence = [{ from: 'json', requestId, key: 'coins', siblings: { id: 'u1' }, distance: 99, row: 'none', passed: false, asProp: false }];
+      const question = { requestIds: [requestId], shown: shownAs(String(JSON.parse(body).coins), { evidence }), label: null, page: '/', lang: 'en' };
+      const ask = async () => (await fetch(`${collector.url}/api/card`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}` }, body: JSON.stringify(question) })).json();
+      return until(async () => {
+        const card = await ask();
+        return card.writes.length ? card : null;
+      }, `the writer of ${body}`);
+    };
+    const databases = () => [...collector.store.databases.values()], identities = () => new Set(databases().map(({ catalog }) => catalog.identity));
+    const check = async (name, coins) => {
+      const card = await cardOf(name);
+      assert.deepEqual([card.writes.map(({ stored, site }) => [stored, site]), card.later, card.now], [[[coins, app.writer(name)]], [], { stored: coins }]);
+      assert.match(card.prompt, new RegExp(`^  ${coins} .*connector\\.mjs:${app.writer(name).line}$`, 'm'));
+      // How the tool tells the two apart is its own matter.
+      for (const { db } of databases()) assert.ok(!JSON.stringify(card).includes(db), db);
+    };
+    await check('first', '11');
+    await check('second', '22');
+    assert.deepEqual([identities().size, new Set([...identities()].map((identity) => identity.replace(/:[\d.]+$/, ''))).size], [2, 1]);              // the same but for the start of the server
+    await app.get('/edit');
+    await check('first', '11');                              // through a new function, and the history is still that of the same database
+    assert.deepEqual([databases().length, identities().size, app.usual.opened], [3, 2, 0]);
+
+    const [byPg, ...calls] = await app.json('/calls');
+    assert.deepEqual(byPg[0], 'Connection');
+    for (const call of calls) assert.deepEqual(call, byPg);
+    assert.equal(1 + calls.length, instances[0].opened + instances[1].opened);
+
+    await app.get('/write-usual');
+    await check('usual', '33');
+    await check('second', '22');
+    assert.deepEqual(app.output, []);
+  });
+
   for (const way of ['shared', 'socket']) test(`the only socket of the app stays the app's (${way}), and the terminal says that nothing can be shown`, async (t) => {
     const db = await database(t), collector = await startCollector(t);
     const instance = await startGate(t, postgres.url, db.name);
@@ -231,6 +279,13 @@ describe('the reader', { concurrency: 4 }, () => {
       readWithPg(`${db.name} ${name}`, app);
       assert.equal(await readCell(cell, `${db.name} ${name}`), '50', name);
     }
+  });
+
+  test('Drizzle names the database behind a function as `pg` does', async (t) => {
+    const db = await database(t), events = [];
+    assert.deepEqual(await runScript('reader/drizzle.mjs', { watch: true, env: { DATABASE_URL: db.url }, events }), [{ id: 'u1', coins: 50 }]);
+    const names = ['sql', 'models', 'objects', 'catalog'].map((kind) => events.find((event) => event.t === kind)?.db);
+    assert.deepEqual(new Set(names).size, 1, names.join(', '));
   });
 
   test('an app that stands still in a debugger does not keep a table locked', async (t) => {

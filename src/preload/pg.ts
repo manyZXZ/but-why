@@ -5,7 +5,7 @@ import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
 import { bindContext, current, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
-import { readWithPg } from './reader.js';
+import { readWithPg, wayOf } from './reader.js';
 import { mayChangePath, SearchPath } from './search-path.js';
 import { framesOf, type Frame } from './site.js';
 
@@ -263,7 +263,7 @@ function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEven
 
 function connectionOf(client: Client): Connection {
   let connection = connections.get(client);
-  if (!connection) connections.set(client, connection = { db: dbOf(client.connectionParameters), tx: null, heard: false, path: new SearchPath() });
+  if (!connection) connections.set(client, connection = { db: nameOf(client), tx: null, heard: false, path: new SearchPath() });
   return connection;
 }
 
@@ -278,8 +278,11 @@ function open(client: Client, connection: Connection): void {
 }
 
 /** One name per database and user a connection points to. */
-export function dbOf({ host, port, database, user }: Target): string {
-  return `${user ?? ''}@${host ?? 'localhost'}:${port ?? 5432}/${database ?? user ?? ''}`;
+export const dbOf = (client: Client): string => connectionOf(client).db;
+
+function nameOf(client: Client): string {
+  const { host, port, database, user } = client.connectionParameters;
+  return `${user ?? ''}@${host ?? 'localhost'}:${port ?? 5432}/${database ?? user ?? ''}${wayOf(client)}`;
 }
 
 export interface TxWord { state: 'begin' | 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null;

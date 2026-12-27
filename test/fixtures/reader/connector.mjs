@@ -33,14 +33,16 @@ const ways = {
   socket: open,
 };
 const poolOf = (port) => new pg.Pool({ stream: ways[WAY](port), max: 1 });
-const pools = { first: poolOf(first), second: second && poolOf(second) };
+const pools = { first: poolOf(first), second: second && poolOf(second), usual: new pg.Pool({ max: 1 }) };
 const read = async (pool) => (await pool.query('select id, coins from users where id = $1', ['u1'])).rows[0];
 
 const routes = {
   '/write-first': () => pools.first.query('update users set coins = 11 where id = $1', ['u1']), // WRITE:first
   '/write-second': () => pools.second.query('update users set coins = 22 where id = $1', ['u1']), // WRITE:second
+  '/write-usual': () => pools.usual.query('update users set coins = 33 where id = $1', ['u1']), // WRITE:usual
   '/read-first': () => read(pools.first),
   '/read-second': () => read(pools.second),
+  '/read-usual': () => read(pools.usual),
   // What a development server does after an edit: the module that makes the pool runs again.
   '/edit': () => { pools.first = poolOf(first); },
   '/calls': () => calls,
