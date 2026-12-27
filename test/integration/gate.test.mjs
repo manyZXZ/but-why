@@ -58,16 +58,17 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
       assert.deepEqual(await queriesOf('/api/health'), []);
 
       const file = path.join(app.folder, 'app/api/health/route.ts');
-      const before = await readFile(file, 'utf8');
+      const source = await readFile(file, 'utf8');
       const answer = 'return Response.json({ ok: true });';
-      assert.ok(before.includes(answer));
-      await writeFile(file, `import { eq } from 'drizzle-orm';
-import { db } from '@/lib/db';
-import { users } from '@/lib/schema';
-
-${before.replace(answer, `const rows = await db.select().from(users).where(eq(users.id, 'u9')); // READ:health
-  return Response.json({ ok: rows.length === 1, edited: true });`)}`);
-      await until(async () => (await app.get('/api/health')).body.includes('edited'), 'the edited route');
+      assert.ok(source.includes(answer));
+      await writeFile(file, [
+        "import { eq } from 'drizzle-orm';",
+        "import { db } from '@/lib/db';",
+        "import { users } from '@/lib/schema';",
+        '',
+        source.replace(answer, "return Response.json(await db.select().from(users).where(eq(users.id, 'u9'))); // READ:health"),
+      ].join('\n'));
+      await until(async () => (await app.get('/api/health')).body.includes('u9'), 'the edited route');
 
       const via = 'drizzle';
       assert.deepEqual(await queriesOf('/api/health'), [{ via, site: app.site('app/api/health/route.ts', 'READ:health') }]);
