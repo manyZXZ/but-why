@@ -22,7 +22,7 @@ const ARRIVAL = 2_000;                                       // ms for events th
 /** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it, and only with the token. */
 export async function startCollector(): Promise<Collector> {
   const store = new HistoryStore();
-  const token = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex'), proof = proofOf(token);
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
   const questions = new Map<string, (answer: Answer | null) => void>();
@@ -127,9 +127,10 @@ export async function startCollector(): Promise<Collector> {
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     if (request.headers.authorization !== `Bearer ${token}`) return void response.writeHead(401).end();
+    response.setHeader('x-but-why-proof', proof);
     const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1');
     switch (`${request.method} ${pathname}`) {
-      case 'GET /health': return void response.end(proofOf(token));
+      case 'GET /health': return void response.end(proof);
       case 'POST /events': {
         const taken = takeOnce(request);
         taking.add(taken);
