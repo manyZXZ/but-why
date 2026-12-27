@@ -28,7 +28,7 @@ But Why bunları çalışan uygulamandan öğrenir ve kanıtı sana metin olarak
    ![Alt basılıyken aynı sayfa: adın ve coin sayısının altı çizili, köşede son işlem.](assets/xray.tr.png)
 
 3. Bir değere **Alt+tıkla**. Kartta kaynağı, ne zaman okunduğu, hangi satırın yazdığı ve önceki hâli durur.
-4. **AI için kopyala** düğmesine bas, metni Claude Code'a, Cursor'a ya da kullandığın başka bir asistana yapıştır. Kart, metni önce olduğu gibi gösterir.
+4. **AI için kopyala** düğmesine bas, metni Claude Code'a, Cursor'a ya da kullandığın başka bir asistana yapıştır. Karttaki **AI'a gidecek metin**, neyin kopyalanacağını önce olduğu gibi gösterir.
 
 Alt'a iki kez basarsan mod kilitlenir, Esc kapatır. Görmeyi beklediğin şey ekranda hiç yoksa köşedeki son işleme tıkla.
 
@@ -72,7 +72,7 @@ Araç hiçbir zaman "kesin" demez. Güçlü eşleşme de yanılabilir: koda yazd
 
 Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül `pg`, Drizzle ve Prisma yüklenirken araya girer, gördüklerini `127.0.0.1` üzerindeki toplayıcıya gönderir. Toplayıcı `but-why` komutunun içinde çalışır: SQL'i Postgres'in kendi ayrıştırıcısıyla okur, geçmişi bellekte tutar, tıkladığın değerin kaynağını bulur. Sayfaya eklenen bir betik de tıklamayı yakalayıp kartı çizer.
 
-Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için kendine ayrı, yalnız okuyabilen bir bağlantı açar. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
+Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
 
 ## Neyle çalışır
 
@@ -90,39 +90,38 @@ Araç SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin günc
 Hepsi Windows 11'de, Ryzen 7 9700X işlemcili bir bilgisayarda.
 
 - **Next.js 16.5.3.** Ekrandaki değerden onu okuyan ve yazan kod satırlarına Drizzle 0.45.4, Prisma 7.10.1 ve Prisma 6.19.3 ile ulaşıldı. Node 22.15.0, 22.24.0, 24.24.0 ve 26.15.1 ile denendi. Ayrıntılar [gate.md](gate.md) dosyasında.
+- **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Kaçan hata, sunucuda çizilen bir sayfadaki tek haneli bir sayıydı. Sağlam sayfaların hiçbirinde sebep yazılmadı. 88 güçlü eşleşmenin 88'i doğruydu. Prisma ile yazılan sayfalar Prisma 5, 6 ve 7'de aynı sonucu verdi.
 - **Vite 8.4.6.** Kart ve kopyalanan metin Express, Fastify ve Hono ile kontrol edildi.
-- **Prisma 5.22.0** tek başına denendi, Next.js içinde denenmedi.
 - **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta iki ölçümde 5,5 ve 5,8 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
 - **Paket.** Sıkıştırılmış hâli 360 KB.
-- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların hepsi kayıttaki bir değere denk gelen bir sabit ya da hesapla çıkan bir sayıydı.
+- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 141'i doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 225 ms, Node 22.15.0'da 341 ms daha uzun sürdü.
 
-<!-- TODO(scenarios): bulunan yerleştirilmiş hatalar (12'de x) ve teşhis alan sağlam sayfalar (6'da y), kütüphaneler ve sürümlerle -->
 
 ## Bilinen sınırlar
 
 macOS ve Linux'ta henüz denenmedi.
 
-- Form alanlarına bakılmaz. Kutudaki değer henüz kaydedilmemiş olabilir.
-- Toplam gibi hesaplanan bir değerin arkasında hücre yoktur, bu yüzden geçmişi ve teşhisi çıkmaz.
-- Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır. Aynı değerler varsa listeden seçmen gerekebilir.
-- Satırın birincil anahtarı ne sorgunun sonucunda ne koşulunda varsa yalnız tablo ve sütunu görürsün.
+- Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz.
+- Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır, tek haneli bir sayıya da sebep yazılmaz.
 - Araç açılmadan önceki ya da uygulamanın dışından gelen yazmalar geçmişte yoktur.
-- Sunucu yeniden başlayınca, yeni süreç bir sorgu çalıştırana kadar kart güncel değeri okuyamaz.
-- Yalnız Postgres izlenir. MongoDB, Redis, MySQL, SQLite ve tarayıcıdan doğrudan Supabase izlenmez.
-- Prisma 5 ve 6'da ham SQL'in (`$queryRaw`) hangi tabloya gittiği bilinmez. İsteği ve kod satırını görürsün.
-- Uzun bir listenin yalnız ilk 200 satırına bakılır, kart da bunu yazar.
+- Yalnız `pg`, Drizzle ve Prisma üzerinden Postgres izlenir. `pg.native`, başka veritabanları ve tarayıcıdan doğrudan Supabase izlenmez.
+- Yalnız kendi bilgisayarında çalışır. Tünel arkasında, Codespaces'te ve tarayıcıda açılan VS Code tünelinde çalışmaz.
+- Content-Security-Policy'si betiği engelleyen sayfaya betik eklenmez. Terminale bunu yazar.
+- `next dev --webpack`, Edge ortamı, HTTPS'li Vite ve Node dışı sunucular çalışmaz.
 - Artı eksi düğmelerine art arda hızlı basmak kayıp yazma olarak görünebilir.
-- iframe içindeki ve uygulamanın kendi shadow DOM'undaki metinler bulunmaz.
-- Edge ortamı, `next dev --webpack`, HTTPS'li Vite sunucusu ve Node dışı sunucular ya desteklenmiyor ya da denenmedi.
+
+Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 
 ## Gizlilik
 
 - Her şey bilgisayarında kalır. Hesap yok, bulut yok, telemetri yok.
 - Geçmiş yalnız bellekte durur. Komut kapanınca silinir, dolunca en eski kayıtlar düşer.
-- Toplayıcı yalnız `127.0.0.1` adresini dinler. Sayfayı başka bir cihazdan, örneğin aynı ağdaki telefondan açarsan betik eklenmez.
-- Kopyalanan metinde tıkladığın değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri bulunur. Başka satırlar da gerekiyorsa yalnız sayı, tarih ve doğru/yanlış değerleri girer.
-- Adı parola, anahtar ya da token olan sütunlar maskelenir. Sırrı başka adlı bir sütunda tutuyorsan maskelenmez, yapıştırmadan önce metne bak.
+- Toplayıcı yalnız `127.0.0.1` adresini dinler. Betik yalnız aynı bilgisayardan açılan sayfaya eklenir.
+- Kopyalanan metinde tıkladığın değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri bulunur. Yazma hata verdiyse veritabanının hata metni de girer.
+- Metne başka satırlar gerekiyorsa yalnız sayıları, tarihleri, doğru/yanlış değerleri ve üretilmiş kimlikleri girer. On ve daha çok haneli sayılar girmez.
+- Maskeleme ada bakar. Parola, token, API anahtarı, secret, hash, tek kullanımlık ve kurtarma kodu, oturum kimliği, çerez, kart numarası ve IBAN gibi adlanmış sütunlar maskelenir. Anahtar ve değer sütunlu bir ayar tablosunda böyle bir adın yanındaki değer de maskelenir.
+- Başka adla tutulan bir sır maskelenmez, yapıştırmadan önce metne bak.
 - `NODE_ENV=production` iken hiçbir şey izlenmez.
 
 ## Geliştirme
