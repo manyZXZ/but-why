@@ -1,4 +1,5 @@
 // A plain server that writes its answers in all the ways real servers do.
+import { channel } from 'node:diagnostics_channel';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
 
@@ -105,6 +106,13 @@ const routes = {
   '/fetch': async (request, response, url) => {
     const answer = await fetch(url.searchParams.get('to'), { method: 'POST', body: '{}' }).catch((error) => ({ status: error.cause?.code ?? error.name }));
     response.end(String(answer.status));
+  },
+  // What `fetch` of Node 26 tells about an answer over HTTP/2. A real one needs a certificate.
+  '/fetch-http2': (request, response, url) => {
+    const inner = { origin: 'https://example.test' };
+    channel('undici:request:create').publish({ request: inner });
+    channel('undici:request:headers').publish({ request: inner, response: { statusCode: 200, headers: { __proto__: null, 'x-but-why-request': url.searchParams.get('id') } } });
+    response.end('ok');
   },
 };
 

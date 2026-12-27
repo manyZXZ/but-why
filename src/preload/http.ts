@@ -252,8 +252,9 @@ function watchCalls(): void {
     const { hostname, host } = new URL(request.origin);
     begin(request, hostname, host);
   });
-  on<{ request: object; response: { headers: (Buffer | string)[] | Record<string, unknown> } }>('undici:request:headers', ({ request, response: { headers } }) => {
-    // An object when the answer came over HTTP/2, which `fetch` speaks by itself from Node 26 on.
+  type Headers = (Buffer | string)[] | Record<string, unknown>;
+  on<{ request: object; response: { headers: Headers } }>('undici:request:headers', ({ request, response: { headers } }) => {
+    // Over HTTP/2, which `fetch` of Node 26 uses where it can, they come as an object.
     if (!Array.isArray(headers)) return finish(request, String(headers[ID] ?? '') || null);
     const at = headers.findIndex((name, i) => i % 2 === 0 && String(name).toLowerCase() === ID);
     finish(request, at < 0 ? null : String(headers[at + 1]));

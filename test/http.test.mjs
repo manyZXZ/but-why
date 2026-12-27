@@ -98,9 +98,9 @@ test('a page that the browser has kept comes again, with the script and without 
 
 test('the app finds the removed headers nowhere, and the others everywhere', async () => {
   const headers = { ...PAGE, 'Accept-Encoding': 'gzip', 'If-None-Match': '"v1"', 'If-Modified-Since': 'x', 'X-Last': 'here' };
-  const none = [false, false, false];
-  assert.deepEqual(JSON.parse((await send(`${app.url}/headers`, { headers })).body), [none, none, ['here']]);
-  assert.deepEqual(JSON.parse((await send(`${app.url}/headers`, { headers: { ...headers, ...{ 'sec-fetch-dest': 'empty' } } })).body), [none, none, ['here']].map((list) => list.map((item) => item || true)));
+  const seen = async (headers) => JSON.parse((await send(`${app.url}/headers`, { headers })).body);
+  assert.deepEqual(await seen(headers), [[false, false, false], [false, false, false], ['here']]);
+  assert.deepEqual(await seen({ ...headers, 'sec-fetch-dest': 'empty' }), [[true, true, true], [true, true, true], ['here']]);
 });
 
 test('a browser that accepts gzip can read the page, and it has the script', async () => {
@@ -201,6 +201,12 @@ test('20 requests at once that each call their own API with fetch and http.get: 
     const children = events('child').filter(({ parent }) => parent === id(answers[n])).map((child) => child.id);
     assert.deepEqual(children.sort(), [idOf(`/api/item/${n}/fetch`), idOf(`/api/item/${n}/get`)].sort());
   }
+});
+
+test('an answer over HTTP/2: the child has its id, and the tool stays on', async () => {
+  const answer = await send(`${app.url}/fetch-http2?id=inner-1`);
+  await allEvents();
+  assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), ['inner-1']);
 });
 
 test('a server behind the app that dies before it answers, or runs without the tool: the child is null', async () => {
