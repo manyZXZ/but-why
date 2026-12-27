@@ -9,6 +9,10 @@ const connectionString = process.env.DATABASE_URL;
 const seen = { rowsAfter: {}, unhandled: [] };
 process.on('unhandledRejection', (error) => seen.unhandled.push(error.message));
 
+// The app's own context, used from the start as frameworks do: Node 22 adds a line of its own to some stacks after its first use.
+const context = new AsyncLocalStorage();
+context.run('start', () => {});
+
 const pool = new pg.Pool({ connectionString, max: 3 });
 const client = await pool.connect();
 const INSERT = 'insert into things values ($1, $2) returning *';
@@ -94,8 +98,7 @@ const [waiting] = [pool.query('select nor_this')];
 await new Promise((resolve) => { process.once('unhandledRejection', resolve); });
 seen['not handled'] = waiting instanceof Promise && waiting.constructor === Promise;
 
-// A pool with one connection, and the app's own context: which one its callbacks run in is for `pg` to say.
-const context = new AsyncLocalStorage();
+// A pool with one connection: in which context the app's callbacks run is for `pg` to say.
 const single = new pg.Pool({ connectionString, max: 1 });
 seen.contexts = await new Promise((resolve) => {
   const contexts = [];
