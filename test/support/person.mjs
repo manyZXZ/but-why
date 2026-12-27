@@ -67,8 +67,8 @@ export async function visit(browser, app, { path: address, use, values }, watch 
     const [xray, last] = await Promise.all([answerTo(page, 'xray'), answerTo(page, 'last'), page.keyboard.down('Alt')]);
     const texts = xray.asked.items.map(({ text }, index) => ({ text, ...xray.answer[index] }));
     if (texts.some(({ kind }) => ['strong', 'weak', 'cache'].includes(kind))) await page.locator('but-why .marks i').first().waitFor();
-    // The lines grow from left to right.
-    await page.locator('but-why').evaluate((box) => Promise.all(box.shadowRoot.getAnimations().map(({ finished }) => finished)));
+    // The lines grow from left to right. When the page moves they are drawn again, and one that was still growing is gone.
+    await page.waitForFunction(() => document.querySelector('but-why')?.shadowRoot.getAnimations().length === 0);
 
     const cards = [], card = page.locator('but-why .card');
     let next = 0;
