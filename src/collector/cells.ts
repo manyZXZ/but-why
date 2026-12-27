@@ -1,11 +1,12 @@
 import type { Catalog, CatalogColumn, Cell, CellChanges, RowKey, Scalar, Seen, SqlEvent, Stored, TableName } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
-import type { Given, Named, Statement, TableRef, Term, Write } from './sql.js';
+import type { Given, Named, Query, Statement, TableRef, Term, Write } from './sql.js';
+import { heldText, isPlainCast, isRounded, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 const MOST_ROWS = 200;
 
-export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[] }
+export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: boolean }
 
 /** The tables of a catalog, by name and by id. */
 export class Tables {
@@ -15,7 +16,8 @@ export class Tables {
   constructor(private readonly catalog: Catalog) {
     for (const column of catalog.columns) {
       const name = JSON.stringify([column.schema, column.table]);
-      const table = this.byName.get(name) ?? { name: { db: catalog.identity, schema: column.schema, table: column.table }, columns: [], key: [] };
+      const { view = false, triggered = false } = column;
+      const table = this.byName.get(name) ?? { name: { db: catalog.identity, schema: column.schema, table: column.table }, columns: [], key: [], view, triggered };
       table.columns.push(column);
       if (column.primaryKey) table.key.push(column);
       this.byName.set(name, table);
@@ -48,9 +50,8 @@ export function tablesOf(catalog: Catalog): Tables {
 
 /** What a query read and wrote, cell by cell. */
 export async function sqlCells(event: SqlEvent, catalog: Catalog): Promise<CellChanges> {
-  const cells = new SqlCells(event, tablesOf(catalog), catalog.timeZone);
-  if (event.error) return cells.changes;
-  const query = await readSql(event.text, event.params);
+  if (event.error) return { reads: [], writes: [], tableWrites: [] };
+  const query = await readSql(event.text, event.params), cells = new SqlCells(event, query, catalog);
   if (!query) return cells.unreadable();
   const { statements: [first, ...more], inWith } = query;
   for (const write of inWith) cells.uncounted(write);
@@ -70,13 +71,8 @@ export async function isSqlWrite(text: string): Promise<boolean> {
 /** Whether the catalog has every table and column that the query brings values from or writes to. If not, it is older than they are. */
 export async function sqlIsKnown(event: SqlEvent, catalog: Catalog): Promise<boolean> {
   if (event.error) return true;
-  const tables = tablesOf(catalog), query = await readSql(event.text, event.params);
-  const writes = query ? [...query.inWith, ...query.statements.filter(isWrite)] : [];
-  return event.fields.every(({ tableId, columnId }) => tableId < FIRST_OWN_ID || tables.withId(tableId)?.columns.some((one) => one.columnId === columnId))
-    && writes.every(({ target, columns, sets }) => {
-      const table = target && tables.find(target);
-      return !target || [...columns ?? [], ...sets.map((set) => set.column)].every((name) => table?.columns.some((one) => one.column === name)) && table !== null;
-    });
+  const query = await readSql(event.text, event.params);
+  return new SqlCells(event, query, catalog).isKnown(query ? [...query.inWith, ...query.statements.filter(isWrite)] : []);
 }
 
 /** Postgres gives its own tables smaller ids; the catalog does not have them. */
@@ -92,14 +88,31 @@ export type Text = string | null | undefined;                  // undefined: it 
 class SqlCells {
   readonly changes: CellChanges = { reads: [], writes: [], tableWrites: [] };
   private readonly seen: Seen;
+  private readonly tables: Tables;
+  private readonly timeZone: string | null;
   private readonly fields: Field[];                          // the result columns that are a column of a table
+  private readonly named: Set<Table | null>;                 // the tables that the text names with their schema
 
-  constructor(private readonly event: SqlEvent, private readonly tables: Tables, private readonly timeZone: string | null) {
+  constructor(private readonly event: SqlEvent, query: Query | null, catalog: Catalog) {
+    const tables = tablesOf(catalog);
     this.seen = { requestId: event.requestId, site: event.site, at: event.at };
+    this.tables = tables;
+    this.timeZone = catalog.timeZone;
     this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId }, index) => {
       const table = tables.withId(tableId), column = table?.columns.find((one) => one.columnId === columnId);
       return table && column ? [{ index, table, column, codeName: codeName ?? name }] : [];
     });
+    const sources = [...query?.statements ?? [], ...query?.inWith ?? []].flatMap((statement) => statement.sources);
+    this.named = new Set(sources.filter(({ schema }) => schema !== null).map((ref) => tables.find(ref)));
+  }
+
+  isKnown(writes: Write[]): boolean {
+    return this.event.fields.every(({ tableId, columnId }) => tableId < FIRST_OWN_ID || this.tables.withId(tableId)?.columns.some((one) => one.columnId === columnId))
+      && writes.every(({ target, columns, sets }) => {
+        const table = target && this.find(target);
+        if (!target || !table) return !target || target.schema === null && this.event.ownPath === true;           // there a newer catalog says no more
+        return [...columns ?? [], ...sets.map((set) => set.column)].every((name) => table.columns.some((one) => one.column === name));
+      });
   }
 
   unreadable(): CellChanges {
@@ -113,7 +126,7 @@ class SqlCells {
   statement(statement: Statement): CellChanges {
     this.read(statement);
     if (!isWrite(statement)) return this.changes;
-    const table = statement.target && this.tables.find(statement.target), count = this.event.rowCount;
+    const table = this.target(statement), count = this.event.rowCount;
     if (!table || !count || statement.verb === 'other') this.toTable(statement, table, count);
     else if (statement.verb === 'insert') this.insert(statement, table, count);
     else if (statement.verb === 'update') this.update(statement, table, count);
@@ -123,21 +136,35 @@ class SqlCells {
 
   /** A write whose number of rows is not known. */
   uncounted(write: Write): void {
-    this.toTable(write, write.target && this.tables.find(write.target), null);
+    this.toTable(write, this.target(write), null);
+  }
+
+  /** The table behind a name. The result says it for sure. Once the connection has changed its search path, nothing else does. */
+  private find(ref: TableRef): Table | null {
+    if (ref.schema !== null) return this.tables.find(ref);
+    const said = new Set(this.fields.map((field) => field.table).filter((table) => table.name.table === ref.table && !this.named.has(table)));
+    if (said.size === 1) return [...said][0]!;
+    return this.event.ownPath ? null : this.tables.find(ref);
+  }
+
+  /** The table a write goes to. Behind a view it is another one, which the text does not name. */
+  private target({ target }: Write): Table | null {
+    const table = target && this.find(target);
+    return table?.view ? null : table;
   }
 
   private read(statement: Statement | null): void {
     for (const table of new Set(this.fields.map((field) => field.table))) {
-      const fields = this.fields.filter((field) => field.table === table);
+      // What a DELETE returns as `new.column` is null and no value of the row.
+      const fields = this.fields.filter((field) => field.table === table && !(statement?.verb === 'delete' && this.isOther(statement, field)));
       const keyOf = this.keyOf(table, statement);
-      const source = statement?.sources.find((ref) => this.tables.find(ref) === table);
+      const source = statement?.sources.find((ref) => this.find(ref) === table);
       const fromWrite = statement !== null && isWrite(statement) || source?.written === true;
       const names = Object.fromEntries(table.key.map((column) => [column.column, fields.find((field) => field.column === column)?.codeName ?? column.column]));
       for (const [index, row] of this.event.rows.entries()) {
         const key = keyOf(row, index), keyNames = key ? names : {};
         for (const { index: place, column, codeName } of fields) {
-          const value = row[place];
-          const stored = isKept(value) ? storedText(value, column.type, this.timeZone) : undefined;
+          const value = row[place], stored = this.back(value, column);
           // Without the form Postgres holds, every comparison with this value would be wrong.
           if (!isKept(value) || stored === undefined) continue;
           this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames, value, stored, fromWrite });
@@ -148,7 +175,7 @@ class SqlCells {
 
   private insert(write: Write, table: Table, count: number): void {
     const updates = write.conflict?.update === true, left = new Set<string>();
-    this.eachRow(write, table, count, write.lists?.length === count, updates ? write.sets.map((set) => set.column) : this.columnsOf(write, table), (key, row, index) => {
+    this.eachRow(write, table, count, write.lists?.length === count, updates ? this.sets(write, table).map((set) => set.column) : this.columnsOf(write, table), (key, row, index) => {
       for (const column of table.columns) {
         const inserted = this.inserted(write, table, column.column, index);
         const term = updates ? this.eitherWay(write, table, column, inserted, index) : inserted;
@@ -157,7 +184,7 @@ class SqlCells {
       }
     });
     if (!updates) return;
-    for (const { column } of table.columns) if (!write.sets.some((set) => set.column === column)) left.add(column);
+    for (const { column, generated } of table.columns) if (!generated && !write.sets.some((set) => set.column === column)) left.add(column);
     // The row may be new, then these columns were written too.
     if (left.size) this.toTable(write, table, null, [...left]);
   }
@@ -171,24 +198,28 @@ class SqlCells {
 
   /** What DO UPDATE leaves in a column, whether the row was there before or not. 'kept': perhaps nothing was written. */
   private eitherWay(write: Write, table: Table, column: CatalogColumn, inserted: Term, index: number): Term {
+    if (column.generated) return 'computed';
     const set = write.sets.find((one) => one.column === column.column)?.term ?? 'kept';
     const fromValues = typeof set === 'object' && 'excluded' in set ? set : null;
     const updated = fromValues ? this.inserted(write, table, fromValues.excluded, index) : set;
     if (updated === 'kept' || fromValues?.orKept && isGiven(updated) && updated.value === null) return 'kept';
     if (updated === inserted || !isGiven(updated)) return updated;
     if (!isGiven(inserted)) return 'computed';
-    return this.held(updated, column) === this.held(inserted, column) ? updated : { value: undefined, casts: [] };
+    const [one, other] = [this.held(updated, column), this.held(inserted, column)];
+    return one === other && (one !== undefined || updated.value === inserted.value) ? updated : { value: undefined, casts: [] };
   }
 
   private update(write: Write, table: Table, count: number): void {
-    const sets = write.sets.filter(({ term }) => term !== 'kept');
-    if (!sets.length) return;
-    this.eachRow(write, table, count, count === 1, sets.map((set) => set.column), (key, row) => {
+    const sets = this.sets(write, table);
+    if (!sets.length && !table.triggered) return;
+    const keys = this.eachRow(write, table, count, count === 1, this.columnsOf(write, table), (key, row) => {
       for (const { column: name, term } of sets) {
         const column = table.columns.find((one) => one.column === name);
         if (column) this.write({ ...table.name, key, column: name }, column, term, row, write);
       }
     });
+    const others = table.columns.map(({ column }) => column).filter((name) => !sets.some((set) => set.column === name));
+    if (table.triggered && keys.length && others.length) this.toTable(write, table, null, others, count === 1 ? keys[0] : null);
   }
 
   private remove(write: Write, table: Table, count: number): void {
@@ -199,38 +230,54 @@ class SqlCells {
     });
   }
 
-  /** Calls `each` for the rows whose key is known; the others become one write to the table. `named`: the query itself can say which rows they are. */
-  private eachRow(write: Write, table: Table, count: number, named: boolean, columns: string[] | null, each: (key: RowKey, row: Stored[] | null, index: number) => void): void {
-    const keyOf = this.keyOf(table, write), { rows, fields } = this.event;
-    let found = 0;
+  /** Calls `each` for the rows whose key is known, and gives those keys; the others become one write to the table. `named`: the query itself can say which rows they are. */
+  private eachRow(write: Write, table: Table, count: number, named: boolean, columns: string[] | null, each: (key: RowKey, row: Stored[] | null, index: number) => void): RowKey[] {
+    const keyOf = this.keyOf(table, write), { rows, fields } = this.event, keys: RowKey[] = [];
     for (let index = 0; index < Math.min(count, MOST_ROWS); index++) {
       const row = fields.length ? rows[index] : null;
       if (row === undefined || row === null && !named) break;
       const key = keyOf(row, index);
       if (!key) continue;
       each(key, row, index);
-      found++;
+      keys.push(key);
     }
-    if (found < count) this.toTable(write, table, count - found, columns);
+    if (keys.length < count) this.toTable(write, table, count - keys.length, columns);
+    return keys;
   }
 
   private write(cell: Cell, column: CatalogColumn, term: Term, row: Stored[] | null, write: Write): void {
-    const field = row && this.fields.find((one) => one.column === column && !write.old(one.index));
+    const field = row && this.fields.find((one) => one.column === column && !this.isOther(write, one));
     const back = field ? row[field.index] : undefined;
     const given = isGiven(term) ? term : undefined;
     const value = isKept(back) ? back : given?.value;
-    const stored = isKept(back) ? storedText(back, column.type, this.timeZone) : given && isKeptAs(given.value, column.type) ? this.held(given, column) : undefined;
+    // What a trigger made of it, only the result can tell.
+    const stored = isKept(back) ? this.back(back, column) : given && !column.triggered ? this.held(given, column) : undefined;
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at });
   }
 
-  private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table)): void {
-    const key = table && this.once(table, write) ? this.rowKey(table, (column) => this.equal(write, table, column)) : null;
+  private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table, rows), key = this.keyInWhere(write, table, rows)): void {
     this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns, rows, zeroIsFine: this.zeroIsFine(write, table), key });
   }
 
-  private columnsOf(write: Write, table: Table | null): string[] | null {
-    if (write.verb === 'update') return write.sets.map((set) => set.column);
-    return write.verb === 'insert' ? table?.columns.map((column) => column.column) ?? write.columns : null;
+  /** The key of the row that WHERE names, unless the write has given it another one. */
+  private keyInWhere(write: Write, table: Table | null, rows: number | null): RowKey | null {
+    const isMoved = rows !== 0 && write.sets.some((set) => table?.key.some((column) => column.column === set.column));
+    return table && !isMoved && this.once(table, write) ? this.rowKey(table, (column) => this.equal(write, table, column)) : null;
+  }
+
+  /** What an UPDATE sets, and the columns that Postgres computes from the others. */
+  private sets(write: Write, table: Table | null): { column: string; term: Term }[] {
+    const sets = write.sets.filter(({ term }) => term !== 'kept');
+    const generated = table?.columns.filter((column) => column.generated && !sets.some((set) => set.column === column.column)) ?? [];
+    return sets.length ? [...sets, ...generated.map(({ column }) => ({ column, term: 'computed' as const }))] : [];
+  }
+
+  /** The columns a write may have changed, or would have if it had found a row. Null: not known. A trigger can change any of them, and a view has names of its own for them. */
+  private columnsOf(write: Write, table: Table | null, rows: number | null = null): string[] | null {
+    if (write.verb === 'insert' && table) return table.columns.map(({ column }) => column);
+    if (table?.triggered && rows !== 0 || write.target && this.find(write.target)?.view) return null;
+    if (write.verb === 'update') return this.sets(write, table).map(({ column }) => column);
+    return write.verb === 'insert' ? write.columns : null;
   }
 
   private zeroIsFine(write: Write, table: Table | null): boolean {
@@ -239,17 +286,21 @@ class SqlCells {
     return write.verb === 'other' || write.asked.some(({ column: name, is, given }) => {
       const set = write.sets.find((one) => one.column === name), column = table?.columns.find((one) => one.column === name);
       if (!set || !column) return false;
-      return isOtherState(is, this.held(given, column), this.held(set.term, column), column.type);
+      return isOtherState(is, this.held(given, column, -1), this.held(set.term, column), column.type);
     });
+  }
+
+  private isOther(statement: Statement | null, { index }: Field): boolean {
+    return statement !== null && isWrite(statement) && statement.isOther(index, this.event.fields.length);
   }
 
   /** Finds the key of a row: from the result, for the columns it lacks from the query. */
   private keyOf(table: Table, statement: Statement | null): (row: Stored[] | null, index: number) => RowKey | null {
     if (!statement || !this.once(table, statement)) return () => null;
-    const places = new Map(table.key.map((column) => [column, this.fields.find((field) => field.column === column)?.index]));
+    const places = new Map(table.key.map((column) => [column, this.fields.find((field) => field.column === column && !this.isOther(statement, field))?.index]));
     return (row, index) => this.rowKey(table, (column) => {
-      const value = row?.[places.get(column) ?? -1];
-      return isKept(value) ? storedText(value, column.type, this.timeZone) : this.said(statement, table, column, index);
+      const text = this.back(row?.[places.get(column) ?? -1], column);
+      return text === undefined ? this.said(statement, table, column, index) : text;
     });
   }
 
@@ -265,25 +316,31 @@ class SqlCells {
 
   /** Whether the rows of this table stand in the result only once. After a self-join nobody can tell whose value it is. */
   private once(table: Table, statement: Statement): boolean {
-    return statement.sources.filter((ref) => this.tables.find(ref) === table).length <= 1;
+    return statement.sources.filter((ref) => {
+      const found = this.find(ref);
+      return found ? found === table : ref.table === table.name.table;
+    }).length <= 1;
   }
 
   /** What the query says about a column of its row `index`, as it is afterwards. */
   private said(statement: Statement, table: Table, column: CatalogColumn, index: number): Text {
-    const write = isWrite(statement) && statement.target && this.tables.find(statement.target) === table ? statement : null;
+    const write = isWrite(statement) && this.target(statement) === table ? statement : null;
     if (write?.verb === 'insert') {
-      // After a conflict on something else the row in the table may have another key than the one in VALUES.
-      const same = !write.conflict?.update || isPrimaryKey(write.conflict, table);
-      return same ? this.held(this.inserted(write, table, column.column, index), column) : undefined;
+      const inserted = this.inserted(write, table, column.column, index);
+      if (!write.conflict?.update) return this.held(inserted, column);
+      // After a conflict on something else the row in the table may have another key than the one in VALUES, or the same one in other letters.
+      if (!isPrimaryKey(write.conflict, table) || column.type === 'citext') return undefined;
+      const term = this.eitherWay(write, table, column, inserted, index);
+      return this.held(term === 'kept' ? inserted : term, column);
     }
     const set = write?.sets.find((one) => one.column === column.column && one.term !== 'kept');
     return set ? this.held(set.term, column) : this.equal(statement, table, column);
   }
 
-  /** What WHERE says a column of this table is equal to. */
+  /** What WHERE says a column of this table is equal to. To `citext` other letters are equal too. */
   private equal(statement: Statement, table: Table, column: CatalogColumn): Text {
     const equality = this.equality(statement, table, column);
-    return equality && this.held(equality.given, column);
+    return equality && column.type !== 'citext' ? this.held(equality.given, column, -1) : undefined;
   }
 
   private equality(statement: Statement, table: Table, column: CatalogColumn) {
@@ -292,23 +349,27 @@ class SqlCells {
 
   private tableOf(statement: Statement, { schema, name }: Named): Table | null {
     const ref = name === null ? statement.only : statement.tables.get(name);
-    const table = ref ? this.tables.find(ref) : null;
+    const table = ref ? this.find(ref) : null;
     return table && (schema === null || schema === table.name.schema) ? table : null;
   }
 
-  /** A parameter or a constant in the form Postgres holds. */
-  private held(term: Term, { type }: CatalogColumn): Text {
+  /** A value of the result in the form Postgres holds. */
+  private back(value: Stored | undefined, { type }: CatalogColumn): Text {
+    return !isKept(value) || typeof value === 'number' && isRounded(value, type) ? undefined : storedText(value, type, this.timeZone);
+  }
+
+  /** A parameter or a constant as the column holds it after it was written there. `modifier` -1: it is only compared with the column. */
+  private held(term: Term, { type, modifier }: CatalogColumn, asked = modifier): Text {
     if (!isGiven(term) || term.value === undefined) return undefined;
-    if (term.value === null) return null;
-    // A cast with a length rounds or cuts, one between kinds of time goes through the time zone of the session.
-    if (term.casts.some((cast) => cast.endsWith('()') || cast !== type && TIMES.has(cast))) return undefined;
-    return storedText(term.value, type, this.timeZone);
+    const { value, casts } = term;
+    return casts.every((cast, index) => isPlainCast(cast, value, casts[index + 1] ?? type)) ? heldText(value, { type, modifier: asked }, this.timeZone) : undefined;
   }
 }
 
 /** WHERE asks for the empty or the opposite state of what the column is set to, so 0 rows mean that everything was in that state already. */
 export function isOtherState(is: boolean, asked: Text, wanted: Text, type: string): boolean {
-  if (!is) return asked !== undefined && asked === wanted;
+  if (asked === undefined) return false;
+  if (!is) return asked === wanted;
   return asked === null ? wanted !== null : type === 'bool' && typeof wanted === 'string' && asked !== wanted;
 }
 
@@ -316,113 +377,4 @@ export function isOtherState(is: boolean, asked: Text, wanted: Text, type: strin
 function isPrimaryKey(conflict: NonNullable<Write['conflict']>, table: Table): boolean {
   if (conflict.constraint !== null) return conflict.constraint === `${table.name.table}_pkey`;
   return conflict.on.length === table.key.length && table.key.every((column) => conflict.on.includes(column.column));
-}
-
-const TIMES = new Set(['timestamptz', 'timestamp', 'date', 'time', 'timetz']);
-const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
-const AS_IS = new Set(['text', 'varchar', 'citext', 'name', 'enum']);
-/** Types that `storedText` brings to one form. */
-const HAS_ONE_FORM = new Set([...WHOLE, ...AS_IS, 'numeric', 'float4', 'float8', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date']);
-
-/**
- * Whether Postgres holds what was written, in the form of `storedText`. It rewrites money and time in ways of its own,
- * and it rounds a `numeric` to the digits of the column. The catalog does not have those; most hold cents.
- */
-export function isKeptAs(value: Scalar | undefined, type: string): boolean {
-  return value === null || HAS_ONE_FORM.has(type) && !(type === 'numeric' && /\.\d{3}/.test(storedText(value ?? null, type) ?? ''));
-}
-
-/** A value as Postgres holds it, in one form. Undefined: it cannot be told. Never throws. */
-export function storedText(value: Scalar, type: string, timeZone?: string | null): string | null | undefined {
-  if (value === null) return null;
-  const text = String(value);
-  if (WHOLE.has(type)) return /^\s*[+-]?\d+\s*$/.test(text) ? decimal(text) : undefined;
-  switch (type) {
-    case 'numeric': return decimal(text);
-    case 'float4': case 'float8': return float(text, type === 'float4');
-    case 'bool': return /^\s*(t|tr|tru|true|y|ye|yes|on|1)\s*$/i.test(text) ? 'true' : /^\s*(f|fa|fal|fals|false|n|no|of|off|0)\s*$/i.test(text) ? 'false' : undefined;
-    case 'bpchar': return text.replace(/ +$/, '');
-    case 'inet': return text.trim().toLowerCase().replace(text.includes(':') ? /\/128$/ : /\/32$/, '');
-    case 'uuid': return uuid(text);
-    case 'date': case 'timestamp': case 'timestamptz': return moment(text, type, timeZone ?? null);
-    // To the millisecond as well. Prisma gives it as a moment on 1 January 1970.
-    case 'time': return text.replace(/^1970-01-01T(.*)Z$/, '$1').replace(/(\.\d{3})\d+$/, '$1').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
-    case 'json': case 'jsonb': return undefined;             // the app sees the parsed value
-    default: return text;
-  }
-}
-
-/** Plain digits, without an exponent and without zeros at the ends. */
-function decimal(text: string): string | undefined {
-  if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
-  const [, sign, whole = '', rest = '', exponent = '0'] = /^\s*([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d+))?\s*$/i.exec(text) ?? [];
-  const shift = Number(exponent), digits = whole + rest;
-  if (!digits || Math.abs(shift) > 1000) return undefined;
-  const point = whole.length + shift;
-  const all = '0'.repeat(Math.max(0, -point)) + digits + '0'.repeat(Math.max(0, point - digits.length));
-  const at = Math.max(0, point);
-  const left = all.slice(0, at).replace(/^0+/, '') || '0', right = all.slice(at).replace(/0+$/, '');
-  const plain = right ? `${left}.${right}` : left;
-  return sign === '-' && plain !== '0' ? `-${plain}` : plain;
-}
-
-const special = (text: string) => /nan/i.test(text) ? 'NaN' : text.includes('-') ? '-Infinity' : 'Infinity';
-
-function float(text: string, single: boolean): string | undefined {
-  if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
-  if (!/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
-  // Prisma 5 and 6 keep only so many digits, when they read and when they write.
-  return String(single ? rounded(Math.fround(Number(text)), 7) : rounded(Number(text), 16));
-}
-
-/** Rounds as they do: what lies exactly in the middle goes to the even digit. JavaScript would take it up. */
-function rounded(value: number, digits: number): number {
-  const [, start, exponent] = new RegExp(`^(-?\\d\\.\\d{${digits - 2}}[02468])50*(e.*)$`).exec(value.toExponential(100)) ?? [];
-  return Number(start ? start + exponent : value.toExponential(digits - 1));
-}
-
-function uuid(text: string): string | undefined {
-  const digits = text.trim().toLowerCase().replace(/^\{(.*)\}$/, '$1').replaceAll('-', '');
-  return /^[\da-f]{32}$/.test(digits) ? digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : undefined;
-}
-
-const MOMENT = /^\s*(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?)?\s*(?:(Z)|([+-])(\d\d)(?::?(\d\d))?(?::?(\d\d))?)?\s*$/i;
-
-/** To the millisecond. `date` and `timestamp`: what stands before the time zone. `timestamptz`: the moment in UTC. */
-function moment(text: string, type: string, timeZone: string | null): string | undefined {
-  if (/^\s*[+-]?infinity\s*$/i.test(text)) return text.includes('-') ? '-infinity' : 'infinity';
-  const match = MOMENT.exec(text);
-  if (!match) return undefined;
-  const [, day = '', clock = '00:00', seconds = '00', fraction = '', utc, sign, hours, minutes = '0', rest = '0'] = match;
-  const written = Date.parse(`${day}T${clock}:${seconds}.${fraction.padEnd(3, '0').slice(0, 3)}Z`);
-  if (Number.isNaN(written)) return undefined;
-  if (type === 'date') return day;
-  if (type === 'timestamp') return new Date(written).toISOString().replace('T', ' ').slice(0, -1);
-  if (timeZone !== null) return inZone(written, timeZone);
-  if (!utc && !sign) return undefined;
-  const offset = Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(rest);
-  return new Date(written - (sign === '-' ? -offset : offset) * 1000).toISOString();
-}
-
-const clocks = new Map<string, Intl.DateTimeFormat | null>();
-
-function clockOf(timeZone: string): Intl.DateTimeFormat | null {
-  if (!clocks.has(timeZone)) {
-    try {
-      clocks.set(timeZone, new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-    } catch {
-      clocks.set(timeZone, null);
-    }
-  }
-  return clocks.get(timeZone) ?? null;
-}
-
-/** The moment at which clocks in this zone show `written`, a clock time given as if it were UTC. */
-function inZone(written: number, timeZone: string): string | undefined {
-  const clock = clockOf(timeZone);
-  if (!clock) return undefined;
-  const whole = Math.floor(written / 1000) * 1000;
-  const shown = (at: number) => Date.parse(`${clock.format(at).replace(' ', 'T')}Z`);
-  const guess = whole - (shown(whole) - whole), at = whole - (shown(guess) - guess) + (written - whole);
-  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
 }

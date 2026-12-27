@@ -6,8 +6,9 @@ import { proofOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
 import { answerPage } from './api.js';
-import { storedText, tablesOf } from './cells.js';
+import { tablesOf } from './cells.js';
 import { HistoryStore, type Database, type Now } from './store.js';
+import { storedText } from './stored.js';
 
 type Watching = { name: string; known: boolean };
 type Question = Command extends infer Each ? Each extends Command ? Omit<Each, 'id'> : never : never;

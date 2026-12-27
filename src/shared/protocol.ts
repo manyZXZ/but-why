@@ -19,7 +19,10 @@ export interface TableWrite extends Seen { table: TableName | null; columns: str
   how?: 'insert' | 'delete' | 'change' }                     // insert: only added rows; delete: only took rows away; change: anything else, or not known
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
-export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean }  // type: pg_type.typname, 'enum' for an enum
+export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum
+  modifier: number;                                          // atttypmod: the length or the precision of the type; -1: none
+  generated: boolean;                                        // GENERATED ALWAYS AS (…)
+  view: boolean; triggered: boolean }                        // of the table: it is a view; a BEFORE trigger for rows can change what is written
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
 export type Models = Record<string, { schema: string | null; table: string;
