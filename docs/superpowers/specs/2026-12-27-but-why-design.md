@@ -141,7 +141,7 @@ Henüz bilinmiyor:
 **Belgeyi yazanın seçtiği, itiraza açık:**
 - Prisma'nın yalnız 7. sürümü değil, 5 ve 6 da var. Haftalık 25 milyon indirmenin %49'u 7, %34'ü 6, %16'sı 5 (npm, Aralık 2026). Bedeli: denenecek kurulum sayısı artar.
 - Önce Postgres, sonra MongoDB. `pg` haftada 117 milyon, `mongodb` 20 milyon kez indiriliyor. Bedeli: kullanıcının profilindeki yığında Postgres yok, ilk sürümü kendi projelerinde deneyemeyebilir.
-- Node alt sınırı 22.12 değil 22.15 (plan yazılırken değişti). Araç, Node'un 22.15'te gelen dosya yükleme kancasını kullanıyor; üç eski ara sürüm için ikinci bir yol yazmaya değmez.
+- Node alt sınırı 22.12 değil 22.15 (plan yazılırken değişti). Araç, Node'un 22.15'te gelen dosya yükleme kancasını kullanıyor. O kanca 22.22.3, 24.11.1 ve 25.1.0'dan eski sürümlerde Next.js'i açılışta düşürdüğü için orada Node'un eski yolu (`module.register`) kullanılır. 22.15'ten eskisi denenmedi.
 - AI'a aktarma ilk sürümde kopyala-yapıştır; her AI ile çalışır.
 - Geçmiş diske yazılmaz. Bedeli: araç kapanınca gider.
 - Kart dili İngilizce, tarayıcı Türkçeyse Türkçe.
@@ -160,4 +160,6 @@ Kod yazılmadan önce plan gerçek Next.js, Vite, Prisma 5, 6 ve 7, Drizzle, Pos
 - **Kopyalanan metindeki sebep cümlesi.** "150'yi", "/api/daily'nin" gibi ekler değere göre değişir ve çoğunda yanlış çıkar. Yeni cümlede ek gerekmiyor.
 - **Kayıt olmadı, istek 200 dönse de söylenebilir.** AI'ın yazdığı kod veritabanı hatasını çoğu kez yakalayıp ekrana mesaj basıyor; ilk hâliyle araç bu hatayı kaçırırdı.
 - **Ekran eski ve Kayıp yazma daraldı.** İlk hâlleri sağlam sayfalarda da teşhis veriyordu: çift tıklanan kaydet düğmesi, sayfayı açan isteğin artırdığı ziyaret sayacı. Bedeli: metin tutan bir sütunda kaybolan değişiklik, satır bütünüyle geri yazılmadıysa söylenmez.
+- **Güçlü eşleşme de yanılabilir, ölçüldü.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların hepsinde koda yazılmış bir sabit ya da hesapla çıkan bir sayı, bir kayıttaki değerle aynıydı; bu, sayfadan anlaşılamıyor. 18 sayfadaki hedef (sıfır yanlış güçlü eşleşme) değişmedi.
+- **Araçsız çalışan ikinci sunucu.** Sayfanın isteği, araçsız açılmış başka bir yerel sunucuya geçiyorsa "Kayıt olmadı" denmez; oradaki yazmayı araç göremez.
 - **Kapsam dışına iki şey yazıldı:** Vite'ın HTTPS sunucusu ve form alanlarındaki değerler. Araç ikisini de görünce söyler.
