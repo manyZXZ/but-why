@@ -264,6 +264,10 @@ describe('but-why', { concurrency: 4 }, () => {
     // Every Node makes another limit of the same number.
     const { stdout } = await promisify(execFile)(command[0], command.slice(1), { env: { ...process.env, NODE_OPTIONS } });
     assert.equal(`limit ${await terminal.said('limit')}`, stdout.trim().split(/\r?\n/).at(-1));
+
+    // A command of another install around this one has put its tool there too. Both would report every query to this one's collector.
+    const inside = app.run(['node', cli, ...command], { env: { NODE_OPTIONS }, command: await install(app.folder, '99.0.0') });
+    assert.equal(await inside.said('options'), await terminal.said('options'));
   });
 
   test('every process gets the address of the collector, the root and an id of this run', async (t) => {

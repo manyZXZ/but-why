@@ -51,7 +51,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     }
     return await runCommand(argv, shared && !failed ? { ...env,
       // Not --import: it sends the app's own entry file through another loader, and `ts-node` no longer starts.
-      NODE_OPTIONS: [`--require="${register}"`, env.NODE_OPTIONS].filter(Boolean).join(' '),
+      NODE_OPTIONS: [`--require="${register}"`, withoutTool(env.NODE_OPTIONS)].filter(Boolean).join(' '),
       BUT_WHY_URL: shared.url, BUT_WHY_TOKEN: shared.token, BUT_WHY_FILE: shared.file,
       BUT_WHY_ROOT: folderWith(folder, '.git') ?? folder, BUT_WHY_RUN: run } : env);
   } catch (error) {
@@ -62,6 +62,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     await shared?.leave().catch(() => {});
     process.off('uncaughtException', fail);
   }
+}
+
+/** Without what a command of the tool around this one has put there. It may be of another version, and both would report every query to one collector. */
+function withoutTool(options = ''): string {
+  return options.replace(/--require="[^"]*\/dist\/preload\/register\.cjs" ?/g, '');
 }
 
 /** The same check stands in register.cts: a Node that fails it cannot import this one. */
