@@ -27,6 +27,12 @@ export function isPlainCast(cast: string, value: Scalar, type: string): boolean 
   return cast === 'numeric' || cast === 'float8' && digitsOf(value) <= 15 || cast === 'float4' && type !== 'float8' && digitsOf(value) <= 6;
 }
 
+/** A number that is added. Undefined: it is something else, like a time or the key of a JSON object. */
+export function amountOf(value: unknown): number | undefined {
+  const isNumber = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
+  return isNumber && Number.isFinite(Number(value)) ? Number(value) : undefined;
+}
+
 /** Whether JavaScript has rounded this number, because it is longer than its own can be. */
 export function isRounded(value: Scalar, type: string): boolean {
   return type === 'int8' ? !Number.isSafeInteger(Number(value)) : type === 'numeric' && digitsOf(value) > 15;

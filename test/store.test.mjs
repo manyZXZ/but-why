@@ -122,6 +122,21 @@ test('a request led to another one in a process that is late with what it tells:
   assert.deepEqual(store.reads(['page']).map(({ value }) => value), ['u1', 5]);
 });
 
+test('a child request was forgotten before its parent named it: nothing is missing, unless it had read something', async () => {
+  const both = (id, path) => [request(id, { path }), response(id)], files = Array.from({ length: 400 }, (_, i) => both(`file${i}`, `/src/${i}.ts`)).flat();
+  const child = (parent, id) => ({ t: 'child', parent, id, at: 3 });
+  await store.add([request('page'), request('front'), ...both('flags', '/flags'), ...files], 'run1');
+  await store.add([child('front', 'flags')], 'run1');
+  assert.equal(store.request('front').incomplete, false, 'without a database');
+
+  store = new HistoryStore({ requests: 4, cells: 1_000 });
+  await store.add([catalogOf(), request('front'), ...both('me', '/me'), select([{ id: 'u1', coins: 5 }], { requestId: 'me' })], 'run1');
+  for (let i = 0; i < 6; i++) await store.add([...both(`other${i}`, `/other/${i}`), select([{ id: 'u2', coins: i }], { requestId: `other${i}` })], 'run1');
+  assert.equal(store.request('me'), undefined);
+  await store.add([child('front', 'me')], 'run1');
+  assert.equal(store.request('front').incomplete, true, 'what it had read is gone');
+});
+
 test('events of two processes are ordered by time', async () => {
   await store.add([write(3, { at: 30 })], 'run1');
   await store.add([write(1, { at: 10 }), write(2, { at: 20 })], 'run1');

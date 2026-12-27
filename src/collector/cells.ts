@@ -287,7 +287,9 @@ class SqlCells {
     // What a trigger made of it, only the result can tell.
     const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
     const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
-    this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at });
+    // A row that an INSERT meets may as well be new.
+    const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && write.verb === 'update' && !isTriggered(column, 'update');
+    this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at, ...(isAdded && { added: term.added }) });
   }
 
   private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table, rows), key = this.keyInWhere(write, table, rows), how = this.howOf(write)): void {

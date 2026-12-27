@@ -14,7 +14,8 @@ export interface CellRead extends Seen { cell: Cell;
   fromWrite: boolean;                                        // the value came back from a write, or the request itself wrote it
   no?: number }                                              // sequence number in the history; the page picks a candidate by it
 export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
-  how: 'literal' | 'computed' | 'deleted'; ranAt: number }   // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
+  how: 'literal' | 'computed' | 'deleted'; ranAt: number;    // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
+  added?: number }                                           // to the value from before, by a query that does not tell what came out
 export interface TableWrite extends Seen { table: TableName | null; columns: string[] | null;   // a write whose row is not known; null: not known, for columns also that the row may be gone
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
   key: RowKey | null;                                        // the primary key when the query or its result gives exactly that

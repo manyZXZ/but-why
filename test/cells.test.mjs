@@ -149,6 +149,17 @@ test('UPDATE that computes: the value is not known', async () => {
   for (const value of ['coins - 30', 'DEFAULT', 'abs($2)', '(SELECT max(total) FROM orders)', 'CASE WHEN active THEN 1 ELSE 2 END', 'manager_id::int', '$2 + 1'])
     assert.deepEqual(written(await run(`UPDATE users SET coins = ${value} WHERE id = $1`, ['u1', 5], { count: 1 })), [['users.u1.coins', undefined, 'computed']], value);
 });
+test('UPDATE that adds a number or takes it away: how much', async () => {
+  const added = async (value, params = ['u1', 5], more = {}) => (await run(`UPDATE users SET coins = ${value} WHERE id = $1`, params, { count: 1, ...more })).writes.map((write) => write.added);
+  for (const [value, amount, ...params] of [['coins - 30', -30], ['coins + $2', 5], ['coins - $2', -5], ['$2 + coins', 5], ['users.coins + 1', 1], ['"users"."coins" - $2::int', -5], ['coins + $2', 2.5, 'u1', '2.5'], ['coins + 0.05', 0.05]])
+    assert.deepEqual(await added(value, params.length ? params : undefined), [amount], value);
+  for (const [value, ...params] of [['$2 - coins'], ['manager_id::int + 1'], ['coins * 2'], ['coins + 1 + 1'], ['coins + $2', 'u1', null], ['coins + $2', 'u1', 'x'], ['coins + $2', 'u1', ''], ['greatest(coins - $2, 0)'], ['coalesce(coins, 0) + 1'], ['$2']])
+    assert.deepEqual(await added(value, params.length ? params : undefined), [undefined], value);
+  assert.deepEqual((await run('UPDATE users u SET coins = u.coins + 1 FROM orders o WHERE o.user_id = u.id AND u.id = $1', ['u1'], { count: 1 })).writes.map((write) => write.added), [1]);
+  assert.deepEqual((await run('UPDATE users u SET coins = o.coins + 1 FROM orders o WHERE o.user_id = u.id AND u.id = $1', ['u1'], { count: 1 })).writes.map((write) => write.added), [undefined], 'of another table');
+  assert.deepEqual(await added('coins + 1', undefined, { from: triggered(catalog, 'users', 'update') }), [undefined], 'a trigger can make something else of it');
+  assert.deepEqual((await run('INSERT INTO users (id, coins) VALUES ($1, 1) ON CONFLICT (id) DO UPDATE SET coins = users.coins + 1', ['u1'], { count: 1 })).writes.map((write) => write.added), [undefined], 'the row may be new');
+});
 test('UPDATE that computes, with RETURNING: the value that came back, which is a read too', async () => {
   const changes = await run('UPDATE users SET coins = coins - 30 WHERE id = $1 RETURNING coins', ['u1'], { columns: 'users.coins', rows: [[20]] });
   assert.deepEqual(written(changes), [['users.u1.coins', 20, 'computed']]);

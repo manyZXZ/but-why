@@ -253,7 +253,7 @@ class Mask {
     return this.isHidden(read, read.value) ? { ...read, cell, value: HIDDEN, stored: HIDDEN } : { ...read, cell };
   }
 
-  write(write: CellWrite, like: CellRead): CellWrite {
+  write({ added: _, ...write }: CellWrite, like: CellRead): CellWrite {
     const cell = { ...write.cell, key: this.key(write.cell, write.cell.key, like.keyNames) };
     if (write.value === undefined || !this.isHidden(like, write.value)) return { ...write, cell };
     return { ...write, cell, value: HIDDEN, stored: write.stored === undefined ? undefined : HIDDEN };
@@ -391,9 +391,9 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
     if (read.cell.key) {
       const askedAt = Date.now(), now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const timeline = new Timeline(store, read.cell);           // only now: a write may have arrived while the database was asked
-      const { writer, writes, later, before } = timeline.ofRead(read);
+      const { writer, writes, later, before } = timeline.ofRead(read, { writes: MOST_WRITES, later: MOST_LATER });
       facts.now = now;
-      Object.assign(facts, { writes: writes.slice(0, MOST_WRITES), later: later.slice(0, MOST_LATER), writerSeen: writer !== null, before });
+      Object.assign(facts, { writes, later, writerSeen: writer !== null, before });
       if (!('error' in now)) {
         const { unseen, suspect } = timeline.ofNow(now, read, askedAt, Date.now());
         Object.assign(facts, { unseen, suspect });

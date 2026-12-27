@@ -37,7 +37,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - Writes from before the tool started, or from outside your app, are not seen.
 - What a trigger or a cascade writes into other rows or tables is not seen.
-- `stock = stock - 1` does not tell what it left. If somebody changes the value from outside before your app reads it again, the card names that query as the writer.
+- A write like `stock = GREATEST(stock - 1, 0)` does not tell what it left. If somebody changes the value from outside before your app reads it again, the card names that write as the writer. For a plain `stock = stock - 1` this happens only if the tool does not know the value from before.
 - When the tool cannot keep up with your app, it drops rows: if a newer write of the same value is among them, the card names the older writer.
 - Reads outside a request are dropped then without a hint.
 - A script that calls `process.exit()` right after its first write never shows that write.

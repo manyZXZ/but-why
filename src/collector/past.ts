@@ -1,12 +1,16 @@
-import type { Cell, CellRead, CellWrite, Scalar, TableWrite } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Scalar, Seen, TableWrite } from '../shared/protocol.js';
 import { holds, isSameMoment } from './diagnose.js';
 import type { History, Now } from './store.js';
 
-/** A read of a cell that held this value at some moment between `from` and `read.at`. `isSure` false: or its own transaction had changed it, and nobody knows whether that stayed. */
-export interface Look { read: CellRead; from: number; isSure: boolean }
-interface Value { stored: string | null; value?: Scalar | undefined }
+/**
+ * A read of a cell that held this value at some moment between `since` and `read.at`, and after `from` unless its query took very long.
+ * `isSure` false: or its own transaction had changed it, and nobody knows whether that stayed.
+ */
+export interface Look { read: CellRead; since: number; from: number; isSure: boolean }
+/** `plus`: what was added to it since then, by writes that did not tell what came out. */
+interface Value { stored: string | null; value?: Scalar | undefined; plus?: number }
 /** What somebody saw in the cell. `isGone`: no row. */
-interface Held extends Value { requestId: string | null; from: number; at: number; isGone: boolean }
+interface Held extends Value { requestId: string | null; since: number; from: number; at: number; isGone: boolean }
 type Change = CellWrite | TableWrite;
 
 /** How a value came into its cell. */
@@ -18,12 +22,24 @@ export interface Past { writer: CellWrite | null;            // null: nobody can
 /** ms: so long a query may take whose start nobody knows. */
 export const SLOW = 1_000;
 const LAG = 250;                                             // ms: so much later than the change its answer may come
+const MOST_SUMS = 100;                                       // writes in a row that only add something
 
-const heldBy = ({ read, from }: Look): Held => ({ requestId: read.requestId, from, at: read.at, stored: read.stored, value: read.value, isGone: false });
+const heldBy = ({ read, since, from }: Look): Held => ({ requestId: read.requestId, since, from, at: read.at, stored: read.stored, value: read.value, isGone: false });
 const valueOf = ({ stored, value, how }: CellWrite): Value | undefined => (stored === undefined || how === 'deleted' ? undefined : { stored, value });
+
+/** Undefined: it is no number. */
+const add = ({ stored, plus = 0 }: Value, added: number): Value | undefined => (stored !== null && Number.isNaN(Number(stored)) ? undefined : { stored, plus: plus + added });
+
+/** Whether this comes out, with as many decimals as the column holds. */
+function isSum({ stored, plus = 0 }: Value, { stored: sum }: Value): boolean {
+  if (stored === null || sum === null) return stored === sum;
+  const unit = 10 ** -(sum.split('.')[1]?.length ?? 0);
+  return Math.abs(Number(stored) + plus - Number(sum)) <= Math.max(unit * 0.500001, 4 * Number.EPSILON * Math.abs(Number(sum)));
+}
 
 /** Also if one of them took a date without a zone for UTC. */
 function isSame(a: Value, b: Value): boolean {
+  if (a.plus !== undefined || b.plus !== undefined) return a.plus === undefined ? isSum(b, a) : isSum(a, b);
   const isMoment = (one: Value, other: Value): boolean => other.value !== undefined && isSameMoment(one.stored, other as CellRead);
   return holds(a.stored, b.stored) || holds(b.stored, a.stored) || isMoment(a, b) || isMoment(b, a);
 }
@@ -46,7 +62,7 @@ export class Timeline {
   private readonly changes: TableWrite[];                    // that may have touched the cell: their row, or what they wrote, is not known. Newest first
   private readonly looks: Look[];                            // oldest first
   private readonly first: ReturnType<History['firstSeen']>;
-  private readonly results = new Map<CellWrite, CellWrite>();
+  private readonly befores = new Map<CellWrite, Value | undefined>();
   private readonly known = new Map<CellWrite, Value | undefined>();
   private readonly starts = new Map<string, number>();
 
@@ -58,39 +74,49 @@ export class Timeline {
     this.first = store.firstSeen(cell);
   }
 
-  ofRead(read: CellRead): Past {
+  /** `most`: how many older and newer writes are wanted. What each of them left takes time to work out. */
+  ofRead(read: CellRead, most: { writes: number; later: number }): Past {
     const look = this.lookOf(read), past = this.past(heldBy(look), this.looks.filter(({ isSure, read: { at } }) => isSure && at <= look.from));
-    const told = (write: CellWrite): CellWrite => (write === past.writer && write.stored === undefined ? { ...write, value: read.value, stored: read.stored } : this.withResult(write));
-    return { ...past, writes: past.writes.map(told), later: past.later.map(told) };
+    const told = (writes: CellWrite[], most: number): CellWrite[] => writes.slice(0, most).map((write) => this.withResult(write));
+    return { ...past, writes: told(past.writes, most.writes), later: told(past.later, most.later) };
   }
 
   /** The current value. The database was asked between `from` and `at`, after `read`. */
   ofNow(now: Exclude<Now, { error: string }>, read: CellRead, from: number, at: number): Past {
-    const held: Held = { requestId: null, from, at, stored: 'gone' in now ? null : now.stored, isGone: 'gone' in now };
+    const held: Held = { requestId: null, since: from, from, at, stored: 'gone' in now ? null : now.stored, isGone: 'gone' in now };
     return this.past(held, [...this.looks.filter((look) => look.isSure && look.read !== read), this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
   }
 
-  /** An atomic write does not tell what it left. The first read after it does, if nothing else can have changed the cell in between. */
+  /** `stock = stock - 1` does not tell what it left. If that can be worked out, and somebody has seen it, it stands in the write. */
   private withResult(write: CellWrite): CellWrite {
-    let result = this.results.get(write);
-    if (!result) this.results.set(write, result = this.resultOf(write));
-    return result;
+    const left = write.stored === undefined ? this.leftOf(write) : undefined;
+    const look = left && this.looks.find((one) => isSame(left, one.read) && this.saw(heldBy(one), write) !== false);
+    return look ? { ...write, value: look.read.value, stored: look.read.stored } : write;
   }
 
   /** What a write gave back is no look of its own. */
   private lookOf(read: CellRead): Look {
-    return this.looks.find((look) => look.read === read) ?? { read, from: read.at, isSure: true };
+    return this.looks.find((look) => look.read === read) ?? { read, since: read.at, from: read.at, isSure: true };
   }
 
   /** `earlier`: the looks from before. */
   private past(shown: Held, earlier: Look[]): Past {
-    const others = earlier.filter(({ read }) => shown.isGone || !isSame(read, shown)), later: CellWrite[] = [], writes = [...this.writes];
+    const first = this.writes.findIndex((write) => this.saw(shown, write) !== false);
+    const later = first < 0 ? [...this.writes] : this.writes.slice(0, first), writes = first < 0 ? [] : this.writes.slice(first);
+    let others = earlier.filter(({ read }) => shown.isGone || !isSame(read, shown));
     const fits = (write: CellWrite): boolean | null => {
-      const left = valueOf(this.withResult(write));
+      const left = this.leftOf(write);
       return write.how === 'deleted' ? shown.isGone : shown.isGone ? false : left ? isSame(left, shown) : null;
     };
-    let writer: CellWrite | null = null, isOpen = false, mayBeLater = false;
-    for (; writes.length; later.push(writes.shift()!)) {
+    // What another request saw while a slow query was on its way may be newer than what that shows.
+    const isEarlier = ({ read }: Look): boolean => read.at <= shown.since || (read.requestId !== null && read.requestId === shown.requestId);
+    let writer: CellWrite | null = null, isOpen = false, mayBeLater = false, isOneOfTwo = false;
+    const skip = (): void => {
+      const write = writes.shift()!;
+      later.push(write);
+      others = others.filter((look) => this.saw(heldBy(look), write) === false);    // who may have seen it may have looked later
+    };
+    for (; writes.length; skip()) {
       // Of two that came at the same time the last one left its value.
       const top = writes[0]!;
       if (this.saw(shown, top) === false) continue;
@@ -99,7 +125,8 @@ export class Timeline {
         if (!this.saw(shown, top)) continue;
         writes.unshift(...writes.splice(writes.indexOf(last), 1));
       }
-      const write = writes[0]!, seen = this.saw(shown, write), fit = fits(write), was = this.valueBefore(write);
+      const write = writes[0]!, fit = fits(write), was = this.valueBefore(write);
+      const seen = fit === false && !this.mustShow(shown, write) ? this.saw(shown, write) && null : this.saw(shown, write);
       // The read had begun before it.
       if (seen === false || (seen === null && (fit === false || (was ? !shown.isGone && isSame(was, shown) : fit && shown.at < write.at)))) {
         mayBeLater ||= seen === null && fit === true && !was;
@@ -108,12 +135,16 @@ export class Timeline {
       const since = others.map((look) => this.saw(heldBy(look), write) ?? (fit || (was && isSame(was, look.read)) ? false : was && look.read.at >= write.at ? true : null));
       if (since.includes(true)) break;                       // the cell has held something else since then
       const isRival = rivals.some((other) => other !== write && fits(other) === null && !isSameLine(other, write));
-      isOpen = fit === null ? mayBeLater || isRival || since.includes(null) || this.mayFollow(write, shown) || (seen === null && (!was || shown.at < write.at)) : !fit && isRival;
+      // If the read came too early for this write, it shows what the one before has left. It is the same line then.
+      const previous = writes[1], isEither = !!previous && isSameLine(previous, write) && this.saw(shown, previous) === true && !this.mayFollow(previous, shown);
+      isOpen = fit === null ? mayBeLater || isRival || since.includes(null) || this.mayFollow(write, shown) || (seen === null && (!was || shown.at < write.at) && !isEither) || this.isDoubtful(write, shown) : !fit && isRival;
       if (fit !== false && !isOpen) writer = write;
+      isOneOfTwo = isEither && seen === null && fit === null;
       break;
     }
     const suspect = writer ? null : this.suspectOf(shown, writes[0], others.at(-1));
-    return { writer, writes, later, before: isOpen ? null : this.before(shown, writer, writes.slice(writer ? 1 : 0), others), suspect,
+    const before = isOpen ? null : this.before(shown, writer, writes.slice(writer ? 1 : 0), others.filter(isEarlier));
+    return { writer, writes, later, before: before && 'how' in before && isOneOfTwo ? null : before, suspect,
       unseen: suspect ? 'maybe' : writer || isOpen || (!this.writes.length && earlier.at(-1) !== others.at(-1)) ? 'no' : 'yes' };
   }
 
@@ -134,11 +165,22 @@ export class Timeline {
 
   /** Whether the write was there when somebody looked. Null: nobody can tell. */
   private saw(held: Held, write: CellWrite): boolean | null {
-    if (write.requestId === null || write.requestId !== held.requestId) return write.at <= held.from ? true : this.startOf(write) >= held.at ? false : null;
+    const isOwn = write.requestId !== null && write.requestId === held.requestId;
+    if (!isOwn && write.at <= held.since) return true;
     // A request sees at once what it has written itself, unless it sent both queries at the same time.
-    if (write.ranAt > held.at) return false;
+    if (isOwn ? write.ranAt > held.at : this.startOf(write) >= held.at) return false;
+    if (!isOwn && write.at > held.from) return null;
+    // Any other query began after it too, unless it took very long. Then it shows a value from before.
     const left = valueOf(write), was = left ? undefined : this.knownBefore(write);
-    return (left ? isSame(left, held) : !was || !isSame(was, held)) || null;
+    return (left ? isSame(left, held) : was ? !isSame(was, held) : isOwn) || null;
+  }
+
+  /** False: a slow query was on its way when the write came, so it may show what was there before. */
+  private mustShow(held: Held, write: CellWrite): boolean {
+    if (write.at <= held.since) return true;
+    const isOwn = ({ requestId }: Seen): boolean => requestId !== null && requestId === held.requestId, left = this.leftOf(write);
+    // The request itself had seen it before.
+    return isOwn(write) || (!!left && this.looks.some(({ read }) => isOwn(read) && read.at < held.at && isSame(left, read)));
   }
 
   private sawChange(held: Held, change: TableWrite): boolean | null {
@@ -152,6 +194,16 @@ export class Timeline {
     return this.changes.some((change) => mayChange(change) && this.follows(change, write) !== false && this.sawChange(held, change) !== false);
   }
 
+  /** Whether something that is known may have changed the cell after this write, and before somebody looked. */
+  private mayBeOver(write: CellWrite, held: Held): boolean {
+    return this.mayFollow(write, held) || this.writes.some((other) => other !== write && this.follows(other, write) !== false && this.saw(held, other) !== false);
+  }
+
+  /** Whether somebody else looked at about the same time and saw another value, and nothing that is known explains it: either of them may be what the write left. */
+  private isDoubtful(write: CellWrite, held: Held): boolean {
+    return this.looks.some((look) => look.isSure && look.from < held.at && look.read.at > held.from && !isSame(look.read, held) && this.saw(heldBy(look), write) && !this.mayBeOver(write, heldBy(look)));
+  }
+
   /** The last value that anybody knew when this write came. */
   private knownBefore(write: CellWrite): Value | undefined {
     if (this.known.has(write)) return this.known.get(write);
@@ -163,27 +215,70 @@ export class Timeline {
 
   /** What the cell held when this write came, if that is certain. */
   private valueBefore(write: CellWrite): Value | undefined {
-    const others = this.writes.filter((other) => other !== write && this.follows(other, write) !== true), last = others[0];
-    if (others.some((other) => this.follows(other, write) === null)) return undefined;
-    const isBefore = ({ read }: Look): boolean => (read.requestId !== null && read.requestId === write.requestId ? read.at < write.ranAt : read.at <= this.startOf(write));
-    const look = lastOf(this.looks, (one) => one.isSure && isBefore(one) && (!last || !!this.saw(heldBy(one), last)));
-    if (this.changes.some((change) => mayChange(change) && this.follows(change, write) !== true && (look ? !this.sawChange(heldBy(look), change) : !last || this.follows(change, last) !== false))) return undefined;
-    return look ? look.read : last && valueOf(last);
+    if (this.befores.has(write)) return this.befores.get(write);
+    const path = [write];                                    // newest first. All but the first one only added something
+    let value: Value | undefined;
+    while (path.length <= MOST_SUMS) {
+      const last = this.previous(path.at(-1)!), isKnown = !!last && 'how' in last && this.befores.has(last);
+      value = !last || !('how' in last) ? last : this.leftAfter(isKnown ? this.befores.get(last) : undefined, last);
+      if (!last || !('how' in last) || value || isKnown || last.added === undefined) break;
+      path.push(last);
+    }
+    for (const one of path.reverse()) {
+      this.befores.set(one, value);
+      value = this.leftAfter(value, one);
+    }
+    return this.befores.get(write);
   }
 
-  private resultOf(write: CellWrite): CellWrite {
-    if (write.stored !== undefined || write.how === 'deleted') return write;
-    const isOwn = ({ read }: Look): boolean => read.requestId !== null && read.requestId === write.requestId;
-    const look = this.looks.find((one) => (one.isSure || isOwn(one)) && this.saw(heldBy(one), write)), held = look && heldBy(look);
-    if (!held || this.mayFollow(write, held) || this.writes.some((other) => other !== write && this.follows(other, write) !== false && this.saw(held, other) !== false)) return write;
-    // One that began before may have seen the result already.
-    const was = this.valueBefore(write), early = this.looks.filter((one) => one.isSure && one.read.at <= held.from && this.saw(heldBy(one), write) === null);
-    return early.some(({ read }) => !isSame(read, held) && !(was && isSame(was, read))) ? write : { ...write, value: look.read.value, stored: look.read.stored };
+  /** What the write left, if that is certain. */
+  private leftOf(write: CellWrite): Value | undefined {
+    return this.leftAfter(write.added === undefined ? undefined : this.valueBefore(write), write);
+  }
+
+  /** `before`: what the cell held when this write came. */
+  private leftAfter(before: Value | undefined, write: CellWrite): Value | undefined {
+    const left = valueOf(write);
+    if (left || write.how === 'deleted') return left;
+    // The request itself may have looked at what it had done.
+    const own = write.requestId === null ? undefined : this.looks.find((look) => look.read.requestId === write.requestId && this.saw(heldBy(look), write));
+    if (own && !this.mayBeOver(write, heldBy(own))) return own.read;
+    return before && write.added !== undefined ? add(before, write.added) : undefined;
+  }
+
+  /** The look or the write that tells what was there when this write came. Undefined: something else may have changed it since, or nothing is known. */
+  private previous(write: CellWrite): CellRead | CellWrite | undefined {
+    const { writes, looks } = this, place = writes.indexOf(write);
+    // Only those that ended at about the same time have no order.
+    for (let i = place - 1; i >= 0 && writes[i]!.at < write.at + LAG; i--) if (this.follows(writes[i]!, write) === null) return undefined;
+    let last: CellWrite | undefined;
+    for (let i = place + 1; i < writes.length && (!last || writes[i]!.at > write.at - LAG); i++) {
+      const isLater = this.follows(writes[i]!, write);
+      if (isLater === null) return undefined;
+      if (!isLater) last ??= writes[i];
+    }
+    const own = (look: Look | undefined): boolean => !!look && look.read.requestId !== null && look.read.requestId === write.requestId;
+    const sees = (look: Look): boolean => !last || !!this.saw(heldBy(look), last);
+    const isBefore = (look: Look): boolean => (own(look) ? look.read.at < write.ranAt : look.read.at <= this.startOf(write));
+    let look: Look | undefined;
+    for (let i = looks.length - 1; i >= 0 && !look && !(last && looks[i]!.read.at < last.ranAt); i--) {
+      const one = looks[i]!;
+      if (one.isSure && one.read.at <= write.at && isBefore(one) && sees(one)) look = one;
+    }
+    if (this.changes.some((change) => mayChange(change) && this.follows(change, write) !== true && (look ? !this.sawChange(heldBy(look), change) : !last || this.follows(change, last) !== false))) return undefined;
+    if (own(look)) return look!.read;
+    // A server that hangs tells of its write late. So what others saw since the request began may already be what this write left. Any other value came from somebody else.
+    const isNext = !!last && last.requestId === write.requestId, since = isNext || write.requestId === null ? this.startOf(write) : this.store.request(write.requestId)?.at ?? this.startOf(write);
+    const base = lastOf(looks, (one) => one.isSure && one.read.at <= since && sees(one))?.read, was = base ?? (last && valueOf(last));
+    const left = valueOf(write) ?? (was && write.added !== undefined ? add(was, write.added) : undefined);
+    const isOther = (one: Look): boolean => one.isSure && one.read.at > since && one.read.at <= write.at && !own(one) && sees(one)
+      && !(was && (isSame(was, one.read) || (left && isSame(left, one.read))));
+    return looks.some(isOther) ? undefined : base ?? last;
   }
 
   /** `older`: the writes from before the value. `others`: the looks at another value before it. */
   private before(shown: Held, writer: CellWrite | null, older: CellWrite[], others: Look[]): Past['before'] {
-    const [last] = older, left = writer && valueOf(this.withResult(writer)), known = last && this.withResult(last), value = known && valueOf(known);
+    const [last] = older, left = writer && this.leftOf(writer), known = last && this.withResult(last), value = last && this.leftOf(last);
     const early = writer ? this.looks.filter((look) => {
       const seen = look.isSure && this.saw(heldBy(look), writer);
       return look.isSure && (seen === false || (seen === null && look.read.at <= Math.min(writer.at, shown.at) && !!left && !isSame(left, look.read)));
@@ -198,6 +293,8 @@ export class Timeline {
     const between = this.changes.filter((change) => mayChange(change) && (look ? !this.sawChange(heldBy(look), change) : !last || this.follows(change, last) !== false)
       && (writer ? this.follows(change, writer) !== true : this.sawChange(shown, change) !== false));
     if (between.length > (writer ? 0 : 1)) return null;      // without a writer it may have been the one
+    // It left something else than this value. So something is missing, and nobody knows whether that came before it or after it.
+    if (!look && !writer && known?.stored === undefined && known?.how === 'computed') return null;
     if (known && (!look || (value && isSame(value, look.read)))) return known;
     return !look || this.store.forgotWrites || isSame(look.read, shown) ? null : look.read;
   }

@@ -1,13 +1,14 @@
 import { parse } from 'libpg-query';
 import type { ColumnRef, DeleteStmt, InsertStmt, Node, RangeVar, ReturningClause, SelectStmt, UpdateStmt, WithClause } from 'libpg-query';
 import type { Scalar, Stored } from '../shared/protocol.js';
+import { amountOf } from './stored.js';
 
 export interface TableRef { schema: string | null; table: string }                     // schema null: the search path decides
 export interface Source extends TableRef { written: boolean }                          // written: its rows come out of a write in WITH
 /** A parameter or a constant. */
 export interface Given { value: Scalar | undefined; casts: string[] }                  // undefined: the value was not kept; casts: from the inside out
-/** What a column is set to. 'kept': `COALESCE(null, column)` writes nothing. excluded: what VALUES gave this column. */
-export type Term = Given | 'computed' | 'kept' | { excluded: string; orKept: boolean };
+/** What a column is set to. 'kept': `COALESCE(null, column)` writes nothing. excluded: what VALUES gave this column. added: `column + 1`, `column - 1`. */
+export type Term = Given | 'computed' | 'kept' | { excluded: string; orKept: boolean } | { added: number };
 export interface Named { schema: string | null; name: string | null; column: string }  // a column and the name in front of it
 export interface Equality extends Named { given: Given }
 export interface Asked extends Named { is: boolean; given: Given }                     // WHERE wants rows where the column is (or is not) this
@@ -172,8 +173,13 @@ class Reader {
   private term(node: Node | undefined, column: string | null, table: string | null): Term {
     const plain = this.given(node) ?? excluded(node);
     if (plain) return plain;
-    const args = part(node, 'CoalesceExpr')?.args ?? [], first = this.given(args[0]), given = excluded(args[0]), rest = named(args[1]);
-    const orKept = column !== null && args.length === 2 && rest?.column === column && (rest.name === null || rest.name === table);
+    const isColumn = (one: Named | null): boolean => column !== null && one?.column === column && (one.name === null || one.name === table);
+    const sum = part(node, 'A_Expr'), sign = sum?.kind === 'AEXPR_OP' ? word(sum.name?.at(-1)) : '', [left, right] = [sum?.lexpr, sum?.rexpr];
+    const amount = (sign === '+' || sign === '-') && isColumn(named(left)) ? right : sign === '+' && isColumn(named(right)) ? left : undefined;
+    const added = amountOf(this.given(amount)?.value);
+    if (added !== undefined) return { added: sign === '-' ? -added : added };
+    const args = part(node, 'CoalesceExpr')?.args ?? [], first = this.given(args[0]), given = excluded(args[0]);
+    const orKept = args.length === 2 && isColumn(named(args[1]));
     if (first && first.value !== null) return first;
     if (first && orKept) return 'kept';
     return given && orKept ? { ...given, orKept } : 'computed';

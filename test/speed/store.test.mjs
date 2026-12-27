@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
+import { answerPage } from '../../dist/collector/api.js';
 import { HistoryStore } from '../../dist/collector/store.js';
 
 const COLUMNS = { id: 'text', name: 'text', price: 'numeric', stock: 'int4', created_at: 'timestamptz' };
@@ -47,6 +48,30 @@ test('a route saves 33,000 rows one by one, more than the history holds: a batch
     assert.ok(took < 1_000, `${Math.round(took)} ms after ${i} rows. The app waits ten seconds for an answer`);
   }
   assert.equal(store.writes({ db: 'shop:5:1', schema: 'public', table: 'products', key: { id: 'p32999' }, column: 'stock' }).length, 1);
+});
+
+test('a counter with 30,000 writes: a card takes less than 200 ms, for the first value and for the last one', async () => {
+  const store = new HistoryStore(), count = 30_000, sources = { store, root: () => null, readNow: async () => ({ stored: String(count) }) };
+  const field = (name, columnId) => ({ name, codeName: null, tableId: 20_000, columnId });
+  const query = (requestId, at, text, more) => ({ t: 'sql', via: null, db: 'local', tx: null, text, params: ['p1'], requestId, site: { file: 'app/page.tsx', line: 3 }, at, fields: [], rows: [], rowCount: 1, truncated: false, error: null, ...more });
+  const load = (i, at) => [{ t: 'request', id: `page${i}`, method: 'GET', path: '/', at }, query(`page${i}`, at + 5, 'select id, stock from products', { fields: [field('id', 1), field('stock', 4)], rows: [['p1', i]] }), { t: 'response', id: `page${i}`, status: 200, at: at + 6 }];
+  await store.add([catalog, ...load(0, 1), { t: 'request', id: 'import', method: 'POST', path: '/api/import', at: 900 }], 'run');
+  for (let i = 1; i <= count; i += 500) await store.add(Array.from({ length: 500 }, (_, n) => {
+    const at = 1_000 + (i + n) * 300, one = query('import', at, 'update products set stock = stock + 1 where id = $1');
+    return (i + n) % 20 ? [one] : [one, ...load(i + n, at + 10)];
+  }).flat(), 'run');
+  assert.equal(store.writes({ db: 'shop:5:1', schema: 'public', table: 'products', key: { id: 'p1' }, column: 'stock' }).length, count);
+  for (const value of [0, count]) {
+    const times = [];
+    for (let round = 0; round < 5; round++) {
+      const start = performance.now(), shown = { text: String(value), locales: ['en-US'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, origin: null };
+      const card = await answerPage(sources, 'card', { requestIds: [`page${value}`], shown, label: null, page: '/', lang: 'en' });
+      times.push(performance.now() - start);
+      assert.deepEqual([card.writerSeen, card.writes.length, card.later.length], value ? [true, 10, 0] : [false, 0, 5]);
+      assert.equal((value ? card.writes : card.later)[0].value, count, 'what the last write left');
+    }
+    assert.ok(times.sort((a, b) => a - b)[2] < 200, `${times.map(Math.round)} ms for the value ${value}`);
+  }
 });
 
 const LIST = { id: 'text', title: 'text', status: 'text', price: 'numeric', stock: 'int4', active: 'bool', created_at: 'timestamptz', updated_at: 'timestamptz', category: 'text', owner_id: 'int4' };

@@ -32,9 +32,9 @@ export function story() {
       requests.get(requestId)?.queries.push(siteOf(site));
       return steps;
     },
-    write(requestId, cell, value, { site, how = 'literal', at: given, ranAt, stored = value === undefined || value === null ? value : String(value) } = {}) {
+    write(requestId, cell, value, { site, how = 'literal', at: given, ranAt, added, stored = value === undefined || value === null ? value : String(value) } = {}) {
       const time = when(given);
-      writes.push({ requestId, site: siteOf(site), at: time, ranAt: ranAt ?? time, cell, value, stored, how });
+      writes.push({ requestId, site: siteOf(site), at: time, ranAt: ranAt ?? time, cell, value, stored, how, ...(added !== undefined && { added }) });
       const request = requests.get(requestId);
       if (request) {
         request.writes++;
@@ -86,7 +86,7 @@ export function story() {
     },
     writes: (cell) => newestFirst(writes.filter((write) => same(write.cell, cell))),
     looks: (cell) => reads.filter((read) => !read.fromWrite && same(read.cell, cell)).sort((a, b) => a.at - b.at)
-      .map((read) => ({ read, from: requests.get(read.requestId)?.at ?? read.at, isSure: true })),
+      .map((read) => { const from = requests.get(read.requestId)?.at ?? read.at; return { read, since: from, from, isSure: true }; }),
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
     forgot: () => false,
