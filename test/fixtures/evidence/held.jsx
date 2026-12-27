@@ -54,6 +54,12 @@ function ListByPlace() {
   const [orders, change] = useOrders();
   return <ul data-now={statusOf(orders, 14)}>{orders.map((order, i) => <li key={i}><b data-t={`row-${order.id}`}>{order.status}</b></li>)}<button data-t="act" onClick={() => change(14)}>Ship 14</button></ul>;
 }
+/** The first rows came from the server, so the props have the old value of order 14 for ever. */
+function Board({ initial }) {
+  const [orders, setOrders] = useState(initial);
+  return <ul data-now={statusOf(orders, 14)}>{orders.map((order) => <li key={order.id}>{order.customer} <b data-t={`row-${order.id}`}>{order.status}</b></li>)}
+    <button data-t="act" onClick={async () => { const order = await ship(14); setOrders((all) => all.map((one) => (one.id === 14 ? order : one))); }}>Ship 14</button></ul>;
+}
 /** Every row keeps its own copy, and the list does not reach it any more. */
 function CopyRow({ order }) {
   const [mine] = useState(order);
@@ -93,5 +99,5 @@ function Notes({ initial }) {
   return <main data-now={status} title={notes.join()}><b data-t="written">pending</b><button data-t="act" onClick={() => setStatus('shipped')}>Ship</button></main>;
 }
 
-const { order, review } = window.data;
-show({ Filtered, Bulk, Notes: <Notes initial={order} />, Tabs, Select, OrderView: <OrderView initial={order} />, OrderButtons: <OrderButtons initial={order} />, Parent, Rating: <Rating initial={review} />, List, ListByPlace, Copies, Selected });
+const { order, orders, review } = window.data;
+show({ Board: <Board initial={orders} />, Filtered, Bulk, Notes: <Notes initial={order} />, Tabs, Select, OrderView: <OrderView initial={order} />, OrderButtons: <OrderButtons initial={order} />, Parent, Rating: <Rating initial={review} />, List, ListByPlace, Copies, Selected });

@@ -298,6 +298,7 @@ for (const [name, asked, held, orders = PAIR, now = 'shipped'] of [
   ['Rating', 'n-30', [40], [], '40'],
   ['List', 'row-12', [], [...PAIR, order(14, 'pending')]],
   ['ListByPlace', 'row-12', [], [...PAIR, order(14, 'pending')]],
+  ['Board', 'row-12', [], [...PAIR, order(14, 'pending')]],
   ['Copies', 'row-12', []],
   ['Selected', 'selected', []],
   ['Filtered', 'row-12', [], [...PAIR, order(14, 'pending')]],
@@ -309,7 +310,7 @@ for (const [name, asked, held, orders = PAIR, now = 'shipped'] of [
     return { id: `${body ? 'PUT' : 'GET'} ${address}`, json: kind === 'reviews' ? { id: 7, ...body } : id ? order(Number(id), body?.status ?? 'pending') : orders };
   };
   await Promise.all(Object.keys(REACTS).map(async (version) => {
-    const page = await open(version, 'held', name, { data: { order: order(12, 'pending'), review: { id: 7, rating: 30 } }, texts: ['act', ...(name === 'Select' ? [] : [asked])], answer });
+    const page = await open(version, 'held', name, { data: { order: order(12, 'pending'), orders, review: { id: 7, rating: 30 } }, texts: ['act', ...(name === 'Select' ? [] : [asked])], answer });
     try {
       await page.click('[data-t="act"]');
       await page.waitForSelector(`[data-now="${now}"]`);
