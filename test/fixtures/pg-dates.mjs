@@ -14,6 +14,9 @@ const read = async (how, from = pool) => {
   await from.query({ text: `${READ} -- ${how}`, values: [given] });
 };
 await read('as pg does');
+// The first is before Christ. Postgres gets them back as `pg` has read them.
+const { rows: [far] } = await pool.query("select '0044-03-15 12:00:00 BC'::timestamp as past, '12026-07-27 12:00:00'::timestamp as future -- far, read");
+const { rows: [same] } = await pool.query("select $1::timestamp = '0044-03-15 12:00:00 BC' as past, $2::timestamp = '12026-07-27 12:00:00' as future -- far, sent", [far.past, far.future]);
 
 const { builtins } = pg.types;
 let calls = 0;
@@ -42,4 +45,4 @@ for (const parseInputDatesAsUTC of [false, true]) {
   held.push((await pool.query(`${HELD} -- sent`, [sent])).rows[0]);
 }
 await pool.end();
-process.stdout.write(JSON.stringify({ held, calls }));
+process.stdout.write(JSON.stringify({ held, calls, same }));

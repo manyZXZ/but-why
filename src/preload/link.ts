@@ -4,11 +4,11 @@ import http, { type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
 import { readOwnFile } from '../shared/own-file.js';
-import { proofOf } from '../shared/proof.js';
+import { askForProof } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { isOn, quietly } from './guard.js';
 
-interface Target { url: string; token: string }
+export interface Target { url: string; token: string }
 type Item = AppEvent | (() => void);                         // a function is called once everything before it has arrived
 /** What goes out in one request. Without an answer the collector may have it all the same: it goes again as it was, under its number. */
 interface Batch { no: number; token: string; items: Item[] }
@@ -24,6 +24,7 @@ const BATCH = 500;
 const PAUSE = 500;                                           // ms between two looks for a collector
 const FAREWELL = 500;                                        // ms a process that ends may stay for the last events
 const HASTE = 500;                                           // ms a question of the page may wait for the events before it
+const DOUBTS = 3;                                            // answers in a row that only a web server gave, until its port counts as taken
 
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
@@ -43,6 +44,7 @@ let wake = (): void => {};
 const lasting = new Map<string, AppEvent>();                 // what a new collector needs before anything else
 let greeted = '';                                            // the token of the collector that has it
 let replaced = '';                                           // the token of one whose port another program has now
+let doubts = 0;
 
 /** Sends an event to the collector. A collector that cannot be reached is not an error. */
 export function send(event: AppEvent): void {
@@ -106,41 +108,54 @@ export async function delivered(): Promise<void> {
 const headersOf = ({ token }: Target, text: string, batch = 0): Record<string, string | number> =>
   ({ ...headers, 'x-but-why-batch': batch, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
 
-/** Whether the collector itself answers. Who else has its port is not asked again. */
-function isFrom({ token }: Target, response: IncomingMessage): boolean {
-  if (response.headers['x-but-why-proof'] === proofOf(token)) return true;
-  replaced = token;
-  response.destroy();
-  return false;
+/**
+ * What an answer to `/health` without the proof means: another program has the port, and it is not asked again. Except after 400 and
+ * 408, which a web server sends by itself, as when this process stood at a breakpoint for a minute before it could ask.
+ */
+function judge({ token }: Target, { statusCode }: IncomingMessage): void {
+  if ((statusCode !== 400 && statusCode !== 408) || ++doubts >= DOUBTS) replaced = token;
 }
 
 /** A kept connection. Nothing of the app goes out on it before the collector has proven that it is there: another program may have its port. */
 class Line {
   proven: Socket | undefined;
+  private token = '';                                        // of the collector that has proven itself on it
   private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
+
+  /** As long as this connection is open, nobody else can have the collector's port. */
+  isOpen({ token }: Target): boolean {
+    return token === this.token && !!this.proven?.writable;
+  }
 
   /** False: no collector took it. Any answer of the collector counts, the same batch would only fail again. */
   async post(to: Target, path: string, body: unknown, batch?: number): Promise<boolean> {
     const text = JSON.stringify(body);
     // The collector may have closed a kept connection a moment ago. Then a new one tells whether it is still there.
-    return (this.proven?.writable && await this.call(to, path, text, batch)) || (await this.prove(to) && this.call(to, path, text, batch));
+    return (this.isOpen(to) && await this.call(to, path, text, batch)) || (await this.prove(to) && this.call(to, path, text, batch));
   }
 
+  /** Lets the collector prove itself. The token does not go out for that. */
   async prove(to: Target): Promise<boolean> {
     return to.token !== replaced && this.call(to, '/health');
   }
 
   private call(to: Target, path: string, text?: string, batch?: number): Promise<boolean> {
-    const options = text === undefined ? { headers: { authorization: `Bearer ${to.token}` } } : { method: 'POST', headers: headersOf(to, text, batch) };
+    const proof = askForProof(to.token);
+    const options = text === undefined ? { headers: proof.headers } : { method: 'POST', headers: { ...headersOf(to, text, batch), ...proof.headers } };
     return new Promise((resolve) => {
       const call = request(to.url + path, { ...options, agent: this.agent }, (response) => {
-        const isIt = isFrom(to, response);
-        if (isIt) this.proven = response.socket;
+        const isIt = proof.isIn(response);
+        if (isIt) [this.proven, this.token, doubts] = [response.socket, to.token, 0];
+        else {
+          if (path === '/health') judge(to, response);
+          response.destroy();
+        }
         response.on('error', () => {}).on('close', () => resolve(isIt)).resume();
       });
       call.on('error', () => resolve(false)).on('timeout', () => call.destroy()).on('socket', (socket) => {
         socket.unref();
-        if (text !== undefined && socket !== this.proven) call.destroy();         // before anything is written
+        // Before anything is written. In the meantime another question may have found out who is there.
+        if (to.token === replaced || (text !== undefined && socket !== this.proven)) call.destroy();
       });
       call.end(text);
     });
@@ -149,15 +164,19 @@ class Line {
 
 const eventLine = new Line(), answerLine = new Line();       // an answer does not wait for the events
 
+/** Whether the collector itself has this address. It proves that once, and again when the connection on which it did has ended. */
+export async function isCollector(to: Target): Promise<boolean> {
+  return eventLine.isOpen(to) || eventLine.prove(to);
+}
+
 /** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
 function lastWords(): void {
   const events = waiting.filter((item) => typeof item !== 'function');
-  const line = eventLine.proven;
-  if (!events.length || !target || !line?.writable) return;
+  if (!events.length || !target || !eventLine.isOpen(target)) return;
   const text = JSON.stringify(events);
   const head = Object.entries(headersOf(target, text, ++count)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
   // The same connection, so nothing overtakes the last request.
-  line.write(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n${text}`);
+  eventLine.proven!.write(`POST /events HTTP/1.1\r\nhost: ${new URL(target.url).host}\r\n${head}\r\n${text}`);
 }
 
 /** Only an address on this computer: what the app reads from its database never leaves it. */
@@ -207,9 +226,11 @@ export function listen(answers: Answers): void {
 
 /** One long answer with a command per line. Resolves when it ends. */
 function commands(to: Target, take: (command: Command) => Promise<void>): Promise<void> {
+  const proof = askForProof(to.token);
   return new Promise((resolve) => {
-    const call = request(`${to.url}/commands`, { agent: patient, headers: { ...headers, authorization: `Bearer ${to.token}` } }, (response) => {
-      if (isFrom(to, response)) deliver();                   // a new collector knows nothing of this process yet
+    const call = request(`${to.url}/commands`, { agent: patient, headers: { ...headers, ...proof.headers, authorization: `Bearer ${to.token}` } }, (response) => {
+      if (proof.isIn(response)) deliver();                   // a new collector knows nothing of this process yet
+      else response.destroy();
       let rest = '';
       response.setEncoding('utf8').on('data', (part: string) => {
         const lines = (rest + part).split('\n');

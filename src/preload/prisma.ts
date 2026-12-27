@@ -118,7 +118,7 @@ function introduce(client: Client): string | null {
   }
   watchTransactions(client._engine);
   send({ t: 'models', db, models: modelsOf(client) });
-  readWithPrisma(db, client);
+  readWithPrisma(db, client, reasonOf);
   return db;
 }
 

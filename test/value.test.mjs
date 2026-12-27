@@ -19,9 +19,13 @@ test('columns that hold a secret', () => {
 test('names of columns and whether their value is hidden, in snake_case and camelCase', () => {
   const secret = `pass user_pass passcode pincode pin_code pw cvc cvv totp otp jwt cookie session_id sid connection_string dsn iban card_number recovery_code recovery_codes
     backup_code backup_codes verification_code reset_code auth_code security_code access_tokens refresh_tokens session_tokens auth_tokens api_tokens device_tokens push_tokens
-    reset_tokens stripe_key password_hash session_token two_factor_backup_codes user_session_id api_key2 APIkey used_token`;
+    reset_tokens stripe_key password_hash session_token two_factor_backup_codes user_session_id api_key2 APIkey used_token
+    pwhash confirmation_code access_code invite_code security_answer bearer csrf nonce signature private_pem pem seed_phrase mnemonic wallet_seed magic_link
+    database_url database_uri db_url db_uri redis_url redis_uri mongo_url mongo_uri mongodb_uri amqp_url amqp_uri webhook_url webhook_uri slack_webhook_url DATABASE_URL
+    gizli_soru gizli_cevap dogrulama_kodu guvenlik_kodu onay_kodu davet_kodu kurtarma_kodu doğrulama_kodu güvenlik_kodu GÜVENLİK_KODU`;
   const open = `tokens input_tokens output_tokens total_tokens max_tokens token_price sort_key s3_key object_key storage_key file_key image_key cache_key translation_key content_hash
-    file_hash commit_hash pin_count secretary anahtar_kelime country_code zip_code code status_code error_code token_count api_tokens_used passenger_count compass passed_at`;
+    file_hash commit_hash pin_count secretary anahtar_kelime pass_rate boarding_pass token_name foreign_key country_code zip_code code status_code error_code token_count api_tokens_used passenger_count compass passed_at
+    url image_url website_url db_name database webhook_name announcement designature gizli posta_kodu urun_kodu`;
   const wrong = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/)
     .flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())]).filter((name) => isSecret(name) !== hidden));
   assert.deepEqual(wrong, []);

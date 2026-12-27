@@ -51,4 +51,7 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
     loaded: (info) => { quietly(() => loaded(info)); },
     source: (file, source, text) => { quietly(() => keepSource(file, source, text)); },
   });
+  // Next.js sets `TURBOPACK` for its server process, unless it runs with webpack. Then the tool does not see the libraries in its code.
+  const [, main = ''] = process.argv;
+  if (/[\\/]next[\\/]dist[\\/]server[\\/]lib[\\/]start-server\.js$/.test(main) && !process.env.TURBOPACK) tell('Next.js (webpack)', false, main);
 });

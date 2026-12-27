@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { startApp, until } from './support/app.mjs';
+import { startStranger } from './support/collector.mjs';
 import { freePort } from './support/postgres.mjs';
 import { startRecorder } from './support/recorder.mjs';
 
@@ -313,6 +317,31 @@ test('relay: a question comes after everything that the app has sent before it, 
     recorder.hold = () => {};
     recorder.answer = () => ({});
   }
+});
+
+test('relay: another program has the port of the collector. It gets neither the question nor the key, and the page hears what it hears of a dead one', async (t) => {
+  const [first, next, folder] = [await startRecorder(), await startRecorder(), await mkdtemp(path.join(tmpdir(), 'but-why-relay-'))];
+  t.after(() => Promise.all([first.stop(), next.stop(), rm(folder, { recursive: true, force: true })]));
+  [first.answer, next.answer] = [() => ({ line: 'first' }), () => ({ line: 'next' })];
+  const file = path.join(folder, 'collector.json');
+  const lonely = await startApp(command, { env: { ...first.env, BUT_WHY_FILE: file } });
+  t.after(() => lonely.stop());
+  const ask = async () => JSON.parse((await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{"tab":"t1"}' })).body);
+  for (const _ of range(3)) assert.deepEqual(await ask(), { line: 'first' });
+  assert.equal(first.looks, 1);
+
+  first.strange = true;                                      // an answer that is not from the collector does not reach the page
+  const nobody = { error: `Error: connect ECONNREFUSED ${new URL(first.env.BUT_WHY_URL).host}` };
+  assert.deepEqual(await ask(), nobody);
+  await first.stop();
+  assert.deepEqual(await ask(), nobody);
+  const { asked } = await startStranger(t, { port: new URL(first.env.BUT_WHY_URL).port });
+  assert.deepEqual(await Promise.all([ask(), ask()]), [nobody, nobody]);
+  assert.deepEqual(asked, ['GET /health x-but-why-question']);
+
+  await writeFile(file, JSON.stringify({ url: next.env.BUT_WHY_URL, token: next.env.BUT_WHY_TOKEN }));
+  assert.deepEqual([await ask(), await ask()], [{ line: 'next' }, { line: 'next' }]);
+  assert.deepEqual([asked.length, next.looks, lonely.output], [1, 1, []]);
 });
 
 test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {

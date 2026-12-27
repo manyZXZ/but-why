@@ -36,6 +36,7 @@ let claimer: Claimer | null = null;
 let settings: { parseInputDatesAsUTC?: boolean } = {};
 const connections = new WeakMap<object, Connection>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
+const astray = new WeakSet<object>();                        // the rows of queries that ran with a search path of their own
 const introduced = new Map<string, string>();                // by database: the options of the client whose settings the catalog comes from
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
@@ -86,6 +87,11 @@ export function watchPool(Pool: Function): void {
 /** The database of a pool. Null: it had no connection yet. */
 export function dbOfPool(pool: object): string | null {
   return databases.get(pool) ?? null;
+}
+
+/** Whether these rows, the very list that `pg` gave, come from a connection with a search path of its own. */
+export function hasOwnPath(rows: object): boolean {
+  return astray.has(rows);
 }
 
 /** The pool has a connection for the app, or none. `asked`: for a query of the pool. */
@@ -164,10 +170,11 @@ function ask([config, second]: unknown[]): Asked | null {
   return { text, params: list.map((value) => stored(value, 0, parseInputDatesAsUTC)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
 }
 
-/** What reaches the client while the pool hands it `given`: that query, or a statement that the client sends for it. */
+/** What reaches the client while the pool hands it `given`: that query, perhaps with a comment of the client, or a statement that the client sends for it. */
 function askInPool(given: Asked, args: unknown[]): Asked | null {
   const [config] = args;
-  if ((typeof config === 'string' ? config : (config as Config | null)?.text) === given.text) return given;
+  const text = typeof config === 'string' ? config : (config as Config | null)?.text;
+  if (typeof text === 'string' && text.includes(given.text)) return { ...given, text };
   const own = ask(args);
   return own && { ...own, call: { requestId: given.call.requestId, site: given.call.site } };
 }
@@ -187,7 +194,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   const statements = results.length > 1 || (error && txWord(text)) || moves ? statementsOf(text) : [text];
   let words = statements.map(txWord);
   if (error && words.length > 1) {                           // how far it came is not known
-    if (moves && words.some((word) => word && word.state !== 'begin')) path.lose();
+    if (words.some((word) => word && word.state !== 'begin')) path.lose(moves);
     words = [];
   }
   const seen = introduced.get(db) ?? options;
@@ -200,25 +207,26 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   for (const [i, word] of words.entries()) {
     if (moves && !error) path.follow(statements[i]!, params);
     ownPath ||= path.own;
-    if (!word || word.state === 'release') continue;
+    if (!word) continue;
     if (word.state === 'begin') {
       if (!error) open(client, connection);
       tx ??= connection.tx;
       continue;
     }
     const { state, savepoint } = word;
-    const end = state === 'savepoint' ? null : ends.shift();
+    const end = state === 'savepoint' || state === 'release' ? null : ends.shift();
     if (!connection.tx) continue;
-    if (state === 'savepoint' || state === 'rollback-to') {
-      if (error) continue;
-      changes.push({ tx: connection.tx, state, savepoint });
-      if (state === 'savepoint') path.savepoint(savepoint);
-      else path.rollbackTo(savepoint);
+    if (state === 'commit' || state === 'rollback') {
+      changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
+      path.end(end === 'COMMIT');
+      connection.tx = word.chain && !error ? randomUUID() : null;
       continue;
     }
-    changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
-    path.end(end === 'COMMIT');
-    connection.tx = word.chain && !error ? randomUUID() : null;
+    if (error) continue;
+    if (state === 'savepoint') path.savepoint(savepoint);
+    else if (state === 'release') path.release(savepoint);
+    else path.rollbackTo(savepoint);
+    if (state !== 'release') changes.push({ tx: connection.tx, state, savepoint });
   }
   if (!connection.tx) path.end(!error);
 
@@ -230,6 +238,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
 
 function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[], ownPath = false): void {
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
+  if (ownPath && result?.rows) astray.add(result.rows);
   send({
     t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
     rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
@@ -277,19 +286,19 @@ export interface TxWord { state: 'begin' | 'commit' | 'rollback' | 'savepoint' |
   chain: boolean }                                           // chain: the next transaction starts at once
 
 const START = String.raw`^(?:\s|--.*\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
-const mark = new RegExp(String.raw`${START}(savepoint|rollback\s+(?:(?:work|transaction)\s+)?to(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)`, 'i');
-const block = new RegExp(String.raw`${START}(begin|start\s+transaction|commit|end|rollback|abort|release)\b(?!\s+prepared\b)`, 'i');
+const mark = new RegExp(String.raw`${START}(savepoint|(?:rollback\s+(?:(?:work|transaction)\s+)?to|release)(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)`, 'i');
+const block = new RegExp(String.raw`${START}(begin|start\s+transaction|commit|end|rollback|abort)\b(?!\s+prepared\b)`, 'i');
 
 /** What this statement does to the transaction. Null: it is none of the words for that. */
 export function txWord(text: string): TxWord | null {
   const [, how, name] = mark.exec(text) ?? [];
   if (how && name) {
     const savepoint = name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name.toLowerCase();
-    return { state: /^s/i.test(how) ? 'savepoint' : 'rollback-to', savepoint, chain: false };
+    return { state: /^s/i.test(how) ? 'savepoint' : /^re/i.test(how) ? 'release' : 'rollback-to', savepoint, chain: false };
   }
   const word = block.exec(text)?.[1]?.toLowerCase();
   if (!word) return null;
-  const state = /^[bs]/.test(word) ? 'begin' : /^[ce]/.test(word) ? 'commit' : word === 'release' ? 'release' : 'rollback';
+  const state = /^[bs]/.test(word) ? 'begin' : /^[ce]/.test(word) ? 'commit' : 'rollback';
   return { state, savepoint: null, chain: /\band\s+chain\b/i.test(text) };
 }
 
@@ -343,17 +352,19 @@ function stored(value: unknown, type = 0, utc = false): Stored {
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return String(value);
-  if (isDate(value) && !Number.isNaN(value.getTime())) return utc ? value.toISOString().replace('Z', '+00:00') : localTime(value);
+  if (isDate(value) && !Number.isNaN(value.getTime())) return dateText(value, utc);
   const { toFixed } = value as { toFixed?: unknown };        // a decimal number of some library
   return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
 }
 
-/** A date as `pg` sends it to Postgres, unless the app has set `parseInputDatesAsUTC`. */
-function localTime(date: Date): string {
+/** A date as `pg` sends it to Postgres: in local time, or in UTC for an app that has set `parseInputDatesAsUTC`. */
+function dateText(date: Date, utc: boolean): string {
+  const get = (unit: 'FullYear' | 'Month' | 'Date' | 'Hours' | 'Minutes' | 'Seconds' | 'Milliseconds'): number =>
+    (utc ? date[`getUTC${unit}` as const]() : date[`get${unit}` as const]());
   const pad = (number: number, length = 2): string => String(Math.abs(Math.trunc(number))).padStart(length, '0');
-  const year = date.getFullYear();
-  const offset = -date.getTimezoneOffset();
-  return `${pad(year < 1 ? year - 1 : year, 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-    + `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+  const year = get('FullYear');
+  const offset = utc ? 0 : -date.getTimezoneOffset();
+  return `${pad(year < 1 ? year - 1 : year, 4)}-${pad(get('Month') + 1)}-${pad(get('Date'))}`
+    + `T${pad(get('Hours'))}:${pad(get('Minutes'))}:${pad(get('Seconds'))}.${pad(get('Milliseconds'), 3)}`
     + `${offset < 0 ? '-' : '+'}${pad(offset / 60)}:${pad(offset % 60)}${year < 1 ? ' BC' : ''}`;
 }

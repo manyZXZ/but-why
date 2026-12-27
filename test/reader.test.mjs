@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import net from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import pg from 'pg';
+import { parse } from 'pg-connection-string';
 import { askPg, readCell, readWithPg } from '../dist/preload/reader.js';
-import { startApp, until, watchedEnv } from './support/app.mjs';
+import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
-import { startPostgres } from './support/postgres.mjs';
+import { freePort, startPostgres } from './support/postgres.mjs';
 
 let postgres;
 let databases = 0;
@@ -55,13 +58,17 @@ describe('the reader', { concurrency: 4 }, () => {
 
   test('tells the catalog, again when asked', async (t) => {
     const db = await database(t, `create type kind as enum ('a'); create domain cents as numeric(10,2); create schema shop;
-      create table shop.items (b int, a uuid, kind kind not null, price cents, seen timestamp(0), twice int generated always as (b * 2) stored, primary key (a, b));
+      create table shop.items (b int, a uuid, kind kind not null, price cents, seen timestamp(0), twice int generated always as (b * 2) stored,
+        label text generated always as (b || ' ' || (price * b)) stored, one int generated always as (1) stored, primary key (a, b));
       create view shop.dear as select price from shop.items; create materialized view shop.cheap as select price from shop.items;
       create function same() returns trigger language plpgsql as $$ begin return new; end $$;
       create trigger t before update on shop.items for each row execute function same();
       create table quiet (id text primary key references users); create trigger t1 after insert on quiet for each row execute function same();
-      create trigger t2 before insert on quiet for each statement execute function same(); create trigger t3 before delete on quiet for each row execute function same();
-      create trigger t4 before insert on quiet for each row execute function same(); alter table quiet disable trigger t4`);
+      create trigger t2 before insert on quiet for each statement execute function same();
+      create trigger t3 before insert on quiet for each row execute function same(); alter table quiet disable trigger t3;
+      create table kept (id int); create trigger t before delete on kept for each row execute function same();
+      create table days (day int) partition by range (day); create table day1 partition of days for values from (1) to (2); create table day2 partition of days for values from (2) to (3);
+      create trigger t before insert on day2 for each row execute function same()`);
     const app = await start(t, `${db.url}?options=-c%20search_path%3Dshop%2Cpublic`);
     await app.get('/coins');
     const { columns, ...catalog } = await app.catalog();
@@ -71,11 +78,12 @@ describe('the reader', { concurrency: 4 }, () => {
     const [{ oid }] = await db.sql(`select 'shop.items'::regclass::oid::int as oid`);
     const cents = (10 << 16) + 2 + 4;
     assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true, -1], ['a', 'uuid', true, -1], ['kind', 'enum', false, -1], ['price', 'numeric', false, cents],
-      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, true]].map(([column, type, primaryKey, modifier, generated = false], i) =>
+      ['seen', 'timestamp', false, 0], ['twice', 'int4', false, -1, ['b']], ['label', 'text', false, -1, ['b', 'price']], ['one', 'int4', false, -1, []]].map(([column, type, primaryKey, modifier, generated = null], i) =>
       ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey, modifier, generated, view: false, triggered: true })));
     const tables = new Map(columns.map(({ schema, table, view, triggered }) => [`${schema}.${table}`, { view, triggered }]));
     const [view, triggered] = [{ view: true, triggered: false }, { view: false, triggered: true }], plain = { view: false, triggered: false };
-    assert.deepEqual(Object.fromEntries(tables), { 'public.users': plain, 'public.quiet': plain, 'shop.items': triggered, 'shop.dear': view, 'shop.cheap': view });
+    assert.deepEqual(Object.fromEntries(tables), { 'public.users': plain, 'public.quiet': plain, 'public.kept': triggered, 'public.days': triggered, 'public.day1': plain, 'public.day2': triggered,
+      'shop.items': triggered, 'shop.dear': view, 'shop.cheap': view });
 
     await db.sql('alter table users add column nick text');
     assert.deepEqual(await app.collector.ask({ do: 'catalog', db: catalog.db }), { done: true });
@@ -95,14 +103,92 @@ describe('the reader', { concurrency: 4 }, () => {
     assert.deepEqual(app.output, []);
   });
 
-  test('its connection closes after five quiet seconds and opens again when it is needed', async (t) => {
+  test('its connection closes right after the catalog, soon after a read, and opens again when it is needed', async (t) => {
     const db = await database(t);
     const app = await start(t, db.url);
     await app.get('/coins');
     await app.catalog();
-    assert.equal((await db.ours()).length, 1);
-    await until(async () => (await db.ours()).length === 0, 'the end of the connection', 8_000);
+    await until(async () => (await db.ours()).length === 0, 'the end after the catalog', 3_000);
     assert.deepEqual(await app.read({}), { value: '50' });
+    await until(async () => (await db.ours()).length === 0, 'the end after the read', 3_000);
+    assert.deepEqual(await app.read({}), { value: '50' });
+  });
+
+  test('the questions of one card share a connection', async (t) => {
+    const db = await database(t);
+    const ask = askPg(new pg.Client(db.url));
+    const backend = async (keep) => (await ask('select pg_backend_pid()::text', [], keep))[0][0];
+    const first = await backend(500);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(await backend(), first);
+    await until(async () => !(await db.ours()).length, 'the end of the connection', 3_000);                    // nobody asked to keep it
+    assert.notEqual(await backend(), first);
+  });
+
+  test('a database can be dropped right after its use', async (t) => {
+    for (const work of [0, 300]) {                           // the catalog is still on its way, and it has arrived
+      const collector = await startCollector(t);
+      const name = `dropped${work}`;
+      await postgres.sql(`create database ${name}`);
+      const url = Object.assign(new URL(postgres.url), { pathname: name }).href;
+      const client = new pg.Client(url);
+      await client.connect();
+      await client.query('create table users (id text primary key, coins int not null)');
+      await client.end();
+      const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/drop.mjs'],
+        { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: url, ADMIN_URL: postgres.url, WORK: String(work) } });
+      assert.ok(Number(stdout) < 3_000, stdout);
+      assert.equal(stderr, '');
+    }
+  });
+
+  test('says nothing about a database that is gone', async (t) => {
+    const collector = await startCollector(t);
+    const { stderr } = await promisify(execFile)('node', ['--input-type=module', '-e', `
+      import pg from 'pg'; import { readWithPg } from './dist/preload/reader.js';
+      readWithPg('gone', new pg.Client(process.env.DATABASE_URL)); setTimeout(() => {}, 1_000);`],
+    { env: { ...process.env, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, DATABASE_URL: Object.assign(new URL(postgres.url), { pathname: 'dropped' }).href } });
+    assert.equal(stderr, '');
+  });
+
+  test('has no reader when the app reaches its database through a connector', async (t) => {
+    const { hostname, port } = new URL(postgres.url);
+    const instance = net.createServer((socket) => {
+      const server = net.connect(Number(port), hostname);
+      for (const [from, to] of [[socket, server], [server, socket]]) from.pipe(to).on('error', () => from.destroy());
+    }).listen(0, '127.0.0.1');
+    await once(instance, 'listening');
+    t.after(() => instance.close());
+
+    const db = await database(t);
+    const collector = await startCollector(t);
+    // The settings name a server that exists and would answer: the wrong one.
+    const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/connector.mjs'], { env: { ...process.env, ...watchedEnv(collector, process.cwd()),
+      INSTANCE_PORT: String(instance.address().port), PGHOST: hostname, PGPORT: port, PGUSER: 'postgres', PGPASSWORD: 'postgres', PGDATABASE: db.name } });
+    assert.equal(stdout, '50\n');
+    assert.match(stderr, new RegExp(`^but-why: .*${hostname}:${port}.*\\n$`));
+    assert.deepEqual(collector.events.filter(({ t: kind }) => kind === 'sql' || kind === 'catalog').map((event) => event.t), ['sql']);
+  });
+
+  test('has a reader wherever the settings and the socket agree', async (t) => {
+    const db = await database(t);
+    const cell = { db: db.name, schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins' };
+    for (const [name, options] of Object.entries({ localhost: { host: 'localhost' }, address: { host: '127.0.0.1' }, 'own socket': { stream: () => new net.Socket() } })) {
+      const app = new pg.Client({ ...parse(db.url), ...options });
+      await app.connect();
+      t.after(() => app.end());
+      readWithPg(`${db.name} ${name}`, app);
+      assert.equal(await readCell(cell, `${db.name} ${name}`), '50', name);
+    }
+  });
+
+  test('an app that stands still in a debugger does not keep a table locked', async (t) => {
+    const db = await database(t);
+    const child = spawn('node', ['test/fixtures/reader/paused.mjs'], { env: { ...process.env, DATABASE_URL: db.url }, stdio: 'ignore' });
+    t.after(() => stopTree(child));
+    await until(async () => (await db.sql(`select from pg_stat_activity where datname = $1 and state = 'idle in transaction' and query like 'select coins%'`, [db.name])).length,
+      'the question of the reader');
+    await db.sql(`begin; set local lock_timeout = '6s'; lock table users in access exclusive mode; rollback`);
   });
 
   test('a refused connection leaves the app alone, says so once and works later', async (t) => {
@@ -118,11 +204,11 @@ describe('the reader', { concurrency: 4 }, () => {
     assert.ok(app.collector.events.filter((event) => event.t === 'sql').length >= 2);
   });
 
-  test('a short script ends within a second, and its catalog arrives', async (t) => {
+  test('a short script ends soon, and its catalog arrives', async (t) => {
     const collector = await startCollector(t);
     const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/script.mjs'],
       { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: (await database(t)).url } });
-    assert.ok(Number(stdout) < 1_000, stdout);
+    assert.ok(Number(stdout) < 5_000, stdout);                                      // beside other tests; test/speed has the real limit
     assert.equal(stderr, '');
     assert.deepEqual(collector.events.filter(({ t: kind }) => kind === 'sql' || kind === 'catalog').map((event) => event.t).sort(), ['catalog', 'sql']);
   });
@@ -153,6 +239,11 @@ describe('the reader', { concurrency: 4 }, () => {
 
     readWithPg('as guest', new pg.Client(Object.assign(new URL(db.url), { username: `guest`, password: 'guest' }).href));
     await assert.rejects(readCell({ db: db.name, schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins' }, 'as guest'), /Row security/);
+  });
+
+  test('says why it cannot connect', async () => {
+    const port = await freePort();
+    await assert.rejects(askPg(new pg.Client({ host: 'localhost', port }))('select 1', []), { code: 'ECONNREFUSED', message: /ECONNREFUSED/ });
   });
 
   test('gives up after two seconds', async (t) => {
