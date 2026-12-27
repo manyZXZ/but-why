@@ -151,6 +151,13 @@ test('a click on plain text started only what starts in the click itself', async
   const { clickId, label } = await answered(page, '/api/text');
   assert.ok(clickId);
   assert.equal(label, 'Some text');
+  // A long text is no name.
+  await page.evaluate(() => { document.getElementById('text').textContent = 'A sentence that goes on for more than forty characters.'; });
+  await saves(page, 'text', '/api/long-text');
+  await page.click('#text');
+  const long = await answered(page, '/api/long-text');
+  assert.ok(long.clickId);
+  assert.equal(long.label, null);
   await close();
 });
 
@@ -199,6 +206,7 @@ test('XMLHttpRequest: the id is there when the app\'s own listener runs, and the
       xhr.open('GET', address);
       xhr.responseType = type;
       await new Promise((resolve) => { xhr.onload = resolve; xhr.send(); });
+      if (type === 'json') xhr.response.coins = 0;           // what the app does to its answer is not what the server said
       kept.push(window.__BUT_WHY_PAGE__.requests.at(-1).json);
     }
     return [kept, window.__BUT_WHY_PAGE__.requests.length];

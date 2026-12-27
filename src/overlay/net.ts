@@ -13,6 +13,7 @@ interface Action { id: string; element: Element; label: string | null; at: numbe
 const ID = 'x-but-why-request';
 const TAB = '__but-why-tab';
 const LABEL_LENGTH = 40;
+const TEXT_LENGTH = 1_000;
 const GUESS_MS = 1_000;
 const REQUESTS = 300;
 const JSON_BYTES = 2_000_000;
@@ -132,9 +133,9 @@ function onClick(event: MouseEvent): void {
   // A click on a label is followed by one on its field: both are the field.
   const element = (button instanceof HTMLLabelElement && button.control) || button || path[0];
   if (!element) return;
-  const text = nameOf(element);
-  const whole = button || ((element as HTMLElement).innerText ?? '').trim().length <= LABEL_LENGTH;
-  begin({ id: crypto.randomUUID(), element, label: whole ? text : null, at: performance.now(), sure: !!button,
+  // Text is a name only if it is short. `innerText` lays the page out, too slow for the background of a long list.
+  const named = button || ((element.textContent ?? '').length <= TEXT_LENGTH && ((element as HTMLElement).innerText ?? '').trim().length <= LABEL_LENGTH);
+  begin({ id: crypto.randomUUID(), element, label: named ? nameOf(element) : null, at: performance.now(), sure: !!button,
     enter: event.isTrusted && event.detail === 0 && !element.contains(focused()) });
 }
 
@@ -257,7 +258,7 @@ function watchXhr(): void {
     if (entry.status === null) answered(entry, header(ID), xhr.status);
     if (xhr.readyState !== 4 || size > JSON_BYTES || !JSON_TYPE.test(header('content-type') ?? '')) return;
     try {
-      if (xhr.responseType === 'json') keepJson(entry, xhr.response, size);
+      if (xhr.responseType === 'json') keepJson(entry, structuredClone(xhr.response), size);      // the app gets the same object, and may change it
       else if (xhr.responseType === '' || xhr.responseType === 'text') keepJson(entry, JSON.parse(xhr.responseText), size);
     } catch {
       // the app's answer is no JSON
