@@ -306,18 +306,71 @@ test('what is watched: what came before, then what comes, each once', async (t) 
 const tellFrom = (collector) => (run, project, ...body) => collector.call('/events', { body, headers: { 'x-but-why-run': run, 'x-but-why-root': project } });
 const opened = (id) => ({ t: 'request', id, method: 'GET', path: '/', at: 1 });
 
-test('what every command hears: its first request and the first answer, and that a library was loaded in its project, whichever terminal was first', async (t) => {
-  const collector = await start(t), tell = tellFrom(collector), heard = { page: [], api: [], late: [], blog: [] };
+/** Four commands that listen to one collector. Gives what each hears from now on, apart from what its own processes say. */
+async function listeners(t) {
+  const collector = await start(t), heard = { page: [], api: [], late: [], blog: [] };
   for (const [run, names] of Object.entries(heard)) collector.onWatching(run, ({ name }) => names.push(name));
-  const watching = (name, known = true) => ({ t: 'watching', name, known });
+  const since = () => Object.fromEntries(Object.entries(heard).map(([run, names]) => [run, names.splice(0)]).filter(([, names]) => names.length));
+  since();
+  return { tell: tellFrom(collector), since };
+}
+const watching = (name, known = true) => ({ t: 'watching', name, known });
+const response = (id) => ({ t: 'response', id, status: 200, at: 2 });
+
+test('what every command hears: its first answer, and that a library was loaded in its project, whichever terminal was first', async (t) => {
+  const { tell, since } = await listeners(t);
   await tell('page', 'shop', watching('http'), opened('p'));
-  await tell('api', 'shop', watching('http2', false), watching('Node 20.19.4', false));
+  await tell('api', 'shop', watching('http2', false), watching('Node 20.19.4', false), watching('page'), watching('Drizzle without pg', false), watching('mongodb', false));
   await tell('blog', 'blog', watching('http'));
-  assert.deepEqual(heard, { page: ['http', 'request'], api: ['http2', 'Node 20.19.4'], late: [], blog: ['http'] });
+  assert.deepEqual(since(), { page: ['http'], api: ['http2', 'Node 20.19.4', 'page', 'Drizzle without pg', 'mongodb'], blog: ['http'] });
   await tell('api', 'shop', watching('pg 8.23.1'));
-  await tell('page', 'shop', { t: 'response', id: 'p', status: 200, at: 2 }, opened('q'), { t: 'response', id: 'q', status: 200, at: 3 });
+  assert.deepEqual(since(), { page: ['library', 'other library'], api: ['pg 8.23.1', 'library', 'other library'], blog: ['other library'] });
+  await tell('page', 'shop', response('p'), opened('q'), response('q'));
   await tell('late', 'shop', watching('http'));
-  assert.deepEqual(heard, { page: ['http', 'request', 'library', 'response'], api: ['http2', 'Node 20.19.4', 'pg 8.23.1', 'library'], late: ['http', 'library'], blog: ['http'] });
+  assert.deepEqual(since(), { page: ['response'], late: ['http', 'library', 'other library'] });
+});
+
+test('a library in the project that the servers of this one ask counts too', async (t) => {
+  const { tell, since } = await listeners(t);
+  await tell('api', 'api', opened('inner'));
+  await tell('page', 'web', opened('p'), { t: 'child', parent: 'p', id: 'inner', at: 2 });
+  assert.deepEqual(since(), {});
+  await tell('api', 'api', watching('pg 8.23.1'));
+  since();
+  await tell('page', 'web', opened('q'), { t: 'child', parent: 'q', id: 'unknown', at: 3 });
+  assert.deepEqual(since(), {});
+  await tell('page', 'web', { t: 'child', parent: 'q', id: 'inner', at: 4 });
+  assert.deepEqual(since(), { page: ['library'] });
+});
+
+test('the first queries of a project: those of Drizzle and Prisma, and one in a request that came from neither', async (t) => {
+  const { tell, since } = await listeners(t);
+  await tell('page', 'shop', watching('http'));
+  since();
+  await tell('api', 'shop', write(1, { requestId: null }));
+  assert.deepEqual(since(), {}, 'a migration at the start');
+  await tell('api', 'shop', write(1, { via: 'drizzle' }));
+  assert.deepEqual(since(), { page: ['Drizzle query'], api: ['Drizzle query'] });
+  await tell('api', 'shop', write(2));
+  assert.deepEqual(since(), { page: ['query'], api: ['query'] });
+});
+
+test('a local server without the tool answered: only the command hears it whose server asked', async (t) => {
+  const { tell, since } = await listeners(t);
+  await tell('page', 'shop', opened('p'), { t: 'child', parent: 'p', id: null, at: 2 });
+  assert.deepEqual(since(), {}, 'the connection broke');
+  await tell('page', 'shop', opened('p'), { t: 'child', parent: 'p', id: null, at: 2, unwatched: true });
+  await tell('api', 'shop', watching('http'));
+  assert.deepEqual(since(), { page: ['elsewhere'], api: ['http'] });
+});
+
+test('a command hears that another one is there, not of one that only has a process left', async (t) => {
+  const collector = await start(t), tell = tellFrom(collector), first = [], second = [];
+  collector.onWatching('first', ({ name }) => first.push(name));
+  await tell('gone', 'shop', watching('http'));
+  assert.deepEqual(first, []);
+  collector.onWatching('second', ({ name }) => second.push(name));
+  assert.deepEqual([first, second], [['other command'], ['other command']]);
 });
 
 test('a value that was not found: the card knows whether this project has used a database, whatever others on this collector did', async (t) => {

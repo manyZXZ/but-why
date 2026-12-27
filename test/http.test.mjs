@@ -280,6 +280,35 @@ test('a page of another origin may read the id of the request', async () => {
   assert.equal((await send(`${app.url}/api/exposing`, { headers })).headers['access-control-expose-headers'], 'X-Total, x-but-why-request');
 });
 
+test('a process says what the terminal needs to know: a page with the script, one without it, and that somebody asks for data', async (t) => {
+  const own = await startApp(command);
+  t.after(own.stop);
+  const said = async (address, headers, method) => {
+    const before = own.events.length, sent = await send(own.url + address, { headers, method });
+    await until(() => own.events.some((event) => event.t === 'response' && event.id === sent.headers['x-but-why-request']), 'the last event');
+    return own.events.slice(before).filter((event) => event.t === 'watching').map(({ name, known }) => [name, known]);
+  };
+  const fetched = { 'sec-fetch-mode': 'cors' };
+  await until(() => own.events.length, 'the server');
+  // A health check, an address opened in the browser, an answer to a click that leads on, what the page is made of, a frame, an error page.
+  for (const [address, headers, method] of [['/json'], ['/json', { ...PAGE, 'sec-fetch-mode': 'navigate' }], ['/policy?status=302', PAGE], ['/json', { ...fetched, 'sec-fetch-dest': 'script' }],
+    ['/json', { 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'no-cors' }], ['/one-end', { 'sec-fetch-dest': 'iframe' }], ['/one-end', PAGE, 'HEAD'], ['/one-end', { accept: '*/*' }]]) {
+    assert.deepEqual(await said(address, headers, method), [], JSON.stringify([address, headers]));
+  }
+  assert.deepEqual(await said('/one-end', { ...PAGE, Host: 'shop.test' }), [['other page', false]], 'not opened at localhost');
+  assert.deepEqual(await said('/json', fetched), [['call', true]], '`fetch` of another server');
+  assert.deepEqual(await said('/one-end', PAGE), [['page', true]]);
+  for (const [address, headers] of [['/one-end', PAGE], ['/json', { ...fetched, 'sec-fetch-dest': 'empty' }]]) assert.deepEqual(await said(address, headers), [], 'each once');
+
+  const other = await startApp(command);
+  t.after(other.stop);
+  await send(`${other.url}/policy?status=500`, { headers: PAGE });
+  await send(`${other.url}/policy?is=script-src%20'none'`, { headers: PAGE });
+  await send(`${other.url}/json`, { headers: { ...fetched, 'sec-fetch-dest': 'empty' } });
+  await until(() => other.events.some(({ name }) => name === 'call'), 'the last of them');
+  assert.deepEqual(other.events.filter((event) => event.t === 'watching').map(({ name }) => name), ['http', 'other page', 'call'], 'an error page, and one whose policy keeps the script out');
+});
+
 test('behind a proxy the browser gets the id of the proxy, and `child` leads to the server behind it', async () => {
   const answer = await send(`${app.url}/proxy?to=${encodeURIComponent(`${back.url}/api/behind`)}`);
   const inner = await until(() => back.events.find((event) => event.t === 'request' && event.path === '/api/behind'), 'the inner request');

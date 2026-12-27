@@ -114,6 +114,17 @@ test('a chunk can hold several libraries, and each is named once', () => {
   assert.deepEqual(patchSource(chunk, transformSource(chunk, all)).libraries, []);
 });
 
+test('what Drizzle runs its queries with is named, without a change', () => {
+  const session = (name, key = 'entityKind') => `class A { static [${key}] = "${name}"; }`, pg = ['Drizzle on pg'], other = ['Drizzle without pg'];
+  for (const [text, libraries] of [[session('NodePgSession'), pg], [session('NodePgSession', 'import_entity.entityKind'), pg], [session('NodePgSession', '$a__["entityKind"]'), pg],
+    ...['PostgresJsSession', 'BetterSQLiteSession', 'NeonHttpSession', 'MySqlRemoteSession'].map((name) => [session(name), other]),
+    ...['PgSession', 'MySqlSession', 'SQLiteSession', 'SingleStoreSession', 'GelSession', 'PgRemoteSession', 'NodePgPreparedQuery'].map((name) => [session(name), []]), ['const type = "NodePgSession"; a[kind] = "UserSession";', []]]) {
+    assert.deepEqual(patchSource(chunk, text), { text, libraries });
+  }
+  const [, , before, after] = table.find(([name]) => name === 'a new Drizzle query'), both = [session('NodePgSession'), session('NeonHttpSession')].join('\n');
+  assert.deepEqual(patchSource(chunk, before + both), { text: after + both, libraries: ['Drizzle', ...pg, ...other] });
+});
+
 test('two copies in one file both get the text', () => {
   for (const [, file, before, after] of table.slice(2)) assert.equal(transformSource(file, `${before}\n${before}`), `${after}\n${after}`);
 });

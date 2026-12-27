@@ -3,67 +3,117 @@ import type { Watching } from './shared-collector.js';
 
 /** Libraries the tool watches: package name, shown name. */
 const LIBRARIES = [['pg', 'pg'], ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
+/** Drizzle can run its queries with these packages too, where the tool does not see them. */
+const OTHER_DRIVERS = ['postgres', 'mysql2', 'better-sqlite3', '@neondatabase/serverless', '@libsql/client'];
 const PATIENCE = 30_000;                                     // ms until it says what it did not see
 const SOON = 4_000;                                          // ms after the first answer: by then the app has loaded what this page needs
+const TOGETHER = 1_000;                                      // ms: what is loaded in this time shares a line
 
-/** Says in the terminal what is watched and what is not, every line once. */
+/** Whether a Node of this version can load the tool. If one did not, a switch of its own is the reason. */
+export function isNew(version: string): boolean {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  return major > 22 || (major === 22 && minor >= 15);
+}
+
+/** Says in the terminal what is watched, what is not and what to do next, every line once. An ordinary project gets four lines at most. */
 export class Lines {
   private readonly said = new Set<string>();
   private readonly timers = new Set<NodeJS.Timeout>();
-  private readonly settled = new Set<string>();              // libraries with a query, or already named as not watched
+  private readonly seen = new Set<string>();                 // every name that was heard, and 'server'
+  private readonly named = new Set<string>();                // libraries and packages that have been in a line
+  private readonly settled = new Set<string>();              // libraries with a line that says why they are not watched
   private libraries: string[] = [];
-  private serverSeen = false;
-  private pageSeen = false;
-  private librarySeen = false;                               // also in another terminal of the project
+  private fresh: Watching[] = [];                            // loaded a moment ago, the line about them is still to come
+  private explained = false;                                 // a line has said why the tool may not see what the app reads
 
   constructor(private readonly text: (typeof texts)['en']['command'], private readonly write: (line: string) => void) {}
 
   /** `packages`: the dependencies of the project. */
   start(packages: string[], unwatched: readonly string[]): void {
-    this.libraries = LIBRARIES.filter(([name]) => packages.includes(name)).map(([, shown]) => shown);
-    if (this.libraries.length) this.say(this.text.willWatch(this.libraries.join(', ')));
-    for (const name of unwatched) if (packages.includes(name)) this.say(this.text.notWatched(name));
+    const has = (name: string): boolean => packages.includes(name), onOther = !has('pg') && OTHER_DRIVERS.some(has);
+    this.libraries = LIBRARIES.filter(([name]) => has(name) && !(name === 'drizzle-orm' && onOther)).map(([, shown]) => shown);
+    this.list(this.text.willWatch, this.libraries, unwatched.filter(has));
     this.later(() => {
-      if (!this.serverSeen) this.say(this.text.noServer);
+      if (!this.seen.has('server')) this.say(this.text.noServer);
     });
   }
 
-  /** Something about the processes of this command. */
+  /** Something about the processes of this command. The names come from the preload and from the collector's `notice`. */
   heard({ name, known }: Watching): void {
-    const library = this.libraries.find((shown) => name.startsWith(shown));
-    if (name === 'http') this.serverSeen = true;
-    else if (name === 'http2') {
-      this.serverSeen = true;
-      this.say(this.text.http2);
-    } else if (name.startsWith('Node ')) {
-      this.serverSeen = true;                                // it may well run in there
-      this.say(this.text.oldNode(name.slice(5)));
-    } else if (name === 'request') {
-      if (!this.pageSeen) this.later(() => this.missing());
-      this.pageSeen = true;
-    } else if (name === 'response') this.later(() => this.nothing(), SOON);
-    else if (name === 'library') this.librarySeen = true;
-    else if (name.endsWith(' query')) this.settled.add(name.slice(0, -6));
-    else {
-      this.say(known ? this.text.watched(name) : this.text.notWatched(name));
-      if (!known && library) this.settled.add(library);
+    const { text, seen } = this, isFirst = !seen.has('server');
+    seen.add(name);
+    if (/^(?:http2?$|production$|switched off$|Node )/.test(name)) seen.add('server');
+    switch (name) {
+      case 'http': case 'other page': case 'other library': case 'other command': case 'Drizzle query': case 'Prisma query': return;
+      case 'switched off': return;                           // the process has said why
+      case 'page': case 'library': return this.ready();
+      case 'response': case 'elsewhere': return this.later(() => this.nothing(), SOON);
+      case 'call': return this.later(() => this.noPage(), SOON);
+      case 'query': return this.later(() => this.noQuery());
+      case 'production': return isFirst ? this.explain(text.production) : undefined;       // else a helper next to the app
+      case 'http2': return this.explain(text.http2);
+      case 'Next.js (webpack)': return this.explain(text.webpack);
+      case 'Drizzle without pg':
+        return this.later(() => {                            // an app may load several drivers, and use the one for `pg` here
+          if (![...this.named].some((one) => one.startsWith('Drizzle'))) this.explain(text.drizzle, 'Drizzle');
+        }, TOGETHER);
     }
+    const [, node] = /^Node (.+)/.exec(name) ?? [], [library] = /^(?:pg|Drizzle|Prisma)\b(?!-)/.exec(name) ?? [];
+    if (node) this.explain(isNew(node) ? text.switchedOut(node) : text.oldNode(node));
+    else if (library && !known) this.explain(name === library ? text.unknownVersion(name) : text.prisma, library);
+    else this.gather({ name, known });
   }
 
   stop(): void {
     for (const timer of this.timers) clearTimeout(timer);
   }
 
-  private missing(): void {
-    for (const library of ['Drizzle', 'Prisma']) {
-      if (this.libraries.includes(library) && !this.settled.has(library)) this.say(this.text.noQuery(library));
-    }
+  private explain(line: string, library?: string): void {
+    this.explained = true;
+    if (library) this.settled.add(library);
+    this.fresh = this.fresh.filter(({ name }) => !library || !name.startsWith(library));
+    this.say(line);
   }
 
-  /** Nothing in this app is for the tool so far. Not after another line: that one names a library, or what may hide it. */
+  private gather(loaded: Watching): void {
+    if (this.named.has(loaded.name)) return;
+    this.named.add(loaded.name);
+    if (this.fresh.push(loaded) > 1) return;
+    this.later(() => {
+      const loaded = this.fresh.filter(({ known }) => known).map(({ name }) => name), packages = this.fresh.filter(({ known }) => !known).map(({ name }) => name);
+      this.list(this.text.watching, LIBRARIES.flatMap(([, shown]) => loaded.filter((name) => name.startsWith(shown))), packages);
+      this.fresh = [];
+      this.ready();
+    }, TOGETHER);
+  }
+
+  private list(watched: (names: string) => string, libraries: string[], packages: string[]): void {
+    for (const name of packages) this.named.add(name);
+    const parts = [...(libraries.length ? [watched(libraries.join(', '))] : []), ...(packages.length ? [this.text.notWatched(packages.join(', '))] : [])];
+    if (parts.length) this.say(parts.join('; '));
+  }
+
+  /** The next step, once a page has the tool's script and there is something to show on it. */
+  private ready(): void {
+    if (this.seen.has('page') && this.seen.has('library') && !this.fresh.length) this.say(this.text.ready);
+  }
+
+  /** Nothing in this app is for the tool so far. */
   private nothing(): void {
-    const others = [...this.said].filter((line) => line !== this.text.noServer);
-    if (!this.librarySeen && !others.length) this.say(this.text.noLibrary);
+    if (this.seen.has('library') || this.explained) return;
+    if (this.seen.has('elsewhere')) this.say(this.text.elsewhere);
+    else if (!this.seen.has('other library')) this.say(this.text.noLibrary);
+  }
+
+  /** A page or its server asked this one, but no page came past. Not when another command runs under the tool: that one may well have it. */
+  private noPage(): void {
+    if (this.seen.has('library') && !['page', 'other page', 'other command'].some((name) => this.seen.has(name))) this.say(this.text.noPage);
+  }
+
+  private noQuery(): void {
+    for (const library of ['Drizzle', 'Prisma']) {
+      if (this.libraries.includes(library) && !this.settled.has(library) && !this.seen.has(`${library} query`)) this.say(this.text.noQuery(library));
+    }
   }
 
   private later(step: () => void, wait = PATIENCE): void {

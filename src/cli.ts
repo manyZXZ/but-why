@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Lines } from './command/lines.js';
+import { isNew, Lines } from './command/lines.js';
 import { runCommand } from './command/run.js';
-import { joinCollector, type Shared } from './command/shared-collector.js';
+import { joinCollector, ownVersion, type Shared } from './command/shared-collector.js';
 import { UNWATCHED } from './preload/transform.js';
 import { systemTexts } from './shared/text.js';
 
@@ -15,6 +15,10 @@ const register = fileURLToPath(new URL('./preload/register.cjs', import.meta.url
 export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const { command: text, tool } = systemTexts(env);
   const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
+  if (argv[0] === '--version') {
+    await new Promise<void>((resolve) => { process.stdout.write(`${ownVersion()}\n`, () => resolve()); });
+    return 0;
+  }
   if (!argv[0] || argv[0].startsWith('-')) {
     process.stderr.write(`${text.usage}\n`);
     return 1;
@@ -24,7 +28,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     return 1;
   }
 
-  const run = randomUUID();
+  const run = randomUUID(), { node } = process.versions;
   const folder = realpathSync(process.cwd());
   const lines = new Lines(text, say);
   let shared: Shared | null = null;
@@ -41,7 +45,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
   process.on('uncaughtException', fail);
   try {
     if (env.NODE_ENV === 'production') say(text.production);
-    else if (!canWatch()) say(text.oldNode(process.versions.node));
+    else if (!isNew(node)) say(text.oldNode(node));
+    else if (!process.features.require_module) say(text.switchedOut(node));
     else {
       lines.start(packagesOf(folder), UNWATCHED);
       shared = await joinCollector(run, (event) => lines.heard(event), fail).catch((error: unknown) => {
@@ -67,12 +72,6 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
 /** Without what a command of the tool around this one has put there. It may be of another version, and both would report every query to one collector. */
 function withoutTool(options = ''): string {
   return options.replace(/--require="[^"]*\/dist\/preload\/register\.cjs" ?/g, '');
-}
-
-/** The same check stands in register.cts: a Node that fails it cannot import this one. */
-function canWatch(): boolean {
-  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
-  return (major > 22 || (major === 22 && minor >= 15)) && process.features.require_module;
 }
 
 /** The names of the packages that the nearest package.json asks for. */
