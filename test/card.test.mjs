@@ -68,8 +68,8 @@ test('the overwritten value is not known', async () => {
   const en = await cardOf(store, '20', COINS), tr = await cardOf(store, '20', { ...COINS, lang: 'tr' });
   assert.match(en.prompt, /^Likely cause: lost write\. \/api\/buy overwrote the value written by \/api\/daily without seeing it\.$/m);
   assert.match(tr.prompt, /^Olası sebep: kayıp yazma\. \/api\/daily bir değer yazdı, \/api\/buy bunu görmeden üstüne yazdı\.$/m);
-  assert.match(en.prompt, /^ {2}unknown value {2}POST \/api\/daily {2}app\/api\/daily\/route\.ts:18$/m);
-  assert.equal(lineOf(viewOf(en), 'Before'), 'unknown value, "Daily reward", app/api/daily/route.ts:18');
+  assert.match(en.prompt, /^ {2}value not seen {2}POST \/api\/daily {2}app\/api\/daily\/route\.ts:18$/m);
+  assert.equal(lineOf(viewOf(en), 'Before'), 'value not seen, "Daily reward", app/api/daily/route.ts:18');
 });
 
 test('the card of a lost write, as in the design', async () => {

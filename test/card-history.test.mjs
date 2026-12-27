@@ -401,6 +401,45 @@ test('a write that does not say what it left: the text for the AI gives the curr
   assert.deepEqual([prompt.match(/Current value: 500\./g).length, prompt.includes('I saw a write to this table but do not know which row: bonus.ts:3')], [1, true], 'said once, with the write that may have been the last one');
 });
 
+test('a lost write: the cause names the value that the card and the history name for the overwritten write', async () => {
+  // Buy reads 50, the reward adds 100 without telling the result, Buy writes 20. `seen`: the page read the wallet in between.
+  const say = async (lang, { seen = true, column = 'coins' } = {}) => {
+    const w = world({ wallets: { id: 'int4!', [column]: 'int4' } });
+    const read = (id, line, value) => w.sql(id, line, `SELECT id, ${column} FROM wallets WHERE id = $1`, [1], { table: 'wallets', rows: [{ id: 1, [column]: value }] });
+    w.request('open', 'GET /me'); read('open', 'me.ts:2', 50).response('open');
+    w.request('buy', 'POST /buy', { click: 'Buy' }); read('buy', 'buy.ts:3', 50);
+    w.wait(400).request('daily', 'POST /daily', { click: 'Daily reward' }).sql('daily', 'daily.ts:4', `UPDATE wallets SET ${column} = ${column} + 100 WHERE id = $1`, [1], { rowCount: 1 }).response('daily');
+    if (seen) { w.wait(400).request('mid', 'GET /me'); read('mid', 'me.ts:2', 150).response('mid'); }
+    w.wait(400).sql('buy', 'buy.ts:6', `UPDATE wallets SET ${column} = $1 WHERE id = $2`, [20, 1], { rowCount: 1 }).response('buy');
+    w.request('again', 'GET /me'); read('again', 'me.ts:2', 20).response('again');
+    const card = await w.card(shownAs('20', { evidence: [inAnswer('again', column, { id: 1, [column]: 20 })] }), ['open', 'buy', 'daily', ...(seen ? ['mid'] : []), 'again'], 20, { lang });
+    const { lines, causes } = cardView(card, lang), prompt = card.prompt.split('\n');
+    return [lines.find(({ name }) => /^(Before|Önceki)$/.test(name)).text, causes[0].text[0], prompt.find((line) => line.includes('POST /daily')).trim(), prompt.find((line) => /^(Likely cause|Olası sebep)/.test(line))];
+  };
+  assert.deepEqual(await say('en'), ['150, "Daily reward", daily.ts:4', '"Buy" read 50, then "Daily reward" wrote 150.', '150  POST /daily  daily.ts:4', 'Likely cause: lost write. /buy overwrote the 150 written by /daily without seeing it.']);
+  assert.deepEqual(await say('tr'), ['150, "Daily reward", daily.ts:4', '"Buy" 50 okudu, araya "Daily reward" girip 150 yazdı.', '150  POST /daily  daily.ts:4', 'Olası sebep: kayıp yazma. /daily 150 yazdı, /buy bunu görmeden üstüne yazdı.']);
+  assert.deepEqual(await say('en', { column: 'pin' }), ['•••, "Daily reward", daily.ts:4', '"Buy" read •••, then "Daily reward" wrote •••.', '•••  POST /daily  daily.ts:4', 'Likely cause: lost write. /buy overwrote the ••• written by /daily without seeing it.']);
+  assert.deepEqual(await say('en', { seen: false }), ['value not seen, "Daily reward", daily.ts:4', '"Buy" read 50, then "Daily reward" wrote another value.', 'value not seen  POST /daily  daily.ts:4', 'Likely cause: lost write. /buy overwrote the value written by /daily without seeing it.']);
+});
+
+test('a write that does not say what it left, and the value of now is known: the card and the history do not call the value unknown', async () => {
+  const say = async (lang, { seen = false, column = 'coins' } = {}) => {
+    const w = world({ wallets: { id: 'int4!', [column]: 'int4' } });
+    const read = (id, value) => w.request(id, 'GET /me').sql(id, 'me.ts:2', `SELECT id, ${column} FROM wallets WHERE id = $1`, [1], { table: 'wallets', rows: [{ id: 1, [column]: value }] }).response(id);
+    read('me', 50).wait(400).request('buy', 'POST /buy', { click: 'Buy' }).sql('buy', 'buy.ts:6', `UPDATE wallets SET ${column} = ${column} - 30 WHERE id = $1`, [1], { rowCount: 1 }).response('buy');
+    if (seen) { w.wait(400); read('other', 20); }
+    const card = await w.card(shownAs('50', { evidence: [inAnswer('me', column, { id: 1, [column]: 50 })] }), ['me', 'buy'], 20, { lang }), { lines, causes } = cardView(card, lang, card.later[0].at + 2_000), prompt = card.prompt.split('\n');
+    return [lines.find(({ name }) => /^(Then|Sonra)$/.test(name)).text, causes[0].text[0], prompt.find((line) => line.includes('buy.ts:6')).trim(), prompt.find((line) => /^(Likely cause|Olası sebep)/.test(line))];
+  };
+  assert.deepEqual(await say('en'), ['value not seen, 2 s ago, "Buy", buy.ts:6', 'After the page read this value, the record changed to 20. The screen still shows the old value.', 'value not seen  POST /buy  buy.ts:6',
+    'Likely cause: stale screen. The page read this value with GET /me. POST /buy then wrote another value. Current value: 20. The screen still shows the old value.']);
+  assert.deepEqual(await say('tr'), ['değeri görmedim, 2 sn önce, "Buy", buy.ts:6', 'Sayfa bu değeri okuduktan sonra kayıt değişti: 20. Ekranda hâlâ eskisi duruyor.', 'değeri görmedim  POST /buy  buy.ts:6',
+    'Olası sebep: ekran eski. Sayfa bu değeri GET /me ile okudu. Sonra POST /buy başka bir değer yazdı. Şimdiki değer: 20. Ekranda hâlâ eskisi duruyor.']);
+  assert.deepEqual(await say('en', { seen: true }), ['20, 2 s ago, "Buy", buy.ts:6', 'After the page read this value, the record changed to 20. The screen still shows the old value.', '20  POST /buy  buy.ts:6',
+    'Likely cause: stale screen. The page read this value with GET /me. POST /buy then wrote: 20. The screen still shows the old value.'], 'another page has read what it left');
+  assert.doesNotMatch((await say('en', { seen: true, column: 'pin' })).join('\n'), /\b[25]0\b/);
+});
+
 test('an open stream, a slow request and a page that asks every two seconds keep their causes', async () => {
   const open = (limits) => readWallet(world({ wallets: { id: 'int4!', coins: 'int4' }, ticks: { id: 'int4!', count: 'int4' } }, {}, limits).request('one', 'GET /me'), 'one', 'me.ts:2', 100).response('one');
   for (const line of ['GET /events', 'POST /slow']) {

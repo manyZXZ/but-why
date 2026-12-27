@@ -368,6 +368,13 @@ function linesOf(read: CellRead, store: History): Site[] {
   return lines.filter(({ file, line }, i) => lines.findIndex((one) => one.file === file && one.line === line) === i);
 }
 
+/** The history may have worked out what a write left. A cause that names this write says the same value. */
+function withValues(diagnosis: Diagnosis, history: CellWrite[]): Diagnosis {
+  const told = (write: CellWrite): CellWrite => history.find(({ requestId, at, ranAt }) => requestId === write.requestId && at === write.at && ranAt === write.ranAt) ?? write;
+  if (diagnosis.kind === 'lost-update') return { ...diagnosis, overwritten: told(diagnosis.overwritten) };
+  return diagnosis.kind === 'stale' && diagnosis.writer ? { ...diagnosis, writer: told(diagnosis.writer) } : diagnosis;
+}
+
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
   const { source } = card;
   const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.suspect, card.before, ...card.writes, ...card.later, ...card.readRows,
@@ -399,7 +406,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
         Object.assign(facts, { unseen, suspect });
       }
       const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
-      facts.diagnoses = diagnoseValue(...asked);
+      facts.diagnoses = diagnoseValue(...asked).map((diagnosis) => withValues(diagnosis, [...writes, ...later]));
       facts.hasGaps = !facts.diagnoses.length && isHeldBack(...asked);
     }
   } else {
