@@ -96,6 +96,14 @@ test('two requests with the same button, then with the same path', async () => {
   assert.match(samePath.prompt, /\/api\/buy overwrote the 40 written by another \/api\/buy request without seeing it\./);
 });
 
+test('the write that lost the other one came after the page had read: the table says it beside that write', async () => {
+  const store = story().send('first', 'POST /api/first').write('first', coins, 20).send('me', 'GET /api/me').read('me', coins, 20)
+    .send('save', 'PUT /api/me').read('save', coins, 20, { site: 'app/api/me/route.ts:24' }).send('daily', 'POST /api/daily').write('daily', coins, 150)
+    .write('save', coins, 20, { site: 'app/api/me/route.ts:31' });
+  const { prompt } = await cardOf(store, '20', { ids: ['me', 'save'], evidence: [inAnswer('me', 'coins', { id: 'u1' })] });
+  assert.match(prompt, /^ {2}20 {3}PUT \/api\/me {6}app\/api\/me\/route\.ts:31 {2}\(had read 20: route\.ts:24\)\n {2}150 {2}POST \/api\/daily\n {2}20 {3}POST \/api\/first$/m);
+});
+
 // ---- A stale screen
 
 const opened = () => story().send('open', 'GET /items/1').read('open', itemName, 'Old mug', { site: 'app/items/[id]/page.tsx:12' });

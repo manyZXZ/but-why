@@ -1,7 +1,7 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Diagnosis } from '../collector/diagnose.js';
 import type { RequestInfo } from '../collector/store.js';
-import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName, TableWrite } from './protocol.js';
+import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
 import { texts, type Lang } from './text.js';
 
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
@@ -77,7 +77,7 @@ function whoAndWhere(card: Card, seen: Seen, t: Texts): string {
 function suspectText(card: Card, t: Texts): string {
   const suspect = card.suspect!;
   const place = placeText(suspect, card.changedFiles, t) ?? (suspect.requestId === null ? null : requestText(card, suspect.requestId, t));
-  return (suspect as Partial<TableWrite>).table === null ? t.unknownTable(place) : t.unknownRow(place);
+  return suspect.table === null ? t.unknownTable(place) : t.unknownRow(place);
 }
 
 /** What the current value says about changes that the history does not explain. */
@@ -222,9 +222,10 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
 function historyText(card: Card, read: CellRead, t: Texts): string[] {
   const { later, writes, writerSeen, diagnoses } = card;
   const lost = diagnoses.find((diagnosis) => diagnosis.kind === 'lost-update');
+  const isWinner = ({ at, ranAt, requestId }: CellWrite): boolean => at === lost?.winner.at && ranAt === lost.winner.ranAt && requestId === lost.winner.requestId;
   const row = (write: CellWrite): string[] => {
     const place = placeText(write, card.changedFiles, t) ?? '';
-    if (write !== writes[0] || !lost) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
+    if (!lost || !isWinner(write)) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
     const { site, value } = lost.readBefore;
     const readAt = site && site.file === write.site?.file ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
