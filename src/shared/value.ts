@@ -14,7 +14,12 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
    * component made the text or handed the value over, the whole app was rendered with it (`getServerSideProps`), or the page has no React.
    * Null: nowhere, the text is written in the code or was worked out.
    */
-  origin: 'state' | 'server' | null }
+  origin: 'state' | 'server' | null;
+  /**
+   * What the page holds by now in place of the shown value: the lone values in the states of the component that got the evidence as props, and for
+   * every object of the evidence that has an id, the same field of the same record in a state around the text. Only values that differ from the shown one.
+   */
+  held?: Scalar[] }
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
 const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation)_key|(?:content|file|commit)_hash|pin_count|anahtar_kelime)$/;

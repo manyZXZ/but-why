@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
+import { proofOf } from '../../dist/shared/proof.js';
 import { until } from './app.mjs';
 
 /**
@@ -14,6 +15,8 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
       if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      response.setHeader('x-but-why-proof', proofOf(token));
+      if (request.url === '/health') return response.end();
       if (request.url === '/commands') {
         response.writeHead(200).flushHeaders();
         return it.streams.push(response);

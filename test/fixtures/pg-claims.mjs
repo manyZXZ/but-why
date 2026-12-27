@@ -1,5 +1,5 @@
 // Says whose each query is, the way the Prisma part does it. Prints how often it was asked, the first line it was given,
-// and what is known of the pool's database before and after its first query.
+// and what is known of a pool's database: at first, after a connection that the app asked for, after a query alone.
 import pg from 'pg';
 import { claimQueries, dbOfPool } from '../../dist/preload/pg.js';
 
@@ -11,14 +11,17 @@ claimQueries((text, values, frames) => {
 });
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+const pools = [dbOfPool(pool)];
 const client = await pool.connect();
+pools.push(dbOfPool(pool));
 await client.query('begin');
 await client.query('select 1 as hidden');
 await client.query('select $1::int as claimed', [5]);
 await client.query('commit');
 client.release();
-const pools = [dbOfPool(pool)];
-await pool.query('select 2 as own');
-pools.push(dbOfPool(pool));
 await pool.end();
+const second = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+await second.query('select 2 as own');
+pools.push(dbOfPool(second));
+await second.end();
 process.stdout.write(JSON.stringify({ asked, pools }));

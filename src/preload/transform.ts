@@ -1,5 +1,5 @@
 /** Packages that talk to a database in a way the tool cannot see. */
-export const UNWATCHED: readonly string[] = ['mongodb', 'mongoose', 'postgres', 'mysql2', 'better-sqlite3', 'ioredis', 'redis',
+export const UNWATCHED: readonly string[] = ['pg-native', 'mongodb', 'mongoose', 'postgres', 'mysql2', 'better-sqlite3', 'ioredis', 'redis',
   '@neondatabase/serverless', '@libsql/client', '@supabase/supabase-js'];
 
 interface Patch { find: RegExp; put: string }
@@ -28,7 +28,7 @@ const anywhere: [library: string, patch: Patch][] = [
 ];
 
 const atEnd: [path: string, code: string][] = [
-  ['/pg/lib/client.js', ';globalThis.__BUT_WHY__?.pgClient(module.exports);'],
+  ['/pg/lib/client.js', ';globalThis.__BUT_WHY__?.pgClient(module.exports,typeof defaults==="object"?defaults:{});'],
   ['/pg-pool/index.js', ';globalThis.__BUT_WHY__?.pgPool(module.exports);'],
 ];
 

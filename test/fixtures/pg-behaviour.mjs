@@ -104,6 +104,15 @@ await insert('drizzle, taken back', ([number, name]) => failed(db.transaction(as
 const { rows } = await pool.query("select n, 'row ' || n as name from generate_series(1, 10000) n");
 seen['10,000 rows'] = [rows.length, rows[0], rows[9_999], rows.reduce((sum, { n }) => sum + n, 0)];
 
+const nowhere = new pg.Pool({ connectionString: connectionString.replace(/[^/]*$/, 'nowhere') });
+seen['no such database'] = await failed(nowhere.connect());
+seen['no such database, query'] = await failed(nowhere.query('select 1'));
+seen['no such database, callback'] = await withCallback((callback) => nowhere.connect(callback));
+seen['no such database, client'] = await failed(new pg.Client(nowhere.options.connectionString).connect());
+const refused = nowhere.connect();
+await new Promise((resolve) => { process.once('unhandledRejection', resolve); });
+seen['nobody handles the connection'] = refused instanceof Promise && refused.constructor === Promise;
+
 // Nobody handles these two. The queries behind them end later on the same connection.
 client.query('select nobody_handles_this');
 await client.query('select 1').catch(() => {});

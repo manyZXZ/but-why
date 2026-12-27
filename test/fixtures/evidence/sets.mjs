@@ -281,6 +281,14 @@ export const grouped = [soldPage('OrderGroups'), soldPage('OrderLines'),
     Object.fromEntries([...talk.map(({ id }) => [id, `posts.likes[${id}]`]), ...said.map(({ id }) => [id, `comments.likes[${id}]`])])),
   replyPage('Comments'), replyPage('CommentTree')];
 
+const players = [['Ada', 10], ['Dev', 20], ['Cem', 20], ['Bo', 20], ['Eve', 20]].map(([name, coins], i) => ({ id: i + 1, name, coins }));
+const playerPage = (page, list = players, url = '/api/players') => inGroups(page, { [url]: list }, rows('players', list, url), Object.fromEntries(list.map(({ id }) => [id, `players.coins[${id}]`])));
+const ranked = [{ id: 2, name: 'Bo', coins: 20 }, { id: 1, name: 'Ada', coins: 20 }];
+export const counting = [playerPage('RankedByServer', ranked, '/api/ranking'), playerPage('OnlyNumbers', ranked, '/api/ranking'), playerPage('RankedHere'),
+  { ...playerPage('Window'), truth: Object.fromEntries([3, 4, 5].map((id) => [id, `players.coins[${id}]`])) }];
+const newest = [4, 1, 3, 5, 2].map((id) => players[id - 1]);
+export const byId = [playerPage('ById'), playerPage('ByIdSorted'), { ...playerPage('ByIdSorted', newest), title: 'ByIdSorted, the newest first' }];
+
 /** The first 117 texts: the pages the rule was made with. */
 export const first = [...shapes, ...plainPages, ...ordinaryPages];
 /** The other 231. */

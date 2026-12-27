@@ -58,4 +58,32 @@ function CommentTree() {
   return <section>{comments.filter(({ parentId }) => parentId === null).map((comment) => <Comment key={comment.id} comment={comment} comments={comments} />)}</section>;
 }
 
-show({ OrderGroups, OrderLines, LoadedLines, Posts, Comments, CommentTree });
+// Keys that count the places, over rows whose ids are small numbers too.
+function RankedByServer() {
+  const players = useList('/api/ranking');
+  return <ol>{players.map((player, i) => <li key={i + 1}>{player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ol>;
+}
+function OnlyNumbers() {
+  const players = useList('/api/ranking');
+  return <ol>{players.map((player, i) => <li key={i + 1}><b data-t={player.id}>{player.coins}</b></li>)}</ol>;
+}
+function RankedHere() {
+  const players = useList('/api/players');
+  return <ol>{[...players].sort((a, b) => b.coins - a.coins).map((player, i) => <li key={i + 1}><i>{i + 1}</i> {player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ol>;
+}
+/** Shows the rows from the third one on and counts them from 0, as a virtual list does. */
+function Window() {
+  const players = useList('/api/players');
+  return <div>{players.slice(2).map((player, i) => <p key={i + 2}>{player.name} <b data-t={player.id}>{player.coins}</b></p>)}</div>;
+}
+// The same rows, but these keys are their ids.
+function ById() {
+  const players = useList('/api/players');
+  return <ul>{players.map((player) => <li key={player.id}>{player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ul>;
+}
+function ByIdSorted() {
+  const players = useList('/api/players');
+  return <ul>{[...players].sort((a, b) => a.name.localeCompare(b.name)).map((player) => <li key={player.id}>{player.name} <b data-t={player.id}>{player.coins}</b></li>)}</ul>;
+}
+
+show({ RankedByServer, OnlyNumbers, RankedHere, Window, ById, ByIdSorted, OrderGroups, OrderLines, LoadedLines, Posts, Comments, CommentTree });

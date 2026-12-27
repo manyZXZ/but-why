@@ -11,7 +11,7 @@ export function initialize(data: { port: MessagePort }): void {
 
 const rewrite = rewriter({
   loaded: (info) => port.postMessage(info),
-  source: (file, source) => port.postMessage({ file, source }),
+  source: (file, source, text) => port.postMessage(text === source ? { file, source } : { file, source, text }),
 });
 
 // Only ES modules: a CommonJS file still goes through `_compile` on the main thread, unless it gets a text here.

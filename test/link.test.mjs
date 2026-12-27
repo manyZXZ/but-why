@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -38,6 +39,21 @@ async function collectorFile(t) {
   t.after(() => rm(folder, { recursive: true, force: true }));
   const file = path.join(folder, 'collector.json');
   return { file, name: ({ url, token }) => writeFile(file, JSON.stringify({ url, token, pid: process.pid })) };
+}
+
+/** Another program on this port. It has an answer for everything, even one that looks like a command. */
+async function startStranger(t, port = 0) {
+  const asked = [];
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
+      asked.push([request.method, request.url, body, Object.keys(request.headers).filter((name) => name.startsWith('x-')).length]);
+      response.end(`${JSON.stringify({ id: '1', do: 'read', db: 'a', cell: { column: 'coins' } })}\n`);
+    });
+  }).listen(port, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
+  return { asked, url: `http://127.0.0.1:${server.address().port}` };
 }
 
 const numbers = (events) => events.filter((event) => event.t === 'text').map((event) => event.n);
@@ -200,6 +216,36 @@ test('without a collector a script ends within a second and prints nothing', asy
     send(event(1)); const end = performance.now(); process.disconnect();`).ended;
   assert.deepEqual([status, err], [0, '']);
   assert.ok(Number(out) < 1_000, out);
+});
+
+test('another program gets the port of a collector that is gone: the app tells it nothing, and a new collector gets everything', async (t) => {
+  const [first, second, file] = [await startCollector(t), await startCollector(t), await collectorFile(t)];
+  const app = run(t, first, `${listening} let looks = 0; process.getuid = () => { if (++looks === 6) say('looked 6 times'); };
+    send(catalog('a')); send(event(0)); await word(); send(event(1)); await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await until(() => first.streams.length && numbers(first.events).length, 'the first events');
+  await first.stop();
+  const { asked } = await startStranger(t, new URL(first.url).port);
+  await writeFile(file.file, '{}');                          // no address yet. Every look at the file asks for the user
+  app.tell('go on');
+  await app.says('looked 6 times');
+  assert.ok(asked.length >= 1 && asked.length <= 2, `asked ${asked.length} times`);         // for the events and for the commands
+  assert.deepEqual(asked.filter((one) => one.join() !== 'GET,/health,,0'), []);
+  await file.name(second);
+  await until(() => numbers(second.events).length, 'the event');
+  assert.deepEqual([second.events[0], numbers(second.events)], [{ t: 'catalog', db: 'a', name: 'a' }, [1]]);
+  assert.deepEqual(await second.ask({ do: 'read', db: 'a', cell: { column: 'coins' } }), { value: '50' });
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+});
+
+test('an app that its watcher starts again, long after the collector: who has its port now gets nothing', async (t) => {
+  const { url, asked } = await startStranger(t);
+  const app = run(t, { url, token: 'old' }, `${listening} send(event(1)); await word(); send(event(2)); process.disconnect();`);
+  await until(() => asked.length, 'a look at who is there');
+  app.tell('go on');
+  assert.deepEqual(await app.ended, { status: 0, out: '', err: '' });
+  assert.ok(asked.length >= 1 && asked.length <= 2, `asked ${asked.length} times`);
+  assert.deepEqual(asked.filter((one) => one.join() !== 'GET,/health,,0'), []);
 });
 
 test('an address file that belongs to another user is not read: it would lead every event to them', async (t) => {

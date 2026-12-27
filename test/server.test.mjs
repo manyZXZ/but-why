@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -73,6 +74,15 @@ test('without the token: 401', async (t) => {
     }
   }
   assert.deepEqual([(await collector.call('/health')).status, (await collector.call('/nothing')).status, (await collector.call('/events')).status], [200, 404, 404]);
+});
+
+test('every answer proves that it comes from the collector, a refusal proves nothing', async (t) => {
+  const collector = await start(t), proof = createHash('sha256').update(collector.token).digest('hex');
+  const proofOf = ({ headers }) => headers.get('x-but-why-proof');
+  assert.equal(proofOf(await collector.call('/events', { body: [] })), proof);
+  assert.equal(proofOf(await collector.call('/answers', { body: { id: '1', done: true } })), proof);
+  assert.equal(await (await collector.call('/health')).text(), proof);
+  assert.equal(proofOf(await fetch(`${collector.url}/health`)), null);
 });
 
 test('listens on 127.0.0.1 only and creates no file', async (t) => {
@@ -158,12 +168,12 @@ test('a batch that was cut off was not taken: it counts when it comes again', as
 
 test('the answer to a batch is lost, as after a long breakpoint: the app sends it again, and its write counts once', async (t) => {
   const collector = await start(t);
-  let answers = 0;
+  let sent = 0, cut = false;
   const between = net.createServer((app) => {
     const line = net.connect(Number(new URL(collector.url).port), '127.0.0.1');
     for (const end of [app, line]) end.on('error', () => {}).on('close', () => { app.destroy(); line.destroy(); });
-    app.pipe(line);
-    line.on('data', (data) => { if (++answers === 2) app.destroy(); else app.write(data); });
+    app.on('data', (data) => { cut = String(data).includes('update users') && ++sent === 1; line.write(data); });
+    line.on('data', (data) => { if (cut) app.destroy(); else app.write(data); });
   }).listen(0, '127.0.0.1');
   t.after(() => between.close());
   await once(between, 'listening');
@@ -174,7 +184,7 @@ test('the answer to a batch is lost, as after a long breakpoint: the app sends i
     process.disconnect();`);
   assert.deepEqual(await app.ended, { status: 0, err: '' });
   const { status, writes, queries } = collector.store.request('r1');
-  assert.deepEqual({ status, writes, queries: queries.length, answers }, { status: 200, writes: 1, queries: 1, answers: 4 });
+  assert.deepEqual({ status, writes, queries: queries.length, sent }, { status: 200, writes: 1, queries: 1, sent: 2 });
 });
 
 test('the current value: in the form of the history, gone, or why it could not be read', async (t) => {
