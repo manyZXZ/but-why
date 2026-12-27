@@ -292,7 +292,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
-        error: own ? { code: error?.code ?? null, message: stripVTControlCharacters(String(error?.message ?? error)).slice(-longest) } : null,
+        error: own ? { code: error?.code ?? null, message: reasonOf(error) } : null,
         requestId: call.requestId, site: call.site, at: tick() });
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
@@ -327,6 +327,21 @@ function rowsOf(models: DataModel['models'], { model = '', args, dataPath = [] }
 const most = 200;
 const longest = 2000;
 const omitted = { omitted: true } as const;
+
+/** What Prisma prints before the reason: the app's code up to the call, or an empty line, or the call with all its values. */
+const beforeReason = /^\s*Invalid `.*` invocation(?: in\n.*|:)\n\n(?:(?:.*\n)*?→ .*\(\n|\n|[^]*\n\n)/;
+
+/** Why a call failed, on one line. It is shown and given to an AI, so it must not repeat the values of the call or of the row. */
+export function reasonOf(error: { message?: string; code?: string } | null): string {
+  const text = stripVTControlCharacters(String(error?.message ?? error)).replace(beforeReason, '');
+  // 5 and 6 print some errors as Rust does, with the row in `detail`.
+  const inRust = /^ConnectorError\(.*?(?: message: |\bConversionError\()"((?:[^"\\]|\\.)*)"/m.exec(text)?.[1];
+  const reason = inRust?.replace(/\\(.)/g, (_, letter: string) => ('nrt'.includes(letter) ? ' ' : letter)) ?? text
+    .replace(/ Available options are (?:marked|listed) [^.]*\./, '')          // the marks are in the call
+    .replace(/\nDETAIL: [^]*?(?=\nHINT: |`$)/, '')
+    .replace(/(Code: `23502`[^(]*|\)=)\([^]*\)/, '$1(…)');                     // of a missing value and a taken key, 5 and 6 give only the detail
+  return reason.replace(/\s+/g, ' ').trim().slice(0, longest) || (error?.code ?? 'unknown error');
+}
 
 /** What the keys of an object are: the fields of a row, fields in an argument, or arguments such as `where` and `data`. */
 type Keys = 'row' | 'fields' | 'arguments';
