@@ -359,6 +359,9 @@ export function askPg(app: object, stream?: Stream): Ask {
   });
 }
 
+/** In place of an address: the variable that holds it has another value than when the client was made, so nobody knows where the client goes. */
+export const CHANGED = 'changed';
+
 interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter } }
@@ -407,6 +410,7 @@ function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
   const Client = classOf(app, '_request');
   if (!adapter) {
     if (isPrismaDev(address)) return () => { throw noWay(systemTexts().tool.pglite); };
+    if (address === CHANGED) return () => { throw noWay(systemTexts().tool.changed); };
     const datasources = withLimits(source, address);
     return () => {
       const client = new Client({ log: [], datasources });

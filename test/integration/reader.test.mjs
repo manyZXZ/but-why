@@ -76,6 +76,17 @@ for (const url of process.env.TENANTS.split(' ')) {
 }
 setInterval(() => {}, 1_000);`,
 
+  // The engine of a client has read the variable long before its first query, and the variable says something else by then.
+  later: `
+const clients = [];
+for (const url of process.env.TENANTS.split(' ')) {
+  process.env.DATABASE_URL = url;
+  clients.push(open());
+  await clients.at(-1).$connect();
+}
+for (const client of clients) await client.$transaction(async (tx) => console.log((await tx.user.findUnique({ where: { id: 'u1' } })).coins));
+setInterval(() => {}, 1_000);`,
+
   // What a development server does after every change of the module that makes the client.
   forgotten: `
 for (let i = 0; i < 5; i++) await open().user.count();
@@ -141,9 +152,9 @@ describe('the reader', { concurrency: 3 }, () => {
     /** A script that runs until the test ends. */
     async function startScript(t, name, env, flags = []) {
       const collector = await startCollector(t);
-      const child = spawn('node', [...flags, `reader-${name}.mjs`], { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+      const child = spawn('node', [...flags, `reader-${name}.mjs`], { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
       const output = [];
-      child.stdout.setEncoding('utf8').on('data', (part) => output.push(part));
+      for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => output.push(part));
       t.after(() => stopTree(child));
       return { collector, output, ...asked(collector) };
     }
@@ -337,6 +348,34 @@ describe('the reader', { concurrency: 3 }, () => {
       await Promise.all([app.catalog(one.name), app.catalog(two.name)]);
       await until(async () => await one.others() === 1, 'the end of the reader\'s connection');          // the one that is left is the app's
       assert.deepEqual([await app.read({}, one.name), await app.read({}, two.name)], [{ value: '50' }, { value: '222' }]);
+    });
+
+    if (version !== 7) test('a client whose variable has changed since it was made is not read', async (t) => {
+      const [one, two] = [await database(t), await database(t)];
+      await two.sql(`update users set coin_balance = 222`);
+      const app = await startScript(t, 'later', { TENANTS: `${one.url} ${two.url}` });
+      assert.deepEqual(await app.read({}, two.name), { value: '222' });
+      const { nothing, changed } = systemTexts().tool;
+      await until(() => app.output.length > 2, 'the line in the terminal');
+      assert.deepEqual(app.output.toSorted(), ['222\n', '50\n', `but-why: ${nothing(changed)}\n`]);
+
+      const events = app.collector.events, catalogs = events.filter((event) => event.t === 'catalog');
+      assert.deepEqual(catalogs.map((event) => event.name), [two.name]);
+      const { db } = events.find((event) => event.t === 'models' && event.db !== catalogs[0].db);
+      const { error } = await app.collector.ask({ do: 'read', db, cell: { ...cell, db: catalogs[0].identity } });
+      assert.equal(error.message, changed);
+    });
+
+    // The constructor reads the file, so the variable may be set only after the tool has looked. This generator reads it once more, when the client is loaded.
+    if (version !== 7) test('a client that finds its address in the file `.env` is read', async (t) => {
+      const { url } = await database(t);
+      const client = path.join(folder, 'generated/prisma/index.js'), file = path.join(folder, '.env'), text = await readFile(client, 'utf8');
+      t.after(() => Promise.all([writeFile(client, text), rm(file, { force: true })]));
+      await writeFile(client, text.replace('"rootEnvPath": null', '"rootEnvPath": "../../.env"').replace(/^warnEnvConflicts(?=\()/m, 'void '));
+      await writeFile(file, `DATABASE_URL="${url}"\n`);
+      const app = await start(t);
+      assert.equal((await app.get('/coins')).body, '50');
+      assert.deepEqual(await app.read(), { value: '50' });
     });
 
     if (version !== 7) test('a client that the app forgets gives its connections back', async (t) => {
