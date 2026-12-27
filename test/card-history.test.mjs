@@ -46,6 +46,63 @@ test('the page holds the new value in a state of its own: a button, a tab or a h
   for (const held of [undefined, [], ['delivered', true, null, 12], 'shipped', [['shipped'], { status: 'shipped' }]]) assert.equal(await said(inProps({ held })), `stale: ${ORDERS}:14`, `the new value is nowhere: ${JSON.stringify(held)}`);
 });
 
+test('an order has left the filtered list: the word "pending" above the list names the filter and is not stale', async () => {
+  const w = shipped(), stale = `stale: ${ORDERS}:14`, said = (evidence, origin = 'state') => w.cause('pending', ['open', 'ship'], 'shipped', { origin, evidence });
+  assert.equal(await said(oldAnswer({ row: 'loose' })), 'no');
+  assert.equal(await said(oldAnswer()), stale, 'the answer was this one order');
+  assert.equal(await said([...oldAnswer({ row: 'loose' }), inReact('status', order('pending'), { row: 'loose' })]), stale, 'the list still has it');
+  assert.equal(await said(oldAnswer({ row: 'loose' }), 'server'), stale, 'without React no row is tied to its text');
+  // The filter from the address of the page is an object with one field, and a heading gets it as a prop.
+  const param = inReact('status', { status: 'pending' }, { distance: 2 }), heading = inReact('text', { text: 'pending', size: 'big' }, { asProp: true });
+  assert.equal(await said([heading, param, ...oldAnswer({ row: 'loose' })]), 'no', 'neither the prop nor the parameter is a row');
+  assert.equal(await said([inReact('status', { status: 'pending', id: 12 }, { asProp: true }), ...oldAnswer({ row: 'loose' })]), stale, 'the props are the row');
+  assert.equal(await said([heading, param]), stale, 'no answer had a list');
+  assert.equal(await said([inReact('initialStatus', { initialStatus: 'pending' })]), stale, 'the server gave the status alone, and the component copied it');
+  // `setCoins(rows[0].coins)`: the answer is a list of one row. A number is rarely the name of a filter.
+  const users = world({ users: { id: 'text!', coins: 'int4' } }).request('me', 'GET /api/me').sql('me', 'app/api/me/route.ts:5', 'SELECT id, coins FROM users WHERE id = $1', ['u1'], { table: 'users', rows: [{ id: 'u1', coins: 20 }] }).response('me')
+    .request('buy', 'POST /api/buy', { click: 'Buy' }).sql('buy', 'app/api/buy/route.ts:9', 'UPDATE users SET coins = $1 WHERE id = $2', [5, 'u1'], { rowCount: 1 }).response('buy');
+  assert.equal(await users.cause('20', ['me', 'buy'], 5, { origin: 'state', evidence: [inAnswer('me', 'coins', { id: 'u1', coins: 20 }, { row: 'loose' })] }), 'stale: app/api/buy/route.ts:9');
+});
+
+test('the page has loaded the filtered list again without the order: the word "pending" above the list is not stale', async () => {
+  const LIST = 'app/api/orders/route.ts:5', stale = `stale: ${ORDERS}:14`, param = inReact('status', { status: 'pending' });
+  const load = (w, id, rows, { path = '/api/orders', line = LIST } = {}) => w.request(id, `GET ${path}`).sql(id, line, 'SELECT id, status, customer FROM orders WHERE status = $1', ['pending'], { table: 'orders', rows }).response(id);
+  const ship = (w) => w.request('ship', 'PUT /api/orders/12', { click: 'Ship' }).sql('ship', `${ORDERS}:14`, 'UPDATE orders SET status = $1 WHERE id = $2', ['shipped', 12], { rowCount: 1 }).response('ship');
+  const said = (w, evidence) => w.cause('pending', ['open', 'ship', 'again'], 'shipped', { origin: 'state', evidence });
+  const reloaded = (more) => load(ship(load(orders(), 'open', [order('pending')])), 'again', [], more);
+  assert.equal(await said(reloaded(), []), 'no', 'a state of its own');
+  assert.equal(await said(reloaded(), [param]), 'no', 'a parameter of the address');
+  assert.equal(await said(reloaded(), [inReact('status', order('pending'))]), stale, 'a panel beside the list still has the order');
+  assert.equal(await said(reloaded({ path: '/api/stats' }), []), stale, 'another address');
+  assert.equal(await said(reloaded({ line: 'app/api/orders/route.ts:30' }), []), stale, 'another query');
+  assert.equal(await said(ship(load(orders(), 'open', [order('pending')])), []), stale, 'nobody loaded it again');
+});
+
+test('the server has made the filtered list again without the order: the word "pending" above the list is not stale', async () => {
+  const LIST = 'lib/orders.ts:6', SHIP = 'app/orders/actions.ts:9', stale = `stale: ${SHIP}`;
+  const list = (w, id, rows) => w.sql(id, LIST, 'SELECT id, status, customer FROM orders WHERE status = $1', ['pending'], { table: 'orders', rows });
+  const ship = (w, id) => w.sql(id, SHIP, 'UPDATE orders SET status = $1 WHERE id = $2', ['shipped', 12], { rowCount: 1 });
+  const open = () => list(orders().request('page', 'GET /orders'), 'page', [order('pending')]).response('page');
+  const said = (w, ids, origin = 'server') => w.cause('pending', ids, 'shipped', { origin });
+  // A server action answers with the page itself. Without `revalidatePath` it does not.
+  const action = (w) => w.request('act', 'POST /orders', { click: 'Ship' });
+  assert.equal(await said(list(ship(action(open()), 'act'), 'act', []).response('act'), ['page', 'act']), 'no', 'the action made the page again');
+  assert.equal(await said(ship(action(open()), 'act').response('act'), ['page', 'act']), stale, 'the action forgot the page');
+  assert.equal(await said(ship(list(action(open()), 'act', [order('pending')]), 'act').response('act'), ['page', 'act']), stale, 'the action read the list before it changed the order');
+  const badge = { origin: 'server', evidence: [inReact('status', { status: 'pending' }, { asProp: true })] };
+  assert.equal(await list(ship(action(open()), 'act'), 'act', []).response('act').cause('pending', ['page', 'act'], 'shipped', badge), 'no', 'the heading is a component of the browser');
+  // All queries of this app go through one line. Nobody can tell what the second action asked for.
+  const HELPER = 'lib/db.ts:3', shop = world({ users: { id: 'text!', coins: 'int4' } })
+    .request('page', 'GET /shop').sql('page', HELPER, 'SELECT id, coins FROM users WHERE id = $1', ['u1'], { table: 'users', rows: [{ id: 'u1', coins: 20 }] }).response('page')
+    .request('buy', 'POST /shop', { click: 'Buy' }).sql('buy', HELPER, 'UPDATE users SET coins = coins - 5 WHERE id = $1', ['u1'], { rowCount: 1 }).response('buy')
+    .request('note', 'POST /shop', { click: 'Add note' }).sql('note', HELPER, 'SELECT 1').response('note');
+  assert.equal(await shop.cause('20', ['page', 'buy', 'note'], 15, { origin: 'server' }), `stale: ${HELPER}`);
+  const route = () => ship(open().request('put', 'PUT /api/orders/12', { click: 'Ship' }), 'put').response('put');
+  assert.equal(await said(list(route().request('again', 'GET /orders'), 'again', []).response('again'), ['page', 'put', 'again']), 'no', 'router.refresh()');
+  assert.equal(await said(list(route().request('other', 'GET /api/count'), 'other', []).response('other'), ['page', 'put', 'other']), stale, 'another address used the same line');
+  assert.equal(await said(route(), ['page', 'put']), stale, 'nobody refreshed it');
+});
+
 test('the text is the React key of its place: an item of a list that the code wrote is not stale', async () => {
   const w = shipped(), page = ['open', 'ship'];
   assert.equal(await w.cause('pending', page, 'shipped', inProps({ rowHints: ['pending'], rival: true })), 'no');
