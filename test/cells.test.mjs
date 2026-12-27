@@ -376,6 +376,26 @@ test('other writes: only that they happened', async () => {
   for (const sql of ['BEGIN', 'SET search_path = shop', 'CREATE TABLE x (id int)', "NOTIFY x", 'LOCK users', 'EXPLAIN UPDATE users SET coins = 1'])
     assert.deepEqual(await run(sql, [], { count: null }), { reads: [], writes: [], tableWrites: [] }, sql);
 });
+test('what a write may have done to the rows of its table: only added, only taken away, or anything', async () => {
+  const from = marked(catalogOf({ ...TABLES, active_users: 'user_id text, name text' }), 'active_users', 'view'), insert = 'INSERT INTO items (name) SELECT name FROM users';
+  const kinds = async (sql, count = 2, more) => (await run(sql, [], { count, from, ...more })).tableWrites.map(({ how }) => how);
+  for (const [sql, ...expected] of [
+    [insert, 'insert'], [`${insert} ON CONFLICT DO NOTHING`, 'insert'], [`${insert} ON CONFLICT (id) DO UPDATE SET name = excluded.name`, 'change', 'change'],
+    ['UPDATE users SET coins = 0', 'change'], ['DELETE FROM users WHERE coins = 0', 'delete'],
+    ['WITH gone AS (DELETE FROM items RETURNING name), poor AS (UPDATE users SET coins = 0) INSERT INTO logs SELECT name FROM gone', 'delete', 'change', 'insert'],
+    ["INSERT INTO logs VALUES ('x'); DELETE FROM logs", 'insert', 'delete'],
+    ['INSERT INTO drafts SELECT 1', 'insert'], ['DELETE FROM drafts', 'delete'],
+    // Behind a view a trigger can do something else instead.
+    ['INSERT INTO active_users (name) SELECT name FROM users', 'change'], ['DELETE FROM active_users', 'change'],
+    ['MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED THEN DELETE', 'change'], ['TRUNCATE items', 'change'], ['COPY items FROM STDIN', 'change'], ['CALL pay()', 'change'],
+    ['DELETE FROM items WHERE id = 7 GRIBBLE', 'change'],
+  ]) assert.deepEqual(await kinds(sql), expected, sql);
+  assert.deepEqual([await kinds('DELETE FROM items WHERE id = 7', 0), await kinds(`${insert} ON CONFLICT DO NOTHING`, 0), await kinds('UPDATE items SET name = 1 WHERE id = 7', 0)], [['delete'], ['insert'], ['change']]);
+  // A trigger of the table changes the row that comes in, no other one.
+  const triggered = { from: marked(catalog, 'items', 'triggered') };
+  assert.deepEqual([await kinds(insert, 2, triggered), await kinds("UPDATE items SET name = 'x' WHERE id = 7", 1, triggered)], [['insert'], ['change']]);
+  assert.deepEqual([await kinds('INSERT INTO items (name) SELECT 1', 1, { ownPath: true }), await kinds('UPDATE items SET name = 1', 1, { ownPath: true })], [['insert'], ['change']]);
+});
 test('syntax the parser does not know: a write is still seen, a read has no key', async () => {
   const write = await run('UPDATE users FOR PORTION OF x SET coins = 1 WHERE id = 1 GRIBBLE', [], { count: 1 });
   assert.deepEqual([write.writes, toTable(write)], [[], [{ table: null, columns: null, rows: 1, zeroIsFine: true }]]);

@@ -66,9 +66,10 @@ async function everything() {
 /** The cells that changed although no write says so. */
 function unseen(before, after, { writes, tableWrites }) {
   const said = new Set(writes.map(({ cell }) => nameOf(cell)));
+  const rowOf = ({ table, key }) => (table ? `${table.schema}.${table.table}.${key ? `${Object.values(key).join('+')}.` : ''}` : '');
   return [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name) && !said.has(name)
-    && !tableWrites.some(({ table, columns, rows }) => rows !== 0 && (!table || name.startsWith(`${table.schema}.${table.table}.`))
-      && (!columns || columns.includes(name.split('.').at(-1)))));
+    && !tableWrites.some((write) => write.rows !== 0 && name.startsWith(rowOf(write)) && (!write.columns || write.columns.includes(name.split('.').at(-1)))
+      && (write.how === 'insert' ? !before.has(name) : write.how === 'delete' ? !after.has(name) : write.how === 'change')));
 }
 
 before(async () => {
