@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { findSource } from '../dist/collector/match.js';
 import { HistoryStore } from '../dist/collector/store.js';
-import { first, grouped, rest } from './fixtures/evidence/sets.mjs';
+import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.mjs';
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
@@ -373,7 +373,7 @@ async function verdictsOf(version, pages) {
         await open(version, next.file, next.page, { data: next.data, texts: names, tab });
         for (const [i, shown] of (await tab.evaluate((all) => all.map((name) => window.ask(name)), names)).entries()) {
           const { fed, older } = store.find(shown.text, LOCALES, ids), source = findSource(shown, fed, older, ids, store);
-          results.push({ name: `${next.page} ${names[i]}`, page: next, origin: shown.origin, verdict: verdict(source, next.truth[names[i]]) });
+          results.push({ name: `${next.title ?? next.page} ${names[i]}`, page: next, rowHints: shown.rowHints, verdict: verdict(source, next.truth[names[i]]) });
         }
       }
     } finally {
@@ -396,6 +396,16 @@ for (const version of Object.keys(REACTS)) test(`React ${version}: rows that als
   const verdicts = Object.fromEntries((await verdictsOf(version, grouped)).map(({ name, verdict }) => [name, verdict]));
   assert.equal(Object.keys(verdicts).length, 35);
   assert.deepEqual(verdicts, Object.fromEntries(Object.keys(verdicts).map((name) => [name, DOUBTFUL[name] ?? 'right strong'])));
+});
+
+for (const version of Object.keys(REACTS)) test(`React ${version}: a key that only counts the places names no row, a small number that is an id does`, async () => {
+  const told = (results) => Object.fromEntries(results.map(({ name, verdict, rowHints }) => [name, [verdict, ...rowHints].join(' ')]));
+  // Ada has other coins than the rest, so she needs no key.
+  assert.deepEqual(told(await verdictsOf(version, counting)), { 'RankedByServer 1': 'no claim', 'RankedByServer 2': 'no claim', 'OnlyNumbers 1': 'no claim', 'OnlyNumbers 2': 'no claim',
+    'RankedHere 1': 'right weak', 'RankedHere 2': 'no claim', 'RankedHere 3': 'no claim', 'RankedHere 4': 'no claim', 'RankedHere 5': 'no claim',
+    'Window 3': 'no claim', 'Window 4': 'no claim', 'Window 5': 'no claim' });
+  assert.deepEqual(told(await verdictsOf(version, byId)), Object.fromEntries(['ById', 'ByIdSorted', 'ByIdSorted, the newest first']
+    .flatMap((page) => [1, 2, 3, 4, 5].map((id) => [`${page} ${id}`, `right strong ${id}`]))));
 });
 
 /** Numbers that the page made up or that the server worked out, and that also stand in the row. Nothing on the page tells them apart. */
