@@ -1,7 +1,179 @@
-/** A Drizzle query was created in the code. */
-export function born(_query: object): undefined {}
+import { isDeepStrictEqual, types } from 'node:util';
+import type { Models, Stored } from '../shared/protocol.js';
+import { current, runWithCall, takeCall, tick, type Call } from './context.js';
+import { quietly } from './guard.js';
+import { send } from './link.js';
+import { dbOf } from './pg.js';
 
-/** A Drizzle query runs. */
-export function run<T>(_query: object, execute: () => T): T {
-  return execute();
+// What this file reads from Drizzle's objects. Drizzle's own types leave most of it out.
+interface Column { name: string; enum?: unknown; getSQLType(): string }
+interface Table { schema: string | undefined; dbName: string; columns: Record<string, Column>;
+  relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
+interface Client { connectionParameters: Parameters<typeof dbOf>[0] }
+interface Pool { options: object; Client: new (config: object) => Client }
+interface Session { client: Client | Pool; prepareQuery(...args: unknown[]): Prepared }
+interface Prepared { client: { query(...args: unknown[]): unknown }; fields?: { path: string[] }[]; customResultMapper?: Mapper }
+type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
+interface RelationalQuery { mode: 'many' | 'first'; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
+  tableConfig: { tsName: string }; dialect: { casing?: { getColumnCasing(column: Column): string } }; session: Session }
+
+const calls = new WeakMap<object, Call>();
+const watched = new WeakSet<object>();                       // prototypes
+let preparing: object | null = null;
+
+const entityKind = Symbol.for('drizzle:entityKind');
+const kindOf = (value: object): string => (value.constructor as unknown as Record<symbol, string | undefined>)[entityKind] ?? '';
+
+/** A Drizzle query was created in the code. */
+export function born(query: object): undefined {
+  quietly(() => {
+    const kind = kindOf(query);
+    if (!kind.startsWith('Pg')) return;                      // for another database
+    calls.set(query, takeCall());
+    const prototype = Object.getPrototypeOf(query);
+    if (kind === 'PgRaw' || watched.has(prototype) || !prototype._prepare) return;
+    watched.add(prototype);
+    const prepare = prototype._prepare;
+    // A getter, not a wrapper: an error while Drizzle builds the SQL has no frame of the tool in its stack.
+    Object.defineProperty(prototype, '_prepare', { configurable: true, get(this: { session?: Session }) {
+      quietly(() => {
+        preparing = this;
+        if (this.session) watchSession(this.session);
+      });
+      return prepare;
+    } });
+  });
+}
+
+/** A Drizzle query runs. Undefined: Drizzle goes on by itself, `watchPrepared` sees the query further in. */
+export function run<T>(query: object, execute: () => T): T {
+  return watched.has(Object.getPrototypeOf(query)) ? undefined as T : runAs(query, execute);
+}
+
+/** The line is where the query was created, the request is the one that runs it: a query at module level serves many. */
+function callOf(query: object): Call | undefined {
+  const call = calls.get(query);
+  return call && { ...call, requestId: current().requestId ?? call.requestId };
+}
+
+function runAs<T>(query: object, fn: () => T): T {
+  const call = quietly(() => callOf(query));
+  return call ? runWithCall(call, 'drizzle', fn) : fn();
+}
+
+/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. */
+function watchSession(session: Session): void {
+  const prototype = Object.getPrototypeOf(session) as Session;
+  if (watched.has(prototype) || kindOf(session) !== 'NodePgSession') return;
+  watched.add(prototype);
+  const { prepareQuery } = prototype;
+  prototype.prepareQuery = function (this: Session, ...args) {
+    const prepared = prepareQuery.apply(this, args);
+    quietly(() => {
+      const query = preparing;
+      preparing = null;
+      const isBuilt = args[3];                               // false: raw SQL, `preparing` is then left over from a query that failed
+      if (query && isBuilt) watchPrepared(query, prepared);
+    });
+    return prepared;
+  };
+}
+
+function watchPrepared(query: object, prepared: Prepared): void {
+  const call = calls.get(query);
+  if (!call) return;
+  const { client, fields, customResultMapper: mapper } = prepared;
+  prepared.client = { query: (...args) => runAs(query, () => client.query(...args)) };
+  if (fields) call.names = fields.map(({ path }) => path.at(-1)!);
+  if (!mapper) return;
+  const relational = query as RelationalQuery;
+  const [row = {}] = [mapper([nothing], () => null)].flat();
+  call.names = Object.keys(row as object);
+  prepared.customResultMapper = (...args) => {
+    const result = mapper(...args);
+    quietly(() => sendObjects(relational, result));
+    return result;
+  };
+}
+
+// A row without values: whatever is read from it is the same again, and as a list it is empty. Drizzle turns it into the names alone.
+const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
+
+/** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
+function sendObjects(query: RelationalQuery, rows: unknown): void {
+  const { requestId, site } = callOf(query)!;
+  const db = dbOfClient(query.session.client);
+  const model = query.tableConfig.tsName;
+  const kept = { left: 200, truncated: false };
+  const result = plain(rows, model, sendModels(db, query), kept);
+  send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: query.mode === 'first' ? 'findFirst' : 'findMany', args: {}, result,
+    truncated: kept.truncated, error: null, requestId, site, at: tick() });
+}
+
+const databases = new WeakMap<object, string>();
+
+function dbOfClient(client: Client | Pool): string {
+  const known = databases.get(client);
+  if (known) return known;
+  // A pool only has what the app wrote, for example an address. Its kind of client reads that and does not connect;
+  // `stream` is a function of the app that might.
+  const { connectionParameters } = 'connectionParameters' in client ? client : new client.Client({ ...client.options, stream: undefined });
+  const db = dbOf(connectionParameters);
+  databases.set(client, db);
+  return db;
+}
+
+// Per database what was sent last, and which schemas it holds just as they are.
+const sent = new Map<string, { models: Models; of: WeakSet<object> }>();
+
+/** An app can have several schemas for one database, and a new one after each edit: the newest table of a name counts. */
+function sendModels(db: string, query: RelationalQuery): Models {
+  const last = sent.get(db);
+  if (last?.of.has(query.schema)) return last.models;
+  const models = { ...last?.models, ...modelsOf(query) };
+  if (last && isDeepStrictEqual(models, last.models)) last.of.add(query.schema);
+  else {
+    sent.set(db, { models, of: new WeakSet([query.schema]) });
+    send({ t: 'models', db, models });
+  }
+  return models;
+}
+
+function modelsOf({ schema, tableNamesMap, dialect }: RelationalQuery): Models {
+  return Object.fromEntries(Object.entries(schema).map(([name, table]) => [name, { schema: table.schema ?? null, table: table.dbName, fields: [
+    ...Object.entries(table.columns).map(([name, column]) => ({ name, column: dialect.casing?.getColumnCasing(column) ?? column.name,
+      kind: column.enum ? 'enum' as const : 'scalar' as const, type: column.getSQLType(), labels: null })),
+    ...Object.entries(table.relations).flatMap(([name, { referencedTable }]) => {
+      const type = tableNamesMap[`${referencedTable[Symbol.for('drizzle:Schema')] ?? 'public'}.${referencedTable[Symbol.for('drizzle:Name')]}`];
+      return type ? [{ name, column: name, kind: 'object' as const, type, labels: null }] : [];
+    }),
+  ] }]));
+}
+
+/** A row or a list of rows as data. Undefined: not kept, there were too many. */
+function plain(rows: unknown, model: string, models: Models, kept: { left: number; truncated: boolean }): unknown {
+  if (!rows) return null;
+  if (Array.isArray(rows)) {
+    const list = [];
+    for (const row of rows) {
+      const data = plain(row, model, models, kept);
+      if (!data) break;
+      list.push(data);
+    }
+    return list;
+  }
+  if (!kept.left) return void (kept.truncated = true);
+  kept.left--;
+  const relations = models[model]!.fields.filter(({ kind }) => kind === 'object');
+  return Object.fromEntries(Object.entries(rows).map(([name, value]) => {
+    const relation = relations.find((field) => field.name === name);
+    return [name, relation ? plain(value, relation.type, models, kept) : stored(value)];
+  }));
+}
+
+function stored(value: unknown): Stored {
+  if (types.isDate(value) && !Number.isNaN(value.getTime())) return value.toISOString();
+  if (typeof value === 'bigint') return String(value);
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  return typeof value === 'string' && value.length <= 2000 ? value : { omitted: true };
 }
