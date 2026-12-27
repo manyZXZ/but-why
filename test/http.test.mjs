@@ -98,9 +98,9 @@ test('a page that the browser has kept comes again, with the script and without 
 
 test('the app finds the removed headers nowhere, and the others everywhere', async () => {
   const headers = { ...PAGE, 'Accept-Encoding': 'gzip', 'If-None-Match': '"v1"', 'If-Modified-Since': 'x', 'X-Last': 'here' };
-  const none = [false, false, false];
-  assert.deepEqual(JSON.parse((await send(`${app.url}/headers`, { headers })).body), [none, none, ['here']]);
-  assert.deepEqual(JSON.parse((await send(`${app.url}/headers`, { headers: { ...headers, ...{ 'sec-fetch-dest': 'empty' } } })).body), [none, none, ['here']].map((list) => list.map((item) => item || true)));
+  const seen = async (headers) => JSON.parse((await send(`${app.url}/headers`, { headers })).body);
+  assert.deepEqual(await seen(headers), [[false, false, false], [false, false, false], ['here']]);
+  assert.deepEqual(await seen({ ...headers, 'sec-fetch-dest': 'empty' }), [[true, true, true], [true, true, true], ['here']]);
 });
 
 test('a browser that accepts gzip can read the page, and it has the script', async () => {
