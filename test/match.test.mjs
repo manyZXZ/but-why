@@ -180,6 +180,7 @@ test('single fields of another thing as props: weak, if its id or the key of the
   assert.equal(handed('price', pack, null), 'weak users.coins[u1],true');
   assert.equal(handed('amount', amount, 'price_1Q', { distance: 3, also: [json('amount', amount, { requestId: 'pay' })] }), 'weak users.coins[u1],true');      // from a payment service
   assert.equal(handed('price', pack, 'small', { reads: two }), 'candidates users.coins[u1] users.coins[u2],');
+  assert.equal(handed('coins', { id: 'small', coins: 20 }, null), 'weak users.coins[u1],true');              // <Card id={pack.id} coins={pack.coins} />
 });
 
 test('single fields as props with nothing that speaks for another thing: strong', () => {
@@ -189,6 +190,9 @@ test('single fields as props with nothing that speaks for another thing: strong'
   assert.equal(handed('value', { id: 7, value: 20 }, '7', { reads: [...u1, ...row('orders', 7, { user_id: 'u1' })] }), strong);      // the coins of the user of order 7
   assert.equal(handed('coins', { name: 'Ali', coins: 20 }, 'row-1'), strong);            // the same name as the column
   for (const itemKey of ['coins', 'Coins', undefined]) assert.equal(handed('value', { label: 'Coins', value: 20 }, itemKey), strong, `${itemKey}`);      // named after the column or the figure
+  for (const id of ['coins', 'u1', null]) assert.equal(handed('coins', { id, coins: 20 }, null), strong, `${id}`);
+  assert.equal(handed('value', { id: 'coins', value: 20 }, null), strong);               // <Input id="coins" value={user.coins} />
+  is('strong cards.id[x]', show(20, [object('id', { id: 20 }, { asProp: true, itemKey: null }), object('id', { code: 'x', id: 20 }, { distance: 2 })]), row('cards', { code: 'x' }, { id: 20 }));      // the `id` is what the text shows
   // keys further up belong to somebody else: the router of Next.js, a page transition, a panel that fades in
   for (const rowHints of [['c-page', 'c', '__PAGE__', '__PAGE__', 'c', 'layout'], ['/shop'], ['wallet', 'c-page']]) {
     assert.equal(handed('value', { label: 'Coins', value: 20 }, null, { rowHints }), strong, rowHints.join());

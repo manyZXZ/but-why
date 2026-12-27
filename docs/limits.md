@@ -6,16 +6,20 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - macOS and Linux have not been tried. Neither have Firefox and Safari, or pnpm, Yarn and Bun.
 - Node 22.15 or later, without `--no-experimental-require-module`. On an older Node your app runs unwatched.
-- Pages opened on your own machine only. Not from a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
+- Pages opened on your own machine only, as `localhost` or `127.0.0.1`. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
 - No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.
 - No answers on a page with such a policy in a `<meta>` tag. The card says so.
 - No answers on a page opened through another server that changes the `Host` header. The card names the address that works.
-- Not supported: `next dev --webpack`, the Edge runtime, HTTPS and HTTP/2 servers, servers that are not Node, production.
+- `next dev` with webpack is not supported. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
+- Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
+- With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
+- Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers that are not Node, production.
 - Next.js 16.5.3 is the version tested.
 
 ## Databases and libraries
 
 - Postgres only. MongoDB, Redis, MySQL, SQLite and Supabase from the browser are not watched.
+- Drizzle is watched on top of `pg` only.
 - `pg.native` is not watched.
 - Tested with `pg` 8.23.1 and `drizzle-orm` 0.45.4.
 - Prisma 7: only with `@prisma/adapter-pg`. Other adapters are not watched.
@@ -28,8 +32,10 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 ## What is seen of a write
 
 - Writes from before the tool started, or from outside your app, are not seen.
-- Triggers and cascades are not seen.
+- What a trigger or a cascade writes into other rows or tables is not seen.
 - A script that calls `process.exit()` right after its first write never shows that write.
+- With Prisma 5 and 6 a finished script can stay up to 2 s (first query unanswered) or 5 s (server silent at login).
+- An app that changes `DATABASE_URL` between `new PrismaClient()` and its first query is read at the new address.
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - A row whose primary key changes counts as a new row.
@@ -44,6 +50,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - A strong match can be wrong: a number the page or the server made up can equal a stored one.
 - A row number such as `{i + 1}` in a sorted list can be such a number.
+- In a list whose ids run 1 to n: a list made on the server offers the rows to choose from. One sorted in the browser that shows no name can give a strong match that is wrong.
 - `order.total` shown inside a line whose own `total` is equal can be matched to the line.
 - Server rendered pages often give a weak match.
 - Without the primary key in the result or the condition: table and column only, no history.
@@ -61,12 +68,13 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Two fast clicks on a plus and minus control can be named a lost write.
 - Two clicks on "+100" that both write the same value are not.
 - A value that one request read and its child request wrote is not named.
-- Two writes less than 100 ms apart from two processes may give no cause.
+- For two writes less than 20 ms apart from two processes, the next read of the row tells which came last. A cell that is only read inside transactions keeps the order of their times.
 - "Stale screen" is not said for a change made by the request that read the value, or by a request of the page that no click started.
 - "Not saved" is not said when the request goes on to a local server that runs without the tool.
 
 ## The page and the card
 
+- You need a mouse. No value can be picked with the keyboard, and the card does not take the focus.
 - Form fields are not looked at.
 - Text inside iframes and inside your app's own shadow DOM is not found.
 - A click more than 24 px from a text opens nothing.
@@ -76,10 +84,12 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Nothing shows while the page is still loading and React has not taken over.
 - With very long values the likely cause can be below the visible part of the card.
 - After a server restart there is no current value until the new process has run a query.
-- No current value for a `pg` client that connects through its own `stream`, as with the Cloud SQL connector.
+- Nothing is shown of a database whose `pg` client has a `stream` function that always gives the same socket. The terminal says so.
 - Settings made with `SET` after connecting are not copied to the tool's connection.
 - A short-lived database password can expire for the tool's connection.
 - A row hidden by row level security cannot be read.
+
+- Your app's own `diagnostics_channel` subscribers see the requests the tool sends. An error tracker that listens there may record them (not tried).
 
 ## Secrets
 
@@ -93,5 +103,6 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - On Windows, an app that needs long to shut down can outlive the command.
 - On Windows, a command with a line break in an argument is refused.
 - Ctrl+C has not been tried by hand in a visible terminal window.
-- Code that still runs after its file was edited shows no line. `.cts`, `.mts` and ES modules under `tsx` may show a wrong one.
+- Code that still runs after its file was edited shows no line. `.cts`, `.mts`, `.ts` files whose types Node removes and ES modules under `tsx` may show a wrong one.
+- With `next dev --no-server-fast-refresh`, after an edit an object kept in `globalThis`, such as a database client, loses its line. So can a request that is still running while its code loads again.
 - An error's stack can have one extra line: from the tool while a CommonJS file loads or inside a `pg` callback, and from Node 22 in socket callbacks.

@@ -1,7 +1,9 @@
 // A plain server that writes its answers in all the ways real servers do.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { channel } from 'node:diagnostics_channel';
+import { existsSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 const page = `<!doctype html><html lang="en"><head><title>Shop</title></head><body>${'Coins 20 '.repeat(200)}<p>END</p></body></html>`;
@@ -58,6 +60,17 @@ const routes = {
   '/policy': (request, response, url) => {
     response.setHeader('Content-Security-Policy', url.searchParams.getAll('is'));
     response.writeHead(Number(url.searchParams.get('status') ?? 200), { 'Content-Type': 'text/html' }).end(page);
+  },
+  // Starts work of no request, which keeps the app from everything else: from the file "begin" to the file "end".
+  '/busy': (request, response, url) => {
+    const file = (name) => path.join(url.searchParams.get('in'), name);
+    const timer = setInterval(() => {
+      if (!existsSync(file('begin'))) return;
+      clearInterval(timer);
+      writeFileSync(file('begun'), '');
+      while (!existsSync(file('end'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }, 10);
+    response.end('ok');
   },
   '/json': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.end('{"html":"<head>"}'); },
   '/json-head': (request, response) => { response.writeHead(201, 'Made', Object.entries({ 'Content-Type': 'application/json', 'X-Case': '1', 'Set-Cookie': 'a=1' })).end('{}'); },

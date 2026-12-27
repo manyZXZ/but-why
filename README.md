@@ -80,7 +80,7 @@ The tool does not change your SQL and does not call your queries a second time. 
 |---|---|
 | Node | 22.15 or later |
 | Database | Postgres |
-| Libraries | `pg`, Drizzle, Prisma 5, 6 and 7 (Prisma 7 with `@prisma/adapter-pg`) |
+| Libraries | `pg`, Drizzle (on `pg`), Prisma 5, 6 and 7 (Prisma 7 with `@prisma/adapter-pg`) |
 | Web | Next.js 16 with Turbopack, or Vite with Express, Fastify or Hono |
 | React | 18 and 19 |
 | Systems | Tried on Windows 11. macOS and Linux have not been tried yet. |
@@ -105,11 +105,14 @@ macOS and Linux have not been tried yet.
 - Form fields are not looked at. A computed value, such as a total, gets no history and no cause.
 - On server rendered pages the match is often weak, and a single digit there gets no cause.
 - Writes from before the tool started, or from outside your app, are not in the history.
-- Only Postgres is watched, through `pg`, Drizzle and Prisma. `pg.native`, other databases and Supabase from the browser are not.
-- It works on your own machine only. It does not work behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
+- Only Postgres is watched, through `pg`, Prisma and Drizzle on `pg`. `pg.native`, other databases and Supabase from the browser are not.
+- It works on your own machine only, on a page opened as `localhost` or `127.0.0.1`. It does not work behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
 - A page whose Content-Security-Policy blocks the script gets none. The terminal says so.
-- `next dev --webpack`, the Edge runtime, Vite with HTTPS and servers that are not Node do not work.
+- Next.js 15 runs `next dev` with webpack, which does not work: use `next dev --turbopack`.
+- The Edge runtime, Vite with HTTPS and servers that are not Node do not work.
 - Fast repeated clicks on a plus and minus control can be reported as a lost write.
+- You need a mouse. The card does not take the keyboard focus.
+- Turborepo passes only listed variables: add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv` (from its documentation, not tried).
 
 The full list is in [docs/limits.md](docs/limits.md).
 

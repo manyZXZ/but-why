@@ -171,11 +171,10 @@ export async function startCollector(): Promise<Collector> {
     if (!name) return void response.writeHead(404).end();
     const result = await (async () => {
       // The answer knows everything that was sent before the question. An app that stands at a breakpoint may never finish its batch.
-      const earlier = Promise.race([Promise.allSettled(taking), sleep(ARRIVAL, undefined, { ref: false })]);
-      const body = await bodyOf(request);
-      await earlier;
+      const earlier = Promise.race([Promise.allSettled(taking).then(() => true), sleep(ARRIVAL, false, { ref: false })]);
+      const body = await bodyOf(request), all = await earlier && !headerOf(request, 'late');
       await store.settled();
-      return answerPage(collector, name, body);
+      return answerPage(collector, name, body, !all);
     })().catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
     response.writeHead(200, { 'content-type': 'application/json' }).end(result === undefined ? '' : JSON.stringify(result));
   };
