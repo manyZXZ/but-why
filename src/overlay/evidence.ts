@@ -208,6 +208,13 @@ class Search {
     return box;
   }
 
+  /** Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19): most likely both were written by the same component. */
+  private writerOf(item: Fiber): Maker | null {
+    const writer = item._debugOwner ?? null, around = item.tag === FRAGMENT ? this.parent(item) : null;
+    if (!around || (writer && !isSame(writer, around))) return writer;
+    return MAKERS.has(around.tag) ? around : this.writerOf(around);
+  }
+
   /** Whether a kit inside of what the owner wrote took this key from its props, as in `<Tabs items={[{ key: pack.id, children: <Price /> }]} />`. One like "cell-0" it made up. */
   private isFromKit(item: Fiber, owner: Maker): boolean {
     const kit = item._debugOwner, key = writtenKey(item.key);
@@ -228,7 +235,7 @@ class Search {
     // A number may be a place. What a server component returned has its key, and there its neighbours are to be seen.
     if (isNumber(own)) for (let at = fiber; owner && at && !isSame(at, owner) && !isSame(at._debugOwner, owner); at = this.parent(at)) if (writtenKey(at.key) === own) itself = at;
     for (let at = isServer ? fiber : maker; owner && at && found === null && !isSame(at, owner); at = this.parent(at)) {
-      const key = at === itself || isSame(at._debugOwner, owner) || this.isFromKit(at, owner) ? writtenKey(at.key) : null;
+      const key = at === itself || isSame(this.writerOf(at), owner) || this.isFromKit(at, owner) ? writtenKey(at.key) : null;
       if (key === null) continue;
       const box = this.boxOf(at, owner), parent = this.parent(box), { size, counted } = this.listIn(parent), props = parent?.memoizedProps, children = Array.isArray(props) ? props : props?.children;
       // An address on one element alone only starts a page transition or a question anew. React freezes the children that stand side by side in the JSX, a list of one it does not.
@@ -468,15 +475,15 @@ class Search {
         const root = isProps && object === start, step = path.at(-1), inArray = step?.object === object;
         const held: Held = { object: object as Record<string, unknown>, path, root, deep: depth > DEPTH, ids: inArray ? step.ids : [] };
         for (const field of Object.keys(object)) {
-          const value = read(object, field);
-          if (field === 'children') {
+          const value = read(object, field), single = scalar(value);
+          // What React shows in a component, or an element of it in an object of the app. A single value in a record is a field: there may be a column of this name.
+          if (field === 'children' && (root || single === undefined)) {
             if (root) for (const child of [value].flat(9)) {
-              const single = scalar(child);
-              if (single !== undefined) this.keep(single, walk.children);
+              const one = scalar(child);
+              if (one !== undefined) this.keep(one, walk.children);
             }
             continue;
           }
-          const single = scalar(value);
           if (single === undefined) {
             if (!isPlain(value)) continue;
             if (!path.length && depth < DEPTH && (Array.isArray(value) ? value : Object.keys(value)).length >= BIG) join(walks, this.walk(value, depth + 1));
@@ -533,7 +540,7 @@ function siblingsOf(held: Held): Record<string, Scalar> {
   if (held.siblings) return held.siblings;
   held.siblings = {};
   for (const field of Object.keys(held.object)) {
-    const single = field === 'children' ? undefined : scalar(read(held.object, field));
+    const single = field === 'children' && held.root ? undefined : scalar(read(held.object, field));
     if (single !== undefined && !(typeof single === 'string' && single.length > BESIDE)) held.siblings[field] = single;
   }
   return held.siblings;
@@ -701,8 +708,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     };
     for (const { from, distance } of groups) if (from === 'react') {
       const { props, lone } = search.holding(makers[distance - 1]!), [given] = look(props.walks).flatMap(({ direct }) => direct);
-      // One digit says nothing: it may be how many of them somebody wants to buy.
-      if (given) add(Array.from(lone).filter((value) => isChoice || !/^-?\d$/.test(String(value))), true, identity(siblingsOf(given.held))?.[1]);
+      if (given) for (const value of lone) add([value], true, identity(siblingsOf(given.held))?.[1]);
     }
     // The best objects that the page still has tell: tied before loose, React before an answer. In a list only the row of the text counts.
     let best: Evidence | null = null;
@@ -730,6 +736,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     if (at) collect(at);
     return elements;
   };
+  const isListed = ({ from, row, itemKey, siblings }: Evidence): boolean => (from === 'react' && row !== 'none') || itemKey !== null
+    || keys.some(({ id }) => Object.values(siblings).some((value) => String(value) === id));
   const valuesOf = (objects: object[], field: string): Scalar[] => objects.map((object) => scalar(read(object, field))).filter((value) => value !== undefined);
   /** The same for an object without an id: a state around it with the same fields is about the same thing. It may be the object itself, and that says nothing. */
   const alike = ({ siblings, key, distance, row, asProp }: Evidence): Scalar[] => {
@@ -748,7 +756,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead() };
+  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead(), single: fiber !== null && all.length > 0 && !all.some(isListed) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();

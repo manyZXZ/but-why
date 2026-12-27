@@ -32,7 +32,7 @@ async function assertParses(file, source) {
 
 const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
-  'prisma-5/runtime/library.js': 2, 'prisma-6/runtime/library.js': 2, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
+  'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
 for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
   const file = path.resolve('node_modules', name), source = readFileSync(file, 'utf8');
   const out = transformSource(file, source);
@@ -42,13 +42,13 @@ for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} 
   await assertParses(file, out);
 });
 
-for (const [version, count] of [[5, 6], [6, 13], [7, 4]]) test(`Prisma ${version}: all ${count} runtime files that hold a client get both places`, () => {
+for (const [version, count, expected] of [[5, 6, 3], [6, 13, 3], [7, 4, 2]]) test(`Prisma ${version}: all ${count} runtime files that hold a client get their ${expected} places`, () => {
   const folder = path.resolve(`node_modules/prisma-${version}/runtime`);
   const clients = readdirSync(folder).filter((name) => /\.m?js$/.test(name))
     .map((name) => ({ name, source: readFileSync(path.join(folder, name), 'utf8') }))
     .filter(({ source }) => source.includes('_request('));
   assert.equal(clients.length, count);
-  for (const { name, source } of clients) assert.equal(places(transformSource(path.join(folder, name), source)), 2, name);
+  for (const { name, source } of clients) assert.equal(places(transformSource(path.join(folder, name), source)), expected, name);
 });
 
 const chunk = '/p/.next/dev/server/chunks/a.js';
@@ -181,6 +181,22 @@ test('a file that already holds the text is not touched', () => {
     ['/p/a.js', 'class A { static [entityKind] = "PgSelect"; } // __BUT_WHY__'],
     ['/p/node_modules/pg/lib/client.js', 'module.exports = 1; // __BUT_WHY__'],
   ]) assert.equal(transformSource(file, text), text);
+});
+
+test('Prisma 5 and 6 bring along what the tool noted when a client was made', () => {
+  const made = 'function f(e){return function(r){let n,i=(o=e)=>{try{return o===void 0||o?.kind==="itx"?r():2}catch{}};return i()}}';
+  const uses = 'const inlineDatasources={},one=f(),two=f();[one(()=>1),two(()=>2),one(()=>3)].join()';
+  const code = transformSource(chunk, `${made}${uses}`);
+  assert.equal(code, 'function f(e){const butWhy=globalThis.__BUT_WHY__?.prismaMade?.();return function(r){r=globalThis.__BUT_WHY__?.prismaBorn(r,butWhy)??r;'
+    + `let n,i=(o=e)=>{try{return o===void 0||o?.kind==="itx"?r():2}catch{}};return i()}}${uses}`);
+  const run = (tool) => vm.runInNewContext(code, { __BUT_WHY__: tool });
+  let clients = 0;
+  assert.equal(run({ prismaMade: () => `client ${++clients}`, prismaBorn: (execute, note) => () => `${execute()} of ${note}` }), '1 of client 1,2 of client 2,3 of client 1');
+  assert.equal(run({ prismaMade: () => undefined, prismaBorn: () => undefined }), '1,2,3');
+  assert.equal(run(undefined), '1,2,3');
+  // Without a block around it there is no room for a second statement, and nothing else changes.
+  const bare = made.replace('{return function', '{if(1)return function') + uses;
+  assert.equal(transformSource(chunk, bare), bare.replace('function(r){', 'function(r){r=globalThis.__BUT_WHY__?.prismaBorn(r)??r;'));
 });
 
 test('Prisma asks the tool first and goes on alone when it has no answer', () => {

@@ -87,6 +87,7 @@ export function story() {
     writes: (cell) => newestFirst(writes.filter((write) => same(write.cell, cell))),
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
+    forgot: () => false,
     outermost: (id) => id,
     firstSeen: ({ table, key }) => [...reads, ...writes].filter(({ cell }) => cell.table === table && same(cell.key, key)).sort((a, b) => a.at - b.at)[0] ?? null,
     action(tab) {
@@ -104,4 +105,4 @@ export function story() {
 export const sourcesOf = (store, now = null, root = null) =>
   ({ store, readNow: async () => (now === null ? { error: 'timeout' } : typeof now === 'object' ? now : { stored: String(now) }), root: () => root });
 
-export const shownAs = (text, more = {}) => ({ text, locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, held: [], ...more });
+export const shownAs = (text, more = {}) => ({ text, locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, held: [], single: false, ...more });

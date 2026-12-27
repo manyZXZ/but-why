@@ -441,6 +441,118 @@ test('one tab loaded its list once, another one asks for it all the time: the fi
   assert.equal(store.reads(['clicked']).length, 60);         // another tab, as far as the history knows
 });
 
+/** A page and what it has read. `rows`: of `table`. */
+const load = (id, path, at, rows = [{ id: 'u1', coins: at }], { table, method } = {}) =>
+  [request(id, { method, path, at }), select(rows, { table, requestId: id, at }), response(id, 200, at)];
+const others = (from, count) => Array.from({ length: count }, (_, i) => load(`other${from + i}`, `/orders/${from + i}`, from + i)).flat();
+
+test('a request was forgotten after it had read something: the history says so, unless the page asked for the same again', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  await store.add([catalogOf(), ...load('page', '/dashboard', 1), request('outer', { path: '/server', at: 2 }), ...load('inner', '/api/me', 3), { t: 'child', parent: 'outer', id: 'inner', at: 3 },
+    request('track', { method: 'POST', path: '/api/track', at: 4 }), click('track'), response('track', 200, 4)], 'run1');
+  const known = () => ['page', 'outer', 'track', 'never'].map((id) => [store.request(id)?.id, store.forgot([id])]);
+  assert.deepEqual(known(), [['page', false], ['outer', false], ['track', false], [undefined, false]]);
+  await store.add(others(10, 20), 'run1');
+  assert.deepEqual(known(), [[undefined, true], [undefined, true], [undefined, false], [undefined, false]], 'one that read nothing is not missed');
+  await store.add(load('again', '/dashboard', 50), 'run1');
+  assert.deepEqual([['page', 'again'], ['page', 'other29'], ['other29', 'again']].map((ids) => store.forgot(ids)), [false, true, false]);
+  await store.add(others(60, 20), 'run1');
+  assert.equal(store.forgot(['page', 'again']), true);
+});
+
+test('a request that led to a forgotten one says that something is missing', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  const inner = (i) => [...load(`inner${i}`, '/api/me', 2 + i), { t: 'child', parent: 'outer', id: `inner${i}`, at: 2 + i }];
+  await store.add([catalogOf(), request('outer', { method: 'POST', path: '/server' }), write(5, { requestId: 'outer' }), ...inner(0)], 'run1');
+  assert.equal(store.request('outer').incomplete, false);
+  for (let i = 1; i < 30; i++) await store.add(inner(i), 'run1');
+  assert.deepEqual([store.request('inner0'), store.request('outer').incomplete], [undefined, true]);
+});
+
+test('ten times as many forgotten requests are remembered as requests, and those that came again later go first', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  await store.add([catalogOf(), ...load('page1', '/dashboard', 1), ...load('page2', '/dashboard', 2), ...others(10, 40)], 'run1');
+  const polls = Array.from({ length: 1_000 }, (_, i) => `poll${i}`), remembered = (ids) => ids.filter((id) => store.forgot([id])).length;
+  for (const [i, id] of polls.entries()) await store.add(load(id, '/api/orders', 100 + i), 'run1');
+  assert.deepEqual([store.forgot(['page1']), store.forgot(['page2']), store.forgot(['other10'])], [true, true, true]);
+  assert.ok(remembered(polls) > 100 && remembered(polls) < 200, `${remembered(polls)} polls`);
+  const ids = Array.from({ length: 1_000 }, (_, i) => `other${2_000 + i}`);
+  await store.add(others(2_000, 1_000), 'run1');
+  assert.ok(remembered(ids) >= 180 && remembered(ids) <= 200, `${remembered(ids)} others`);
+});
+
+/** The page shows "716", the coins of a user, written at line 7. An order has 716 too, written at line 99. What does the card say? */
+async function about716(requestIds) {
+  const shown = { text: '716', locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, origin: null };
+  const card = await answerPage({ store, readNow: async () => ({ stored: '716' }), root: () => null }, 'card', { requestIds, shown, label: 'Coins', page: '/dashboard', lang: 'en' });
+  return [card.source.kind, card.writes.map(({ site: { line } }) => line), cardView(card, 'en').notes];
+}
+const BOTH = ['candidates', [], []], LACKING = ['missing', [], ['I do not have everything the page read.']];
+const written = [catalogOf(), write(716, { requestId: null, at: 1, line: 7 }), sql('update orders set coins = $1 where id = $2', [716, 'o16'], { requestId: null, at: 2, line: 99 })];
+const dashboard = (id, at) => load(id, '/dashboard', at, [{ id: 'u1', coins: 716 }]);
+const orders = (id, at) => load(id, '/api/orders', at, Array.from({ length: 20 }, (_, n) => ({ id: `o${n}`, coins: 700 + n, name: `n${n}` })), { table: 'orders' });
+const saves = (requestId, at) => write(at, { id: 'visit', requestId, at });
+
+test('every request saves something, and two tabs ask for a list again and again: what the page read first stays', async () => {
+  store = new HistoryStore({ requests: 60, cells: 100_000 });
+  await store.add([...written, ...dashboard('page1', 11), saves('page1', 11), ...dashboard('page2', 12), saves('page2', 12)], 'run1');
+  for (let i = 0; i < 1_000; i++) for (const tab of [1, 2]) await store.add([...orders(`poll${tab}.${i}`, 20 + i), saves(`poll${tab}.${i}`, 20 + i)], 'run1');
+  for (const tab of [1, 2]) assert.deepEqual(await about716([`page${tab}`, ...Array.from({ length: 30 }, (_, i) => `poll${tab}.${970 + i}`)]), BOTH);
+});
+
+test('the first request of a page was forgotten: a later one with the same number is not taken for its source', async () => {
+  store = new HistoryStore({ requests: 60, cells: 100_000 });
+  await store.add([...written, ...dashboard('page', 11)], 'run1');
+  await store.add(orders('list', 12), 'run1');
+  assert.deepEqual(await about716(['page', 'list']), BOTH);
+  for (let i = 0; i < 80; i++) await store.add([request(`save${i}`, { method: 'POST', path: '/api/row', at: 20 + i }), saves(`save${i}`, 20 + i)], 'run1');
+  await store.add(orders('later', 200), 'run1');
+  assert.equal(store.request('page'), undefined);
+  assert.deepEqual(await about716(['page', 'list', 'later']), LACKING);
+  assert.deepEqual((await about716(['list', 'later'])).slice(0, 2), ['weak', [99]], 'a page that has read nothing else');
+});
+
+/** Two loads of a page, and an import that goes on until the "716" of the first one is kept only as that of the second one. `more`: also done by the first one. */
+async function loadTwice(limits, ...more) {
+  store = new HistoryStore(limits);
+  const rows = [...Array.from({ length: 99 }, (_, n) => ({ id: `a${n}`, coins: n })), { id: 'u1', coins: 716 }];
+  await store.add([...written, ...load('page1', '/dashboard', 11, rows), ...more, ...load('page2', '/dashboard', 12, rows), ...orders('list', 13), request('import', { method: 'POST', path: '/api/import', at: 14 })], 'run1');
+  let row = 0;
+  const has = (id) => store.reads([id]).some(({ value }) => value === 716);
+  const saveUntilGone = async (id) => { while (has(id) && row < 3_000) await store.add([write(row, { id: `row${row++}`, requestId: 'import', at: 100 })], 'run1'); };
+  await saveUntilGone('page1');
+  assert.deepEqual([has('page1'), has('page2'), await about716(['page1', 'list'])], [false, true, BOTH]);
+  return { has, saveUntilGone };
+}
+
+test('a later request stood in for an earlier one, and loses what both have read: neither page has everything', async () => {
+  const { has, saveUntilGone } = await loadTwice({ requests: 2_000, cells: 1_000 });
+  await saveUntilGone('page2');
+  await store.add(orders('later', 200), 'run1');
+  assert.equal(has('page2'), false);
+  for (const page of ['page1', 'page2']) assert.deepEqual([store.request(page).incomplete, await about716([page, 'later'])], [true, LACKING]);
+});
+
+test('a later request stood in for an earlier one, and is forgotten: the page of the earlier one does not have everything', async () => {
+  await loadTwice({ requests: 60, cells: 1_000 }, saves('page1', 11));
+  await store.add(Array.from({ length: 60 }, (_, i) => load(`other${i}`, `/orders/${i}`, 100 + i, [{ id: `o${i}` }])).flat(), 'run1');
+  await store.add(orders('later', 200), 'run1');
+  assert.equal(store.request('page2'), undefined);
+  assert.deepEqual([store.request('page1')?.incomplete, await about716(['page1', 'later'])], [true, LACKING]);
+});
+
+test('the request that led to a later one is forgotten: nothing stands in any more for what the earlier one has read', async () => {
+  const rows = [...Array.from({ length: 99 }, (_, n) => ({ id: `a${n}`, coins: n })), { id: 'u1', coins: 716 }];
+  const page = (n, at) => [...load(`page${n}`, '/dashboard', at, [{ id: 'me', coins: 1 }]), request(`inner${n}`, { path: '/api/me', at }), { t: 'child', parent: `page${n}`, id: `inner${n}`, at }, ...load(`inner${n}`, '/api/me', at, rows).slice(1)];
+  store = new HistoryStore({ requests: 60, cells: 1_000 });
+  await store.add([...written, ...page(1, 11), saves('page1', 11), saves('inner1', 11), ...page(2, 12), ...orders('list', 13)], 'run1');
+  const has = (id) => store.reads([id]).some(({ value }) => value === 716);
+  for (let i = 0; has('page1') && i < 3_000; i++) await store.add([write(i, { id: `row${i}`, requestId: null, at: 100 })], 'run1');
+  assert.deepEqual([has('page2'), store.request('page1').incomplete, await about716(['page1', 'list'])], [true, false, BOTH]);
+  for (let i = 0; store.request('page2'); i++) await store.add(load(`other${i}`, `/orders/${i}`, 100 + i, [{ id: `o${i}` }]), 'run1');
+  assert.deepEqual([has('inner2'), store.request('page1')?.incomplete], [true, true]);
+});
+
 test('nothing was read twice: the oldest reads go, and their request says so. Rows that never came are something else', async () => {
   store = new HistoryStore({ requests: 2_000, cells: 100 });
   const page = (i) => [request(`q${i}`, { path: `/orders/${i}`, at: i }), select(Array.from({ length: 20 }, (_, n) => ({ id: `u${i}.${n}`, coins: n })), { requestId: `q${i}`, at: i, truncated: i === 2 })];

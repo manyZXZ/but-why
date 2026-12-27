@@ -521,25 +521,45 @@ test('an update that gives rows another key: the old rows are gone, and it does 
   const data = { id: 'u9' }, back = { id: 'u9', name: 'Ada' }, byMail = { email: 'a@b.c' }, all = USER.filter((name) => name !== 'id');
   const change = (operation, args, result, more) => {
     const changes = run(operation, args, result, more);
-    return [[...new Set(changes.writes.map(({ cell }) => keyText(cell.key)))], toRows(changes)];
+    return [[...new Set(changes.writes.map(({ cell }) => keyText(cell.key)))], changes.tableWrites.map(({ table, how, columns, rows, key }) => [table.table, how, columns, rows, key])];
   };
-  const gone = (rows = null) => ['users', null, rows, null];
-  assert.deepEqual(change('User.update', { where: byMail, data }, back), [['u9'], [gone()]]);
-  assert.deepEqual(change('User.updateMany', { where: byMail, data }, { count: 1 }), [['u9'], [gone()]]);
-  assert.deepEqual(change('User.updateManyAndReturn', { where: byMail, data }, [back]), [['u9'], [gone()]]);
-  assert.deepEqual(change('User.update', { where: byMail, data }, { name: 'Ada' }, { catalog: triggered(catalog, 'users', 'update') }), [[], [gone(1)]]);
-  assert.deepEqual(change('User.upsert', { where: byMail, update: data, create: back }, back), [['u9'], [gone()]]);
-  assert.deepEqual(change('User.upsert', { where: byMail, update: data, create: { name: 'Ada' } }, { name: 'Ada' }), [[], [gone(1)]]);
+  // Under its new key a row has brought along what `data` does not name.
+  const any = (rows) => ['users', 'change', null, rows, null], gone = ['users', 'delete', null, null, null], beside = ['users', 'change', all, null, { id: 'u9' }];
+  assert.deepEqual(change('User.update', { where: byMail, data }, back), [['u9'], [gone, beside]]);
+  assert.deepEqual(change('User.updateMany', { where: byMail, data }, { count: 1 }), [['u9'], [gone, beside]]);
+  assert.deepEqual(change('User.updateManyAndReturn', { where: byMail, data }, [back]), [['u9'], [gone, beside]]);
+  assert.deepEqual(change('User.update', { where: byMail, data }, { name: 'Ada' }, { catalog: triggered(catalog, 'users', 'update') }), [[], [any(1)]]);
+  assert.deepEqual(change('User.upsert', { where: byMail, update: data, create: back }, back), [['u9'], [gone, beside]]);
+  assert.deepEqual(change('User.upsert', { where: byMail, update: data, create: { name: 'Ada' } }, { name: 'Ada' }), [[], [any(1)]]);
   // Without a row nothing is gone. About the old key of the one row in where nothing is said, that is a known limit.
-  assert.deepEqual(change('User.updateMany', { where: byMail, data }, { count: 0 }), [[], [['users', ['id'], 0, null]]]);
+  assert.deepEqual(change('User.updateMany', { where: byMail, data }, { count: 0 }), [[], [['users', 'change', ['id'], 0, null]]]);
   assert.deepEqual(change('User.update', { where: { id: 'u1' }, data }, back), [['u9'], []]);
-  assert.deepEqual(change('User.upsert', { where: { id: 'u1' }, update: data, create: back }, back), [['u9'], [['users', all, null, { id: 'u9' }]]]);
+  assert.deepEqual(change('User.upsert', { where: { id: 'u1' }, update: data, create: back }, back), [['u9'], [beside]]);
   // A part of the key is enough, but not if where names it as it was.
   const team = (teamId) => change('Member.updateMany', { where: { teamId: 't1' }, data: { teamId, level: 5 } }, { count: 2 });
-  assert.deepEqual([team('t9'), team('t1')], [[[], [['members', null, 2, null]]], [[], [['members', ['team_id', 'level'], 2, null]]]]);
+  assert.deepEqual([team('t9'), team('t1')], [[[], [['members', 'change', null, 2, null]]], [[], [['members', 'change', ['team_id', 'level'], 2, null]]]]);
   const members = { models: { ...models, User: { ...models.User, fields: [...models.User.fields, ...fieldsOf('members [Member]')] } } };
-  const nested = (teamId) => change('User.update', { where: { id: 'u1' }, data: { members: { updateMany: { where: { teamId: 't1' }, data: { teamId } } } } }, { id: 'u1' }, members);
-  assert.deepEqual([nested('t9'), nested('t1')], [[[], [['members', null, null, null]]], [[], [['members', ['team_id'], null, null]]]]);
+  const nested = (teamId, where = { teamId: 't1' }) => change('User.update', { where: { id: 'u1' }, data: { members: { updateMany: { where, data: { teamId } } } } }, { id: 'u1' }, members);
+  assert.deepEqual([nested('t9'), nested('t1')], [[[], [['members', 'change', null, null, null]]], [[], [['members', 'change', ['team_id'], null, null]]]]);
+  assert.deepEqual(nested('t9', { userId: 'u1' }), [[], [['members', 'delete', null, null, null], ['members', 'change', MEMBER, null, { team_id: 't9', user_id: 'u1' }]]]);
+});
+test('the whole object, saved by another column than its key: no other row is in doubt', () => {
+  const Item = { schema: null, table: 'items', fields: fieldsOf('id Int, slug String, name String') }, User = { ...models.User, fields: [...models.User.fields, ...fieldsOf('items [Item]')] };
+  const table = catalogOf({ ...TABLES, items: { id: 'int4*', slug: 'text', name: 'text' } }), where = { slug: 'mug' }, item = { id: 7, slug: 'mug', name: 'Mug' };
+  const change = (operation, args, result, from) => {
+    const changes = run(operation, args, result, { catalog: from, models: { ...models, Item, User } });
+    return [changes.writes.map(({ cell, value }) => [keyText(cell.key), cell.column, value]), changes.tableWrites.map(({ how, columns, rows, key }) => [how, columns, rows, key])];
+  };
+  const saved = Object.entries(item).map(([column, value]) => ['7', column, value]), gone = ['delete', null, null, null];
+  for (const from of [table, triggered(table, 'items', 'update')]) {
+    for (const [action, args, result] of [['update', { data: item }, { name: 'Mug' }], ['updateMany', { data: item }, { count: 1 }], ['updateManyAndReturn', { data: item }, [item]],
+      ['upsert', { create: item, update: item }, { name: 'Mug' }]]) assert.deepEqual(change(`Item.${action}`, { where, ...args }, result, from), [saved, [gone]], action);
+    // Inside another write only the table is told. It names the row under the key that it has now.
+    const nested = (data, by = where) => change('User.update', { where: { id: 'u1' }, data: { items: { update: { where: by, data } } } }, { id: 'u1' }, from);
+    assert.deepEqual(nested(item), [[], [gone, ['change', ['id', 'slug', 'name'], null, { id: '7' }]]]);
+    assert.deepEqual(nested(item, { id: 5 }), [[], [['delete', null, null, { id: '5' }], ['change', ['id', 'slug', 'name'], null, { id: '7' }]]]);
+    assert.deepEqual(nested({ id: { increment: 1 } }), [[], [['change', null, null, null]]]);
+  }
 });
 test('data names the key that where names, as with the whole object: it is the same row', () => {
   const where = { id: 'u1' }, data = { id: 'u1', name: 'Ada' }, others = USER.filter((name) => !['id', 'name'].includes(name)), key = { id: 'u1' };
