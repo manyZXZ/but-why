@@ -10,7 +10,7 @@ import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.m
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
 const collector = bundle([], { globalName: 'collector',
-  stdin: { contents: 'export * from "./evidence.js"; export { startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
+  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
@@ -31,7 +31,7 @@ function fixture(file, version) {
 
 /**
  * Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change.
- * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them.
+ * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them. `slow`: the answer ends once the tool has given it up.
  */
 async function open(version, file, name, { data = {}, texts = [], tab, answer } = {}) {
   const page = tab ?? await browser.newPage();
@@ -42,14 +42,27 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     const request = route.request(), { pathname, search } = new URL(request.url());
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
-    const { id, json } = answer(`${pathname}${search}`, request.postDataJSON());
-    return route.fulfill({ json, headers: id ? { 'x-but-why-request': id } : {} });
+    const { id, json, slow } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...(slow && { 'x-slow': 'yes' }) } });
   });
   await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
   if (!answer) await page.setContent(html);
   await page.evaluate(([answers, wanted]) => { window.data = answers; window.page = wanted; }, [data, name]);
   await page.addScriptTag({ content: await collector });
-  if (answer) await page.evaluate(() => { collector.startNet(null); });
+  if (answer) await page.evaluate(() => {
+    const { fetch } = window;
+    window.fetch = async (...args) => {
+      const answer = await fetch(...args);
+      if (!answer.headers.has('x-slow')) return answer;
+      const body = new Uint8Array(await answer.arrayBuffer());
+      return new Response(new ReadableStream({ async pull(control) {
+        while (!window.__BUT_WHY_PAGE__.requests.some(collector.isDropped)) await new Promise(requestAnimationFrame);
+        control.enqueue(body);
+        control.close();
+      } }), answer);
+    };
+    collector.startNet(null);
+  });
   await page.addScriptTag({ content: await fixture(file, version) });
   await page.evaluate(() => {
     /** What the page script asks about in this element: its first text that says something. */
@@ -325,6 +338,7 @@ for (const [what, addresses, balance, cut, kind] of [
   ['one of 22 big ones to another address', OWN, (user) => ({ json: { coins: user === 1 ? 500 : 600, log: LOG } }), true, 'weak'],
   ['too big', [['/api/balance?user=1']], () => ({ json: HUGE }), true, 'weak'],
   ['too big, with XMLHttpRequest', [['/api/balance?user=1', { xhr: true }]], () => ({ json: HUGE }), true, 'weak'],
+  ['too slow', [['/api/balance?user=1']], () => ({ json: { coins: 500 }, slow: true }), true, 'weak'],
   ['too big, but a newer one to the same question was read', [['/api/balance?user=1'], ['/api/balance?user=1']], (user, sent) => ({ json: sent === 1 ? HUGE : { coins: 600 } }), false, 'strong'],
   ['too big, but from a server without the tool', [['/api/balance?user=1']], () => ({ id: null, json: HUGE }), false, 'strong'],
 ]) test(`answers: the one with the shown value was not read, ${what}: ${kind}`, async () => {
