@@ -27,6 +27,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - Writes from before the tool started, or from outside your app, are not seen.
 - Triggers and cascades are not seen.
+- A script that calls `process.exit()` right after its first write never shows that write.
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - A row whose primary key changes counts as a new row.
@@ -45,6 +46,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Server rendered pages often give a weak match.
 - Without the primary key in the result or the condition: table and column only, no history.
 - Only the first 200 rows of a list are looked at.
+- Once the history is full, `/orders?page=2` can stand in for `/orders?page=1`: a value may be matched to a row that only the other page shows.
 - JSON, arrays, binary data, intervals and texts over 2,000 characters are not compared.
 - Dates are read in the languages of the browser. A page that fixes another format may not be matched.
 - `timestamptz` before about 1910 on Prisma 7, and `inet` networks on Prisma 5 and 6, can look wrong.
