@@ -390,11 +390,23 @@ test('the map file changed after loading: the line of the map the code was loade
   assert.deepEqual(siteOf(folder, [file, line, 10]), { file: 'src/changed.ts', line: 99 }, 'loaded again');
 });
 
+test('code that runs under the name of a file with another text: no line in that file, only the one that Node itself has from its map', async () => {
+  const asTheyAre = process.features.typescript ? 2 : 1;      // the ways that run the lines of the file
+  for (const [NODE_OPTIONS, known] of [['', asTheyAre], ['--enable-source-maps', asTheyAre + 3]]) {
+    const seen = Object.entries(await runScript('evaluated.mjs', { env: { BUT_WHY_ROOT: folder, NODE_OPTIONS } }));
+    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (5 + asTheyAre), 2 * known], 'in two folders');
+    for (const [way, { sites, isKnown, file, line }] of seen) assert.deepEqual(sites, isKnown ? [{ file, line }, { file, line }] : [null, null], `${way} ${NODE_OPTIONS}`);
+  }
+});
+
 test('a file is edited and loaded again: no line for the old code that still runs', async () => {
-  const seen = await runScript('edited.mjs', { watch: true, env: { BUT_WHY_ROOT: folder } });
-  assert.equal(Object.keys(seen).length, 7);
-  for (const [way, { sites, lines: [first, edited], file }] of Object.entries(seen)) {
-    assert.notEqual(first, edited);
-    assert.deepEqual(sites, [{ file, line: first }, null, { file, line: edited }, { file, line: first }], way);
+  // Next.js has the source maps of Node on.
+  for (const SOURCE_MAPS of ['', 'on']) {
+    const seen = await runScript('edited.mjs', { watch: true, env: { BUT_WHY_ROOT: folder, SOURCE_MAPS } });
+    assert.equal(Object.keys(seen).length, 7);
+    for (const [way, { sites, lines: [first, edited], file }] of Object.entries(seen)) {
+      assert.notEqual(first, edited);
+      assert.deepEqual(sites, [{ file, line: first }, null, { file, line: edited }, { file, line: first }], `${way} ${SOURCE_MAPS}`);
+    }
   }
 });

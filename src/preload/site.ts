@@ -14,6 +14,7 @@ export interface Frame { file: string; line: number; column: number; script?: No
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
   sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if it holds them. Null: a file without a map
   spots: Map<string, string>;                                // what `spotOf` found
+  isGuess?: boolean;                                         // nobody told the text that runs. This one is from the disk
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
 /** A place in the code that the person wrote. `source`: the name of the file in the map. */
 interface Mapped { file: string; line: number; column: number; source: string | null; own: Kept | null }
@@ -125,6 +126,7 @@ function keptOf(file: string): Kept | null {
   if (!kept.has(name)) {
     try {
       keepSource(name, readFileSync(name, 'utf8'));
+      kept.get(name)!.isGuess = true;
     } catch {
       kept.set(name, null);
     }
@@ -148,13 +150,22 @@ function read(own: Kept): void {
   own.bytes = null;
 }
 
-/** The place as it stands when no source map tells the one in the code. */
-export function mapFrame({ file, line, column }: Frame): Mapped {
+/** What is known of the text that runs. Vite and others run code under the name of a file that holds another text. */
+function ownOf({ file, script }: Frame): Kept | null {
   const own = inPackage(file) ? null : keptOf(file);
+  if (!own || !script || !(own.isGuess || script.isEval())) return own;
+  const hash = script.getScriptHash();
+  return own.hash === hash || own.older.has(hash) ? own : null;
+}
+
+/** The place as it stands when no source map tells the one in the code. */
+export function mapFrame(raw: Frame): Mapped {
+  const { file, line, column } = raw, own = ownOf(raw);
   const entry = (own?.map ?? (inPackage(file) ? null : findSourceMap(file)))?.findEntry(line - 1, column - 1);
   if (entry && 'originalSource' in entry && entry.originalSource) {
     const { originalSource: source, originalLine, originalColumn, generatedColumn } = entry;
-    const original = originalOf(source, own?.map ? own : { base: urlOf(file) });
+    const address = originalOf(source, own?.map ? own : { base: urlOf(file) });
+    const original = own ? address : address.replaceAll('%20', ' ');                       // as Vite writes a space, but nothing else
     // Some maps only know the start of a line. What comes after it is as far from it in both texts.
     if (isAbsolute(original)) return { file: original, line: originalLine + 1, column: originalColumn + column - generatedColumn, source, own };
   }
@@ -215,7 +226,7 @@ function onDisk(file: string): OnDisk | null {
  */
 function lineNow({ script }: Frame, place: Mapped): number | null {
   const { file, line, column, source, own } = place;
-  if (!own) return line;
+  if (!own) return script && source === null ? null : line;
   if (own.older.size && script && own.older.has(script.getScriptHash())) return null;       // the map belongs to a later text
   const then = (source && sourcesOf(own).get(source)) ?? null;
   const now = then === null ? null : onDisk(file);
