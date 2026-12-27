@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
-import { onlyReads } from '../shared/rules.js';
+import { markOf, onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { Lines } from './lines.js';
@@ -29,7 +29,7 @@ export interface History {
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
-  heardOf(id: string): boolean | null;                       // whether this request ever came here. Null: too many were forgotten to tell
+  heardOf(id: string): boolean | null;                       // whether this request ever came here. Null: it is on its way, or too many were forgotten to tell
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
@@ -85,6 +85,7 @@ class Owner {
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
   rolledBack: { site: Site | null; at: number } | null = null;
+  lost = false;                                              // something it wrote in a transaction was taken back, or nobody knows whether it was saved
   matters = false;                                           // it, or a request it led to, used the database, or the page started it
   truncated = false;                                         // it read more rows than came
   incomplete = false;
@@ -122,6 +123,7 @@ export class HistoryStore implements History {
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
   private readonly gone = new Map<string, Gone>();           // the forgotten ones that a page may still name
+  private readonly runs = new Set<string>();                 // the commands that have told something
   private isUnsure = false;                                  // there were too many of those
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
@@ -148,6 +150,7 @@ export class HistoryStore implements History {
 
   /** Calls are processed one after the other. A query without its catalog waits, the promise does not wait for it. */
   add(events: AppEvent[], run = '', from = ''): Promise<void> {
+    if (run) this.runs.add(run);
     return this.next(async () => {
       for (const event of events) await this.take(event, run, from);
       await this.goOn();
@@ -213,7 +216,7 @@ export class HistoryStore implements History {
     const all = [...this.withChildren([id])];
     let { click } = owner;
     for (let { parent } = owner; parent; parent = parent.parent) click = parent.click ?? click;
-    const incomplete = all.some((one) => one.incomplete || this.held.has(one)), wrote = inOrder(all.flatMap((one) => one.wrote));
+    const incomplete = all.some((one) => one.incomplete || this.held.has(one) || !one.request), wrote = inOrder(all.flatMap((one) => one.wrote));
     const info: RequestInfo = {
       id, run: owner.run, ...owner.request, status: owner.status, tab: click?.tab ?? null, clickId: click?.clickId ?? null, label: click?.label ?? null,
       writes: all.reduce((sum, { saved }) => sum + saved, 0), incomplete,
@@ -239,7 +242,7 @@ export class HistoryStore implements History {
   }
 
   heardOf(id: string): boolean | null {
-    return this.gone.has(id) || !!this.requests.get(id)?.request || (this.isUnsure ? null : false);
+    return this.gone.has(id) || !!this.requests.get(id)?.request || (this.isUnsure || [...this.runs].some((run) => id.startsWith(markOf(run))) ? null : false);
   }
 
   outermost(id: string): string {
@@ -508,7 +511,9 @@ export class HistoryStore implements History {
     open.steps.push(step);
     open.cells += cellsIn(step);
     while (open.cells > this.limits.cells) {
-      open.cells -= cellsIn(open.steps.shift()!);
+      const step = open.steps.shift()!;
+      open.cells -= cellsIn(step);
+      if ('owner' in step) step.owner.lost = true;
       this.forgotWrites = true;
     }
   }
@@ -528,7 +533,7 @@ export class HistoryStore implements History {
       this.forgetCells();
       return;
     }
-    // The newest mark of that name counts. One that is not here was dropped, or another collector saw it. Everything that is here came after it.
+    // The newest mark of that name counts. One that is not here was dropped, or another collector saw it.
     const isIt = (step: Step): boolean => 'mark' in step && step.mark === savepoint;
     let mark = state === 'rollback' ? -1 : steps.length - 1;
     while (mark >= 0 && !isIt(steps[mark]!)) mark--;
@@ -537,12 +542,16 @@ export class HistoryStore implements History {
       for (const step of steps.splice(Math.max(mark, 0))) if ('owner' in step) steps.push(step);
       return;
     }
+    // Without the mark nobody knows which writes came before it and may be saved.
+    const isCertain = state === 'rollback' || mark >= 0;
     if (state === 'rollback') this.open.delete(tx);
-    else if (mark < 0) this.forgotWrites = true;
+    else if (!isCertain) this.forgotWrites = true;
     // The mark stays: the app can go back to it again.
     for (const step of steps.splice(mark + 1)) {
       open.cells -= cellsIn(step);
-      if ('owner' in step && step.at >= (step.owner.rolledBack?.at ?? -Infinity)) step.owner.rolledBack = { site: step.site, at: step.at };
+      if (!('owner' in step)) continue;
+      step.owner.lost = true;
+      if (isCertain && step.at >= (step.owner.rolledBack?.at ?? -Infinity)) step.owner.rolledBack = { site: step.site, at: step.at };
     }
   }
 
@@ -628,7 +637,7 @@ export class HistoryStore implements History {
 
   /** Whether the transaction of this read may have changed the cell before, in a way that did not stay or is not known yet. */
   private hasChanged(owner: Owner, { read, place }: KeptRead, tx: string): boolean {
-    return owner.id === null || owner.rolledBack !== null || !!this.open.get(tx)?.steps.some((step) => 'owner' in step && step.owner === owner)
+    return owner.id === null || owner.lost || !!this.open.get(tx)?.steps.some((step) => 'owner' in step && step.owner === owner)
       || owner.writes.some((kept) => (!('place' in kept) || kept.place === place) && (kept.write.ranAt ?? kept.write.at) <= read.at);
   }
 

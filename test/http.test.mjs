@@ -80,6 +80,12 @@ test('the script carries the id of the request that brought the page, and the na
   await until(() => events('request').some((event) => event.id === id(answer) && event.path === '/one-end'), 'the request');
 });
 
+test('the id of a request begins like the id of its command', async () => {
+  const ids = [id(await send(`${app.url}/json`)), id(await send(`${app.url}/json`))];
+  for (const one of ids) assert.match(one, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  assert.deepEqual([ids[0].slice(0, 8) === ids[1].slice(0, 8), ids[0] === ids[1]], [true, false]);
+});
+
 test('only a page that the browser opens gets the script', async () => {
   const navigates = { 'sec-fetch-mode': 'navigate' }, empty = { 'sec-fetch-dest': 'empty' };
   for (const headers of [{}, empty, { ...empty, 'sec-fetch-mode': 'cors', ...OPENED }, { 'sec-fetch-dest': 'iframe' },

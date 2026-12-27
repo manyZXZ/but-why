@@ -6,6 +6,7 @@ import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
 import { readOwnFile } from '../shared/own-file.js';
 import { askForProof } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
+import { markOf } from '../shared/rules.js';
 import { isOn, quietly, whenOff } from './guard.js';
 import { Queue, type Item } from './queue.js';
 
@@ -29,6 +30,9 @@ const DOUBTS = 3;                                            // answers in a row
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
 const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
+
+/** An id for a request of this command. */
+export const newId = (): string => markOf(run) + randomUUID().slice(markOf(run).length);
 
 /** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
 export const outside = AsyncLocalStorage.snapshot();
