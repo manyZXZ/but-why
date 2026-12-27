@@ -238,6 +238,22 @@ export function isDropped(request: PageRequest): boolean {
   return dropped.has(request);
 }
 
+const forgotten = new Set<string>();                         // what the requests that left the list had asked for
+
+/** Whether an answer has left the list that no newer one to the same question replaces. */
+export function hasForgotten(answered: Set<string>): boolean {
+  return forgotten.size >= REQUESTS || Array.from(forgotten).some((question) => !answered.has(question));
+}
+
+function forget(request: PageRequest): void {
+  if (request.id !== null && forgotten.size < REQUESTS) forgotten.add(askedOf(request));
+}
+
+function drop(request: PageRequest): void {
+  dropped.add(request);
+  if (!window.__BUT_WHY_PAGE__.requests.includes(request)) forget(request);
+}
+
 function record(method: string, { href, pathname }: URL, body: unknown): PageRequest {
   const { requests } = window.__BUT_WHY_PAGE__;
   const entry: PageRequest = { id: null, method: method.toUpperCase(), path: pathname, status: null, running: true, ...starter(), json: null };
@@ -245,7 +261,10 @@ function record(method: string, { href, pathname }: URL, body: unknown): PageReq
   const text = typeof body === 'string' && body.length <= BODY_LENGTH ? body : crypto.randomUUID();
   asked.set(entry, `${entry.method} ${href.split('#')[0]} ${body == null ? '' : text}`);
   requests.push(entry);
-  for (const gone of requests.splice(1, requests.length - REQUESTS - 1)) sizes.delete(gone);
+  for (const gone of requests.splice(1, requests.length - REQUESTS - 1)) {
+    if (gone.json !== null || dropped.has(gone)) forget(gone);
+    sizes.delete(gone);
+  }
   return entry;
 }
 
@@ -257,7 +276,7 @@ function answered(entry: PageRequest, id: string | null, status: number): void {
 const sizes = new Map<PageRequest, number>();                // of the JSON in the list, the oldest first
 
 function keepJson(entry: PageRequest, json: unknown, size: number): void {
-  if (!window.__BUT_WHY_PAGE__.requests.includes(entry)) return;        // newer ones have pushed it out
+  if (!window.__BUT_WHY_PAGE__.requests.includes(entry)) return forget(entry);       // newer ones have pushed it out
   entry.json = json;
   sizes.set(entry, size);
   let all = [...sizes.values()].reduce((sum, one) => sum + one, 0);
@@ -280,7 +299,7 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   let stopped = false;
   const stop = (): void => {
     stopped = true;
-    dropped.add(entry);
+    drop(entry);
     void reader.cancel().catch(() => {});                    // not awaited: it ends only when the app is done too
   };
   // Until then the app cannot end the answer: the server hears of it when both readers have stopped.
@@ -352,7 +371,7 @@ function watchXhr(): void {
     const header = (name: string): string | null => new RegExp(`^${name}:\\s*(.*?)\\s*$`, 'im').exec(headers)?.[1] ?? null;
     if (entry.status === null) answered(entry, header(ID), xhr.status);
     if (xhr.readyState !== 4 || !JSON_TYPE.test(header('content-type') ?? '')) return;
-    if (size > JSON_BYTES) return void dropped.add(entry);
+    if (size > JSON_BYTES) return drop(entry);
     try {
       if (xhr.responseType === 'json') keepJson(entry, structuredClone(xhr.response), size);      // the app gets the same object, and may change it
       else if (xhr.responseType === '' || xhr.responseType === 'text') keepJson(entry, JSON.parse(xhr.responseText), size);

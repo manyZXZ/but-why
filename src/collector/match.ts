@@ -1,5 +1,5 @@
 import type { Cell, CellRead, RowKey, Scalar, Site, TableName } from '../shared/protocol.js';
-import type { Evidence, Shown } from '../shared/value.js';
+import { isShortened, type Evidence, type Shown } from '../shared/value.js';
 import type { History, KnownRow } from './store.js';
 
 export type Source =
@@ -174,7 +174,8 @@ class Match {
 
     const read = this.best(picked), sure = picked.proofs.some(isShown), { rival, cut, literal, origin } = this.shown;
     const loose = !picked.proofs.some((h) => h.counts && h.distance === near && h.row !== 'loose');
-    const doubt = second || loose || rival || cut || (origin === null && !sure) || (literal && typeof read.value === 'number');
+    // 57.3K fits a hundred numbers: an object around the text has to have the full one.
+    const doubt = second || loose || rival || cut || (origin === null && !sure) || (literal && typeof read.value === 'number') || (!sure && isShortened(this.shown.text, this.shown.locales));
     return { kind: doubt ? 'weak' : 'strong', read, confirmed: sure };
   }
 
