@@ -10,7 +10,7 @@ import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.m
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
 const collector = bundle([], { globalName: 'collector',
-  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
+  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js"; export { piecesOf } from "./pick.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
@@ -590,6 +590,31 @@ test('origin: props the whole app was rendered with came from the server, those 
   assert.equal((await askBoth('Route', ['handed']))[0].origin, null);
 });
 
+test('piecesOf: a number is never cut, and what stands beside it as a sign is not in it', async () => {
+  const texts = [
+    // text, languages, what a click can mean: the whole text first
+    ['57.3K followers', ['en'], '57.3K followers', '57.3K'], ['4.9K', ['en'], '4.9K'], ['$1.2M raised', ['en'], '$1.2M raised', '$1.2M'], ['Up to 1.2M $.', ['en'], 'Up to 1.2M $.', '1.2M $'], ['1.5K–2K a day', ['en'], '1.5K–2K a day', '1.5K', '2K'], ['3 billion views', ['en'], '3 billion views', '3 billion'], ['We have 57.3K.', ['en'], 'We have 57.3K.', '57.3K'],
+    ['57,3 B takipçi', ['tr'], '57,3 B takipçi', '57,3 B'], ["1,2 Mn'den fazla", ['tr'], "1,2 Mn'den fazla", '1,2 Mn'], ['3 Mr', ['tr'], '3 Mr'], ['3 Mart', ['tr'], '3 Mart'], ['3B', ['en', 'tr'], '3B'], ['1,2 Mio. € Umsatz', ['de'], '1,2 Mio. € Umsatz', '1,2 Mio. €'],
+    ['300 B of 5 m', ['en'], '300 B of 5 m', '300', '5'], ['57.3m long', ['en'], '57.3m long'], ['20 TL kaldı', ['tr'], '20 TL kaldı', '20'], ['5m ago', ['en'], '5m ago'], ['2.5x', ['en'], '2.5x'],
+    ['/5', ['en'], '5'], [' /280 ', ['en'], '280'], ['#1042', ['en'], '1042'], ['♡ 57', ['en'], '57'], ['×2', ['en'], '2'], ['4/5', ['en'], '4/5', '4', '5'], ['$20', ['en'], '$20'], ['50 %', ['en'], '50 %'],
+    ['(5.00)', ['en'], '(5.00)'], ['− 5', ['en'], '− 5'], ['-5', ['en'], '-5'], ['Coins: 20', ['en'], 'Coins: 20', '20'],
+  ];
+  const page = await open('19', 'cases', 'OwnBalance');
+  try {
+    const found = await page.evaluate((all) => all.map(([text, locales]) => {
+      const pieces = collector.piecesOf(document.createTextNode(text), locales);
+      return [text, locales, ...pieces.map((piece) => (piece.node.data.slice(piece.start, piece.end) === piece.text ? piece.text : 'not at its place'))];
+    }), texts);
+    assert.deepEqual(found, texts);
+  } finally {
+    await page.close();
+  }
+});
+test('labelFor: another row of the list has no name for this one', async () => {
+  const names = ['Painting', 'Inventory', 'Holiday', 'Rain', 'Snow', 'Frost', 'Storm', 'Level', 'Coins', 'Wins', 'Losses', 'Ada 1', 'Bo 1'];
+  const labels = await askBoth('Unlabelled', names, (page) => page.evaluate((all) => all.map((name) => collector.labelFor(window.textIn(name))), names));
+  assert.deepEqual(labels, ['Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Closed', 'Level', 'Coins', 'Wins', 'Losses', 'Ada', 'Bo']);
+});
 test('labelFor: what a person would call the value', async () => {
   const long = 'The number of coins that this player has collected so far';
   const pages = [
@@ -604,6 +629,7 @@ test('labelFor: what a person would call the value', async () => {
     ['<div><h3>Coins</h3><div><p><b data-t="x">20</b></p></div></div>', 'Coins'], ['<li><b>Ada</b> <i>7</i> <b data-t="x">20</b></li>', 'Ada'], [`<p>${long} <b data-t="x">20</b></p>`, long.slice(0, 40)],
     // The value stands over its label. The text before it belongs to the card before it.
     ['<div><div><b>7</b><i>Level</i></div><div><b data-t="x">20</b><i>Coins</i></div></div>', null], ['<b data-t="x">20</b>', null], ['<p>7 <b data-t="x">20</b></p>', null],
+    ['<h3>Closed</h3><ul><li>Painting</li><li data-t="x">Inventory</li></ul>', 'Closed'], ['<ul><li>Painting</li><li data-t="x">Inventory</li><li>Holiday</li></ul>', null], ['<table><tr><td>Ada</td></tr><tr><td data-t="x">20</td></tr></table>', null],
   ];
   const page = await open('19', 'cases', 'OwnBalance');
   try {
@@ -657,6 +683,35 @@ function verdict(source, truth) {
   const right = 'read' in source ? nameOf(source.read.cell) === truth : source.kind === truth;
   return source.kind === 'strong' || source.kind === 'weak' ? `${right ? 'right' : 'wrong'} ${source.kind}` : right ? 'right' : 'no claim';
 }
+
+test('a shortened number is the cell that is written so, and strong only if an object of the page has the full value', async () => {
+  const posts = [{ id: 'p1', title: 'One', views: 4853, likes: 57 }, { id: 'p2', title: 'Two', views: 57_312, likes: 4 }, { id: 'p3', title: 'Three', views: 912_000, likes: 58 }];
+  const reads = posts.flatMap((post) => { const key = { id: post.id }; return Object.entries(post).map(([column, value]) => ({ requestId: 'GET /api/posts', table: 'posts', key, column, value })); });
+  const { ids, store } = await historyOf({ reads, data: { '/api/posts': posts } });
+  const requests = [{ id: 'GET /api/posts', method: 'GET', path: '/api/posts', status: 200, clickId: null, label: null, json: posts }];
+  const verdict = (shown, locales = LOCALES) => {
+    const { fed, older } = store.find(shown.text, locales, ids), source = findSource({ ...shown, locales }, fed, older, ids, store);
+    return [source.kind, ...('read' in source ? [nameOf(source.read.cell)] : [])].join(' ');
+  };
+  const [one, two, turkish, written, total] = await askBoth('Shortened', [['p1', '4.9K', requests], ['p2', '57.3K', requests], ['turkish', null, requests], ['written', '57.3K', requests], ['total', '57', requests]],
+    (page) => page.evaluate((all) => all.map(([name, part, list]) => {
+      const node = window.textIn(name), locales = name === 'turkish' ? ['tr'] : ['en-US'], text = part ?? node.data;
+      return { text, ...collector.evidenceFor(node, text, locales, list) };
+    }), [['p1', '4.9K', requests], ['p2', '57.3K', requests], ['turkish', null, requests], ['written', '57.3K', requests], ['total', '57', requests]]), posts);
+  assert.deepEqual([one, two].map((shown) => verdict(shown)), ['strong posts.views[p1]', 'strong posts.views[p2]']);
+  assert.deepEqual([one.evidence[0].key, one.evidence[0].row, two.evidence[0].siblings.id], ['views', 'bound', 'p2']);
+  assert.equal(verdict(turkish, ['tr']), 'weak posts.views[p2]');
+  assert.deepEqual([written.literal, verdict(written)], [true, 'weak posts.views[p2]']);
+  assert.deepEqual([total.literal, verdict(total)], [true, 'weak posts.likes[p1]'], 'the 57 in "3/57" stands in the code');
+});
+test('a shortened number of which the page only has the number: weak, whatever an answer says', async () => {
+  const post = { id: 'p2', title: 'Two', views: 57_312 }, key = { id: 'p2' }, [lone] = await askBoth('LoneNumber', ['lone'], undefined, { '/api/post': post });
+  const { ids, store } = await historyOf({ reads: Object.entries(post).map(([column, value]) => ({ requestId: 'GET /api/post', table: 'posts', key, column, value })), data: { '/api/post': post } });
+  const { fed, older } = store.find('57.3K', LOCALES, ids), { kind, read } = findSource(lone, fed, older, ids, store);
+  assert.deepEqual([lone.text, lone.origin, lone.evidence.map(({ from }) => from), kind, read.cell.column], ['57.3K', 'state', ['json'], 'weak', 'views']);
+  const exact = findSource({ ...lone, text: '57312' }, ...Object.values(store.find('57312', LOCALES, ids)), ids, store);
+  assert.equal(exact.kind, 'strong', 'the full number is no guess');
+});
 
 /** What becomes of every text on these pages. */
 async function verdictsOf(version, pages) {

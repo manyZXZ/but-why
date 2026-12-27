@@ -50,6 +50,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 ## Which cell a value is
 
 - A strong match can be wrong: a number the page or the server made up can equal a stored one, such as 12 things in the cart and 12 in stock.
+- A shortened number such as `57.3K` fits every value that rounds to it. The match is weak unless a React component holds the full value.
+- `3B` is a billion in English and a thousand in Turkish. Where the browser and the page have such different languages, it is matched to no number.
 - A row number such as `{i + 1}` in a sorted list can be such a number.
 - In a list whose ids run 1 to n: a list made on the server offers the rows to choose from. One sorted in the browser that shows no name can give a strong match that is wrong.
 - `order.total` shown inside a line whose own `total` is equal can be matched to the line.
