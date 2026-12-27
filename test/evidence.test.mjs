@@ -387,10 +387,12 @@ test('answers: of the same question and of the same record only the newest', asy
   assert.deepEqual([whole.of, whole.cut], [['react', whole.all.at(-1)], false]);
 });
 // ---- A number of the page's own beside a record that has the same one
-for (const [name, text, kind] of [
-  ['InState', '2', 'weak'], ['InStore', '2', 'weak'], ['InContext', '2', 'weak'], ['HandedOn', '2', 'weak'], ['AsChild', '2', 'weak'], ['InAtom', '2', 'weak'], ['InLaterAtom', '2', 'weak'], ['InNewAtom', '2', 'weak'],
+for (const [name, text, kind, rival] of [
+  // Two things in the cart are not product 2: only its id has the number, and nothing on the page shows that id.
+  ['InState', '2', 'computed', true], ['InStore', '2', 'computed', true], ['InContext', '2', 'computed', true], ['HandedOn', '2', 'computed', false], ['AsChild', '2', 'computed', true],
+  ['InAtom', '2', 'computed', true], ['InLaterAtom', '2', 'computed', true], ['InNewAtom', '2', 'computed', false],
   // Nothing tells a number that the page copied from the answer from one of its own. It costs only the numbers from 0 to 9.
-  ['InStock', '3', 'weak'], ['Stock', '3', 'weak'], ['Price', '30', 'strong'],
+  ['InStock', '3', 'weak', true], ['Stock', '3', 'weak', true], ['Price', '30', 'strong', false],
 ]) test(`a lone number: ${name}, ${kind} on product 2`, async () => {
   const product = { id: 2, name: 'Lamp', price: 30, stock: 3 }, key = { id: '2' };
   const { ids, store } = await historyOf({ reads: Object.entries(product).map(([column, value]) => ({ requestId: 'GET /api/product', table: 'products', key, column, value })), data: { '/api/product': product } });
@@ -398,7 +400,7 @@ for (const [name, text, kind] of [
     const page = await open(version, 'counts', name, { data: { '/api/product': product }, texts: ['count'] });
     try {
       const shown = await page.evaluate(() => window.ask('count')), { fed, older } = store.find(shown.text, LOCALES, ids);
-      assert.deepEqual([shown.text, findSource(shown, fed, older, ids, store).kind], [text, kind], `React ${version}`);
+      assert.deepEqual([shown.text, shown.rival, findSource(shown, fed, older, ids, store).kind], [text, rival, kind], `React ${version}`);
       assert.deepEqual(page.errors, []);
     } finally {
       await page.close();
