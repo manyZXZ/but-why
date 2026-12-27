@@ -134,6 +134,7 @@ for (const [what, page, rivals, others] of [
   ['the number of the row, from 0 or from 1', 'Numbered', ['from-1-u3', 'u3', 'from-0-u5', 'u5'], ['u1', 'u4']],
   ['another field of the row', 'Basket', ['sum-1'], ['sum-2']],
   ['a key above the text', 'Sizes', ['20'], []],
+  ['a lone state or context further in', 'Product', ['quantity', 'step', 'digits'], ['price', 'stock']],
   ['nothing else', 'OwnBalance', [], ['mine']],
 ]) test(`rival: ${what} is the same number`, async () => {
   const answers = await askBoth(page, [...rivals, ...others]);

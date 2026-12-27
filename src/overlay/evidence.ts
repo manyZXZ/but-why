@@ -408,9 +408,10 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     if ((nearest.get(name) ?? keys.length) > at && places.some((place) => isBound(place, walks))) nearest.set(name, at);
   }));
 
-  const evidence: Evidence[] = [], loose: Evidence[] = [], main = groups.find(({ named }) => named);
+  const evidence: Evidence[] = [], loose: Evidence[] = [], main = groups.findIndex(({ named }) => named);
   const count = String(Number(shown)) === shown ? Number(shown) : null;
-  let rival = keys.includes(shown);
+  // A lone state or context nearer than the object: a counter that starts at 1 is not the `id` of product 1 around it.
+  let rival = keys.includes(shown) || groups.slice(0, main + 1).some(({ isState }) => isState);
   for (const group of groups) {
     const { from, requestId, distance, walks, found, handed } = group, names = new Set<string>();
     const add = (place: Place, row: Evidence['row']): boolean => {
@@ -438,7 +439,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       }));
       inRows.every((place) => tried.has(place) || add(place, 'loose'));
     }
-    if (group === main) rival ||= group.isState || names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
+    if (group === groups[main]) rival ||= names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
       || (count !== null && found.some(({ positions }) => positions.has(count) || positions.has(count - 1)));
   }
   cut ||= checks < 0;

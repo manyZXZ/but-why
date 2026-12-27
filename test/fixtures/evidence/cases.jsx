@@ -90,6 +90,22 @@ function Sizes() {
   const [user] = useState(me);
   return <p title={user.name}>{[10, 20, 50].map((size) => <button key={size} data-t={size}>{size}</button>)}</p>;
 }
+// The number stands in a state or a context of its own. A component further out holds an object with the same number.
+const Step = createContext(1);
+function Quantity() {
+  const [quantity] = useState(1);
+  return <b data-t="quantity">{quantity}</b>;
+}
+const StepSize = () => <b data-t="step">{useContext(Step)}</b>;
+const Digits = ({ value }) => <i data-t="digits">{value}</i>;
+function Rating() {
+  const [rating] = useState(1);
+  return <Digits value={rating} />;
+}
+function Product() {
+  const [product] = useState({ id: 'p1', name: 'Mug', price: 90, stock: 1 });
+  return <div title={product.name}><Quantity /><StepSize /><Rating /><b data-t="price">{product.price}</b><b data-t="stock">{product.stock}</b></div>;
+}
 function OwnBalance() {
   const [user] = useState(me);
   return <b data-t="mine">{user.coins}</b>;
@@ -259,6 +275,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);
