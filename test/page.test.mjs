@@ -697,18 +697,35 @@ test('a click is answered through a server in front of the app', async (t) => {
   }
 });
 
+/** From now on a service worker of the app hands every page load on. */
+const startWorker = (page) => page.evaluate(async () => {
+  const { serviceWorker } = navigator, controlled = new Promise((resolve) => { serviceWorker.addEventListener('controllerchange', resolve, { once: true }); });
+  await serviceWorker.register('/worker.js');
+  await controlled;
+});
+
 test('a service worker of the app that hands page loads on: the page has the script, also after a reload', async () => {
   const { page, said, close } = await open();
-  await page.evaluate(async () => {
-    const { serviceWorker } = navigator, controlled = new Promise((resolve) => { serviceWorker.addEventListener('controllerchange', resolve, { once: true }); });
-    await serviceWorker.register('/worker.js');
-    await controlled;
-  });
+  await startWorker(page);
   const [first] = await requests(page);
   await page.reload();
   const [controlled, second] = await page.evaluate(() => [!!navigator.serviceWorker.controller, window.__BUT_WHY_PAGE__?.requests[0]]);
   assert.ok(controlled);
   assert.ok(second?.id && second.id !== first.id, 'no script');
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('a frame that comes through such a worker looks like a page to the server: the tool does not start in it', async () => {
+  const { page, said, close } = await open();
+  await startWorker(page);
+  for (const [top, runs] of [[app.url, true], [plain.url, false]]) {           // in a page of the app, and in one of another origin
+    await page.goto(`${top}/`);
+    await page.evaluate((src) => new Promise((resolve) => { document.body.append(Object.assign(document.createElement('iframe'), { src, onload: resolve })); }), `${app.url}/`);
+    const [outside, inside] = await Promise.all(page.frames().map((frame) => frame.evaluate(() => [
+      performance.getEntriesByType('resource').some(({ name }) => name.endsWith('/__but-why/overlay.js')), '__BUT_WHY_PAGE__' in window, document.querySelectorAll('script, but-why').length])));
+    assert.deepEqual([outside, inside], [[runs, runs, 0], [true, false, 0]], top);
+  }
   assert.deepEqual(said, []);
   await close();
 });
