@@ -62,7 +62,7 @@ function agoText(at: number, now: number, t: Texts): string {
 
 /** What was read before the value on screen, and with which request. */
 const beforeText = (card: Card, before: CellRead, longest: number, t: Texts): (string | null)[] =>
-  [valueText(before.value, longest), t.readWith(requestText(card, before.requestId, t)), placeText(before, card.changedFiles, t)];
+  [valueText(before.value, longest), before.requestId === null ? t.readOutside : t.readWith(requestText(card, before.requestId, t)), placeText(before, card.changedFiles, t)];
 
 /** The method and path of a request. */
 function requestText({ requests }: Card, requestId: string | null, t: Texts): string {
@@ -172,6 +172,8 @@ function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): stri
   if (writer) {
     const by = writer.requestId === null ? t.outsideCode : requestText(card, writer.requestId, t);
     parts.push(writer.how === 'deleted' ? t.thenDeleted(by) : t.thenWrote(by, knownValue(writer, t)));
+    // Not as what this write left: another one may have come after it.
+    if (writer.how !== 'deleted' && writer.value === undefined && now && 'stored' in now && card.unseen === 'no') parts.push(t.current(valueText(now.stored)));
   } else if (now && 'gone' in now) parts.push(card.unseen === 'yes' ? t.goneUnseen : card.unseen === 'maybe' ? `${t.gone} ${suspectText(card, t)}.` : t.gone);
   else if (now && 'stored' in now) {
     const value = valueText(now.stored);
@@ -188,7 +190,12 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 
 // ---- The card
 
-const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : t[source.kind]);
+const isSingle = (source: Card['source']): boolean => source.kind === 'candidates' && source.reads.length === 1;
+
+/** A key or a position that has the number, in a few words: "orders 1042". */
+const rowText = ({ cell: { key, ...table } }: CellRead): string => [tableText(table), Object.entries(key ?? {}).map(([column, value]) => onlyIds(value, column)).join(', ')].join(' ').trim();
+
+const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : isSingle(source) ? t.candidate : 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
@@ -205,16 +212,16 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column)} (${t[source.kind]})`);
     if (card.read) line(t.read, agoText(card.read.at, now, t), readText(card, card.read, card.readAt, t));
     if (cell.key) {
-      const writer = card.writerSeen ? card.writes[0] : undefined, before = card.writes[writer ? 1 : 0];
+      const writer = card.writerSeen ? card.writes[0] : undefined, { before } = card;
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
       else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
-      if (card.before) line(t.before, ...beforeText(card, card.before, ON_CARD, t));
-      else if (before) line(t.before, writeText(before, t, ON_CARD), whoAndWhere(card, before, t));
+      if (before) line(t.before, ...('how' in before ? [writeText(before, t, ON_CARD), whoAndWhere(card, before, t)] : beforeText(card, before, ON_CARD, t)));
       for (const write of card.later) line(t.then, writeText(write, t, ON_CARD), agoText(write.at, now, t), whoAndWhere(card, write, t));
     }
     const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
     if (unseen && !said) notes.push(unseen);
+    if (card.hasGaps) notes.push(t.hasGaps);
   } else {
     line(t.source, sourceText(card, t));
     if (source.kind === 'computed') {
@@ -222,7 +229,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
       line(t.request, requestText(card, source.requestId, t), request ? placeText(newestQuery(request), card.changedFiles, t) : null);
     }
     if (source.kind === 'candidates') {
-      list = { title: t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column), choice: no ?? null })) };
+      list = { title: isSingle(source) ? t.pickIt : t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column), choice: no ?? null })) };
     } else if (card.readRows.length) {
       list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
@@ -237,7 +244,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
 
 /** The history as a table: value, request, line of code. */
 function historyText(card: Card, read: CellRead, t: Texts): string[] {
-  const { later, writes, writerSeen, diagnoses } = card;
+  const { later, writes, writerSeen, before, diagnoses } = card;
   const lost = diagnoses.find((diagnosis) => diagnosis.kind === 'lost-update');
   const isWinner = ({ at, ranAt, requestId }: CellWrite): boolean => at === lost?.winner.at && ranAt === lost.winner.ranAt && requestId === lost.winner.requestId;
   const row = (write: CellWrite): string[] => {
@@ -248,7 +255,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
   };
   const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), card.forgotWrites ? t.forgotWrites : t.writerUnseen]]), ...writes.map(row)];
-  if (card.before) rows.splice(later.length + 1, 0, beforeText(card, card.before, 40, t).map((part) => part ?? ''));
+  if (before && !('how' in before)) rows.splice(later.length + 1, 0, beforeText(card, before, 40, t).map((part) => part ?? ''));
   const widths = [0, 1, 2].map((column) => Math.max(...rows.map((cells) => (cells.length > 2 || column === 0 ? cells[column]!.length : 0))));
   return rows.map((cells) => `  ${cells.map((cell, column) => cell.padEnd((widths[column] ?? 0) + 2)).join('')}`.trimEnd());
 }
@@ -257,7 +264,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 export function cardPrompt(card: Card, lang: Lang): string {
   const t = texts[lang].card;
   const { source, diagnoses } = card;
-  const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, 40))];
+  const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, ON_CARD))];
 
   if ('read' in source) {
     const { cell } = source.read;
@@ -270,6 +277,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
     if (unseen && !said) lines.push(unseen);
+    if (card.hasGaps) lines.push(t.hasGaps);
   } else {
     lines.push(`${t.source}: ${sourceText(card, t)}`);
     if (source.kind === 'computed') {
@@ -290,7 +298,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
 
 // ---- The last action
 
-type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles' | 'noQuery'>;
+type Action = Pick<ActionCard, 'request' | 'others' | 'more' | 'diagnosis' | 'changedFiles' | 'noQuery' | 'hasGaps'>;
 
 function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): string {
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
@@ -303,10 +311,11 @@ const isElsewhere = (request: RequestInfo): boolean =>
   request.unwatched && request.status !== null && !request.writes && !request.rolledBack && !request.tableWrites.length && !hasFailedWrite(request);
 
 function endingText(request: RequestInfo, noQuery: boolean, t: Texts): string {
-  const { status, writes, rolledBack, tableWrites } = request;
+  const { status, writes, rolledBack, tableWrites, incomplete } = request;
   if (status === null) return t.running;
   if (isElsewhere(request)) return t.elsewhere;
   if (writes > 0) return t.writesSeen(writes);
+  if (incomplete) return t.partlySeen;
   if (rolledBack) return t.rolledBack;
   if (hasFailedWrite(request)) return status < 400 ? t.writeFailed : t.writesSeen(0);
   if (tableWrites.some(({ rows }) => rows === 0)) return t.noRows;
@@ -326,12 +335,13 @@ export function openLine(request: Pick<RequestInfo, 'method' | 'path' | 'label'>
 
 function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): string {
   const place = (site: Seen['site']): string | null => placeText({ requestId: request.id, site }, changedFiles, t);
-  const { reason } = diagnosis as Extract<Diagnosis, { kind: 'not-saved' }>;
+  const { reason, partly } = diagnosis as Extract<Diagnosis, { kind: 'not-saved' }>, who = partly ? route(request) : t.theRequest;
   // A request ends with an error at its last write. The ones before it may have had nothing to change.
   const status = request.status!, unchanged = request.tableWrites.filter(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine).at(reason === 'error' ? -1 : 0);
-  if (reason === 'rejected') return t.notSavedFailed(status);
-  if (reason === 'error' && request.rolledBack) return t.notSavedRolledBack(status, place(request.rolledBack)!);
-  return unchanged && (reason === 'zero-rows' || !hasFailedWrite(request)) ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
+  const why = reason === 'rejected' ? t.itsWriteFailed(who, status)
+    : reason !== 'zero-rows' && request.rolledBack ? t.itsWriteRolledBack(who, status, place(request.rolledBack)!)
+    : unchanged && (reason === 'zero-rows' || !hasFailedWrite(request)) ? t.itsWriteChangedNothing(place(unchanged.site)) : t.itsWriteNotSeen(who, status);
+  return `${partly ? t.partlySaved : t.notSaved}: ${why}`;
 }
 
 /** The first failed write explains the others: they only say that the transaction is over. */
@@ -344,22 +354,38 @@ function errorText({ request, changedFiles }: Action, t: Texts): string | null {
 const wroteTexts = ({ request, changedFiles }: Action, t: Texts): string[] => request.wrote.map(({ table, site }) =>
   [table ? t.tableNamed(tableText(table)) : t.tableUnknown, placeText({ requestId: request.id, site }, changedFiles, t)].filter((part) => part !== null).join(', '));
 
+/** What the same click sent besides. */
+const otherLine = (request: RequestInfo, noQuery: boolean, lang: Lang): string => actionLine({ ...request, label: null }, lang, noQuery);
+
 /** The last action in the form of the card. */
 export function actionView(action: ActionCard, lang: Lang): CardView {
   const t = texts[lang].card, error = errorText(action, t);
-  const view: CardView = { title: action.line, lines: wroteTexts(action, t).map((text) => ({ name: t.wroteTo, text })), list: null, notes: [], causes: [] };
+  const linesOf = (request: RequestInfo): CardView['lines'] => wroteTexts({ ...action, request }, t).map((text) => ({ name: t.wroteTo, text }));
+  const lines = [...linesOf(action.request), ...action.others.flatMap((other) => [{ name: t.sameClick, text: otherLine(other, action.noQuery, lang) }, ...linesOf(other)])];
+  if (action.more) lines.push({ name: t.sameClick, text: t.moreRequests(action.more) });
+  const view: CardView = { title: actionLine(action.request, lang, action.noQuery), lines, list: null, notes: [], causes: [] };
   if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: error ? [error] : [] });
   else if (error) view.notes.push(error);
+  for (const request of action.others) {
+    const its = errorText({ ...action, request }, t);
+    if (its) view.notes.push(`${route(request)}: ${its}`);
+  }
   if (isElsewhere(action.request)) view.notes.push(`${t.wentOn} ${t.startToo}`);
+  if (action.hasGaps) view.notes.push(t.hasGaps);
   return view;
 }
 
 export function actionPrompt(action: Action, page: string, lang: Lang): string {
   const t = texts[lang].card, { request, diagnosis } = action;
-  const error = errorText(action, t);
+  const factsOf = (one: RequestInfo): string[] => {
+    const error = errorText({ ...action, request: one }, t);
+    return [...wroteTexts({ ...action, request: one }, t).map((text) => `${t.wroteTo}: ${text}`), ...(error ? [error] : [])];
+  };
   return [t.lastAction(`${actionName(request)}, ${request.status ?? t.running}`, page),
     diagnosis ? notSavedText(action, t) : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),
-    ...wroteTexts(action, t).map((text) => `${t.wroteTo}: ${text}`),
-    ...(error ? [error] : []),
+    ...factsOf(request),
+    ...action.others.flatMap((other) => [`${t.sameClick}: ${otherLine(other, action.noQuery, lang)}`, ...factsOf(other)]),
+    ...(action.more ? [`${t.sameClick}: ${t.moreRequests(action.more)}`] : []),
+    ...(action.hasGaps ? [t.hasGaps] : []),
     diagnosis ? t.confirmCause : t.findCause].join('\n');
 }

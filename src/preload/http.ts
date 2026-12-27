@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { subscribe } from 'node:diagnostics_channel';
 import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -9,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { askCollector, currentCollector, delivered, nextCollector, send, type Target } from './link.js';
+import { askCollector, currentCollector, delivered, newId, nextCollector, send, type Target } from './link.js';
 import { hostAt, MARK } from '../shared/page.js';
 import { mayAsk, nonceFor } from '../shared/policy.js';
 import { systemTexts } from '../shared/text.js';
@@ -40,7 +39,7 @@ export function watchHttp(): void {
       if (event === 'listening') quietly(() => announce('http'));
       // An app may hand a request on from one server object to another.
       if (event !== 'request' || !isOn() || watched.has(request)) return emit.call(this, event, ...args);
-      const id = randomUUID();
+      const id = newId();
       const answered = quietly(() => {
         watched.add(request);
         if (pathOf(request).startsWith(OWN)) return answerOwn(request, response);

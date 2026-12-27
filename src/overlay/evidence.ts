@@ -1,7 +1,7 @@
 import type { Scalar } from '../shared/protocol.js';
-import { ValueIndex } from '../shared/value.js';
+import { isShortened, ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import { askedOf, isDropped, type PageRequest } from './net.js';
+import { askedOf, hasForgotten, isDropped, type PageRequest } from './net.js';
 import { CHOICE, Written } from './written.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
@@ -130,6 +130,7 @@ class Search {
   private readonly counting = new Map<Fiber | null, number | null>();           // by the parent of the list
   private readonly lists = new Map<Fiber | null, { size: number; counted: boolean }>();        // by the parent too
   private readonly itemKeys = new Map<Maker, string | null>();
+  private readonly ids = new Map<unknown[], Map<string, Set<unknown>>>();      // by the list and the name of the id
   private readonly shown = new Map<Element, { all: string; names: Set<string> | null; others: Map<Step, boolean> }>();
   private readonly walks: Map<object, Walk[]>[] = [];          // by the depth they start at
   private readonly values = new ValueIndex<Scalar>();        // every value once: what a text can mean is worked out here
@@ -208,10 +209,15 @@ class Search {
     return box;
   }
 
-  /** Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19): most likely both were written by the same component. */
+  /**
+   * Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19), but the element itself knows it. It is
+   * among the children that what is around it was given, unless that made it itself.
+   */
   private writerOf(item: Fiber): Maker | null {
     const writer = item._debugOwner ?? null, around = item.tag === FRAGMENT ? this.parent(item) : null;
     if (!around || (writer && !isSame(writer, around))) return writer;
+    const { memoizedProps: props } = around, children = around.tag === FRAGMENT ? props : props?.children, element = Array.isArray(children) ? children[item.index] : children;
+    if (element?._owner && element.key === item.key) return element._owner;
     return MAKERS.has(around.tag) ? around : this.writerOf(around);
   }
 
@@ -374,6 +380,15 @@ class Search {
     return [];
   }
 
+  /** The ids of the rows in this list, which can be long and nearly empty. */
+  idsIn(list: unknown[], name: string): Set<unknown> {
+    const known = this.ids.get(list) ?? new Map<string, Set<unknown>>();
+    this.ids.set(list, known);
+    let ids = known.get(name);
+    if (!ids) known.set(name, ids = new Set(Object.keys(list).map((index) => read(list, index)).filter((row): row is object => isPlain(row) && name in row).map((row) => read(row, name))));
+    return ids;
+  }
+
   /**
    * The newest answer to each question of the page, the newest first. An address with the time in it is a new question every time, so there is a limit.
    * A list in which every row asks for its own value has many small answers: they are all read.
@@ -395,6 +410,7 @@ class Search {
       answers.push({ requestId: id, walks: this.walk(json, 1), like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
       perPath.set(path, { count: count + 1, objects: objects + left - this.left });
     }
+    if (hasForgotten(asked)) this.leftOut = true;
     return answers;
   }
 
@@ -563,6 +579,15 @@ function gotString(node: Text, fiber: Fiber, search: Search): boolean {
   return [children].flat(9).includes(node.data);
 }
 
+/**
+ * Whether the text can stand in the code as it is. A sign beside the digits says nothing about that, as in `{\`#${order.id}\`}`, but the 5 in "/5" is what
+ * something is counted against. A shortened number is always a string: only words or signs around it say so, as in "10K+ users".
+ */
+function isWritten(node: Text, shown: string, locales: string[], fiber: Fiber, search: Search): boolean {
+  const beside = node.data.trim().replace(shown, ''), isPlainNumber = /^\d[\d\s]*$/.test(shown);
+  return (isPlainNumber ? !beside || /[\p{L}\p{N}/]/u.test(beside) : !!beside && isShortened(shown, locales)) && gotString(node, fiber, search);
+}
+
 let searching: Search | null = null;
 
 /** Call it when Alt is pressed or a text is clicked: from here on, everything is read again. */
@@ -689,14 +714,14 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     const last = makers[at - 1];
     return last?.tag !== undefined && search.isGiven(last) ? 'server' : null;
   };
-  const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search), origin = originOf(), all = [...evidence, ...loose];
+  const literal = fiber !== null && isWritten(node, shown, locales, fiber, search), origin = originOf(), all = [...evidence, ...loose];
+  const identity = (siblings: Record<string, Scalar>): [string, Scalar] | undefined => Object.entries(siblings).find(([field]) => isOwnId(field));
   /** What stands on the page by now in place of this value. */
   const instead = (): Scalar[] => {
     const isCopied = evidence.some(({ from }) => from === 'react'), isOwnState = groups.some(({ from, isState }) => from === 'react' && isState);
     // Written in the code, and no object of the page says otherwise: nobody expects it to change.
     if (origin === null && !isCopied) return [];
     const held = new Set<Scalar>(), isChoice = !!node.parentElement?.closest(CHOICE);
-    const identity = (siblings: Record<string, Scalar>): [string, Scalar] | undefined => Object.entries(siblings).find(([field]) => isOwnId(field));
     /**
      * `isOld`: a component still has the shown value. Then the text most likely shows just that, and an input, a draft or another copy with a newer value does not
      * refresh it. It is old on purpose if it is a choice, or if the page shows the newer value too.
@@ -738,6 +763,16 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   };
   const isListed = ({ from, row, itemKey, siblings }: Evidence): boolean => (from === 'react' && row !== 'none') || itemKey !== null
     || keys.some(({ id }) => Object.values(siblings).some((value) => String(value) === id));
+  /** A list around the text has lost this record and kept others. Then another list names it on purpose, like one of messages. An empty list says nothing. */
+  const hasLeft = ({ siblings }: Evidence): boolean => {
+    const [name, id] = identity(siblings) ?? [];
+    if (name === undefined) return false;
+    const isWithout = (list: unknown): boolean => {
+      const ids = Array.isArray(list) ? search.idsIn(list, name) : null;
+      return ids !== null && ids.size > 0 && !ids.has(id);
+    };
+    return makers.some((maker) => search.holding(maker).kept.walks.some(({ start }) => isWithout(start) || (!Array.isArray(start) && Object.keys(start).some((field) => isWithout(read(start, field))))));
+  };
   const valuesOf = (objects: object[], field: string): Scalar[] => objects.map((object) => scalar(read(object, field))).filter((value) => value !== undefined);
   /** The same for an object without an id: a state around it with the same fields is about the same thing. It may be the object itself, and that says nothing. */
   const alike = ({ siblings, key, distance, row, asProp }: Evidence): Scalar[] => {
@@ -756,7 +791,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead(), single: fiber !== null && all.length > 0 && !all.some(isListed) };
+  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();
@@ -786,13 +821,35 @@ function namesIn(element: Element): Set<string> {
   return names;
 }
 
+const ROW = 'li, tr, [role="listitem"], [role="row"]';
+
+/** The outermost React key between this node and an element around it. */
+function keyBelow(node: Node, around: Element): string | null {
+  const end = fiberOf(around);
+  let key: string | null = null;
+  for (let at = fiberOf(node); at && at !== end && at !== end?.alternate; at = at.return) key = at.key ?? key;
+  return key;
+}
+
+/** Whether the other text stands in another row of a list that this one is in too. */
+function isInOtherRow(node: Text, other: Node): boolean {
+  let row = other, own: Node = node;
+  while (!row.parentNode!.contains(node)) row = row.parentNode!;
+  const around = row.parentNode as Element;
+  while (own.parentNode !== around) own = own.parentNode!;
+  if (row.nodeName === 'DT' && own.nodeName === 'DD') return false;
+  if (own.nodeName === row.nodeName && own instanceof Element && own.matches(ROW)) return true;
+  const mine = keyBelow(node, around), its = keyBelow(other, around);
+  return mine !== null && its !== null && mine !== its;
+}
+
 /** The nearest words before or after this text in a container. */
 function wordsNear(node: Text, container: Element, step: 'previousNode' | 'nextNode'): string | null {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   walker.currentNode = node;
   for (let at = walker[step](); at; at = walker[step]()) {
     const found = at.parentElement?.closest('script, style') ? null : words(at.textContent);
-    if (found) return found;
+    if (found && !isInOtherRow(node, at)) return found;
   }
   return null;
 }

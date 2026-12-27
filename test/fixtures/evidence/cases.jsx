@@ -40,6 +40,28 @@ function Badge({ children }) {
 }
 const AsChild = () => <Me.Provider value={me}><Badge>{users[1].coins}</Badge></Me.Provider>;
 
+const short = (number, language = 'en') => new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(number);
+/** Numbers written as 57.3K. The likes of a post begin with the same digits. */
+function Shortened() {
+  const [posts] = useState(window.data);
+  return <div>
+    <ul>{posts.map((post) => <li key={post.id}>{post.title}: <b data-t={post.id}>{short(post.views)} views</b> <i data-t={`likes ${post.id}`}>{post.likes}</i></li>)}</ul>
+    <p data-t="turkish">{short(posts[1].views, 'tr')}</p><p data-t="written">More than 57.3K people read this</p><p>{posts.length}<i data-t="total">/57</i></p>
+  </div>;
+}
+const LoneNumber = () => { const [views, setViews] = useState(null); useEffect(() => { load('/api/post').then((post) => setViews(post.views)); }, []); return <p>Seen <b data-t="lone">{views && short(views)}</b></p>; };
+
+const Closed = ({ children }) => <section><h3>Closed</h3>{children}</section>;
+/** Rows without a name of their own: what stands before them is another row. */
+const Unlabelled = () => <main>
+  <Closed><ul>{['Painting', 'Inventory', 'Holiday'].map((reason, i) => <li key={i}><i>2027-01-0{i + 1}</i>: <b data-t={reason}>{reason}</b></li>)}</ul></Closed>
+  <Closed><div>{['Rain', 'Snow'].map((reason) => <div key={reason} data-t={reason}>{reason}</div>)}</div></Closed>
+  <Closed><p>{['Frost', 'Storm'].map((reason) => <Fragment key={reason}><b data-t={reason}>{reason}</b>, </Fragment>)}</p></Closed>
+  <dl>{[['Level', 7], ['Coins', 20]].map(([name, value]) => <Fragment key={name}><dt>{name}</dt><dd data-t={name}>{value}</dd></Fragment>)}</dl>
+  <dl>{[['Wins', 3], ['Losses', 4]].flatMap(([name, value]) => [<dt key={name}>{name}</dt>, <dd key={`${name} value`} data-t={name}>{value}</dd>])}</dl>
+  <div>{[['Ada', 5], ['Bo', 6]].map((row) => <Fragment key={row[0]}>{row.map((cell, i) => <span key={i} data-t={`${row[0]} ${i}`}>{cell}</span>)}</Fragment>)}</div>
+</main>;
+
 const Plain = ({ children }) => <b data-t="own">{children}</b>;
 /** A column can have the name of React's own prop. */
 function Rooms() {
@@ -328,6 +350,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Rooms, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Rooms, Shortened, LoneNumber, Unlabelled, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

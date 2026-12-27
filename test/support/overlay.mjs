@@ -41,7 +41,7 @@ export const request = (id, method, path, label = null, more = {}) => ({ id, run
 
 /** An answer to `card`, in the language that was asked for. */
 export function card({ shown, page, label, lang }, source, more = {}) {
-  const made = { source, page, label, read: source.read ?? null, readAt: source.read?.site ? [source.read.site] : [], before: null, writes: [], later: [], requests: {}, readRows: [], now: null, unseen: 'no', suspect: null, diagnoses: [],
+  const made = { source, page, label, read: source.read ?? null, readAt: source.read?.site ? [source.read.site] : [], before: more.writes?.[1] ?? null, writes: [], later: [], requests: {}, readRows: [], now: null, unseen: 'no', suspect: null, diagnoses: [],
     truncated: false, forgotWrites: false, changedFiles: [], text: shown.text, writerSeen: true, ...more };
   return { ...made, prompt: cardPrompt(made, lang) };
 }
@@ -59,6 +59,6 @@ export function lostWrite(question, names = ['Buy', 'Daily reward']) {
 export function failedSave({ page, lang }) {
   const save = request('save', 'POST', '/api/items', 'Save', { status: 500, writes: 0,
     errors: [{ code: '23502', message: 'null value in column "name" of relation "items" violates not-null constraint', site: { file: 'app/api/items/route.ts', line: 14 }, write: true }] });
-  const action = { request: save, diagnosis: { kind: 'not-saved', request: save, reason: 'error' }, changedFiles: [] };
+  const action = { request: save, others: [], more: 0, diagnosis: { kind: 'not-saved', request: save, reason: 'error', partly: false }, changedFiles: [], noQuery: false, hasGaps: false };
   return { ...action, line: actionLine(save, lang), prompt: actionPrompt(action, page, lang) };
 }

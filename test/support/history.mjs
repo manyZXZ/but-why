@@ -84,8 +84,9 @@ export function story() {
       }
       return [...rows.values()];
     },
-    readsOf: (cell) => reads.filter((read) => same(read.cell, cell)),
     writes: (cell) => newestFirst(writes.filter((write) => same(write.cell, cell))),
+    looks: (cell) => reads.filter((read) => !read.fromWrite && same(read.cell, cell)).sort((a, b) => a.at - b.at)
+      .map((read) => ({ read, from: requests.get(read.requestId)?.at ?? read.at, isSure: true })),
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
     forgot: () => false,

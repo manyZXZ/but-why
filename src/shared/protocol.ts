@@ -2,7 +2,7 @@ export type Scalar = string | number | boolean | null;     // dates are ISO text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
-/** block: the code around the call, mostly a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
+/** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
 export interface Place extends Site { block: string; spot: string; wrote?: true }
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)

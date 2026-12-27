@@ -6,17 +6,18 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - macOS and Linux have not been tried. Neither have Firefox and Safari, or pnpm, Yarn and Bun.
 - Node 22.15 or later, without `--no-experimental-require-module`. On an older Node your app runs unwatched.
-- Pages opened on your own machine only, as `localhost` or `127.0.0.1`. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
+- Pages opened on your own machine only, as `localhost`. On Next.js 16, a page opened as `127.0.0.1` stays on "Loading…", with or without But Why. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
 - No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.
 - No answers on a page with such a policy in a `<meta>` tag. The card says so.
 - No answers on a page opened through another server that changes the `Host` header. The card names the address that works.
 - No script on a page that your app's service worker requests in its own way instead of with `fetch(event.request)`.
 - A service worker that answers pages from its cache first keeps them with the script of But Why. Without But Why, such a page asks for a script that is not there. Clear the site's data then.
 - If your app's service worker uses `fetch(event.request)` for frames too, a frame with `sandbox="allow-same-origin"` and without `allow-scripts` writes one error into the console: the browser blocks the script of But Why there.
-- `next dev` with webpack is not supported. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
+- With webpack, `next dev` may miss queries. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
 - Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
 - Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers that are not Node, production.
+- With your front end and your server in two terminals and But Why in front of the server only, the terminal does not say so when a Next.js server calls the API with its own `fetch`.
 - Next.js 16.5.3 is the version tested.
 
 ## Databases and libraries
@@ -36,33 +37,46 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - Writes from before the tool started, or from outside your app, are not seen.
 - What a trigger or a cascade writes into other rows or tables is not seen.
+- `stock = stock - 1` does not tell what it left. If somebody changes the value from outside before your app reads it again, the card names that query as the writer.
+- When the tool cannot keep up with your app, it drops rows: if a newer write of the same value is among them, the card names the older writer.
+- Reads outside a request are dropped then without a hint.
 - A script that calls `process.exit()` right after its first write never shows that write.
 - With Prisma 5 and 6 a finished script can stay up to 2 s (first query unanswered) or 5 s (server silent at login).
 - With many databases, an app that has finished can end up to a second later.
-- Prisma 5 and 6: if `DATABASE_URL` points elsewhere right after `new PrismaClient()` and is back before the first query, values can be shown from the wrong database.
+- Prisma 5 and 6: nothing is shown of a client when `DATABASE_URL` changes between `new PrismaClient()` and its first query. The terminal says so.
+- Prisma 5 and 6: if the variable is back at its old value before that query, nobody notices, and values can be shown from the wrong database.
+- Nothing is shown of a database on PGlite, such as the one `prisma dev` starts: a second connection can make queries of your app fail there. The terminal says so.
+- A database that does not answer the tool is asked five times, then not again until your app has a new connection to it.
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
+- With Prisma, a many-to-many relation with a name of its own says "maybe" for both rows. Connecting a one-to-one from the child's side does not name the child that loses its parent. A relation that points at a unique column other than the key can name the wrong foreign key as "maybe".
 - A row whose primary key changes counts as a new row.
-- If a trigger rewrites the primary key and the query does not return it, the write can be shown for the key in the query.
+- If a trigger rewrites or replaces the primary key and the query does not return it, the write can be shown for the key in the query.
+- A trigger that turns a delete into a soft delete: of several rows, or with another column, the write only shows as 0 rows changed.
+- After an `UPDATE` that changes the key of a row without naming the old one in `WHERE`, every row of the table can say a write to the table was seen.
 - A column with `@updatedAt` is only ever "maybe written by".
 - `money` and `timetz` values through Prisma are not followed.
 - Two `timestamptz` keys less than 1 ms apart count as one row.
 - A partition used under its own name counts as another table.
 - A `search_path` changed inside a function, or by `set role`, is not noticed.
 - After `set search_path`, a table name without a schema may stay unknown.
-- A query sent through more than three functions of your own, or through one that builds it without SQL text and that only one function has used yet, can show the line of that function instead of the one that asked for it.
+- A query sent through more than three functions of your own, or through one that builds it without SQL text and that has sent nothing else yet, can show the line of that function instead of the one that asked for it.
 
 ## Which cell a value is
 
 - A strong match can be wrong: a number the page or the server made up can equal a stored one, such as 12 things in the cart and 12 in stock.
+- A shortened number such as `57.3K` fits every value that rounds to it. The match is weak unless a React component holds the full value.
+- `3B` is a billion in English and a thousand in Turkish. Where the browser and the page have such different languages, it is matched to no number.
 - A row number such as `{i + 1}` in a sorted list can be such a number.
 - In a list whose ids run 1 to n: a list made on the server offers the rows to choose from. One sorted in the browser that shows no name can give a strong match that is wrong.
 - `order.total` shown inside a line whose own `total` is equal can be matched to the line.
 - Server rendered pages often give a weak match.
 - So does a value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`.
 - So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
+- A count that equals two ids, such as 2 beside product 2 and player 2, offers the two ids and does not say that it may be a count.
+- An order number shown alone, as in "Order 40 created" when the answer holds only `orderId`, can be weakly matched to another cell that holds 40, such as a stock.
 - An answer over 2 MB is not read, nor is one that takes more than a second to come in once it has started. Once the answers of a page pass 20 MB together, the oldest are let go. In these cases a match is weak unless a React component holds the whole record.
-- Only the newest 300 requests of a page are kept. What was in the answer to an older one can be matched to an equal value in a newer one.
+- Only the newest 300 requests of a page are kept. Once an answer is gone that no newer request asked for again, the same holds: weak without the whole record.
 - Without the primary key in the result or the condition: table and column only, no history.
 - Only the first 200 rows of a list are looked at.
 - Once the history is full, `/orders?page=2` can stand in for `/orders?page=1`: a value may be matched to a row that only the other page shows.
@@ -81,10 +95,20 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - For two writes less than 20 ms apart from two processes, the next read of the row tells which came last. A cell that is only read inside transactions keeps the order of their times.
 - "Stale screen" is not said for a change made by the request that read the value, or by a request of the page that no click started.
 - "Not saved" is not said when the request goes on to a local server that runs without the tool.
+- A write that your code rolls back on purpose, as in a dry run, is called "Not saved" when the click saved nothing else.
+- Where it is open whether a text is meant to show the current value, no cause is given and nothing lights up. The card still shows that the value changed.
+- When the history knows that it lacks something, the card names no cause and says so.
+- A page that answers from the browser's cache with an id from an earlier start, or one poll that lost rows, gets no cause until a reload.
+- When several writes did not say which rows they changed, the card names the newest, which can be a polling job. It says that the rows are unknown.
+- With heavily overlapping actions, a "Before" value can be wrong now and then.
+- "Not saved" is not said while no query of the app has been seen.
+- In a click with several requests, one that failed without trying to write is not reported as "Not saved" when another one saved something.
 
 ## The page and the card
 
 - You need a mouse. No value can be picked with the keyboard, and the card does not take the focus.
+- While Alt is held, a press does not reach your app, so an Alt+drag of your own does not work. A press on a `<canvas>` does reach it.
+- On a page with no React root inside `<body>`, a style for the last element of `<body>` can stop applying while Alt is held.
 - Form fields are not looked at.
 - Text inside iframes and inside your app's own shadow DOM is not found.
 - A click more than 24 px from a text opens nothing.
@@ -94,17 +118,20 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Nothing shows while the page is still loading and React has not taken over.
 - With very long values the likely cause can be below the visible part of the card.
 - After a server restart there is no current value until the new process has run a query.
-- Nothing is shown of a database whose `pg` client has a `stream` function that always gives the same socket. The terminal says so.
+- Nothing is shown of a database that `pg` reaches through one socket your app opened itself, or whose `stream` function gives out one socket for all. The terminal says so.
 - Settings made with `SET` after connecting are not copied to the tool's connection.
 - A short-lived database password can expire for the tool's connection.
 - A row hidden by row level security cannot be read.
-
 - Your app's own `diagnostics_channel` subscribers see the requests the tool sends. An error tracker that listens there may record them (not tried).
 
 ## Secrets
 
 - Masking goes by the names of columns. A secret under another name is shown.
 - A secret that the app only wrote with an `INSERT` without `RETURNING` is not known, so it can show in a label.
+- So can a password, or a code of letters only, that only your app's own code knows.
+- A secret of one or two letters or digits that equals a value of the database stays readable there.
+- A secret that no query has read can show in a database error.
+- A stored password that is very short or an ordinary word, such as `test` or a PIN like 120, is hidden everywhere, so a label or an address can show dots.
 
 ## Terminal and lines of code
 
@@ -113,6 +140,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - On Windows, an app that needs long to shut down can outlive the command.
 - On Windows, a command with a line break in an argument is refused.
 - Ctrl+C has not been tried by hand in a visible terminal window.
-- Code that still runs after its file was edited shows no line. `.cts`, `.mts`, `.ts` files whose types Node removes and ES modules under `tsx` may show a wrong one.
+- A loader that rewrites your code without a source map gives no line.
+- Code that still runs after its file was edited gets the line where it stands now, but only if nothing before it in the same function, class or object has changed. Otherwise it shows no line.
+- If the output of `tsc` is older than its source when the app starts, a line can be wrong. Compile again, or set `inlineSources`.
+- Server code that Vite runs in development has a line only if Node runs with `--enable-source-maps`. Code that runs through `node:vm`, as `vite-node` does it, has none.
 - With `next dev --no-server-fast-refresh`, after an edit an object kept in `globalThis`, such as a database client, loses its line. So can a request that is still running while its code loads again.
 - An error's stack can have one extra line: from the tool while a CommonJS file loads or inside a `pg` callback, and from Node 22 in socket callbacks.

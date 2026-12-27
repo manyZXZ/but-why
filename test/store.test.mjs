@@ -96,15 +96,30 @@ test('release: the newest savepoint of that name goes, and those opened after it
   assert.deepEqual(await saved(1, open('b'), 2, release('a'), back('b'), 3), [[3], 1, true]);
 });
 
-test('going back to a savepoint that the history does not have undoes everything it has', async () => {
+test('going back to a savepoint that the history does not have takes away everything it has, and names no write as rolled back: it may have been saved', async () => {
   const back = [tx('rollback-to', 8, { savepoint: 'a' }), tx('commit', 9)];
   await store.add([request('r1', { method: 'POST' }), write(20, { tx: 'tx1', at: 5, line: 5 }), ...back], 'run1');       // another collector saw the mark
-  assert.deepEqual([stored(), store.request('r1').writes, store.request('r1').rolledBack, store.forgotWrites], [[], 0, site(5), true]);
+  assert.deepEqual([stored(), store.request('r1').writes, store.request('r1').rolledBack, store.forgotWrites], [[], 0, null, true]);
 
   store = new HistoryStore({ requests: 2_000, cells: 10 });  // the mark was dropped with the oldest writes of a long transaction
   await store.add([catalogOf(), request('r1', { method: 'POST' }), write(1, { tx: 'tx1' }), tx('savepoint', 2, { savepoint: 'a' }),
     ...Array.from({ length: 12 }, (_, i) => write(100 + i, { tx: 'tx1', at: 3 })), ...back], 'run1');
-  assert.deepEqual([stored(), store.request('r1').writes, store.forgotWrites], [[], 0, true]);
+  assert.deepEqual([stored(), store.request('r1').writes, store.request('r1').rolledBack, store.forgotWrites], [[], 0, null, true]);
+
+  store = new HistoryStore();                                // the whole transaction is taken back later
+  await store.add([catalogOf(), request('r1', { method: 'POST' }), write(20, { tx: 'tx1', at: 5, line: 5 }), tx('rollback-to', 8, { savepoint: 'a' }), write(30, { tx: 'tx1', at: 9, line: 9 }), tx('rollback', 10)], 'run1');
+  assert.deepEqual([stored(), store.request('r1').rolledBack], [[], site(9)]);
+});
+
+test('a request led to another one in a process that is late with what it tells: something is missing until it comes', async () => {
+  const child = (parent, id) => ({ t: 'child', parent, id, at: 2 }), state = () => ['page', 'front'].map((id) => { const { incomplete, truncated } = store.request(id); return [incomplete, truncated]; });
+  await store.add([request('page'), request('front'), child('page', 'front')], 'run1');
+  assert.deepEqual(state(), [[false, false], [false, false]]);
+  await store.add([child('front', 'api')], 'run1');
+  assert.deepEqual(state(), [[true, true], [true, true]]);
+  await store.add([request('api'), select([{ id: 'u1', coins: 5 }], { requestId: 'api' })], 'run1');
+  assert.deepEqual(state(), [[false, false], [false, false]]);
+  assert.deepEqual(store.reads(['page']).map(({ value }) => value), ['u1', 5]);
 });
 
 test('events of two processes are ordered by time', async () => {
@@ -502,6 +517,14 @@ test('whether a request ever came here: the forgotten ones too, until there were
   assert.deepEqual([store.heardOf('never'), store.heardOf('file1290')], [null, true], 'nobody can tell any more');
   assert.equal(pageOf(store, ['never']).older, false);
   assert.equal(pageOf(store, ['never']).incomplete, true);
+});
+
+test('a request of this command that did not come yet is on its way, one of an earlier command never came', async () => {
+  const run = 'c0ffee00-1111-4222-8333-444455556666', id = (first) => `${first}-aaaa-4bbb-8ccc-ddddeeeeffff`;
+  await store.add([request(id('c0ffee00'))], run);
+  const other = id('c0ffee00').replace('aaaa', 'bbbb');
+  assert.deepEqual([id('c0ffee00'), other, id('0badcafe')].map((one) => store.heardOf(one)), [true, null, false]);
+  assert.deepEqual([other, id('0badcafe')].map((one) => { const { older, incomplete } = pageOf(store, [one]); return [older, incomplete]; }), [[false, true], [true, true]]);
 });
 
 test('one function sends every query, and that shows only after the first request was forgotten: the same request again still replaces it', async () => {
