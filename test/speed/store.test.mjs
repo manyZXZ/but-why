@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { HistoryStore } from '../../dist/collector/store.js';
 
 const COLUMNS = { id: 'text', name: 'text', price: 'numeric', stock: 'int4', created_at: 'timestamptz' };
@@ -31,4 +33,45 @@ test('300 texts against 100,000 cells: under 300 ms', async () => {
   }
   const median = times.sort((a, b) => a - b)[2];
   assert.ok(median < 300, `${times.map(Math.round)} ms`);
+});
+
+const LIST = { id: 'text', title: 'text', status: 'text', price: 'numeric', stock: 'int4', active: 'bool', created_at: 'timestamptz', updated_at: 'timestamptz', category: 'text', owner_id: 'int4' };
+const PROFILE = { id: 'text', name: 'text', coins: 'int4' };
+const both = { ...catalog, columns: [['orders', LIST], ['users', PROFILE]].flatMap(([table, columns], at) => Object.entries(columns).map(([column, type], i) =>
+  ({ tableId: 20_000 + at, schema: 'public', table, columnId: i + 1, column, type, primaryKey: column === 'id' }))) };
+const answer = (id, path, at, tableId, columns, rows) => [{ t: 'request', id, method: 'GET', path, at },
+  { t: 'sql', via: null, db: 'local', tx: null, text: 'select', params: [], requestId: id, site: { file: 'app/page.tsx', line: tableId }, at, rowCount: rows.length, truncated: false, error: null, rows,
+    fields: Object.keys(columns).map((name, i) => ({ name, codeName: null, tableId, columnId: i + 1 })) }, { t: 'response', id, status: 200, at }];
+const day = (minute) => new Date(Date.UTC(2026, 11, 27, 9, minute));
+
+/** Megabytes that are really in use. */
+function heap() {
+  setFlagsFromString('--expose-gc');
+  runInNewContext('gc')();
+  return process.memoryUsage().heapUsed / 2 ** 20;
+}
+
+test('an hour of polling, 50 rows with 10 columns every 2 s in two tabs: what each page read first and last is found, as fast as ever and in less than 100 MB', async () => {
+  const before = heap(), store = new HistoryStore(), polls = 1_800;
+  await store.add([both], 'run');
+  for (const tab of [1, 2]) await store.add(answer(`page${tab}`, '/dashboard', tab, 20_001, PROFILE, [['u1', 'Ada', 7_770 + tab]]), 'run');
+  for (let i = 0; i < polls; i++) for (const tab of [1, 2]) {
+    // The stock of every order is new at every poll.
+    const rows = Array.from({ length: 50 }, (_, n) => [`o${n}`, `Order ${n}`, n % 3 ? 'paid' : 'open', `${n}.50`, 100_000 + i * 50 + n, true, day(n).toISOString(), day(0).toISOString(), 'books', n % 7]);
+    await store.add(answer(`poll${tab}.${i}`, '/api/orders', 1_000 + i * 2_000 + tab, 20_000, LIST, rows), 'run');
+  }
+  const used = heap() - before;
+  assert.ok(used < 100, `${Math.round(used)} MB`);
+
+  const texts = Array.from({ length: 50 }, (_, n) => [`Order ${n}`, `$${n}.50`, 'paid', 'books', String(100_000 + (polls - 1) * 50 + n), day(n).toLocaleString('en-US')]).flat();
+  for (const tab of [1, 2]) {
+    const page = [`page${tab}`, ...Array.from({ length: 300 }, (_, i) => `poll${tab}.${polls - 1 - i}`)];           // as many as a page remembers
+    const times = Array.from({ length: 5 }, () => {
+      const start = performance.now();
+      for (const text of ['Ada', String(7_770 + tab), ...texts]) assert.ok(store.find(text, ['en-US', 'tr'], page).fed.length, text);
+      return performance.now() - start;
+    });
+    assert.ok(times.sort((a, b) => a - b)[2] < 300, `${times.map(Math.round)} ms`);
+    assert.ok(page.every((id) => !store.request(id)?.truncated), 'nothing is missing');
+  }
 });

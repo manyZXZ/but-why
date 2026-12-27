@@ -10,7 +10,8 @@ export interface RequestInfo { id: string; run: string; method: string; path: st
   tableWrites: TableWrite[]; rolledBack: Site | null;        // rolledBack: the line of the last write that was rolled back
   queries: (Site | null)[];                                  // the line of every database query, also of those without cells
   errors: (Failure & { site: Site | null; write: boolean })[];
-  truncated: boolean; unanswered: boolean }                  // unanswered: no answer came from a child request
+  truncated: boolean; incomplete: boolean;                   // truncated: not everything it read is here. incomplete: because it was forgotten or its catalog is missing, not because of its many rows
+  unanswered: boolean }                                      // no answer came from a child request
 export type Now = { stored: string | null } | { gone: true } | { error: string };
 export interface KnownRow { table: TableName; key: RowKey; values: Record<string, Scalar> }     // values: last seen, by the names the code uses
 
@@ -46,7 +47,9 @@ type Waiting = { asked: boolean; size: number; lines: string[] } & ({ event: Que
 
 interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place>; first: Pick<Seen, 'requestId' | 'at'> }
 interface Column { id: string; names: Set<string> }
-interface Place { row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null }
+interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: Last | null }
+/** What a read or a write told last. `saw`: the read has seen every write until this moment. */
+interface Last { value: Scalar; stored: string | null | undefined; at: number; saw: number }
 interface KeptRead { read: CellRead; owner: Owner; place: Place }
 type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
 /** What one query wrote, before it counts. */
@@ -54,7 +57,7 @@ interface Unsaved { owner: Owner; database: Database; site: Site | null; at: num
 type Step = Unsaved | { mark: string | null };
 interface Transaction { steps: Step[]; cells: number }
 interface Timed { at: number; ranAt?: number }
-interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[] }
+interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[] }                    // owners: also later requests that stand in for these
 
 /** A request, or a part of what a command does outside of requests. */
 class Owner {
@@ -63,7 +66,7 @@ class Owner {
   click: { tab: string; clickId: string | null; label: string | null } | null = null;
   parent: Owner | null = null;
   readonly children: Owner[] = [];
-  readonly reads: KeptRead[] = [];
+  readonly reads = new Set<KeptRead>();                      // the oldest first
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
   readonly queries: { site: Site | null; at: number }[] = [];
@@ -71,7 +74,9 @@ class Owner {
   saved = 0;                                                 // write queries that count
   rolledBack: { site: Site | null; at: number } | null = null;
   matters = false;                                           // it, or a request it led to, used the database, or the page started it
-  truncated = false;
+  truncated = false;                                         // it read more rows than came
+  incomplete = false;
+  repeated = false;                                          // some of its reads are kept only as those of later requests to its address
   unanswered = false;
 
   constructor(readonly id: string | null, public run: string) {}
@@ -84,6 +89,7 @@ const REFRESH = 5_000;                                       // ms between two q
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
 const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
+const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
 
 /** What the app did, in memory. */
 export class HistoryStore implements History {
@@ -170,18 +176,19 @@ export class HistoryStore implements History {
   request(id: string): RequestInfo | undefined {
     const known = this.infos.get(id), owner = this.requests.get(id);
     if (known || !owner?.request) return known;
-    const all = [...this.family([id]).owners];
+    const all = [...this.withChildren([id])];
     let { click } = owner;
     for (let { parent } = owner; parent; parent = parent.parent) click = parent.click ?? click;
+    const incomplete = all.some((one) => one.incomplete || this.held.has(one));
     const info: RequestInfo = {
       id, run: owner.run, ...owner.request, status: owner.status, tab: click?.tab ?? null, clickId: click?.clickId ?? null, label: click?.label ?? null,
-      writes: all.reduce((sum, { saved }) => sum + saved, 0),
+      writes: all.reduce((sum, { saved }) => sum + saved, 0), incomplete,
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
         ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
-      truncated: all.some((one) => one.truncated || this.held.has(one)), unanswered: all.some(({ unanswered }) => unanswered),
+      truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered),
     };
     this.infos.set(id, info);
     return info;
@@ -293,7 +300,7 @@ export class HistoryStore implements History {
 
   private ownerOf(id: string | null, run: string): Owner {
     let owner = id === null ? this.outside.get(run) : this.requests.get(id);
-    if (!owner || (id === null && owner.reads.length + owner.writes.length >= PART)) {
+    if (!owner || (id === null && owner.reads.size + owner.writes.length >= PART)) {
       owner = new Owner(id, run);
       if (id === null) this.outside.set(run, owner);
       else {
@@ -365,7 +372,7 @@ export class HistoryStore implements History {
       const { size: gone, owner } = left.shift()!;
       size -= gone;
       this.forgotWrites = true;                              // it may have been one
-      if (owner) owner.truncated = true;
+      if (owner) owner.incomplete = true;
     }
     this.held = new Set(left.map(({ owner }) => owner));
     this.changed();
@@ -386,7 +393,7 @@ export class HistoryStore implements History {
       }
       await this.read(event, catalog, database, owner);
     } catch (error) {                                        // one query must not cost us the ones after it
-      owner.truncated = true;
+      owner.incomplete = true;
       if (!this.warned) process.emitWarning(error as Error);
       this.warned = true;
     }
@@ -397,7 +404,7 @@ export class HistoryStore implements History {
     const changes = event.t === 'sql' ? await sqlCells(event, catalog) : objectCells(event, database.models ?? {}, catalog);
     this.changed();
     // A join gives the same cell in many rows.
-    const listed = new Set(isSecondHalf(event) ? owner.reads.filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
+    const listed = new Set(isSecondHalf(event) ? [...owner.reads].filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
     for (const read of changes.reads) {
       const id = readIdOf(read);
       if (!listed.has(id)) this.keepRead(read, owner, database);
@@ -464,9 +471,11 @@ export class HistoryStore implements History {
       place.uses++;
       insert(place.writes, write);
       owner.writes.push({ write, place });
-      if (write.value === undefined) continue;
-      place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
-      see(place, write.value, at);
+      if (write.value !== undefined) {
+        place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
+        see(place, { value: write.value, stored: write.stored, at, saw: -Infinity });
+      }
+      settle(place);
     }
     for (const write of tableWrites) {
       const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
@@ -487,10 +496,12 @@ export class HistoryStore implements History {
     place.uses++;
     place.column.names.add(read.codeName);
     database.names.set(place.column.id, read.codeName);
-    see(place, read.value, read.at);
+    const before = place.last;
+    see(place, { ...read, saw: Math.max(timeOf(owner), read.at - MOMENT) });
+    settle(place, before);
     this.cells++;
     this.index.add(read.value, kept);
-    owner.reads.push(kept);
+    owner.reads.add(kept);
     (owner.saved ? this.writers : this.readers).add(owner);
   }
 
@@ -511,7 +522,7 @@ export class HistoryStore implements History {
       const columnId = columnIdOf(cell);
       let column = this.columns.get(columnId);
       if (!column) this.columns.set(columnId, column = { id: columnId, names: new Set() });
-      row.places.set(cell.column, place = { row, cell, column, uses: 0, writes: [], last: null });
+      row.places.set(cell.column, place = { no: ++this.no, row, cell, column, uses: 0, writes: [], last: null });
     }
     return place;
   }
@@ -527,19 +538,34 @@ export class HistoryStore implements History {
     const id = JSON.stringify(requestIds);
     let family = this.families.get(id);
     if (!family) {
-      const owners = new Set(requestIds.flatMap((one) => this.requests.get(one) ?? []));
-      for (const { children } of owners) for (const child of children) owners.add(child);      // the loop also reaches what is added here
-      const kept = [...owners].flatMap(({ reads }) => reads);
-      this.families.set(id, family = { owners, runs: new Set([...owners].map(({ run }) => run)), places: new Set(kept.map(({ place }) => place)),
-        reads: kept.map(({ read }) => read).sort((a, b) => a.no! - b.no!) });
+      const own = this.withChildren(requestIds), owners = new Set(own), newest = new Map<string, Owner>();
+      for (const owner of [...own].sort((a, b) => timeOf(a) - timeOf(b))) newest.set(addressOf(owner), owner);
+      // The last answer the page got from an address may be forgotten in favour of a later one that another tab got.
+      if ([...newest.values()].some(({ repeated }) => repeated)) for (const owner of [...this.readers, ...this.writers]) {
+        const last = newest.get(addressOf(owner));
+        if (last?.repeated && timeOf(owner) > timeOf(last)) owners.add(owner);
+      }
+      this.families.set(id, family = { owners, runs: new Set([...own].map(({ run }) => run)), places: new Set([...owners].flatMap(({ reads }) => [...reads].map(({ place }) => place))),
+        reads: [...own].flatMap(({ reads }) => [...reads].map(({ read }) => read)).sort((a, b) => a.no! - b.no!) });
     }
     return family;
   }
 
+  private withChildren(requestIds: string[]): Set<Owner> {
+    const owners = new Set(requestIds.flatMap((one) => this.requests.get(one) ?? []));
+    for (const { children } of owners) for (const child of children) owners.add(child);        // the loop also reaches what is added here
+    return owners;
+  }
+
   // ---- What is forgotten
 
+  /** Requests that wrote go last. Of the others first what came again later, then the oldest. */
   private forgetRequests(): void {
-    while (this.used.size > this.limits.requests) this.forgetRequest([...this.used].find(({ saved }) => !saved) ?? first(this.used)!);
+    const count = this.used.size - this.limits.requests;
+    if (count > 0) {
+      const readers = [...this.used].filter(({ saved }) => !saved);
+      for (const owner of [...new Set([...repeated(readers, kindOf), ...readers, ...this.used])].slice(0, count)) this.forgetRequest(owner);
+    }
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
   }
 
@@ -547,7 +573,7 @@ export class HistoryStore implements History {
     this.changed();
     this.requests.delete(owner.id!);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
-    this.forgetReads(owner.reads.splice(0));
+    this.forgetReads([...owner.reads]);
     this.forgetWrites(owner.writes.splice(0));
     owner.parent?.children.splice(owner.parent.children.indexOf(owner), 1);
     for (const child of owner.children) {
@@ -556,26 +582,55 @@ export class HistoryStore implements History {
     }
   }
 
-  /** The oldest go first: what requests that never wrote have read, then what the others have read, writes last. */
+  /**
+   * First what a later request to the same address has read again: a page that asks for its list every two seconds would push out what it
+   * read only once. Then what requests that never wrote have read, those first that came again later, then the oldest. Then what the
+   * others have read, writes last.
+   */
   private forgetCells(): void {
-    for (let count = this.cells - this.limits.cells; count > 0; count = this.cells - this.limits.cells) {
-      this.changed();
-      const reader = first(this.readers) ?? [...this.writers].find(({ reads }) => reads.length), owner = reader ?? first(this.writers)!;
-      if (reader) {
-        this.forgetReads(reader.reads.splice(0, count));
-        reader.truncated = true;
-      } else this.forgetWrites(owner.writes.splice(0, count));
-      if (owner.reads.length) continue;
-      this.readers.delete(owner);
+    if (this.cells <= this.limits.cells) return;
+    this.changed();
+    const most = Math.floor(this.limits.cells * 0.9);        // room for more than one query: looking at every read takes time
+    const again = this.readAgain().slice(0, this.cells - most);
+    for (const { owner } of again) owner.repeated = true;
+    this.forgetReads(again);
+    for (const owner of [...repeated([...this.readers], kindOf), ...this.readers, ...this.writers]) {
+      if (this.cells <= most) break;
+      if (owner.reads.size) owner.incomplete = true;
+      this.forgetReads([...owner.reads].slice(0, this.cells - most));
+    }
+    for (const owner of [...this.writers]) {
+      if (this.cells <= this.limits.cells) break;
+      this.forgetWrites(owner.writes.splice(0, this.cells - this.limits.cells));
       if (!owner.writes.length) this.writers.delete(owner);
     }
+  }
+
+  /** Reads that later requests to the same address have made again with the same result, the most often repeated first. */
+  private readAgain(): KeptRead[] {
+    const all: { kept: KeptRead; from: number }[] = [], addresses = new Map<string, number>();
+    for (const owner of [...this.readers, ...this.writers]) {
+      const address = addressOf(owner), from = addresses.get(address) ?? addresses.size;
+      addresses.set(address, from);
+      // What a request read of a cell that it wrote tells whether a write was lost.
+      const written = new Set(owner.writes.map((kept) => 'place' in kept ? kept.place : null));
+      for (const kept of owner.reads) if (kept.place.uses > 1 && !written.has(kept.place)) all.push({ kept, from });
+    }
+    all.sort((a, b) => a.kept.read.no! - b.kept.read.no!);
+    return repeated(all, ({ kept: { place, read }, from }) => `${place.no} ${from} ${read.codeName} ${read.stored ?? '\0'}`).map(({ kept }) => kept);
   }
 
   private forgetReads(reads: KeptRead[]): void {
     this.cells -= reads.length;
     for (const kept of reads) {
-      this.index.delete(kept.read.value, kept);
-      this.free(kept.place);
+      const { read, owner, place } = kept;
+      owner.reads.delete(kept);
+      if (!owner.reads.size) {
+        this.readers.delete(owner);
+        if (!owner.writes.length) this.writers.delete(owner);
+      }
+      this.index.delete(read.value, kept);
+      this.free(place);
     }
   }
 
@@ -608,12 +663,29 @@ const rowIdOf = (row: TableName & { key: RowKey | null }): string => tableIdOf(r
 const readIdOf = ({ cell, codeName, stored }: CellRead): string => rowIdOf(cell) + JSON.stringify([cell.column, codeName, stored]);
 const isSameLine = (a: Site | null, b: Site | null): boolean => a?.line === b?.line && a?.file === b?.file;
 const first = <T>(all: Iterable<T>): T | undefined => all[Symbol.iterator]().next().value;
+const timeOf = ({ request }: Owner): number => request?.at ?? 0;
+/** Where a request went and from where, as far as it is known: the tab, and the request it was made for. */
+const addressOf = ({ id, run, click, request, parent }: Owner): string =>
+  JSON.stringify([run, click?.tab, request ? [request.method, request.path] : id, parent && addressOf(parent)]);
+/** Requests to one address that end with the same query. With GraphQL everything has one address. */
+const kindOf = (owner: Owner): string => addressOf(owner) + JSON.stringify(owner.queries.at(-1)?.site);
 /** By time. The writes of one transaction got their time together, at its end. */
 const isAfter = (a: Timed, b: Timed): number => a.at - b.at || (a.ranAt ?? a.at) - (b.ranAt ?? b.at);
 const inOrder = <T extends Timed>(all: T[]): T[] => all.sort(isAfter);
 const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length : 0;
 /** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
 const isSecondHalf = (event: Query): boolean => event.t === 'objects' && event.via === 'drizzle';
+
+/** Those that came again later under the same name, the most often repeated first. `all`: the oldest first. */
+function repeated<T>(all: T[], nameOf: (one: T) => string): T[] {
+  const later = new Map<string, number>(), found: { one: T; times: number }[] = [];
+  for (let i = all.length - 1; i >= 0; i--) {
+    const one = all[i]!, name = nameOf(one), times = later.get(name) ?? 0;
+    later.set(name, times + 1);
+    if (times) found.push({ one, times });
+  }
+  return found.sort((a, b) => b.times - a.times).map(({ one }) => one);
+}
 
 /** Counts the values in an event. */
 function sizeOf(value: unknown): number {
@@ -627,8 +699,23 @@ function insert<T extends Timed>(list: T[], write: T): void {
   list.splice(place, 0, write);
 }
 
-function see(place: Place, value: Scalar, at: number): void {
-  if (!place.last || at >= place.last.at) place.last = { value, at };
+function see(place: Place, { value, stored, at, saw }: Last): void {
+  if (!place.last || at >= place.last.at) place.last = { value, stored, at, saw };
+}
+
+/** Of writes that several requests made at the same moment, the first read after them tells which was the last. `before`: what was known before this read. */
+function settle({ writes, last }: Place, before: Last | null = null): void {
+  const newest = writes.at(-1);
+  if (!newest || !last || last.saw < newest.at || (before && before.saw >= newest.at) || newest.stored === undefined || newest.stored === last.stored) return;
+  const close = writes.filter(({ at, requestId }) => at > newest.at - MOMENT && requestId !== newest.requestId);
+  const real = close.filter(({ stored }) => stored === last.stored).at(-1);
+  if (!real) return;
+  const { at, requestId } = real;                            // the writes of a transaction have one time and stay together
+  for (const write of close.filter((one) => one.at === at && one.requestId === requestId)) {
+    writes.push(...writes.splice(writes.indexOf(write), 1));
+    write.at = newest.at + 0.001;
+  }
+  last.saw = Math.max(last.saw, newest.at + 0.001);          // it is decided
 }
 
 /** What the models call the columns. */
