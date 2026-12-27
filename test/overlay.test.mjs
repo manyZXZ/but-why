@@ -124,6 +124,55 @@ test('Alt+click on a value in a link, a button or a disabled button opens the ca
   assert.deepEqual(downloads, []);
 });
 
+test('Alt+click works on a page that never saw Alt go down, because the keyboard was in another window', async (t) => {
+  const { page, box, card, lines } = await open(t, `${recorder}<a id="in-link" href="/file" download>41</a> <b id="coins">20</b>`);
+  const start = page.url(), downloads = [];
+  page.on('download', (download) => downloads.push(download));
+  // Playwright's own mouse would press the key too.
+  const cdp = await page.context().newCDPSession(page), ALT = 1, CTRL = 2, META = 4, SHIFT = 8;
+  const at = async (selector) => {
+    const { x, y, width, height } = await page.locator(selector).boundingBox();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const move = async (selector, modifiers) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await at(selector), modifiers });
+  const click = async (selector, modifiers) => {
+    for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, ...await at(selector), modifiers, button: 'left', clickCount: 1 });
+  };
+  const heard = async () => [...new Set(await page.evaluate(() => window.clicks.splice(0)))];
+
+  await move('#in-link', ALT);                               // back in the browser with Alt+Tab
+  assert.equal(await box.count(), 0);
+  await click('#in-link', ALT);
+  await card.getByRole('heading', { name: 'Why 41?' }).waitFor();
+  await lines.first().waitFor();
+  await move('#coins', ALT);
+  assert.equal(await lines.count(), 1);
+  await click('#coins', ALT);
+  await card.getByRole('heading', { name: 'Why 20?' }).waitFor();
+  await page.keyboard.up('Alt');                             // the click brought the keyboard here
+  await page.locator('but-why .marks .asked').waitFor();
+  assert.equal(await lines.count(), 1);
+
+  await click('#in-link', ALT);
+  await card.getByRole('heading', { name: 'Why 41?' }).waitFor();
+  await page.locator('but-why .marks .strong').waitFor();
+  await move('#coins', 0);                                   // Alt went up without a word
+  await gone(page.locator('but-why .marks .strong'));
+  assert.equal(await card.isVisible(), true);
+  assert.deepEqual(await heard(), []);
+  assert.deepEqual([page.url(), downloads.length], [start, 0]);
+
+  const whole = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+  await click('#coins', 0);
+  await gone(box);
+  assert.deepEqual(await heard(), whole);
+  for (const other of [CTRL, META, SHIFT]) {                 // AltGr is Ctrl+Alt on Windows
+    await click('#coins', ALT + other);
+    assert.deepEqual(await heard(), whole);
+    assert.equal(await box.count(), 0);
+  }
+});
+
 test('a click with Alt or on the card is no click in the app: no request gets its name', async (t) => {
   const { page, card, corner } = await open(t, '<button id="buy">42</button>');
   const poll = () => page.evaluate(async () => {
