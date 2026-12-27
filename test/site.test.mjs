@@ -309,7 +309,8 @@ test('old code never gets a line in another function, however much they look ali
   const flat = (name) => `app.get('/${name}',\nasync (id) => {\n${query('')}});\n`;
   const sql = (name) => `export async function ${name}(id) {\n  await pool.query(\`\nselect * from ${name}\nwhere id = $1\n\`, [id]);\n  await pool.query(text, [id]);\n}\n`;
   const inObject = (make) => (...names) => `export const repo = {\n${names.map(make).join('')}};\n`, inFile = (make) => (...names) => names.map(make).join('');
-  const shapes = { 'methods': inObject(method), 'methods with a long head': inObject(long), 'routes': inFile(route), 'code without indentation': inFile(flat), 'SQL at the left edge': inFile(sql) };
+  const outside = (name) => `export const ${name} = sql\`\nselect * from log\n\` + query(text);\n`;
+  const shapes = { 'methods': inObject(method), 'methods with a long head': inObject(long), 'routes': inFile(route), 'code without indentation': inFile(flat), 'SQL at the left edge': inFile(sql), 'SQL in no brackets': inFile(outside) };
   for (const [shape, make] of Object.entries(shapes)) {
     const linesOf = (text) => text.split('\n').flatMap((each, i) => (each.includes('query(text') ? i + 1 : [])), text = make('users', 'orders'), places = linesOf(text);
     /** The lines of these two in the file as it is then, if they are there. */
@@ -373,8 +374,13 @@ test('a file without a map: old code of it, and the text of a loader', async () 
   await writeFile(file, typed);
   keepSource(file, text);
   assert.deepEqual(lines(), [2, 6], 'it has as many lines');
+  await writeFile(file, typed.replaceAll('one', 'three'));
+  assert.deepEqual(lines(), [null, null], 'as many lines, but an edit in between');
+  await writeFile(file, typed);
   keepSource(file, `"use strict";\n${text}`);
   assert.deepEqual(lines(), [null, null], 'its lines are other ones');
+  keepSource(file, `${text.trimEnd()}${inline(mapTo('plain.ts', 6, 1, { sourcesContent: ['query();'] })).replace(/^/, '\n')}`);
+  assert.equal(lines()[0], null, 'a place that the map does not name');
 });
 
 test('a loader that adds to the lines and gives no map of its own: the line stays, until the file is another one', async () => {
@@ -486,9 +492,9 @@ test('the map file changed after loading: the line of the map the code was loade
 
 test('code that runs under the name of a file with another text: no line in that file, only the one that Node itself has from its map', async () => {
   const asTheyAre = process.features.typescript ? 2 : 1;      // the ways that run the lines of the file
-  for (const [NODE_OPTIONS, known] of [['', asTheyAre], ['--enable-source-maps', asTheyAre + 9]]) {
+  for (const [NODE_OPTIONS, known] of [['', asTheyAre + 2], ['--enable-source-maps', asTheyAre + 11]]) {
     const seen = Object.entries(await runScript('evaluated.mjs', { env: { BUT_WHY_ROOT: folder, NODE_OPTIONS } }));
-    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (14 + asTheyAre), 2 * known], 'in two folders');
+    assert.deepEqual([seen.length, seen.filter(([, { isKnown }]) => isKnown).length], [2 * (19 + asTheyAre), 2 * known], 'in two folders');
     for (const [way, { sites, isKnown, file, line }] of seen) assert.deepEqual(sites, isKnown ? [{ file, line }, { file, line }] : [null, null], `${way} ${NODE_OPTIONS}`);
   }
 });

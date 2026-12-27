@@ -23,7 +23,7 @@ const compile = (file, linesBefore, source = text) => {
   const ownMap = JSON.stringify({ ...more, sources: [path.basename(file)], mappings: ';'.repeat(linesBefore) + mappings });
   return [code, `//# sourceURL=${file.replaceAll(' ', '%20')}\n//# sourceMappingURL=data:application/json;base64,${Buffer.from(ownMap).toString('base64')}\n`];
 };
-const asFunction = (file) => `(module, exports) => { ${compile(file, 0).join('\n}\n')}`;
+const asFunction = (file, source) => `(module, exports) => { ${compile(file, 0, source).join('\n}\n')}`;
 /** What a module exports when this function runs it. */
 const exportsOf = async (run) => {
   const module = { exports: {} };
@@ -39,6 +39,7 @@ const ways = {
   'a function made of a text, as Vite does it': [isKept, asVite],
   'the same, and the app has loaded the file itself too': [isKept, (file) => { keepSource(file, text); return asVite(file); }],
   'eval': [isKept, (file) => exportsOf((0, eval)(asFunction(file)))],
+  'a call that its map does not name': [false, (file) => exportsOf((0, eval)(asFunction(file, '').replace('{ ', '{ exports.find = () => queryLine();')))],
   'a script of node:vm, as vite-node does it': [false, (file) => exportsOf(vm.runInThisContext(asFunction(file), { filename: file }))],
   'a function of node:vm': [false, (file) => exportsOf(vm.compileFunction(compile(file, 0).join('\n'), ['module', 'exports'], { filename: file }))],
   // The last two run the lines of the file as they are.
@@ -85,5 +86,16 @@ for (const folder of ['evaluated', 'evaluated, with spaces']) {
   for (const each of ['orders', 'users']) ask(`${each} changed places, the new code`, isKept, swapped, now[each], each);
   for (const each of ['orders', 'users']) ask(`${each} changed places, the old code`, isKept, swapped, used[each], each);
   for (const each of ['orders', 'users']) ask(`${each} changed places, old code that runs for the first time`, false, swapped, unused[each], each);
+
+  // As Next.js does it: the tool is told each text.
+  const told = `${folder}/told.ts`, versions = [];
+  for (const names of [['users', 'orders'], ['orders', 'users']]) {
+    writeFileSync(addressOf(told), both(...names));
+    const code = asFunction(addressOf(told), both(...names)).replace(/sourceURL=.*/, `sourceURL=${pathToFileURL(addressOf(told))}`);
+    keepSource(addressOf(told), code);
+    versions.push(await exportsOf((0, eval)(code)));
+  }
+  for (const each of ['orders', 'users']) ask(`${each} changed places, the old code that was told`, false, told, versions[0][each], each);
+  for (const each of ['orders', 'users']) ask(`${each} changed places, the new code that was told`, true, told, versions[1][each], each);
 }
 process.stdout.write(JSON.stringify(seen));

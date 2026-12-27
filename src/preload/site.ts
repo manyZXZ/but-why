@@ -296,7 +296,7 @@ function onDisk(file: string): OnDisk | null {
  */
 function lineNow({ script }: Frame, place: Mapped): number | null {
   const { file, line, column, source, own } = place;
-  if (!own) return script && source === null ? null : line;
+  if (!own) return script ? null : line;
   if (own.older.size && script && own.hash !== script.getScriptHash()) return null;         // the map belongs to a later text
   const now = onDisk(file), then = textOf(place, own);
   if (then === null && (now || source === null)) return null;
