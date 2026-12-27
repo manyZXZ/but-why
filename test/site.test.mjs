@@ -29,6 +29,8 @@ function vlq(number) {
 /** A source map that leads from the line `from` to the line `to` of `source`. */
 const mapTo = (source, from, to, more = {}) => JSON.stringify({ version: 3, sources: [source], names: [],
   mappings: ';'.repeat(from - 1) + [0, 0, to - 1, 0].map(vlq).join(''), ...more });
+/** The text of a file with a query in this line. */
+const queryIn = (line) => `${'\n'.repeat(line - 1)}a query\n`;
 const inline = (map) => `//# sourceMappingURL=data:application/json;charset=utf-8;base64,${Buffer.from(map).toString('base64')}`;
 
 test('a plain path', () => {
@@ -39,19 +41,26 @@ test('an address with encoded letters and a space', () => {
   assert.deepEqual(siteOf(root, [`${inUrl}/src/a.ts`, 7]), { file: 'src/a.ts', line: 7 });
 });
 
-test('a file of Next.js: the place in its map, and none for the code of a module that was replaced while the app ran', () => {
+test('a file of Next.js: the place in its map, and none for the code of a module that was replaced while the app ran', async () => {
+  const root = path.join(folder, 'Çağrı, My [App]');
+  const inUrl = pathToFileURL(root).href;
+  await mkdir(path.join(root, 'app'), { recursive: true });
+  const edit = (name, line) => writeFile(path.join(root, 'app', name), queryIn(line));
+  await edit('a.ts', 12);
+  await edit('b.ts', 3);
   // Each route has a chunk of its own with the modules it needs. An update names only one of them.
   const [one, two] = ['0mjds7cyl2udo', '1a-pebxxwylgo'].map((name) => `.next/dev/server/chunks/[root-of-the-server]__${name}._.js`);
-  const fileOf = (chunk) => `${root}\\${chunk.replaceAll('/', '\\')}`;
+  const fileOf = (chunk) => path.join(root, chunk);
   const sections = (...parts) => JSON.stringify({ version: 3, sources: [], sections: parts.map(([start, ...map]) => (
     { offset: { line: start, column: 0 }, map: JSON.parse(mapTo(...map)) })) });
-  const version = (line) => ({ sourcesContent: [`a query in line ${line}`] });
+  const version = (line) => ({ sourcesContent: [queryIn(line)] });
   const load = (chunk, line) => keepSource(fileOf(chunk), `module.exports = [];\n\n${inline(sections([4, `${inUrl}/app/a.ts`, 17, line, version(line)], [40, `${inUrl}/app/b.ts`, 10, 3, version(3)]))}`);
   for (const chunk of [one, two]) load(chunk, 12);
   for (const chunk of [one, two]) assert.deepEqual(siteOf(root, [fileOf(chunk), 21, 176]), { file: 'app/a.ts', line: 12 });
   assert.equal(siteOf(root, [fileOf(one), 3, 1]), null, 'a line that the map does not know');
 
   const replaced = `${inUrl}/${one.replace('[', '%5B').replace(']', '%5D')}?id=%5Bproject%5D/app/a.ts+%5Bapp-route%5D+(ecmascript)`;
+  await edit('a.ts', 14);
   const code = `(() => {})\n\n//# sourceURL=${replaced}\n${inline(sections([4, `${inUrl}/app/a.ts`, 21, 14, version(14)]))}`;
   assert.equal(hot(code), code);
   assert.deepEqual(siteOf(root, [replaced, 25, 176]), { file: 'app/a.ts', line: 14 });
@@ -59,6 +68,7 @@ test('a file of Next.js: the place in its map, and none for the code of a module
     assert.equal(siteOf(root, [fileOf(chunk), 21, 176]), null);
     assert.deepEqual(siteOf(root, [fileOf(chunk), 50, 1]), { file: 'app/b.ts', line: 3 }, 'the other module of the chunk is as it was');
   }
+  await edit('a.ts', 16);
   load(one, 16);
   assert.deepEqual(siteOf(root, [fileOf(one), 21, 176]), { file: 'app/a.ts', line: 16 });
   assert.equal(siteOf(root, [replaced, 25, 176]), null, 'the chunk came again, with newer code');
@@ -72,16 +82,16 @@ test('Next.js reads a chunk after the update of a module in it: the new code has
   const source = path.join(folder, 'src/route.ts');
   await mkdir(path.dirname(source), { recursive: true });
   const chunk = (name) => path.join(folder, `.next/dev/server/chunks/${name}.js`);
-  const mapOf = (line, content = `a query in line ${line}`) => inline(mapTo(pathToFileURL(source).href, 5, line, { sourcesContent: [content] }));
-  const read = (name, ...map) => keepSource(chunk(name), `module.exports = [];\n${mapOf(...map)}`);
+  const mapOf = (line) => inline(mapTo(pathToFileURL(source).href, 5, line, { sourcesContent: [queryIn(line)] }));
+  const read = (name, line) => keepSource(chunk(name), `module.exports = [];\n${mapOf(line)}`);
   // The address names the chunk that the module will be in.
-  const update = (name, layer, ...map) => {
+  const update = (name, layer, line) => {
     const address = `${pathToFileURL(chunk(name)).href}?id=route.ts+[${layer}]`;
-    hot(`(() => {})\n\n//# sourceURL=${address}\n${mapOf(...map)}`);
+    hot(`(() => {})\n\n//# sourceURL=${address}\n${mapOf(line)}`);
     return address;
   };
   const lineOf = (file) => siteOf(folder, [file, 5])?.line ?? null;
-  const edit = (line) => writeFile(source, `a query in line ${line}`);
+  const edit = (line) => writeFile(source, queryIn(line));
 
   await edit(10);
   read('first', 10);
@@ -104,6 +114,33 @@ test('Next.js reads a chunk after the update of a module in it: the new code has
   update('third', 'app-route', 10);
   assert.equal(lineOf(chunk('first')), 10, 'the edits were taken back');
   assert.equal(lineOf(route), null);
+});
+
+test('code that nothing told is old: its line counts as long as it is at the same place in the file', async () => {
+  // Next.js without its fast refresh reads a new chunk after some edits. An object of the old one lives on.
+  const source = path.join(folder, 'src/finders.ts');
+  const chunk = path.join(folder, '.next/dev/server/chunks/finders.js');
+  const finder = (name) => `export async function ${name}(value: string) {\n  const [row] = await db\n    .select()\n    .from(users).where(eq(users.${name}, value));\n  return row;\n}\n\n`;
+  const text = finder('id') + finder('name');
+  const line = 10;
+  assert.equal(text.split('\n')[line - 1], '    .select()');
+  keepSource(chunk, `module.exports = [];\n${inline(mapTo(pathToFileURL(source).href, 5, line, { sourcesContent: [text] }))}`);
+  const edits = {
+    'none yet': [text, line],
+    'lines added below': [`${text}// more\n`, line],
+    'a line above is another one': [text.replace('value', 'id'), line],
+    'other ends of lines, and a mark at the start': [`\uFEFF${text.replaceAll('\n', '\r\n')}`, line],
+    'a line added above': [`// more\n${text}`, null],
+    'a function of the same shape added above, so that the line is the same by chance': [finder('mail') + text, null],
+    'two functions have changed places': [finder('name') + finder('id'), null],
+    'the line itself is another one': [finder('id') + finder('name').replace('.select()', '.select({ id: users.id })'), null],
+  };
+  const seen = {};
+  for (const [how, [now]] of Object.entries(edits)) {
+    await writeFile(source, now);
+    seen[how] = siteOf(folder, [chunk, 5])?.line ?? null;
+  }
+  assert.deepEqual(seen, Object.fromEntries(Object.entries(edits).map(([how, [, expected]]) => [how, expected])));
 });
 
 test('versions that cannot be told apart, because the map does not hold the source: the line as it stands in the map', () => {
