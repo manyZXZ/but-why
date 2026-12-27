@@ -1,0 +1,468 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { chromium } from 'playwright';
+import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
+import { freePort } from './support/postgres.mjs';
+import { startRecorder } from './support/recorder.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const command = [process.execPath, 'test/fixtures/page-app.mjs'];
+const files = mkdtempSync(path.join(os.tmpdir(), 'bw-page-'));
+const secret = 'only the app may see this';
+
+let browser;
+let recorder;
+let app;                                                     // under the tool
+let api;                                                     // another server under the tool, on another port
+let plain;                                                   // without the tool
+let proxy;                                                   // under the tool, hands requests on
+
+before(async () => {
+  recorder = await startRecorder();
+  const bundle = (name, contents, options) => build({ stdin: { contents, resolveDir: root, loader: 'ts' }, outfile: path.join(files, name), bundle: true, format: 'iife', logLevel: 'error', ...options });
+  const env = { FILES: files };
+  [browser, app, api, plain, proxy] = await Promise.all([
+    chromium.launch({ channel: 'chrome', headless: true }),
+    startApp(command, { env: { ...env, ...recorder.env } }),
+    startApp(command, { env: { ...env, ...recorder.env } }),
+    startApp(command, { env: { ...env, NODE_OPTIONS: '' } }),
+    startApp([process.execPath, 'test/fixtures/http-app.mjs'], { env: recorder.env }),
+    bundle('react.js', `
+      import { createElement as h, version } from 'react';
+      import { hydrateRoot } from 'react-dom/client';
+      hydrateRoot(document, h('html', { lang: 'en' }, h('head', null, h('title', null, 'Shop')), h('body', null, h('main', null, h('p', null, '20'), h('button', null, 'Buy')))));
+      window.reactVersion = version;`, { alias: { react: 'react-18', 'react-dom': 'react-dom-18' }, define: { 'process.env.NODE_ENV': '"development"' } }),
+    bundle('net.js', `
+      import './src/overlay/main.ts';
+      import * as net from './src/overlay/net.ts';
+      window.net = net;`),
+  ]);
+});
+after(async () => {
+  await browser?.close();
+  await Promise.all([app?.stop(), api?.stop(), plain?.stop(), proxy?.stop(), recorder?.stop()]);
+  await rm(files, { recursive: true, force: true });
+});
+
+/** Opens a page in a browser profile of its own. `said`: everything in its console, and every error that nobody handled. */
+async function open(address = `${app.url}/`, context) {
+  const own = context ?? await browser.newContext();
+  const page = await own.newPage();
+  const said = [];
+  page.on('console', (message) => said.push(`${message.type()}: ${message.text()}`));
+  page.on('pageerror', (error) => said.push(`pageerror: ${error}`));
+  await page.goto(address);
+  return { page, said, close: () => own.close() };
+}
+
+const requests = (page) => page.evaluate(() => window.__BUT_WHY_PAGE__.requests);
+/** The request to this path, once it is answered. */
+const answered = (page, address) => until(async () => (await requests(page)).find((entry) => entry.path === address && entry.status !== null), `the answer of ${address}`);
+/** From now on this button saves after `wait` milliseconds, at once if there is none. */
+const saves = (page, id, address, wait) => page.evaluate(([id, address, wait]) => {
+  const save = () => fetch(address, { method: 'POST' });
+  document.getElementById(id).onclick = () => { if (wait === undefined) save(); else setTimeout(save, wait); };
+}, [id, address, wait]);
+const requestOf = (address) => until(() => recorder.events.find((event) => event.t === 'request' && event.path === address), `the request ${address}`);
+const messageAbout = (requestId) => until(() => recorder.initiators().find((event) => event.requestId === requestId), 'the message of the page');
+
+test('a click that saves at once: the request carries the button\'s name, and the collector learns it', async () => {
+  const { page, said, close } = await open();
+  await saves(page, 'save', '/api/at-once');
+  await page.click('#save');
+  const entry = await answered(page, '/api/at-once');
+  const { id } = await requestOf('/api/at-once');
+  assert.deepEqual({ ...entry, clickId: null }, { id, method: 'POST', path: '/api/at-once', status: 200, clickId: null, label: 'Save now', json: { ok: true, length: 0 } });
+  const tab = await page.evaluate(() => window.__BUT_WHY_PAGE__.tab);
+  assert.deepEqual(await messageAbout(id), { t: 'initiator', tab, requestId: id, clickId: entry.clickId, label: 'Save now' });
+  assert.match(entry.clickId, /^[0-9a-f-]{36}$/);
+  assert.match(tab, /^[0-9a-f-]{36}$/);
+
+  // The first request of the list is the page itself.
+  assert.deepEqual((await requests(page))[0], { id: recorder.events.findLast((event) => event.t === 'request' && event.path === '/').id, method: 'GET', path: '/', status: null, clickId: null, label: null, json: null });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('script').length), 0);
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('a request 1,500 ms after the click belongs to nobody', async () => {
+  const { page, close } = await open();
+  await saves(page, 'save', '/api/much-later', 1_500);
+  await page.click('#save');
+  const { id, clickId, label } = await answered(page, '/api/much-later');
+  assert.deepEqual([clickId, label], [null, null]);
+  assert.deepEqual([(await messageAbout(id)).clickId, (await messageAbout(id)).label], [null, null]);
+  await close();
+});
+
+test('a request 450 ms after the click belongs to nobody if another button was pressed meanwhile', async () => {
+  const { page, close } = await open();
+  await saves(page, 'save', '/api/delayed-1', 450);
+  await page.click('#save');
+  await page.click('#other');
+  const { clickId, label } = await answered(page, '/api/delayed-1');
+  assert.deepEqual([clickId, label], [null, null]);
+  await close();
+});
+
+test('a request 450 ms after two clicks on the same button has its name', async () => {
+  const { page, close } = await open();
+  await saves(page, 'save', '/api/delayed-2', 450);
+  await page.click('#save');
+  await page.evaluate(() => { document.getElementById('save').textContent = 'Saving'; });
+  await page.click('#save');
+  assert.equal((await answered(page, '/api/delayed-2')).label, 'Save now');
+  await until(async () => (await requests(page)).filter((entry) => entry.path === '/api/delayed-2').length === 2, 'the second save');
+  const twice = (await requests(page)).filter((entry) => entry.path === '/api/delayed-2');
+  assert.equal(twice[0].clickId, twice[1].clickId);
+  await close();
+});
+
+test('an icon button has the name that is read out, a checkbox that of its label', async () => {
+  const { page, close } = await open();
+  await saves(page, 'icon', '/api/icon');
+  await page.click('#icon');
+  assert.equal((await answered(page, '/api/icon')).label, 'Delete the item');
+
+  await close();
+
+  const other = await open();
+  await other.page.evaluate(() => { document.querySelector('#done input').onchange = () => setTimeout(() => fetch('/api/done', { method: 'POST' }), 100); });
+  await other.page.click('#done', { position: { x: 3, y: 3 } });
+  assert.equal((await answered(other.page, '/api/done')).label, 'Done');
+  await other.close();
+});
+
+test('a click on plain text started only what starts in the click itself', async () => {
+  const { page, close } = await open();
+  await saves(page, 'text', '/api/text-later', 100);
+  await page.click('#text');
+  assert.equal((await answered(page, '/api/text-later')).clickId, null);
+  await saves(page, 'text', '/api/text');
+  await page.click('#text');
+  const { clickId, label } = await answered(page, '/api/text');
+  assert.ok(clickId);
+  assert.equal(label, 'Some text');
+  await close();
+});
+
+test('a form that is sent with Enter has its own name, one that is sent with its button has the button\'s', async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => { document.getElementById('form').onsubmit = (event) => { event.preventDefault(); fetch(`/api/${window.way}`, { method: 'POST' }); }; });
+  await page.evaluate(() => { window.way = 'enter'; });
+  await page.focus('#title');
+  await page.keyboard.press('Enter');
+  assert.equal((await answered(page, '/api/enter')).label, 'New item');
+  await page.evaluate(() => { window.way = 'button'; });
+  await page.click('#add');
+  assert.equal((await answered(page, '/api/button')).label, 'Add');
+  await page.evaluate(() => { window.way = 'key-on-button'; });
+  await page.focus('#add');
+  await page.keyboard.press('Enter');
+  assert.equal((await answered(page, '/api/key-on-button')).label, 'Add');
+  await close();
+});
+
+test('XMLHttpRequest: the id is there when the app\'s own listener runs, and the JSON is read', async () => {
+  const { page, said, close } = await open();
+  await page.evaluate(() => {
+    window.seen = {};
+    document.getElementById('save').onclick = () => {
+      const xhr = new XMLHttpRequest();
+      xhr.onreadystatechange = () => { if (xhr.readyState === 4) window.seen[4] = window.__BUT_WHY_PAGE__.requests.at(-1).id; };
+      xhr.open('post', '/api/by-xhr');
+      xhr.addEventListener('readystatechange', () => { window.seen[xhr.readyState] ??= window.__BUT_WHY_PAGE__.requests.at(-1).id; });
+      xhr.send('{}');
+    };
+  });
+  await page.click('#save');
+  const { id, method, label, json } = await answered(page, '/api/by-xhr');
+  assert.deepEqual([id, method, label], [(await requestOf('/api/by-xhr')).id, 'POST', 'Save now']);
+  await until(async () => (await page.evaluate(() => window.seen[4])) === id, 'the end of the request');
+  assert.equal(await page.evaluate(() => window.seen[2]), id);
+  assert.deepEqual(json ?? (await answered(page, '/api/by-xhr')).json, { ok: true, length: 2 });
+  assert.equal((await messageAbout(id)).label, 'Save now');
+
+  // One object for several requests, in every form an answer can have.
+  const kept = await page.evaluate(async () => {
+    const xhr = new XMLHttpRequest();
+    const kept = [];
+    for (const [type, address] of [['', '/api/me'], ['text', '/api/me'], ['json', '/api/me'], ['blob', '/api/me'], ['', '/api/broken'], ['', '/api/problem']]) {
+      xhr.open('GET', address);
+      xhr.responseType = type;
+      await new Promise((resolve) => { xhr.onload = resolve; xhr.send(); });
+      kept.push(window.__BUT_WHY_PAGE__.requests.at(-1).json);
+    }
+    return [kept, window.__BUT_WHY_PAGE__.requests.length];
+  });
+  const me = { id: 'u1', coins: 20 };
+  assert.deepEqual(kept, [[me, me, me, null, null, { title: 'No' }], 8]);
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('an API on another port: its request id can be read, and one that is not watched leaves no trace in the console', async () => {
+  const { page, said, close } = await open();
+  await page.evaluate(async ([api, plain]) => {
+    await fetch(`${api}/api/other-port`, { method: 'POST' });
+    for (const address of [`${api}/api/other-port-xhr`, `${plain}/api/not-watched`]) {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', address);
+      await new Promise((resolve) => { xhr.onload = resolve; xhr.send(); });
+    }
+  }, [api.url, plain.url]);
+  for (const address of ['/api/other-port', '/api/other-port-xhr']) {
+    const { id } = await requestOf(address);
+    assert.equal((await answered(page, address)).id, id);
+    await messageAbout(id);
+  }
+  const { id, status } = await answered(page, '/api/not-watched');
+  assert.deepEqual([id, status], [null, 200]);
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('a page that leaves right after the save: the collector still learns who saved, and the tab stays the same', async () => {
+  const { page, close } = await open();
+  const tab = await page.evaluate(() => window.__BUT_WHY_PAGE__.tab);
+  for (const n of [1, 2, 3, 4, 5]) {
+    await page.evaluate((n) => { document.getElementById('save').onclick = async () => { await fetch(`/api/leave-${n}`, { method: 'POST' }); location.href = `/?${n}`; }; }, n);
+    await Promise.all([page.waitForURL(`**/?${n}`), page.click('#save')]);
+    const message = await messageAbout((await requestOf(`/api/leave-${n}`)).id);
+    assert.deepEqual([message.label, message.tab], ['Save now', tab]);
+  }
+  await close();
+});
+
+test('the message about a save arrives also when the browser takes no more `keepalive` requests', async () => {
+  const { page, said, close } = await open();
+  await page.evaluate(() => {
+    // The browser allows 64 KB of them at a time, and the app has the first word.
+    void fetch('/api/used-up?wait=3000', { method: 'POST', keepalive: true, body: 'x'.repeat(65_500) });
+    return fetch('/api/after-that', { method: 'POST' }).then((answer) => answer.text());
+  });
+  await messageAbout((await requestOf('/api/after-that')).id);
+  assert.equal((await requests(page)).find((entry) => entry.path === '/api/used-up').status, null);      // still open: the 64 KB were taken
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('requests that are given up, broken answers and streams of lines: no error that the app would not have had', async () => {
+  const { page, said, close } = await open();
+  const names = await page.evaluate(async () => {
+    const giveUp = async (address, ms, read) => {
+      const control = new AbortController();
+      const answer = fetch(address, { signal: control.signal }).then((response) => (read ? response.json() : response)).catch((error) => error.name);
+      setTimeout(() => control.abort(), ms);
+      return answer;
+    };
+    return [await giveUp('/api/late', 50, false), await giveUp('/api/drip', 120, true), (await (await fetch('/api/lines')).text()).length, await (await fetch('/api/broken')).text(),
+      await fetch('http://').catch((error) => error.name)];
+  });
+  assert.deepEqual(names, ['AbortError', 'AbortError', 16, '<html>', 'TypeError']);
+  await page.evaluate(() => fetch('/api/me').then((response) => response.text()));
+  const list = await requests(page);
+  assert.deepEqual(list.slice(1).map((entry) => [entry.path, entry.status, entry.json]),
+    [['/api/late', null, null], ['/api/drip', 200, null], ['/api/lines', 200, null], ['/api/broken', 200, null], ['/api/me', 200, { id: 'u1', coins: 20 }]]);
+  assert.equal(list[1].id, null);
+  assert.deepEqual(said, []);
+
+  // An error that the app itself does not handle still shows, once.
+  await page.evaluate(() => { const control = new AbortController(); void fetch('/api/late', { signal: control.signal }); setTimeout(() => control.abort(), 20); });
+  await until(() => said.length > 0, 'the app\'s own error');
+  await page.evaluate(() => fetch('/api/me').then((response) => response.text()));
+  assert.equal(said.length, 1);
+  assert.match(said[0], /^pageerror: AbortError/);
+  await close();
+});
+
+test('the server sees that an event stream is closed', async () => {
+  const { page, close } = await open();
+  const closed = () => page.evaluate(async () => (await (await fetch('/api/counts')).json()).closed);
+  const before = await closed();
+  await page.evaluate(async () => {
+    const reader = (await fetch('/api/events')).body.getReader();
+    await reader.read();
+    await reader.cancel();
+  });
+  await until(async () => await closed() === before + 1, 'the end of the stream');
+  await close();
+});
+
+test('after 400 polls the list has 301 entries: the page itself and the newest 300', async () => {
+  const { page, close } = await open();
+  await page.evaluate(async () => { for (let n = 0; n < 400; n += 20) await Promise.all(Array.from({ length: 20 }, (_, i) => fetch(`/api/poll/${n + i}`))); });
+  const list = await requests(page);
+  assert.deepEqual([list.length, list[0].path, list[1].path, list.at(-1).path], [301, '/', '/api/poll/100', '/api/poll/399']);
+  await close();
+});
+
+test('JSON over 2 MB is not kept, and all of it together stays under 20 MB', async () => {
+  const { page, close } = await open();
+  const kept = await page.evaluate(async () => {
+    for (let n = 0; n < 12; n += 1) await (await fetch('/api/big?size=1900000')).text();
+    await (await fetch('/api/big?size=2100000')).text();
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', '/api/big?size=2100000');
+    await new Promise((resolve) => { xhr.onload = resolve; xhr.send(); });
+    return window.__BUT_WHY_PAGE__.requests.slice(1).map((entry) => entry.json?.text.length ?? null);
+  });
+  assert.deepEqual(kept, [null, null, ...Array(10).fill(1_900_000), null, null]);
+  await close();
+});
+
+test('what the development servers ask for themselves is not in the list', async () => {
+  const { page, close } = await open();
+  const own = ['/__nextjs_original-stack-frames', '/shop/__nextjs_font/a', '/_next/static/a.js', '/shop/_next/data/b.json', '/@vite/client', '/node_modules/.vite/deps/react.js'];
+  await page.evaluate(async (own) => { for (const address of [...own, '/api/me', 'data:text/plain,20']) await (await fetch(address, address.startsWith('data:') ? {} : { method: 'POST' })).text(); }, own);
+  assert.deepEqual((await requests(page)).map((entry) => entry.path), ['/', '/api/me']);
+  await close();
+});
+
+test('nothing of a request\'s body, and no query, reaches the collector', async () => {
+  const { page, close } = await open();
+  await page.evaluate(async (secret) => {
+    await fetch(`/api/private?note=${encodeURIComponent(secret)}`, { method: 'POST', body: JSON.stringify({ note: secret }) });
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/private-xhr');
+    await new Promise((resolve) => { xhr.onload = resolve; xhr.send(secret); });
+  }, secret);
+  for (const address of ['/api/private', '/api/private-xhr']) await messageAbout((await requestOf(address)).id);
+  const all = JSON.stringify([recorder.events, recorder.calls]);
+  assert.equal(all.includes(secret) || all.includes(encodeURIComponent(secret)), false);
+  await close();
+});
+
+test('a page that the browser has kept: the script is there as soon as the tool runs, with the id of the server that runs now', async () => {
+  const port = await freePort();
+  const address = `http://127.0.0.1:${port}/kept`;
+  const start = async (env) => {
+    const child = spawn(command[0], [path.join(root, command[1])], { cwd: root, detached: process.platform !== 'win32', stdio: 'ignore', env: { ...process.env, FILES: files, PORT: String(port), ...env } });
+    await until(() => new Promise((resolve) => http.get(`http://127.0.0.1:${port}/api/me`, (answer) => { answer.resume(); resolve(true); }).on('error', () => resolve(false))), 'the server');
+    return () => stopTree(child);
+  };
+  const watched = { ...watchedEnv({ url: '', token: '' }, root), ...recorder.env };
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const script = () => page.evaluate(() => window.__BUT_WHY_PAGE__?.requests[0].id ?? null);
+  const newest = () => recorder.events.findLast((event) => event.t === 'request' && event.path === '/kept')?.id ?? null;
+  let stop = await start({});
+  try {
+    await page.goto(address);
+    await page.goto(address);
+    assert.equal(await script(), null);
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/counts`)).json()).unchanged, 1);      // the browser has kept it
+    const seen = [];
+    for (const go of ['goto', 'reload']) {
+      await stop();
+      stop = await start(watched);
+      await (go === 'goto' ? page.goto(address) : page.reload());
+      const id = await script();
+      assert.ok(id, `no script after ${go}`);
+      await until(() => newest() === id, 'the request of the page');
+      seen.push(id);
+    }
+    assert.notEqual(seen[0], seen[1]);
+  } finally {
+    await stop();
+    await context.close();
+  }
+});
+
+test('React 18 hydrates the whole document and says no more than without the tool', async () => {
+  const hydrate = async (address) => {
+    const { page, said, close } = await open(address);
+    assert.equal(await page.evaluate(() => window.reactVersion), '18.3.1');
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve))));
+    const script = await page.evaluate(() => !!window.__BUT_WHY_PAGE__?.requests[0].id);
+    await close();
+    return { script, said };
+  };
+  const without = await hydrate(`${plain.url}/react`);
+  assert.equal(without.said.filter((line) => !/React DevTools/.test(line)).length, 0);
+  assert.deepEqual(await hydrate(`${app.url}/react`), { script: true, said: without.said });
+  // This is what it says about a tag that stays.
+  assert.match((await hydrate(`${plain.url}/react-with-a-tag`)).said.join(), /Hydration failed/);
+});
+
+test('a page that came through two watched servers belongs to the one the browser talks to', async () => {
+  const { page, said, close } = await open(`${proxy.url}/proxy?to=${encodeURIComponent(`${app.url}/no-head`)}`);
+  const { id } = await requestOf('/proxy');
+  assert.deepEqual(await page.evaluate(() => [window.__BUT_WHY_PAGE__.requests.map((entry) => entry.id), document.querySelectorAll('script').length]), [[id], 0]);
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('a strict policy lets the script run, and a page without <head> keeps its language', async () => {
+  const strict = await open(`${app.url}/strict`);
+  await strict.page.evaluate(() => fetch('/api/me', { method: 'POST' }).then((response) => response.text()));
+  await messageAbout((await answered(strict.page, '/api/me')).id);
+  assert.deepEqual(strict.said, []);
+  await strict.close();
+
+  const { page, said, close } = await open(`${app.url}/no-head`);
+  assert.deepEqual(await page.evaluate(() => [!!window.__BUT_WHY_PAGE__.requests[0].id, document.documentElement.lang, document.documentElement.className, document.compatMode, document.body.innerText]),
+    [true, 'tr', 'dark', 'CSS1Compat', '20']);
+  assert.deepEqual(said, []);
+  await close();
+});
+
+test('a tab that the page opens gets an id of its own, and keeps it', async () => {
+  const { page, close } = await open();
+  const tabOf = (one) => one.evaluate(() => window.__BUT_WHY_PAGE__.tab);
+  const first = await tabOf(page);
+  const [opened] = await Promise.all([page.context().waitForEvent('page'), page.evaluate(() => { window.open('/'); })]);
+  await opened.waitForLoadState();
+  const second = await tabOf(opened);
+  assert.notEqual(second, first);
+  await opened.reload();
+  assert.equal(await tabOf(opened), second);
+  await opened.goto(`${app.url}/?next`);
+  assert.equal(await tabOf(opened), second);
+  await page.reload();
+  assert.equal(await tabOf(page), first);
+  await close();
+});
+
+test('for the card: `settled` waits for the messages, `ask` never rejects', async () => {
+  const { page, close } = await open(`${plain.url}/own`);
+  const result = await page.evaluate(async () => {
+    const { ask, settled } = window.net;
+    await fetch('/api/with-id', { method: 'POST' });
+    window.fetch = () => Promise.reject(new Error('the app has changed fetch'));
+    const before = await ask('messages', {});
+    await settled();
+    return { before, after: await ask('messages', {}), noJson: Object.keys(await ask('no-json', {})), requests: window.__BUT_WHY_PAGE__.requests.length };
+  });
+  assert.deepEqual(result, { before: { messages: 0 }, after: { messages: 1 }, noJson: ['error'], requests: 2 });
+  await close();
+});
+
+test('the first error of the tool takes the script out of the page, and nobody hears of it', async () => {
+  const { page, said, close } = await open(`${plain.url}/own`);
+  const result = await page.evaluate(async () => {
+    const { quietly, listen, onRemove } = window.net;
+    const heard = [];
+    listen('click', () => { heard.push('click'); throw new Error('a mistake of the tool'); });
+    onRemove(() => heard.push('gone'));
+    const watched = [window.fetch, XMLHttpRequest.prototype.open, XMLHttpRequest.prototype.send];
+    document.getElementById('save').click();
+    document.getElementById('save').click();
+    const now = [window.fetch, XMLHttpRequest.prototype.open, XMLHttpRequest.prototype.send];
+    const [oldFetch] = watched;                              // an app that has kept it can go on with it
+    const text = await (await oldFetch('/api/me')).json();
+    return { heard, native: now.map((one) => /native code/.test(String(one))), changed: now.every((one, i) => one !== watched[i]), text,
+      after: quietly(() => 'never') ?? null, requests: window.__BUT_WHY_PAGE__.requests.length };
+  });
+  assert.deepEqual(result, { heard: ['click', 'gone'], native: [true, true, true], changed: true, text: { id: 'u1', coins: 20 }, after: null, requests: 1 });
+  assert.deepEqual(said, []);
+  await close();
+});

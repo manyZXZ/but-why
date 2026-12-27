@@ -3,6 +3,8 @@ import { systemTexts } from '../shared/text.js';
 let on = true;
 
 export function isOn(): boolean {
+  // Some programs only become production after their start, for example `next start`.
+  if (on && process.env.NODE_ENV === 'production') turnOff(systemTexts().tool.production);
   return on;
 }
 
@@ -13,9 +15,9 @@ export function turnOff(reason: string): void {
   process.stderr.write(`but-why: ${systemTexts().tool.off(reason)}\n`);
 }
 
-/** Runs a step of the tool itself, never a call of the app. Its first error turns the tool off. */
+/** Runs a step of the tool itself, never a call of the app. Its first error turns the tool off, also one in a promise it returns. */
 export function quietly<T>(step: () => T): T | undefined {
-  if (!on) return undefined;
+  if (!isOn()) return undefined;
   try {
     const result = step();
     if (result instanceof Promise) result.catch(fail);

@@ -9,11 +9,11 @@ import { promisify } from 'node:util';
 import { freePort } from './postgres.mjs';
 
 const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
+const fixtures = fileURLToPath(new URL('../fixtures', import.meta.url));
 const windows = process.platform === 'win32';
 
 /** A small collector that only keeps what it gets. */
-export async function startReceiver() {
-  const events = [];
+export async function startReceiver(events = []) {
   const token = randomUUID();
   const server = http.createServer((request, response) => {
     let body = '';
@@ -53,17 +53,29 @@ export async function stopTree(child) {
 export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) {
   const receiver = await startReceiver();
   const port = await freePort();
+  // Not 127.0.0.1: `next dev` refuses its own socket there, and its pages never come alive.
+  const url = `http://localhost:${port}`;
   const output = [];
   const child = spawn(command[0], command.slice(1), { cwd, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...watchedEnv(receiver, cwd), PORT: String(port), ...env } });
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => output.push(part));
+  // By its name, because an app may listen on ::1 only or on 127.0.0.1 only: Node tries both.
   const answers = () => new Promise((resolve) => {
-    const socket = net.connect(port, '127.0.0.1').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
+    const socket = net.connect(port, 'localhost').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
   });
-  await until(async () => {
-    if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}:\n${output.join('')}`);
-    return answers();
-  }, 'the app', 60_000);
+  const stop = async () => {
+    await stopTree(child);
+    await receiver.stop();
+  };
+  try {
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}`);
+      return answers();
+    }, 'the app', 60_000);
+  } catch (error) {
+    await stop();
+    throw new Error(`${error.message}:\n${output.join('')}`);
+  }
   const entry = command.slice(1).find((part) => /\.[cm]?[jt]sx?$/.test(part));
   const site = (file, mark) => {
     const line = readFileSync(path.join(cwd, file), 'utf8').split('\n').findIndex((text) => text.trimEnd().endsWith(`// ${mark}`)) + 1;
@@ -71,28 +83,24 @@ export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) 
     return { file, line };
   };
   return {
-    url: `http://127.0.0.1:${port}`, events: receiver.events, output, site,
+    url, events: receiver.events, output, site,
     lineOf: (name) => site(entry, name).line,
     async get(address, options) {
-      const response = await fetch(`http://127.0.0.1:${port}${address}`, options);
+      const response = await fetch(url + address, options);
       return { id: new URL(address, 'http://a').searchParams.get('id'), requestId: response.headers.get('x-but-why-request'),
         status: response.status, body: await response.text() };
     },
-    async stop() {
-      await stopTree(child);
-      await receiver.stop();
-    },
+    stop,
   };
 }
 
-/** Runs a script of test/fixtures/ and returns the JSON it prints, with the tool or without it. */
-export async function runScript(file, { watch = false, env = {} } = {}) {
-  const receiver = watch ? await startReceiver() : null;
+/** Runs a script, by its path from test/fixtures/, and returns the JSON it prints, with the tool or without it. The tool's events go into `events`. */
+export async function runScript(file, { watch = false, env = {}, events = [] } = {}) {
+  const receiver = watch ? await startReceiver(events) : null;
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL(`../fixtures/${file}`, import.meta.url))],
+    const { stdout } = await promisify(execFile)(process.execPath, [path.resolve(fixtures, file)],
       { env: { ...process.env, ...(receiver ? watchedEnv(receiver, process.cwd()) : {}), ...env }, maxBuffer: 1 << 28 });
-    const result = JSON.parse(stdout);
-    return result;
+    return JSON.parse(stdout);
   } finally {
     await receiver?.stop();
   }
