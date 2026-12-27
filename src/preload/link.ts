@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { Socket } from 'node:net';
 import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
+import { readOwnFile } from '../shared/own-file.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { isOn, quietly } from './guard.js';
 
@@ -142,9 +142,9 @@ function targetOf({ url, token }: { url?: unknown; token?: unknown }): Target | 
 function findCollector(): void {
   if (!file) return;
   try {
-    target = targetOf(JSON.parse(readFileSync(file, 'utf8'))) ?? target;
+    target = targetOf(JSON.parse(readOwnFile(file))) ?? target;
   } catch {
-    // not there or half written: the next look comes soon
+    // not there, half written or of another user: the next look comes soon
   }
 }
 

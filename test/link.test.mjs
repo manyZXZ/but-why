@@ -202,6 +202,28 @@ test('without a collector a script ends within a second and prints nothing', asy
   assert.ok(Number(out) < 1_000, out);
 });
 
+test('an address file that belongs to another user is not read: it would lead every event to them', async (t) => {
+  const { isForeign } = await import('../dist/shared/own-file.js');
+  const cases = [[1001, 1000, true], [0, 1000, true], [1000, 0, true], [1000, 1000, false], [0, 0, false], [0, undefined, false]];       // the last one is Windows
+  for (const [uid, user, foreign] of cases) assert.equal(isForeign({ uid }, user), foreign, `a file of ${uid}, read by ${user}`);
+
+  const file = await collectorFile(t), theirs = await startCollector(t);
+  await file.name(theirs);
+  const app = run(t, await nowhere(), `
+    const { statSync } = await import('node:fs');
+    let looks = 0, user = 4711;
+    process.getuid = () => { if (++looks === 2) say('looked twice'); return user; };
+    send(event(1));
+    await word(); user = statSync(process.env.BUT_WHY_FILE).uid;
+    await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await app.says('looked twice');
+  assert.deepEqual(theirs.events, []);
+  app.tell('it is mine');
+  await until(() => numbers(theirs.events).length, 'the event');
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+});
+
 test('nothing goes to another address than 127.0.0.1', async (t) => {
   const elsewhere = await startCollector(t, { host: '127.0.0.2' });
   const file = await collectorFile(t);
