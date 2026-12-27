@@ -4,6 +4,9 @@ import type { RequestInfo } from '../collector/store.js';
 import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
 import { texts, type Lang } from './text.js';
 
+/** Whether reads of the page are missing in the history. */
+type MayLack = Partial<Pick<RequestInfo, 'incomplete'>>;
+
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
 
 type Texts = (typeof texts)['en']['card'];
@@ -182,7 +185,7 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
 
-export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
+export function cardView(card: Card & MayLack, lang: Lang, now = Date.now()): CardView {
   const t = texts[lang].card;
   const { source } = card;
   const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [];
@@ -214,7 +217,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     } else if (card.readRows.length) {
       list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
-    if (card.truncated) notes.push(t.truncated);
+    if (card.truncated) notes.push(card.incomplete ? t.incomplete : t.truncated);
   }
   for (const diagnosis of card.diagnoses) {
     if (diagnosis.kind === 'stale') causes.push({ title: t.cause(t.stale), text: staleOnCard(diagnosis, t) });
@@ -241,7 +244,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 }
 
 /** The text that is copied for an AI. */
-export function cardPrompt(card: Card, lang: Lang): string {
+export function cardPrompt(card: Card & MayLack, lang: Lang): string {
   const t = texts[lang].card;
   const { source, diagnoses } = card;
   const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, 40))];
@@ -265,7 +268,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const rows = source.kind === 'candidates' ? source.reads.map(({ cell }) => `${tableText(cell)}.${cell.column}, ${keyText(cell.key, t, onlyIds)}`)
       : rowTexts(card.readRows, t, onlyIds, withoutTexts);
     if (rows.length) lines.push(`${t.rowsRead}:`, ...rows.map((row) => `  ${row}`));
-    if (card.truncated) lines.push(t.truncated);
+    if (card.truncated) lines.push(card.incomplete ? t.incomplete : t.truncated);
   }
   for (const diagnosis of diagnoses) {
     if (diagnosis.kind === 'stale') lines.push(staleInPrompt(card, diagnosis, t));
