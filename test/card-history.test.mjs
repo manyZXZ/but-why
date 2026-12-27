@@ -35,6 +35,51 @@ test('a fixed bar 10 20 30, after the rating went from 30 to 50: 30 is not stale
   assert.equal(await w.cause(30, ['open', 'rate'], 50, { origin: null, evidence: [inAnswer('open', 'rating', { id: 7, rating: 30 })], rowHints: ['30'], rival: true }), 'no');
 });
 
+// What the server gives a component stays in its props for good. The component often copies it, `useState(order)`, and only the copy gets the new value.
+const inProps = (more) => ({ origin: 'server', evidence: [inReact('status', order('pending'))], ...more });
+
+test('the page holds the new value in a state of its own: a button, a tab or a heading that says "pending" is not stale', async () => {
+  const w = shipped(), page = ['open', 'ship'], said = (more, now = 'shipped') => w.cause('pending', page, now, more);
+  assert.equal(await said(inProps({ held: ['shipped'] })), 'no', 'a button that is written out');
+  assert.equal(await said(inProps({ held: ['shipped'] }), undefined), 'no', 'the database gives no answer');
+  assert.equal(await said({ origin: 'state', evidence: oldAnswer({ row: 'loose' }), held: ['shipped'] }), 'no', 'the tab of a filter');
+  for (const held of [undefined, [], ['delivered', true, null, 12], 'shipped', [['shipped'], { status: 'shipped' }]]) assert.equal(await said(inProps({ held })), `stale: ${ORDERS}:14`, `the new value is nowhere: ${JSON.stringify(held)}`);
+});
+
+test('the text is the React key of its place: an item of a list that the code wrote is not stale', async () => {
+  const w = shipped(), page = ['open', 'ship'];
+  assert.equal(await w.cause('pending', page, 'shipped', inProps({ rowHints: ['pending'], rival: true })), 'no');
+  assert.equal(await w.cause(' pending ', page, 'shipped', inProps({ rowHints: ['12', 'pending'] })), 'no', 'further out');
+  assert.equal(await w.cause('pending', page, 'shipped', inProps({ rowHints: ['12'] })), `stale: ${ORDERS}:14`, 'the row of the order');
+});
+
+test('the page took the new value, then somebody else changed it again: only the text that shows the order is stale', async () => {
+  const w = change(shipped(), 'other', 'POST /api/admin/orders/12', 'delivered', { page: false }).response('other'), page = ['open', 'ship'];
+  assert.equal(await w.cause('shipped', page, 'delivered', { origin: 'state', evidence: [inReact('status', order('shipped'))] }), `stale: ${ORDERS}:14`);
+  assert.equal(await w.cause('pending', page, 'delivered', inProps({ held: ['shipped'] })), 'no', 'the button');
+});
+
+test('the new value in another form is the same value', async () => {
+  for (const [type, before, after, stored, held] of [['int4', 30, 40, '40', 40], ['numeric', '19.90', '24.50', '24.50', 24.5], ['bool', true, false, 'false', false],
+    ['timestamptz', '2026-12-27T09:00:00.000Z', '2026-12-28T09:00:00.000Z', '2026-12-28 09:00:00+00', '2026-12-28T09:00:00.000Z'], ['text', 'Bora', null, null, null]]) {
+    const w = world({ things: { id: 'int4!', thing: type } }), thing = { id: 7, thing: before };
+    w.request('open', 'GET /things/7').sql('open', 'app/things/page.tsx:4', 'SELECT id, thing FROM things WHERE id = $1', [7], { table: 'things', rows: [thing] }).response('open');
+    w.request('save', 'PUT /api/things/7', { click: 'Save' }).sql('save', 'app/api/things/route.ts:9', 'UPDATE things SET thing = $1 WHERE id = $2 RETURNING thing', [after, 7], { table: 'things', rows: [{ thing: after }] }).response('save');
+    const said = (more) => w.card(shownAs(String(before), { origin: 'server', evidence: [inReact('thing', thing)], ...more }), ['open', 'save'], stored);
+    assert.deepEqual((await said({ held: [held] })).diagnoses, [], type);
+    assert.deepEqual((await said({ held: [] })).diagnoses.map(({ kind }) => kind), ['stale'], `${type}, for comparison`);
+  }
+});
+
+test('a row of a list that nobody refreshed is stale, although another row says the new value', async () => {
+  const w = world({ orders: { id: 'int4!', status: 'text', customer: 'text' } }), other = { id: 13, status: 'shipped', customer: 'Bora' }, page = ['list', 'ship'];
+  w.request('list', 'GET /api/orders').sql('list', `${ORDERS}:4`, 'SELECT id, status, customer FROM orders', [], { table: 'orders', rows: [order('pending'), other] }).response('list');
+  change(w, 'ship', 'PUT /api/orders/12', 'shipped', { click: 'Ship' }).response('ship');
+  const inRow = (row) => ({ origin: 'state', rowHints: [String(row.id)], evidence: [inReact('status', row, { row: 'bound' }), inAnswer('list', 'status', row, { row: 'bound' })] });
+  assert.equal(await w.cause('pending', page, 'shipped', { ...inRow(order('pending')), held: [] }), `stale: ${ORDERS}:14`);
+  assert.equal(await w.cause('shipped', page, 'shipped', { ...inRow(other), held: ['pending'] }), 'no');
+});
+
 test('the page keeps the old value in its state: stale, also if only an answer shows where it came from', async () => {
   const buy = shipped();
   for (const origin of ['state', undefined]) assert.equal(await buy.cause('pending', ['open', 'ship'], 'shipped', { origin, evidence: oldAnswer() }), `stale: ${ORDERS}:14`, String(origin));
