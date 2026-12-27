@@ -46,7 +46,8 @@ type Waiting = { asked: boolean; size: number; lines: string[] } & ({ event: Que
 
 interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place> }
 interface Column { id: string; names: Set<string> }
-interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null }
+interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: Last | null }
+interface Last { value: Scalar; stored: string | null | undefined; at: number }                 // what a read or a write told last
 interface KeptRead { read: CellRead; owner: Owner; place: Place }
 type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
 /** What one query wrote, before it counts. */
@@ -86,6 +87,7 @@ const REFRESH = 5_000;                                       // ms between two q
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
 const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
+const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
 
 /** What the app did, in memory. */
 export class HistoryStore implements History {
@@ -463,9 +465,11 @@ export class HistoryStore implements History {
       place.uses++;
       insert(place.writes, write);
       owner.writes.push({ write, place });
-      if (write.value === undefined) continue;
-      place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
-      see(place, write.value, at);
+      if (write.value !== undefined) {
+        place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
+        see(place, { value: write.value, stored: write.stored, at });
+      }
+      settle(place);
     }
     for (const write of tableWrites) {
       const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
@@ -486,7 +490,9 @@ export class HistoryStore implements History {
     place.uses++;
     place.column.names.add(read.codeName);
     database.names.set(place.column.id, read.codeName);
-    see(place, read.value, read.at);
+    const before = place.last;
+    see(place, read);
+    settle(place, before);
     this.cells++;
     this.index.add(read.value, kept);
     owner.reads.add(kept);
@@ -686,8 +692,22 @@ function insert<T extends Timed>(list: T[], write: T): void {
   list.splice(place, 0, write);
 }
 
-function see(place: Place, value: Scalar, at: number): void {
-  if (!place.last || at >= place.last.at) place.last = { value, at };
+function see(place: Place, { value, stored, at }: Last): void {
+  if (!place.last || at >= place.last.at) place.last = { value, stored, at };
+}
+
+/** Of writes that several requests made at the same moment, the first read after them tells which was the last. `before`: what was known before this read. */
+function settle({ writes, last }: Place, before: Last | null = null): void {
+  const newest = writes.at(-1), end = newest ? newest.at + MOMENT : Infinity;
+  if (!last || last.at < end || (before && before.at >= end) || newest!.stored === undefined || newest!.stored === last.stored) return;
+  const close = writes.filter(({ at, requestId }) => at > newest!.at - MOMENT && requestId !== newest!.requestId);
+  const real = close.filter(({ stored }) => stored === last.stored).at(-1);
+  if (!real) return;
+  const { at, requestId } = real;                            // the writes of a transaction have one time and stay together
+  for (const write of close.filter((one) => one.at === at && one.requestId === requestId)) {
+    writes.push(...writes.splice(writes.indexOf(write), 1));
+    write.at = newest!.at + 0.001;
+  }
 }
 
 /** What the models call the columns. */

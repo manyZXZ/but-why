@@ -94,6 +94,32 @@ test('events of two processes are ordered by time', async () => {
   assert.deepEqual(stored(), ['3', '2', '1']);
 });
 
+test('two requests write a cell at the same moment: the first read after them tells which write was the last', async () => {
+  const one = write(20, { requestId: 'one', at: 100 }), two = write(40, { requestId: 'two', at: 112 });
+  const read = (coins, at) => select([{ id: 'u1', coins }], { requestId: 'page', at });
+  const after = async (...events) => {
+    store = new HistoryStore();
+    for (const event of [catalogOf(), ...events]) await store.add([event], 'run1');
+    const writes = store.writes(cellOf());
+    assert.ok(writes.every(({ at }, i) => i === 0 || at <= writes[i - 1].at), 'the times have the same order');
+    return stored();
+  };
+  assert.deepEqual(await after(one, two), ['40', '20']);
+  assert.deepEqual(await after(one, two, read(20, 150)), ['20', '40']);
+  assert.deepEqual(await after(one, two, read(40, 150)), ['40', '20']);
+  assert.deepEqual(await after(two, read(20, 150), one), ['20', '40'], 'a process may be late with what it tells');
+  assert.deepEqual(await after(one, read(40, 150), two, read(40, 160)), ['40', '20']);
+  assert.deepEqual(await after(one, two, read(20, 150), write(60, { requestId: 'three', at: 300 }), read(60, 400)), ['60', '20', '40']);
+  // In one transaction the writes stay together.
+  assert.deepEqual(await after(write(10, { requestId: 'one', at: 90, tx: 'tx1' }), { ...one, tx: 'tx1' }, tx('commit', 101), two, read(20, 150)), ['20', '10', '40']);
+
+  assert.deepEqual(await after(one, two, read(40, 150), read(20, 900)), ['40', '20'], 'somebody else set it back later');
+  assert.deepEqual(await after(one, two, read(7, 150), read(20, 900)), ['40', '20'], 'somebody else wrote in between');
+  assert.deepEqual(await after(one, two, read(20, 120)), ['40', '20'], 'this read may have seen the cell between the two');
+  assert.deepEqual(await after(one, { ...two, at: 130 }, read(20, 170)), ['40', '20'], 'the times are far enough apart');
+  assert.deepEqual(await after(one, { ...two, requestId: 'one' }, read(20, 150)), ['40', '20'], 'one request knows its own order');
+});
+
 test('a query that arrives before its catalog is processed when the catalog comes', async () => {
   store = new HistoryStore();
   await store.add([request('r1'), select([{ id: 'u1', coins: 20 }]), write(30, { tx: 'tx1', at: 3 }), tx('commit', 4)], 'run1');
