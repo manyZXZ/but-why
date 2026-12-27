@@ -52,6 +52,7 @@ const en = {
     unknownValue: 'unknown value',
     deleted: 'deleted',
     outside: 'outside a request',
+    outsideCode: 'Code outside a request',
     unknownRequest: 'unknown request',
     fileChanged: '(the file has changed since then)',
     current: (value: string) => `Current value: ${value}.`,
@@ -59,6 +60,7 @@ const en = {
     cannotRead: 'I could not read the current value.',
     unseen: 'I did not see this change.',
     unknownRow: (place: string | null) => `I saw a write to this table but do not know which row${place ? `: ${place}` : ''}`,
+    unknownChange: (place: string | null) => `I saw a write to this row but do not know if it changed this value${place ? `: ${place}` : ''}`,
     unknownTable: (place: string | null) => `I saw a write but do not know to which table${place ? `: ${place}` : ''}`,
 
     cause: (name: string) => `Likely cause: ${name}`,
@@ -165,6 +167,7 @@ const tr: typeof en = {
     unknownValue: 'bilinmeyen değer',
     deleted: 'silindi',
     outside: 'istek dışında',
+    outsideCode: 'istek dışındaki kod',
     unknownRequest: 'bilinmeyen istek',
     fileChanged: '(dosya o günden beri değişti)',
     current: (value: string) => `Şimdiki değer: ${value}.`,
@@ -172,6 +175,7 @@ const tr: typeof en = {
     cannotRead: 'Şimdiki değeri okuyamadım.',
     unseen: 'Bu değişikliği ben görmedim.',
     unknownRow: (place: string | null) => `Bu tabloya bir yazma gördüm, hangi satır olduğunu bilmiyorum${place ? `: ${place}` : ''}`,
+    unknownChange: (place: string | null) => `Bu satıra bir yazma gördüm, bu değeri değiştirip değiştirmediğini bilmiyorum${place ? `: ${place}` : ''}`,
     unknownTable: (place: string | null) => `Bir yazma gördüm, hangi tabloya olduğunu bilmiyorum${place ? `: ${place}` : ''}`,
 
     cause: (name: string) => `Olası sebep: ${name}`,

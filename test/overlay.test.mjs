@@ -150,7 +150,8 @@ test('the last action in the corner opens the error text and the code line', asy
   await page.keyboard.up('Alt');
   await card.getByRole('heading', { name: 'Not saved: the request returned 500, I saw no write.' }).waitFor();
   assert.match(await card.innerText(), /null value in column "name" of relation "items" violates not-null constraint \(app\/api\/items\/route\.ts:14\)/);
-  assert.deepEqual([await clicks(page), server.bodies('last')[0].page], [[], '/']);
+  const [{ page: address, requestIds }] = server.bodies('last');
+  assert.deepEqual([await clicks(page), address, requestIds], [[], '/', ['page']], 'the collector hides the secrets of these requests');
 });
 
 for (const [locale, running, failed] of [['en-US', 'still running', 'no answer'], ['tr-TR', 'sürüyor', 'cevap gelmedi']]) {
