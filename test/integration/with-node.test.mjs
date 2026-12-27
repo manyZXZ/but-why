@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -24,7 +25,7 @@ test('the program of a version comes from .cache/ and is that version', async ()
 
 test('npm test, the tests it starts and their children run on the chosen version', async (t) => {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'but-why node '));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  t.after(() => rm(folder, { recursive: true, force: true }));
   writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ private: true, scripts: { test: 'node --test' } }));
   writeFileSync(path.join(folder, 'version.test.mjs'), `
     import test from 'node:test';

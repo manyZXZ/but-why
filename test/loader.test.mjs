@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -66,7 +67,8 @@ test('libraries work as before when the tool is not there', async () => {
 
 test('a library that cannot be watched is reported once', async (t) => {
   const folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'but-why Çağrı #1 ')));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  // Not rmSync: on Windows, some Node versions silently leave a folder with such a name.
+  t.after(() => rm(folder, { recursive: true, force: true }));
   const write = (name, text) => {
     const file = path.join(folder, name);
     mkdirSync(path.dirname(file), { recursive: true });

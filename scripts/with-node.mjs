@@ -1,6 +1,7 @@
 // Runs a command on another Node version: node scripts/with-node.mjs 22.15.0 npm test
 import { exec, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -27,7 +28,8 @@ export async function nodeBinary(version) {
   } catch (error) {
     if (!existsSync(binary)) throw error;      // another process may have been faster
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    // Not rmSync: on Windows, some Node versions silently leave a folder whose path is not all ASCII.
+    await rm(folder, { recursive: true, force: true });
   }
   return binary;
 }

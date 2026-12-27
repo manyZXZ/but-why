@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -17,7 +18,7 @@ function isModule(file) {
   return JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8')).type === 'module';
 }
 
-function assertParses(file, source) {
+async function assertParses(file, source) {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'but-why-parse-'));
   try {
     const copy = path.join(folder, isModule(file) ? 'copy.mjs' : 'copy.cjs');
@@ -25,20 +26,20 @@ function assertParses(file, source) {
     const { status, stderr } = spawnSync(process.execPath, ['--check', copy], { encoding: 'utf8' });
     assert.equal(status, 0, stderr);
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true });
   }
 }
 
 const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
   'prisma-5/runtime/library.js': 2, 'prisma-6/runtime/library.js': 2, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
-for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, () => {
+for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
   const file = path.resolve('node_modules', name), source = readFileSync(file, 'utf8');
   const out = transformSource(file, source);
   assert.equal(places(out), expected);
   assert.equal(lines(out), lines(source));
   assert.equal(transformSource(file, out), out);
-  assertParses(file, out);
+  await assertParses(file, out);
 });
 
 for (const [version, count] of [[5, 6], [6, 13], [7, 4]]) test(`Prisma ${version}: all ${count} runtime files that hold a client get both places`, () => {
