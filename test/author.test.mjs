@@ -177,6 +177,7 @@ const madeUp = {
   'many names': Array.from({ length: 70_000 }, (_, i) => `a${i}=a${i + 1};`).join(''), 'names of names': Array.from({ length: 70_000 }, (_, i) => `a${i % 190}=[a${(i * 7) % 190}]`).join(' + '),
   'blocks in blocks': most('{'), 'closed blocks in blocks': most('{'.repeat(450_000) + '}'.repeat(450_000) + 'x=1;x;'), 'brackets that close nothing': most(')]}'), 'brackets of other kinds': most('([{)'),
   'functions in functions': most('a=>{'), 'functions that return functions': most('a=>'), 'functions with parameters': most('function f(a: A, b: B): C { '), 'objects in objects': most('{a:'),
+  'functions of one name in each other': `${'function a(){'.repeat(900)}${'a;'.repeat(480_000)}${'}'.repeat(900)}`,
   'functions that are handed on': most('f(() => { a(); }), '), 'words before a block': most('a {'), 'long words before an arrow': most('a'.repeat(120) + '=>{'), 'one word': most('a'), 'spaces': most(' ', 'a', 'a'),
   'empty lines': most('\n', 'a', '.b()'), 'lines that go on': most('a\n.'), 'a line and spaces': most('a\n' + ' '.repeat(300) + '.'), 'waiting': most('await a '), 'waiting for nothing': most(' ', 'await', 'a'),
   'texts': most("f('select a from b');"), 'texts in one call': most("'select a from b',", 'f('), 'empty texts': most("'',", 'f('), 'texts that start with a table': most('from "', "f('"),
@@ -201,6 +202,14 @@ for (const [name, code] of Object.entries(madeUp)) {
     }
   });
 }
+
+test('what is far more than any code has is not read: then nothing says who wrote the query', () => {
+  const inside = (count) => [`${'{'.repeat(count)}run('`, BY_ID, `')${'}'.repeat(count)}`].join(''), textsIn = (count) => textsAt(readSource(inside(count)), count).own.length;
+  assert.deepEqual([textsIn(900), textsIn(1_100), unitAround(readSource(inside(1_100)), 1_100, 0)], [1, 0, -1]);
+  const isRead = (part, count, after = '') => readSource(part.repeat(count) + after.repeat(count)) !== null;
+  assert.deepEqual([isRead('a;', 499_000), isRead('a=1;', 30_000), isRead('a();', 150_000), isRead('`${', 900, '}`')], [true, true, true, true]);
+  assert.deepEqual([isRead('a;', 501_000), isRead('a=1;', 50_000), isRead('a();', 210_000), isRead('`${', 1_100, '}`')], [false, false, false, false]);
+});
 
 test('of several calls the innermost that wrote it', () => {
   const texts = [[], [['select id from players']], [['select id from players']]];
