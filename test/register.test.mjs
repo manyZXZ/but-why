@@ -100,3 +100,26 @@ test('it says which libraries it cannot watch, and that stays the last word', as
   await runScript(path.join(folder, 'app.cjs'), { watch: true, events });
   assert.deepEqual(events.filter(isWatching).map(({ name, known }) => [name, known]), [['mysql2', false], ['pg-native', false], ['Drizzle 9.8.7', true], ['Drizzle', false]]);
 });
+
+test('Next.js with webpack: only its server process says that this is not watched', async () => {
+  const files = {
+    // The processes and threads that the server starts have the same environment.
+    'server/lib/start-server.js': `const { fork } = require('node:child_process');
+      const { Worker } = require('node:worker_threads');
+      const other = require.resolve('../../lib/other.js');
+      new Worker(other).on('exit', () => fork(other).on('exit', () => console.log('[]')));`,
+    'lib/other.js': '',
+  };
+  const next = path.join(folder, 'node_modules/next/dist');
+  for (const [name, text] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(next, name)), { recursive: true });
+    await writeFile(path.join(next, name), text);
+  }
+  const said = async (TURBOPACK) => {
+    const events = [];
+    await runScript(path.join(next, 'server/lib/start-server.js'), { watch: true, env: { TURBOPACK }, events });
+    return events.filter(isWatching).map(({ name, known }) => [name, known]);
+  };
+  assert.deepEqual(await said('auto'), []);
+  assert.deepEqual(await said(''), [['Next.js (webpack)', false]]);
+});

@@ -1,6 +1,6 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { startApp, until } from './support/app.mjs';
+import { runScript, startApp, until, watchedEnv } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
 
 const file = 'test/fixtures/drizzle-app.mjs';
@@ -17,6 +17,9 @@ before(async () => {
     create schema shop;
     create table shop.orders (id integer primary key, user_id text not null, total numeric(10, 2) not null, placed_at timestamp);
     create table notes (id text primary key, body text);
+    create schema tenant_b;
+    create table tenant_b.notes (like notes including all);
+    insert into tenant_b.notes values ('b1', 'of tenant b');
     insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}', null, '1 day'
       from generate_series(0, 24) n;
     insert into shop.orders select n, 'u' || n % 25, 10.50, '2026-12-27 09:00:00' from generate_series(0, 249) n;`);
@@ -71,6 +74,14 @@ test('the names of the code come with the columns', async () => {
   assert.deepEqual(namesOf(await visit('raw')), [null]);
 });
 
+test('a client class of the app that signs each query: the text as it was sent, and the names', async () => {
+  const signed = await visit('signed');
+  const [{ text, params, via, site }, ...others] = signed.sql;
+  assert.deepEqual(others, []);
+  assert.match(text, /^select .* \/\* own \*\/$/);
+  assert.deepEqual([params, via, site, namesOf(signed)], [['u3'], 'drizzle', { file, line: app.lineOf('signed') }, ['who', 'balance']]);
+});
+
 test('a relational query: its rows, the rows inside them, and the tables they belong to', async () => {
   const { sql, objects, requestId, answer } = await visit('relational', 'u4');
   const [{ at, ...event }] = objects;
@@ -110,6 +121,23 @@ test('findFirst: one row, or none', async () => {
 test('a relational query in a transaction names the same database', async () => {
   const { sql, objects: [{ db, model, result }] } = await visit('inTransaction', 'u7');
   assert.deepEqual([db, model, result.userId], [sql[0].db, 'orders', 'u7']);
+});
+
+test('a relational query on a connection with a search path of its own says so', async () => {
+  const { answer, sql, objects } = await visit('tenant');
+  assert.deepEqual(answer, [{ id: 'b1', body: 'of tenant b' }]);
+  assert.deepEqual([sql.at(-1).ownPath, objects.map(({ model, result, ownPath }) => [model, result, ownPath])], [true, [['notes', answer, true]]]);
+  assert.ok((await visit('relational')).objects.every((event) => !('ownPath' in event)), 'the transaction is over');
+
+  const both = (await visit('tenants')).objects;
+  assert.equal(both.length, 2);
+  for (const { result, ownPath } of both) assert.equal(ownPath, result.some(({ body }) => body === 'of tenant b') || undefined);
+  assert.equal(both.filter(({ ownPath }) => ownPath).length, 1);
+});
+
+test('raw SQL works where the tool cannot: in a process with frozen built-in objects', async () => {
+  const NODE_OPTIONS = `${watchedEnv({}, '').NODE_OPTIONS} --frozen-intrinsics`;
+  assert.deepEqual(await runScript('frozen.mjs', { watch: true, env: { DATABASE_URL: postgres.url, NODE_OPTIONS } }), [{ n: 1 }]);
 });
 
 test('a client class of the app is used once for each connection', async () => {
