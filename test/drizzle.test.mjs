@@ -17,6 +17,9 @@ before(async () => {
     create schema shop;
     create table shop.orders (id integer primary key, user_id text not null, total numeric(10, 2) not null, placed_at timestamp);
     create table notes (id text primary key, body text);
+    create schema tenant_b;
+    create table tenant_b.notes (like notes including all);
+    insert into tenant_b.notes values ('b1', 'of tenant b');
     insert into users select 'u' || n, 'Name ' || n, 100 + n, 'admin', '2026-12-27 12:00:00+03', '{"theme": "dark"}', null, '1 day'
       from generate_series(0, 24) n;
     insert into shop.orders select n, 'u' || n % 25, 10.50, '2026-12-27 09:00:00' from generate_series(0, 249) n;`);
@@ -110,6 +113,18 @@ test('findFirst: one row, or none', async () => {
 test('a relational query in a transaction names the same database', async () => {
   const { sql, objects: [{ db, model, result }] } = await visit('inTransaction', 'u7');
   assert.deepEqual([db, model, result.userId], [sql[0].db, 'orders', 'u7']);
+});
+
+test('a relational query on a connection with a search path of its own says so', async () => {
+  const { answer, sql, objects } = await visit('tenant');
+  assert.deepEqual(answer, [{ id: 'b1', body: 'of tenant b' }]);
+  assert.deepEqual([sql.at(-1).ownPath, objects.map(({ model, result, ownPath }) => [model, result, ownPath])], [true, [['notes', answer, true]]]);
+  assert.ok((await visit('relational')).objects.every((event) => !('ownPath' in event)), 'the transaction is over');
+
+  const both = (await visit('tenants')).objects;
+  assert.equal(both.length, 2);
+  for (const { result, ownPath } of both) assert.equal(ownPath, result.some(({ body }) => body === 'of tenant b') || undefined);
+  assert.equal(both.filter(({ ownPath }) => ownPath).length, 1);
 });
 
 test('a client class of the app is used once for each connection', async () => {

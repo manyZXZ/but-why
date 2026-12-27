@@ -136,6 +136,23 @@ const routes = {
     where: eq(users.id, id),
   }).execute(),
   nobody: () => db.query.users.findFirst({ where: eq(users.id, 'nobody') }),
+  tenant: () => db.transaction(async (tx) => {
+    await tx.execute(sql`set local search_path to tenant_b`);
+    return tx.query.notes.findMany();
+  }),
+  // One prepared query runs on two connections at once, and only one of them has another path.
+  tenants: async () => {
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+    try {
+      const clients = await Promise.all([pool.connect(), pool.connect()]);
+      await clients[0].query('set search_path to tenant_b');
+      for (const client of clients) client.release();
+      const prepared = drizzle(pool, { schema, casing: 'snake_case' }).query.notes.findMany().prepare('notes');
+      return await Promise.all([prepared.execute(), prepared.execute()]);
+    } finally {
+      await pool.end();
+    }
+  },
   inTransaction: (id) => db.transaction((tx) => tx.query.orders.findFirst({ where: eq(orders.userId, id) })),
   everything: () => db.query.users.findMany({ with: { orders: true } }),
   other: () => other.query.people.findFirst(),

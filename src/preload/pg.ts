@@ -36,6 +36,7 @@ let claimer: Claimer | null = null;
 let settings: { parseInputDatesAsUTC?: boolean } = {};
 const connections = new WeakMap<object, Connection>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
+const astray = new WeakSet<object>();                        // the rows of queries that ran with a search path of their own
 const introduced = new Map<string, string>();                // by database: the options of the client whose settings the catalog comes from
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
@@ -86,6 +87,11 @@ export function watchPool(Pool: Function): void {
 /** The database of a pool. Null: it had no connection yet. */
 export function dbOfPool(pool: object): string | null {
   return databases.get(pool) ?? null;
+}
+
+/** Whether these rows, the very list that `pg` gave, come from a connection with a search path of its own. */
+export function hasOwnPath(rows: object): boolean {
+  return astray.has(rows);
 }
 
 /** The pool has a connection for the app, or none. `asked`: for a query of the pool. */
@@ -230,6 +236,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
 
 function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[], ownPath = false): void {
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
+  if (ownPath && result?.rows) astray.add(result.rows);
   send({
     t: 'sql', requestId: call.requestId, site: call.site, at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
     rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
