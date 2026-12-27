@@ -507,6 +507,48 @@ test('for the card: `settled` waits for the messages, `ask` never rejects', asyn
   await close();
 });
 
+test('for the card: `askedOf` tells requests apart by method, address, query and body, and the list does not hold it', async () => {
+  const { page, close } = await open(`${plain.url}/own`);
+  const { same, list } = await page.evaluate(async () => {
+    const { requests } = window.__BUT_WHY_PAGE__;
+    const xhr = (method, address, body) => new Promise((resolve) => {
+      const request = new XMLHttpRequest();
+      request.open(method, address);
+      request.onloadend = resolve;
+      request.send(body);
+    });
+    const post = (body, address = '/api/rpc') => fetch(address, { method: 'POST', body });
+    const form = new FormData(), long = 'x'.repeat(100_001), other = new URL('/api/me?id=1', location);
+    other.hostname = '127.0.0.1';
+    const pairs = {
+      'the same address': [() => fetch('/api/me?id=1'), () => fetch(new URL('/api/me?id=1#here', location))],
+      'a Request without a body': [() => fetch('/api/me?id=1'), () => fetch(new Request('/api/me?id=1'))],
+      'the same text': [() => post('{"id":1}'), () => post('{"id":1}')],
+      'fetch and XMLHttpRequest': [() => post('{"id":1}'), () => xhr('post', '/api/rpc', '{"id":1}')],
+      'no body': [() => post(), () => xhr('POST', '/api/rpc', null)],
+      'another query': [() => fetch('/api/me?id=1'), () => fetch('/api/me?id=2')],
+      'another query, XMLHttpRequest': [() => xhr('GET', '/api/me?id=1'), () => xhr('GET', '/api/me?id=2')],
+      'another origin': [() => fetch('/api/me?id=1'), () => fetch(other)],
+      'another method': [() => fetch('/api/rpc'), () => post()],
+      'another text': [() => post('{"id":1}'), () => post('{"id":2}')],
+      'another text, XMLHttpRequest': [() => xhr('POST', '/api/rpc', '{"id":1}'), () => xhr('POST', '/api/rpc', '{"id":2}')],
+      'a body that is no text': [() => post(form), () => post(form)],
+      'a Request with a body': [() => fetch(new Request('/api/rpc', { method: 'POST', body: 'a' })), () => fetch(new Request('/api/rpc', { method: 'POST', body: 'a' }))],
+      'a very long text': [() => post(long), () => post(long)],
+    };
+    const same = [];
+    for (const [name, pair] of Object.entries(pairs)) {
+      for (const send of pair) await send();
+      const [first, second] = requests.slice(-2).map(window.net.askedOf);
+      if (first === second) same.push(name);
+    }
+    return { same, list: JSON.stringify(requests) };
+  });
+  assert.deepEqual(same, ['the same address', 'a Request without a body', 'the same text', 'fetch and XMLHttpRequest', 'no body']);
+  assert.doesNotMatch(list, /id=|"id\\?":1/);
+  await close();
+});
+
 test('the first error of the tool takes the script out of the page, and nobody hears of it', async () => {
   const { page, said, close } = await open(`${plain.url}/own`);
   const result = await page.evaluate(async () => {
