@@ -11,7 +11,8 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
   rival: boolean; literal: boolean; cut: boolean;            // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
   /**
    * Where the value on screen lives. `state`: a component around the text holds it in a state or a context. `server`: a server
-   * component made the text or handed the value over, or the page has no React. Null: nowhere, the text is written in the code or was worked out.
+   * component made the text or handed the value over, the whole app was rendered with it (`getServerSideProps`), or the page has no React.
+   * Null: nowhere, the text is written in the code or was worked out.
    */
   origin: 'state' | 'server' | null }
 

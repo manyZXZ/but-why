@@ -91,6 +91,7 @@ class Search {
   private left = OBJECTS;
   private readonly fibers = new Map<Fiber, Fiber | null>();
   private readonly holdings = new Map<Maker, Holding>();
+  private readonly given = new Map<unknown, Set<object>>();  // the props in what `root.render` got
   private readonly walks: Map<object, Walk[]>[] = [];          // by the depth they start at
   private readonly values = new ValueIndex<Scalar>();        // every value once: what a text can mean is worked out here
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
@@ -135,6 +136,26 @@ class Search {
       }
     }
     return chain;
+  }
+
+  /** Whether `root.render` got this component, alone or inside others. Then no component made its props. */
+  isGiven(maker: Fiber): boolean {
+    let root = maker;
+    while (root.return) root = root.return;
+    const element: any = (root.stateNode?.current ?? root).memoizedState?.element;
+    let given = this.given.get(element);
+    if (!given) {
+      this.given.set(element, given = new Set());
+      const inside = [element];
+      for (const one of inside) {                            // it grows on the way
+        if (Array.isArray(one)) for (const item of one) inside.push(item);
+        else if (one?.props) {
+          given.add(one.props);
+          inside.push(one.props.children);
+        }
+      }
+    }
+    return given.has(maker.memoizedProps);
   }
 
   holding(maker: Maker): Holding {
@@ -430,7 +451,10 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       if (!search.has(props, shown, locales)) break;
     }
     // The first one without the value made the props of the last one with it, or the text itself.
-    return makers.slice(0, at + 1).some(({ tag }) => tag === undefined) ? 'server' : null;
+    if (makers.slice(0, at + 1).some(({ tag }) => tag === undefined)) return 'server';
+    // The Pages Router of Next.js renders the whole app with the data of the page. An element in a table of routes has no maker either, but its props are written in the code.
+    const last = makers[at - 1];
+    return last?.tag !== undefined && search.isGiven(last) ? 'server' : null;
   };
   const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search);
   return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut, origin: originOf() };

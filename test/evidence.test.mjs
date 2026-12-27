@@ -288,6 +288,10 @@ test('origin: a server component made the text, or the props of the last compone
   }));
   assert.deepEqual([before, handed, made, state], [null, 'server', 'server', 'state']);
 });
+test('origin: props the whole app was rendered with came from the server, those of an element that no component made did not', async () => {
+  assert.deepEqual((await askBoth('Given', ['bare', 'object', 'handed', 'constant'])).map(({ origin }) => origin), ['server', 'server', 'server', null]);
+  assert.equal((await askBoth('Route', ['handed']))[0].origin, null);
+});
 
 test('labelFor: what a person would call the value', async () => {
   const long = 'The number of coins that this player has collected so far';

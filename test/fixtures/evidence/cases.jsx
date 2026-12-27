@@ -229,6 +229,14 @@ function Tags() {
 const FixedTags = () => <TagList names={['red', 'blue']} />;
 const Handed20 = ({ coins }) => <b data-t="handed">{coins}</b>;
 const FromServer = () => <Handed20 coins={20} />;
+// Like the Pages Router of Next.js: the data of the page comes with the props the whole app is rendered with.
+const PageApp = ({ Component, pageProps }) => <Component {...pageProps} />;
+const PageWithProps = ({ coins, user }) => <p><b data-t="bare">{coins}</b><b data-t="object">{user.coins}</b><Handed20 coins={user.coins} /><i data-t="constant">pending</i></p>;
+const Around = ({ children }) => <main>{children}</main>;
+const Given = <Fragment><Around>{false}<PageApp Component={PageWithProps} pageProps={{ coins: 20, user: me }} /></Around></Fragment>;
+// Like the table of a router: no component made this element either, but its prop is written in the code.
+const route = <Handed20 coins={20} />;
+const Route = () => route;
 
 /** A list long enough to be walked on its own. Every row gets it twice. */
 function Handed() {
@@ -252,5 +260,5 @@ function BigRows() {
 }
 
 const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
-  Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
+  Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);
