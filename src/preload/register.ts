@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import type { ButWhyGlobal } from '../shared/protocol.js';
 import { born, run } from './drizzle.js';
 import { quietly } from './guard.js';
 import { watchHttp } from './http.js';
-import { installLoader } from './loader.js';
+import { send } from './link.js';
+import { installLoader, type Loaded } from './loader.js';
 import { watchClient, watchPool } from './pg.js';
 import { prismaBorn, watchPrisma } from './prisma.js';
 import { hot, keepSource } from './site.js';
@@ -11,8 +13,42 @@ declare global {
   var __BUT_WHY__: ButWhyGlobal | undefined;
 }
 
+const told = new Map<string, boolean>();
+
+/** Once per library. That a part of it cannot be watched is the last word, also after a part that can. */
+function tell(library: string, known: boolean, file: string): void {
+  if (told.get(library) === false || told.get(library) === known) return;
+  told.set(library, known);
+  send({ t: 'watching', name: known ? withVersion(library, file) : library, known });
+}
+
+function loaded({ file, libraries, unwatched }: Loaded): void {
+  if (unwatched) tell(unwatched, false, file);
+  // Prisma says so itself, once it knows the database.
+  for (const library of libraries) if (library !== 'Prisma') tell(library, true, file);
+}
+
+/** "pg 8.23.1". A library inside a compiled file has no version that could be read. */
+function withVersion(library: string, file: string): string {
+  // `pg-pool` has a version of its own; the one that counts is that of `pg` beside it.
+  const [folder] = /^.*[\\/]node_modules[\\/](?:pg(?=(?:-pool)?[\\/])|drizzle-orm(?=[\\/]))/.exec(file) ?? [];
+  try {
+    return folder ? `${library} ${JSON.parse(readFileSync(`${folder}/package.json`, 'utf8')).version}` : library;
+  } catch {
+    return library;
+  }
+}
+
 if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(() => {
-  globalThis.__BUT_WHY__ = { pgClient: watchClient, pgPool: watchPool, born, run, prismaBorn, prisma: watchPrisma, hot };
+  globalThis.__BUT_WHY__ = {
+    pgClient: (Client) => { quietly(() => watchClient(Client)); },
+    pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
+    born, run, prismaBorn, prisma: watchPrisma,
+    hot: (code) => quietly(() => hot(code)) ?? code,
+  };
   watchHttp();
-  installLoader({ loaded: () => {}, source: (file, source) => quietly(() => keepSource(file, source)) });
+  installLoader({
+    loaded: (info) => { quietly(() => loaded(info)); },
+    source: (file, source) => { quietly(() => keepSource(file, source)); },
+  });
 });
