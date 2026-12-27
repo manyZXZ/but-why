@@ -3,7 +3,7 @@
 // function gives the password, as with the tokens of a cloud, and the client has a pool and a name of its own. `end`: it is used once.
 import http from 'node:http';
 import net from 'node:net';
-import { openAt } from './client.mjs';
+import { open, openAt } from './client.mjs';
 
 const addresses = process.env.ADDRESSES.split(' ');
 const clients = new Map();
@@ -39,6 +39,12 @@ const routes = {
     }
   },
   end: ({ client: name }) => clients.get(name).$disconnect(),
+  /** The address stands in the variable only while the client is made. */
+  async make({ client: name, to }) {
+    process.env.DATABASE_URL = addresses[to];
+    clients.set(name, open());
+    await clients.get(name).$connect();
+  },
   forget() {
     clients.clear();
     setInterval(gc, 100);

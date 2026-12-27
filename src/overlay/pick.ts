@@ -1,3 +1,5 @@
+import { isShortened, unitNames } from '../shared/value.js';
+
 /** A part of a text on the page that can be a value: all of it, or a number or a date in it. */
 export interface Piece { node: Text; start: number; end: number; text: string }
 export interface Area { left: number; top: number; right: number; bottom: number }
@@ -18,20 +20,22 @@ function valuePattern(locales: string[]): RegExp {
       if (part.type === 'month' && /\p{L}/u.test(part.value)) months.add(part.value.replace(/\.$/, ''));
     }
   }
-  const names = [...months].sort((a, b) => b.length - a.length).map((name) => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|');
+  const oneOf = (names: Iterable<string>): string => Array.from(names).sort((a, b) => b.length - a.length).map((name) => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&').replace(/\\\.$/, '\\.?')).join('|');
   const time = '\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[ap]\\.?m\\b\\.?)?';
   const day = [
     '\\d{4}-\\d{2}-\\d{2}T[\\d:.]+(?:Z|[+-]\\d{2}:?\\d{2})?',
     '\\d{1,4}(?<between>[./-])\\d{1,2}\\k<between>\\d{1,4}',
-    `(?:\\d{1,2}\\.?\\s(?:de\\s)?)?(?:${names})(?!\\p{L})\\.?(?:\\s\\d{1,2}(?![\\d:]))?(?:,?\\s(?:de\\s)?\\d{4}(?!\\d))?`,
+    `(?:\\d{1,2}\\.?\\s(?:de\\s)?)?(?:${oneOf(months)})(?!\\p{L})\\.?(?:\\s\\d{1,2}(?![\\d:]))?(?:,?\\s(?:de\\s)?\\d{4}(?!\\d))?`,
   ].join('|');
-  const number = '[-−+]?(?:\\p{Sc}\\s?)?\\d+(?:[.,\'’\\u00a0\\u202f\\u2009]\\d+)*(?:\\s?[%\\p{Sc}])?(?!\\p{L}(?!L\\b|[A-Z]{2}\\b)|[\\d_])';
+  const between = '[.,\'’\\u00a0\\u202f\\u2009]\\d';
+  // The last part keeps 57.3m from being read as 57.
+  const number = `[-−+]?(?:\\p{Sc}\\s?)?\\d+(?:${between}+)*(?:(?<unit>\\s?(?:${oneOf(unitNames(locales))})(?![\\p{L}\\p{N}_])(?:\\s?\\p{Sc})?)|(?:\\s?[%\\p{Sc}])?(?!\\p{L}(?!L\\b|[A-Z]{2}\\b)|[\\d_]|${between}))`;
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}_][-.,]?)(?:(?:${day})(?:,?\\s(?:at\\s|saat\\s)?${time})?|(?<time>${time})|${number})`, 'giu');
   patterns.set(locales.join(), pattern);
   return pattern;
 }
 
-/** The whole text first, then the numbers and dates in it, unless the text is one value already. */
+/** The whole text first, then the numbers and dates in it, unless the text is one value already: then only that, without the sign in "/5" or "#12". */
 export function piecesOf(node: Text, locales: string[]): Piece[] {
   const start = node.data.search(/\S/);
   const text = node.data.trim();
@@ -40,10 +44,19 @@ export function piecesOf(node: Text, locales: string[]): Piece[] {
   const inside: Piece[] = [];
   for (const match of text.matchAll(valuePattern(locales))) {
     if (match.groups?.time || !/\d/.test(match[0]) || inside.length === 20) continue;
-    inside.push({ node, start: start + match.index, end: start + match.index + match[0].length, text: match[0] });
+    const unit = match.groups?.unit;
+    let found = match[0];
+    if (unit && !isShortened(found, locales)) {               // the pattern does not tell 5M from 5m, or a billion from 300 B
+      if (!/^\s/.test(unit)) continue;
+      found = found.slice(0, -unit.length);
+    }
+    inside.push({ node, start: start + match.index, end: start + match.index + found.length, text: found });
   }
-  const alone = inside.length === 1 && !/[\p{L}\p{N}]/u.test(text.replace(inside[0]!.text, ''));
-  return alone ? [whole] : [whole, ...inside];
+  const [first, second] = inside;
+  if (!first || second) return [whole, ...inside];
+  const before = text.slice(0, first.start - start);
+  if (/[\p{L}\p{N}]/u.test(before + text.slice(first.end - start))) return [whole, first];
+  return [/[-−–(]/.test(before) ? whole : first];            // (5.00) and − 5 are less than nothing
 }
 
 function clipOf(element: Element | null, clips: Clips): Area {

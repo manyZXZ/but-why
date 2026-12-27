@@ -1,3 +1,4 @@
+import { hostAt, MARK } from '../shared/page.js';
 import { mayAsk } from '../shared/policy.js';
 import type { AppEvent } from '../shared/protocol.js';
 
@@ -22,7 +23,6 @@ declare global {
 interface Action { id: string; element: Element; label: string | null; at: number; sure: boolean; enter: boolean }
 
 const ID = 'x-but-why-request';
-const MARK = 'x-but-why';                                    // on every answer of the tool's own part of the server
 const TAB = '__but-why-tab';
 const OWN = '/__but-why/';
 const SCRIPT = `${OWN}overlay.js`;
@@ -101,16 +101,21 @@ function barrier(): NoAnswer | null {
 /** Asks the collector. Never rejects: whatever goes wrong becomes a `NoAnswer`. */
 export async function ask(name: string, body: unknown): Promise<any> {
   if (barrier()) return barred;
-  let answer: Response;
+  let answer: Response, text: string;
   try {
     answer = await post(name, body);
+    text = await answer.text();
   } catch (error) {
     // If a policy did this that is not in the page, the browser says so right after the error.
     await new Promise((resolve) => { setTimeout(resolve, 50); });
     return barred ?? { error: String(error), why: 'silent' };
   }
-  if (!answer.headers.has(MARK)) return { error: `HTTP ${answer.status}`, why: 'silent' };
-  return answer.ok ? answer.json().catch((error: unknown) => ({ error: String(error) })) : { error: `HTTP ${answer.status}` };
+  if (!text.startsWith(MARK)) return { error: `HTTP ${answer.status}`, why: 'silent' };
+  try {
+    return answer.ok ? JSON.parse(text) : { error: `HTTP ${answer.status}` };
+  } catch (error) {
+    return { error: String(error) };
+  }
 }
 
 /** The browser says that a policy has stopped something. One that a server in front of the app has added is known only from here. */
@@ -233,6 +238,22 @@ export function isDropped(request: PageRequest): boolean {
   return dropped.has(request);
 }
 
+const forgotten = new Set<string>();                         // what the requests that left the list had asked for
+
+/** Whether an answer has left the list that no newer one to the same question replaces. */
+export function hasForgotten(answered: Set<string>): boolean {
+  return forgotten.size >= REQUESTS || Array.from(forgotten).some((question) => !answered.has(question));
+}
+
+function forget(request: PageRequest): void {
+  if (request.id !== null && forgotten.size < REQUESTS) forgotten.add(askedOf(request));
+}
+
+function drop(request: PageRequest): void {
+  dropped.add(request);
+  if (!window.__BUT_WHY_PAGE__.requests.includes(request)) forget(request);
+}
+
 function record(method: string, { href, pathname }: URL, body: unknown): PageRequest {
   const { requests } = window.__BUT_WHY_PAGE__;
   const entry: PageRequest = { id: null, method: method.toUpperCase(), path: pathname, status: null, running: true, ...starter(), json: null };
@@ -240,7 +261,10 @@ function record(method: string, { href, pathname }: URL, body: unknown): PageReq
   const text = typeof body === 'string' && body.length <= BODY_LENGTH ? body : crypto.randomUUID();
   asked.set(entry, `${entry.method} ${href.split('#')[0]} ${body == null ? '' : text}`);
   requests.push(entry);
-  for (const gone of requests.splice(1, requests.length - REQUESTS - 1)) sizes.delete(gone);
+  for (const gone of requests.splice(1, requests.length - REQUESTS - 1)) {
+    if (gone.json !== null || dropped.has(gone)) forget(gone);
+    sizes.delete(gone);
+  }
   return entry;
 }
 
@@ -252,7 +276,7 @@ function answered(entry: PageRequest, id: string | null, status: number): void {
 const sizes = new Map<PageRequest, number>();                // of the JSON in the list, the oldest first
 
 function keepJson(entry: PageRequest, json: unknown, size: number): void {
-  if (!window.__BUT_WHY_PAGE__.requests.includes(entry)) return;        // newer ones have pushed it out
+  if (!window.__BUT_WHY_PAGE__.requests.includes(entry)) return forget(entry);       // newer ones have pushed it out
   entry.json = json;
   sizes.set(entry, size);
   let all = [...sizes.values()].reduce((sum, one) => sum + one, 0);
@@ -275,7 +299,7 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   let stopped = false;
   const stop = (): void => {
     stopped = true;
-    dropped.add(entry);
+    drop(entry);
     void reader.cancel().catch(() => {});                    // not awaited: it ends only when the app is done too
   };
   // Until then the app cannot end the answer: the server hears of it when both readers have stopped.
@@ -347,7 +371,7 @@ function watchXhr(): void {
     const header = (name: string): string | null => new RegExp(`^${name}:\\s*(.*?)\\s*$`, 'im').exec(headers)?.[1] ?? null;
     if (entry.status === null) answered(entry, header(ID), xhr.status);
     if (xhr.readyState !== 4 || !JSON_TYPE.test(header('content-type') ?? '')) return;
-    if (size > JSON_BYTES) return void dropped.add(entry);
+    if (size > JSON_BYTES) return drop(entry);
     try {
       if (xhr.responseType === 'json') keepJson(entry, structuredClone(xhr.response), size);      // the app gets the same object, and may change it
       else if (xhr.responseType === '' || xhr.responseType === 'text') keepJson(entry, JSON.parse(xhr.responseText), size);
@@ -412,7 +436,7 @@ function tabId(): string {
 /** Starts to watch the page. `id` is the request that the page itself came with, `host` the name that it called the server by. */
 export function startNet(id: string | null, host?: string): void {
   // A server in front of the app has changed the name. The tool answers no page of another server.
-  if (host && host !== location.host) barred = { error: host, why: 'address' };
+  if (host && hostAt(location.protocol, host) !== location.host) barred = { error: host, why: 'address' };
   window.__BUT_WHY_PAGE__ = { tab: tabId(), requests: [{ id, method: 'GET', path: location.pathname, status: null, running: false, clickId: null, label: null, json: null }] };
   listen('click', onClick);
   listen('submit', onSubmit);

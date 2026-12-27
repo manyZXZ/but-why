@@ -121,19 +121,21 @@ async function ask(page, coins) {
   return answer;
 }
 
-/** Buys something. The card has to lead from the new balance to the line of app.ts that wrote it. */
+/** Buys something. The card has to lead from the new balance to the line of app.ts that wrote it, and to the one that read what was there before. */
 async function buy(shop, page) {
   await balance(page, '50').waitFor();
   await page.getByRole('button', { name: 'Buy' }).click();
-  const line = await shop.line('WRITE:buy'), read = await shop.line('READ:me');
+  const line = await shop.line('WRITE:buy'), read = await shop.line('READ:me'), before = await shop.line('READ:buy');
   assert.deepEqual(await ask(page, '20'), {
-    lines: { Source: 'users table, id = u1, coins column (strong match)', Read: `GET /api/me, ${read}`, Written: `"Buy", ${line}` },
+    lines: { Source: 'users table, id = u1, coins column (strong match)', Read: `GET /api/me, ${read}`, Written: `"Buy", ${line}`,
+      Before: `50, read with POST /api/buy, ${before}` },
     more: [],
     prompt: `Value on screen: 20 (page /, next to "Coins")
 Source: users.coins, id = u1 (strong match)
 Read: GET /api/me, ${read}
 History, newest first:
-  20  POST /api/buy  ${line}
+  20  POST /api/buy            ${line}
+  50  read with POST /api/buy  ${before}
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`,
   });
   return line;

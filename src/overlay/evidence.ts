@@ -1,7 +1,7 @@
 import type { Scalar } from '../shared/protocol.js';
-import { ValueIndex } from '../shared/value.js';
+import { isShortened, ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import { askedOf, isDropped, type PageRequest } from './net.js';
+import { askedOf, hasForgotten, isDropped, type PageRequest } from './net.js';
 import { CHOICE, Written } from './written.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
@@ -209,10 +209,15 @@ class Search {
     return box;
   }
 
-  /** Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19): most likely both were written by the same component. */
+  /**
+   * Who wrote this element. For a Fragment that is an only child React notes nobody (18) or what is around it (19), but the element itself knows it. It is
+   * among the children that what is around it was given, unless that made it itself.
+   */
   private writerOf(item: Fiber): Maker | null {
     const writer = item._debugOwner ?? null, around = item.tag === FRAGMENT ? this.parent(item) : null;
     if (!around || (writer && !isSame(writer, around))) return writer;
+    const { memoizedProps: props } = around, children = around.tag === FRAGMENT ? props : props?.children, element = Array.isArray(children) ? children[item.index] : children;
+    if (element?._owner && element.key === item.key) return element._owner;
     return MAKERS.has(around.tag) ? around : this.writerOf(around);
   }
 
@@ -405,6 +410,7 @@ class Search {
       answers.push({ requestId: id, walks: this.walk(json, 1), like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
       perPath.set(path, { count: count + 1, objects: objects + left - this.left });
     }
+    if (hasForgotten(asked)) this.leftOut = true;
     return answers;
   }
 
@@ -573,6 +579,15 @@ function gotString(node: Text, fiber: Fiber, search: Search): boolean {
   return [children].flat(9).includes(node.data);
 }
 
+/**
+ * Whether the text can stand in the code as it is. A sign beside the digits says nothing about that, as in `{\`#${order.id}\`}`, but the 5 in "/5" is what
+ * something is counted against. A shortened number is always a string: only words or signs around it say so, as in "10K+ users".
+ */
+function isWritten(node: Text, shown: string, locales: string[], fiber: Fiber, search: Search): boolean {
+  const beside = node.data.trim().replace(shown, ''), isPlainNumber = /^\d[\d\s]*$/.test(shown);
+  return (isPlainNumber ? !beside || /[\p{L}\p{N}/]/u.test(beside) : !!beside && isShortened(shown, locales)) && gotString(node, fiber, search);
+}
+
 let searching: Search | null = null;
 
 /** Call it when Alt is pressed or a text is clicked: from here on, everything is read again. */
@@ -699,7 +714,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     const last = makers[at - 1];
     return last?.tag !== undefined && search.isGiven(last) ? 'server' : null;
   };
-  const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search), origin = originOf(), all = [...evidence, ...loose];
+  const literal = fiber !== null && isWritten(node, shown, locales, fiber, search), origin = originOf(), all = [...evidence, ...loose];
   const identity = (siblings: Record<string, Scalar>): [string, Scalar] | undefined => Object.entries(siblings).find(([field]) => isOwnId(field));
   /** What stands on the page by now in place of this value. */
   const instead = (): Scalar[] => {
@@ -806,13 +821,35 @@ function namesIn(element: Element): Set<string> {
   return names;
 }
 
+const ROW = 'li, tr, [role="listitem"], [role="row"]';
+
+/** The outermost React key between this node and an element around it. */
+function keyBelow(node: Node, around: Element): string | null {
+  const end = fiberOf(around);
+  let key: string | null = null;
+  for (let at = fiberOf(node); at && at !== end && at !== end?.alternate; at = at.return) key = at.key ?? key;
+  return key;
+}
+
+/** Whether the other text stands in another row of a list that this one is in too. */
+function isInOtherRow(node: Text, other: Node): boolean {
+  let row = other, own: Node = node;
+  while (!row.parentNode!.contains(node)) row = row.parentNode!;
+  const around = row.parentNode as Element;
+  while (own.parentNode !== around) own = own.parentNode!;
+  if (row.nodeName === 'DT' && own.nodeName === 'DD') return false;
+  if (own.nodeName === row.nodeName && own instanceof Element && own.matches(ROW)) return true;
+  const mine = keyBelow(node, around), its = keyBelow(other, around);
+  return mine !== null && its !== null && mine !== its;
+}
+
 /** The nearest words before or after this text in a container. */
 function wordsNear(node: Text, container: Element, step: 'previousNode' | 'nextNode'): string | null {
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   walker.currentNode = node;
   for (let at = walker[step](); at; at = walker[step]()) {
     const found = at.parentElement?.closest('script, style') ? null : words(at.textContent);
-    if (found) return found;
+    if (found && !isInOtherRow(node, at)) return found;
   }
   return null;
 }

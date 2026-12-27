@@ -59,11 +59,15 @@ export function isSecret(column: string): boolean {
 /** What a text on screen can mean. */
 interface Reading {
   text: string;
+  languages: string;
   numbers: { number: string; decimals?: number }[];          // decimals: only if the value itself is written with that many
+  short: Short | null | undefined;                           // null: the languages of the page do not agree what it means
   beside: string;                                            // the letters around one or two digits: "Dec 7" and "5 PM" are no numbers
   clock: { face: string; utc: boolean } | null;              // the text is a moment in the form 2026-12-07T09:05, or the start of one
   days: { name: string; time: Time | null }[];               // what may be the name of a day, and the time beside it
 }
+/** 57.3K is 57.3 with one decimal and a thousand as `factor`. */
+interface Short { minus: boolean; number: number; decimals: number; factor: number }
 interface Time { hour: number; minute: string; second: string | undefined; words: string }      // words: the rest of the text, AM or PM among it
 /** What a value is. A face is what a clock shows at that moment: 2026-12-07T12:05:00.000. Without a time zone there are two. */
 type Form = { kind: 'text'; text: string } | { kind: 'number'; number: string; decimals: number } | { kind: 'date'; local: string[]; utc: string[] };
@@ -86,15 +90,100 @@ function plainNumber(minus: boolean, whole: string, fraction = ''): string {
   return minus && number !== '0' ? `-${number}` : number;
 }
 
-const NO_NUMBER = { numbers: [], beside: '' };
+/** How one language shortens large numbers. `most`: the digits it writes before the decimals; `spaced`: with a space before the unit. */
+interface Units { comma: string; names: string[]; units: Map<string, { factor: number; most: number; spaced: boolean }> }
+const unitsByLanguage = new Map<string, Units | null>();
+/** "Mio" and "mio." are the same. Short ones are not: 3M are three million, 3m are minutes. */
+const unitKey = (unit: string): string => (unit.replace(/\.$/, '').length > 2 ? unit.toLowerCase() : unit).replace(/\.$/, '');
+
+function unitsOf(locale: string): Units | null {
+  let known = unitsByLanguage.get(locale);
+  if (known === undefined) {
+    try {
+      const language = locale.replaceAll('_', '-'), names = new Set<string>();
+      known = { comma: new Intl.NumberFormat(language).formatToParts(1.5).find(({ type }) => type === 'decimal')?.value ?? '.', names: [], units: new Map() };
+      for (const compactDisplay of ['short', 'long'] as const) {
+        const format = new Intl.NumberFormat(language, { notation: 'compact', compactDisplay });
+        for (let power = 3; power < 15; power++) for (const value of [1, 1.2, 2, 5].map((first) => Math.round(first * 10 ** power))) {
+          const parts = format.formatToParts(value), at = parts.findIndex(({ type }) => type === 'compact'), name = clean(parts[at]?.value ?? '');
+          const [whole, fraction] = ['integer', 'fraction'].map((wanted) => latin(parts.filter(({ type }) => type === wanted).map((part) => part.value).join(''))) as [string, string];
+          if (!name || !whole || at < parts.findIndex(({ type }) => type === 'integer')) continue;      // French has "mille" without a number
+          const { most = 0 } = known.units.get(unitKey(name)) ?? {};
+          known.units.set(unitKey(name), { factor: Math.round(value / Number(`${whole}.${fraction}`)), most: Math.max(most, whole.length), spaced: parts[at - 1]!.type === 'literal' });
+          names.add(name);
+        }
+      }
+      // "52 tysiące" has more digits than "2 tysiące", from which the word is known.
+      const all = [...known.units.values()];
+      for (const unit of all) unit.most = Math.max(...all.filter(({ factor }) => factor === unit.factor).map(({ most }) => most));
+      known.names = [...names];
+    } catch {
+      known = null;                                          // <html lang> can hold anything
+    }
+    unitsByLanguage.set(locale, known);
+  }
+  return known;
+}
+/** English is known everywhere: people write 57.3K in many languages. */
+const shortening = (locales: string[]): Units[] => [...new Set([...locales, 'en-US'])].flatMap((locale) => unitsOf(locale) ?? []);
+
+/** What these languages write after a number that they shorten. */
+export function unitNames(locales: string[]): string[] {
+  return [...new Set(['k', ...shortening(locales).flatMap(({ names }) => names)])];
+}
+
+/** Undefined: nothing in it was shortened. */
+function shortIn(minus: boolean, digits: string, after: string, locales: string[]): Reading['short'] {
+  const [, space, unit] = /^( ?)(\p{L}.*?)(?: ?[\p{Sc}+]| \p{Lu}{2,3})?$/u.exec(after) ?? [], [, whole, sign, fraction = ''] = /^(\d+)(?:([.,])(\d+))?$/.exec(digits) ?? [];
+  if (!unit || !whole) return undefined;
+  const known = shortening(locales).flatMap(({ comma, units }) => {
+    const one = units.get(unitKey(unit)) ?? (unit === 'k' ? units.get('K') : undefined);
+    return one && whole.length <= one.most ? { ...one, comma } : [];
+  });
+  // Some write a dot and no space in any language. Whatever else a language does not do says that the text is not in it: "57,3 B" is Turkish, not English.
+  const fitting = known.filter(({ comma, spaced }) => (!sign || sign === '.' || sign === comma) && (!space || spaced));
+  const [first, ...others] = new Set((fitting.length ? fitting : known.filter(() => !space || /^[kKM]$/.test(unit))).map(({ factor }) => factor));      // 300 B are bytes
+  if (first === undefined) return undefined;
+  const number = Number(`${whole}.${fraction}`);
+  return others.length || fraction.length > 2 || !number ? null : { minus, number, decimals: fraction.length, factor: first };
+}
+
+/** Whether the value is written so once it is rounded. */
+function isShortFor({ minus, number, decimals, factor }: Short, value: string): boolean {
+  const size = Math.abs(Number(value)), tens = 10 ** decimals;
+  if (value.startsWith('-') !== minus || (number >= 1 && size < factor * 0.9995)) return false;     // 600 is not 1K
+  return Math.round(Number((size / factor * tens).toPrecision(15))) === Math.round(number * tens);
+}
+
+/** Large numbers by their length and first two digits, so that few have to be compared with a shortened one. */
+const sizeOf = (number: string): string => {
+  const whole = number.replace(/^-|\..*$/g, '');
+  return `${whole.length} ${whole.slice(0, 2)}`;
+};
+function sizesOf({ number, decimals, factor }: Short): Set<string> {
+  const half = factor / 10 ** decimals / 2, end = Math.floor(number * factor + half), sizes = new Set([sizeOf(String(end))]);
+  for (let at = Math.max(0, Math.floor(number * factor - half)); at < end; at += 10 ** Math.max(0, String(at).length - 2)) sizes.add(sizeOf(String(at)));
+  return sizes;
+}
+
+/** Whether this is one shortened number, such as 57.3K, also if nobody can tell what it means. */
+export function isShortened(text: string, locales: string[]): boolean {
+  return read(text, locales).short !== undefined;
+}
+
+const NO_NUMBER = { numbers: [], beside: '', short: undefined };
 const letters = (text: string): string => text.toLowerCase().replace(/[^\p{L}]/gu, '');
 
-function numbersIn(shown: string): Pick<Reading, 'numbers' | 'beside'> {
+function numbersIn(shown: string, locales: string[]): Pick<Reading, 'numbers' | 'beside' | 'short'> {
   const text = latin(shown).replace(/[\u2212\u2013]/g, '-').replace(/\u2019/g, "'").replace(/\u066b/g, '.').replace(/\u066c/g, ',');
   const [, before = '', digits = '', after = ''] = /^(\D*)(\d(?:.*\d)?)(\D*)$/.exec(text) ?? [];
   // Up to four characters at each end are a currency or "%". Small letters right before the digits are a name: u1, v2.
-  if (/^\p{Ll}+$/u.test(before) || [before, after].some((end) => end.replace(/[ ()+-]/g, '').length > 4)) return NO_NUMBER;
+  const isLong = (end: string): boolean => end.replace(/[ ()+-]/g, '').length > 4;
+  if (/^\p{Ll}+$/u.test(before) || isLong(before)) return NO_NUMBER;
   const minus = before.includes('-') || (before.includes('(') && after.includes(')'));
+  const short = shortIn(minus, digits, after, locales);
+  if (short !== undefined) return { ...NO_NUMBER, short };
+  if (isLong(after)) return NO_NUMBER;
   const grouped = GROUPED.exec(digits);
   const plain = PLAIN.exec(digits);
   const whole = (grouped ?? plain)?.[1]?.replace(/\D/g, '');
@@ -103,7 +192,7 @@ function numbersIn(shown: string): Pick<Reading, 'numbers' | 'beside'> {
   const found: Reading['numbers'] = [{ number: plainNumber(minus, whole, fraction) }];
   if (grouped && plain) found.push({ number: plainNumber(minus, plain[1]!, plain[2]), decimals: 3 });      // 20.000 may be 20 written with three decimals
   if (fraction?.length === 2) found.push({ number: plainNumber(minus, whole + fraction), decimals: 0 });   // 19.99 may be kept as 1999 cents
-  return { numbers: found, beside: digits.length < 3 ? letters(before + after) : '' };
+  return { numbers: found, beside: digits.length < 3 ? letters(before + after) : '', short };
 }
 
 const LONGEST = 200;                                         // the longest day with its time has 135 characters, in 250 languages
@@ -155,9 +244,9 @@ function clockIn(text: string): Reading['clock'] {
 
 let last: Reading | null = null;                             // the same text is often compared with many values
 
-function read(shown: string): Reading {
-  const text = clean(shown);
-  if (last?.text !== text) last = { text, ...numbersIn(text), clock: clockIn(text), days: daysIn(text) };
+function read(shown: string, locales: string[]): Reading {
+  const text = clean(shown), languages = locales.join();
+  if (last?.text !== text || last.languages !== languages) last = { text, languages, ...numbersIn(text, locales), clock: clockIn(text), days: daysIn(text) };
   return last;
 }
 
@@ -233,6 +322,7 @@ function fits(shown: Reading, value: Exclude<Scalar, null>, locales: string[]): 
   const form = formOf(value);
   if (form.kind === 'text') return shown.text === form.text;
   if (shown.text === String(value)) return true;
+  if (form.kind === 'number' && shown.short) return isShortFor(shown.short, form.number);
   if (form.kind === 'number') return shown.numbers.some(({ number, decimals = form.decimals }) => number === form.number && decimals === form.decimals)
     && !(shown.beside && calendarsOf(locales).some((calendar) => calendar.words.has(shown.beside)));
   const { clock, days } = shown;
@@ -242,9 +332,9 @@ function fits(shown: Reading, value: Exclude<Scalar, null>, locales: string[]): 
     (!time || sameTime(time, face, known)) && known.some((calendar) => calendar.namesOf(face.slice(0, 10)).has(name))));
 }
 
-/** Whether this text on screen shows this value. Dates are written the usual ways and compared, never parsed. */
+/** Whether this text on screen shows this value. Dates are written the usual ways and compared, never parsed. 57.3K shows every value that is rounded to it. */
 export function sameValue(text: string, value: Scalar, locales: string[]): boolean {
-  return value !== null && fits(read(text), value, locales);
+  return value !== null && fits(read(text, locales), value, locales);
 }
 
 type Values = Set<Exclude<Scalar, null>>;
@@ -255,6 +345,7 @@ export class ValueIndex<T> {
   private readonly items = new Map<Scalar, Set<T>>();
   private readonly texts = new Map<string, Values>();
   private readonly numbers = new Map<string, Values>();
+  private sizes: Map<string, Values> | null = null;          // the same numbers by their size, once somebody asks for a shortened one
   private readonly local: Faces = new Map();
   private readonly utc: Faces = new Map();
   private readonly days: string[] = [];                      // every local day seen so far
@@ -287,12 +378,16 @@ export class ValueIndex<T> {
 
   /** Every item whose value fits, once, in no particular order. */
   find(text: string, locales: string[]): T[] {
-    const shown = read(text);
+    const shown = read(text, locales);
     if (!shown.text) return [];
     const found = new Set<Exclude<Scalar, null>>(this.texts.get(shown.text));
     const check = (values: Values | undefined): void => values?.forEach((value) => { if (fits(shown, value, locales)) found.add(value); });
     const all = (times: Map<string, Values> | undefined): void => times?.forEach((values) => values.forEach((value) => found.add(value)));
     for (const { number } of shown.numbers) check(this.numbers.get(number));
+    if (shown.short) {
+      this.sizes ??= this.bySize();
+      for (const size of sizesOf(shown.short)) check(this.sizes.get(size));
+    }
     if (shown.clock) {
       const [day, time] = shown.clock.face.split('T');
       for (const faces of shown.clock.utc ? [this.utc] : [this.utc, this.local]) {
@@ -312,10 +407,21 @@ export class ValueIndex<T> {
     return [...new Set([...found].flatMap((value) => [...this.items.get(value)!]))];
   }
 
+  private bySize(): Map<string, Values> {
+    const sizes = new Map<string, Values>();
+    for (const [number, values] of this.numbers) {
+      const size = sizeOf(number), same = sizes.get(size);
+      if (same) values.forEach((value) => same.add(value));
+      else sizes.set(size, new Set(values));
+    }
+    return sizes;
+  }
+
   /** Calls back for every place where this value is looked for. */
   private place(value: Exclude<Scalar, null>, each: (places: Map<string, Values>, key: string) => void): void {
     const form = formOf(value);
     if (form.kind === 'number') each(this.numbers, form.number);
+    if (form.kind === 'number' && this.sizes) each(this.sizes, sizeOf(form.number));
     if (form.kind === 'text') each(this.texts, form.text);
     if (form.kind !== 'date') return;
     for (const [faces, places] of [[form.local, this.local], [form.utc, this.utc]] as const) for (const face of faces) {

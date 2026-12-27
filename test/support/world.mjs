@@ -5,10 +5,13 @@ import { cardView } from '../../dist/shared/sentences.js';
 import { shownAs } from './history.mjs';
 
 const siteOf = (place) => ({ file: place.slice(0, place.lastIndexOf(':')), line: Number(place.slice(place.lastIndexOf(':') + 1)) });
-/** Where a query comes from: a line, or the calls that led to it, the innermost first. After "@": which text of the file it is. */
+/** Where a query comes from: a line, or the calls that led to it, the innermost first. After "@": the function around it, and which call in there. */
 const placeOf = (place) => {
   if (!Array.isArray(place)) return { site: siteOf(place) };
-  const stack = place.map((one) => ({ ...siteOf(one.split('@')[0]), spot: one.split('@')[1] ?? '1' }));
+  const stack = place.map((one) => {
+    const [line, block = one] = one.split('@'), [name, spot = '1'] = block.split(' ');
+    return { ...siteOf(line), block: name, spot };
+  });
   return { site: { file: stack[0].file, line: stack[0].line }, stack };
 };
 const json = (value) => JSON.parse(JSON.stringify(value ?? null));

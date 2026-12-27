@@ -446,6 +446,16 @@ test('a page that forbids the clipboard: the text is copied all the same', async
   assert.equal(await page.inputValue('#paste'), shown);
 });
 
+test('a browser that copies nothing at all: the button says so, and the text is there to be copied by hand', async (t) => {
+  for (const [locale, copy, sentence] of [['en-US', 'Copy for AI', 'The browser did not allow it'], ['tr-TR', 'AI için kopyala', 'Tarayıcı izin vermedi']]) {
+    const { page, card } = await open(t, `${shop}<script>document.execCommand = () => false;</script>`, { locale, headers: { 'permissions-policy': 'clipboard-write=()' } });
+    await altClick(page, '#coins');
+    await card.getByRole('button', { name: copy }).click();
+    await card.getByRole('button', { name: sentence, exact: true }).waitFor();
+    assert.ok(await card.locator('pre').isVisible());
+  }
+});
+
 test('choosing a candidate loads its card', async (t) => {
   const place = (request) => [request, 'app/api/me/route.ts', 9, 5];
   const { page, server, card } = await open(t, shop, { answers: { card: (question) => question.choice === undefined

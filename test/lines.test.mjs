@@ -108,29 +108,62 @@ test('every line that wrote in a request is told once, also when nobody knew yet
 });
 
 test('one table with other columns, and texts without a table: that makes no line a helper', async () => {
-  const w = orders().request('open', 'GET /orders');
-  const texts = [READ, 'select status from orders', 'select id from archive.orders order by id limit $1', 'begin', 'set local lock_timeout = 100', 'select 1',
-    "select set_config('app.user', $1, true)", 'commit', 'nonsense'];
-  for (const text of texts) w.sql('open', [HELPER, PAGE], text);
+  const w = orders().request('open', 'GET /orders').request('more', 'GET /more');
+  const texts = [READ, 'select status from orders', 'select id from archive.orders order by id limit $1'];
+  const without = ['begin', 'set local lock_timeout = 100', 'select 1', "select set_config('app.user', $1, true)", 'commit', 'nonsense'];
+  // Each from a line of its own: with a second kind the queries would belong to those.
+  for (const [i, text] of texts.entries()) w.sql('open', [HELPER, `app/orders/page.tsx:${i + 1}`], text);
+  for (const [i, text] of without.entries()) w.sql('more', [HELPER, `app/more/page.tsx:${i + 1}`], text);
   assert.deepEqual(new Set(await linesOf(w, 'open')), new Set([HELPER]));
 });
 
-test('every line of the stack sends several kinds: the one with the fewest, of two the inner one', async () => {
-  const SERVICE = 'lib/service.ts:20', ROUTE = 'app/route.ts:5', OTHER = 'app/other.ts:7', texts = [READ, WRITE, 'select name from users'];
-  const w = orders().request('a', 'GET /a').request('b', 'GET /b').request('c', 'GET /c');
-  for (const text of texts) w.sql('a', [HELPER, OTHER], text);
-  for (const text of texts.slice(0, 2)) w.sql('b', [HELPER, SERVICE, ROUTE], text);
-  assert.deepEqual(new Set(await linesOf(w, 'b')), new Set([SERVICE]));
-  assert.deepEqual(new Set(await linesOf(w, 'a')), new Set([HELPER]));
-  for (const text of texts) w.sql('c', [HELPER, SERVICE, OTHER], text);
-  assert.deepEqual(new Set(await linesOf(w, 'b')), new Set([ROUTE]), 'the inner one has more by now');
+test('Prisma: model and action are the kind. Raw SQL that the event does not show, and what Drizzle made of a query, are none', async () => {
+  const lines = new Lines(), helper = { file: 'lib/repository.ts', line: 8, block: 'find', spot: '1' };
+  const send = async (line, via, model, action) => {
+    const stack = [helper, { file: 'app.ts', line, block: `${line}`, spot: '1' }];
+    return (await lines.place({ t: 'objects', via, model, action, site: null, stack })).site;
+  };
+  const first = await send(1, 'prisma', 'User', 'findUnique');
+  await send(2, 'prisma', 'User', 'findUnique');
+  await send(3, 'prisma', null, 'queryRaw');
+  await send(4, 'drizzle', 'orders', 'findMany');
+  assert.deepEqual(first, { file: 'lib/repository.ts', line: 8 });
+  await send(5, 'prisma', 'Order', 'findUnique');
+  assert.deepEqual(first, { file: 'app.ts', line: 1 });
+});
+
+test('a line that sends several tables itself keeps its queries: they all come through whoever calls it', async () => {
+  const LOOP = 'lib/clean.ts:7', texts = ['delete from orders', 'delete from users', 'delete from carts'];
+  const w = orders().request('a', 'GET /a').request('b', 'GET /b');
+  // Before the first `await` V8 names the place of the call, afterwards that of the `await` around it.
+  for (const [i, text] of texts.entries()) w.sql('a', [LOOP, i ? 'app/a.ts:3@a await' : 'app/a.ts:4@a call'], text);
+  assert.deepEqual(await linesOf(w, 'a'), [LOOP, LOOP, LOOP]);
+  w.sql('b', [LOOP, 'app/b.ts:5@b call'], texts[0]).sql('b', [LOOP, 'app/b.ts:5@b await'], texts[1]).sql('b', [LOOP, 'app/b.ts:5@b await'], texts[2]);
+  assert.deepEqual([await linesOf(w, 'a'), await linesOf(w, 'b')], [[LOOP, LOOP, LOOP], [LOOP, LOOP, LOOP]]);
+});
+
+test('a line that sends several tables, for somebody who does not wait: what V8 cannot tell the caller of proves nothing', async () => {
+  const LOOP = 'lib/clean.ts:7', w = orders().request('a', 'GET /a');
+  w.sql('a', [LOOP, 'app/a.ts:3@a'], 'delete from orders').sql('a', [LOOP], 'delete from users').sql('a', [LOOP], 'delete from carts');
+  assert.deepEqual(await linesOf(w, 'a'), [LOOP, LOOP, LOOP]);
+});
+
+test('a helper on a helper, and one that only one function has used yet', async () => {
+  const ONE = 'lib/one.ts:4', w = orders().request('a', 'GET /a').request('b', 'GET /b');
+  w.sql('a', [HELPER, ONE, 'app/a.ts:3@a'], READ).sql('a', [HELPER, ONE, 'app/a.ts:4@a'], WRITE);
+  assert.deepEqual(await linesOf(w, 'a'), [HELPER, HELPER], 'it could be a line that always sends both');
+  w.sql('b', [HELPER, ONE, 'app/b.ts:5@b'], 'select name from users');
+  assert.deepEqual([await linesOf(w, 'a'), await linesOf(w, 'b')], [[HELPER, HELPER], [HELPER]], 'both came through the other helper');
+  w.sql('b', [HELPER, 'app/b.ts:6@b'], 'select id from carts');
+  assert.deepEqual([await linesOf(w, 'a'), await linesOf(w, 'b')], [['app/a.ts:3', 'app/a.ts:4'], ['app/b.ts:5', 'app/b.ts:6']]);
 });
 
 test('after an edit a helper is still known in its new line, and another query in a line where one was makes no helper', async () => {
   const LIST = 'lib/queries.ts:11', SHOP = 'app/shop/page.tsx:3', HOME = 'app/page.tsx:5', w = orders().request('before', 'GET /').request('after', 'GET /');
   w.sql('before', [`${LIST}@1`, SHOP], READ).sql('after', [`${LIST}@2`, HOME], 'select name from users');
   assert.deepEqual([await linesOf(w, 'before'), await linesOf(w, 'after')], [[LIST], [LIST]]);
-  w.sql('before', [HELPER, PAGE], READ).sql('before', [HELPER, ACTION], WRITE).request('later', 'GET /').sql('later', ['lib/db.ts:7', PAGE], READ);
+  w.sql('before', ['lib/db.ts:6@one', PAGE], READ).sql('before', ['lib/db.ts:6@one', ACTION], WRITE);
+  w.request('later', 'GET /').sql('later', ['lib/db.ts:7@one', PAGE], READ);
   assert.deepEqual(await linesOf(w, 'later'), [PAGE]);
 });
 
@@ -142,9 +175,9 @@ test('a query of which only the line is known keeps it: one object for one line'
 });
 
 test('10,000 stacks are kept, those that were used last, and a helper stays known', async () => {
-  const lines = new Lines(), helper = { file: 'db.ts', line: 6, spot: '1' };
+  const lines = new Lines(), helper = { file: 'db.ts', line: 6, block: 'query', spot: '1' };
   const send = async (line, text = READ) => {
-    const { site } = await lines.place({ t: 'sql', site: null, text, stack: [helper, { file: 'app.ts', line, spot: `${line}` }] });
+    const { site } = await lines.place({ t: 'sql', site: null, text, stack: [helper, { file: 'app.ts', line, block: `${line}`, spot: '1' }] });
     return site;
   };
   const [first, second] = [await send(1), await send(2, WRITE)];
@@ -153,5 +186,5 @@ test('10,000 stacks are kept, those that were used last, and a helper stays know
   assert.notEqual(await send(1), first);
   assert.deepEqual(await send(1), first);
   assert.equal(await send(3), await send(3));
-  assert.deepEqual([lines.stacks.size, lines.calls.size], [10_000, 10_001]);
+  assert.deepEqual([lines.stacks.size, lines.codes.size], [10_000, 20_002]);
 });

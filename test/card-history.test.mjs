@@ -609,7 +609,7 @@ test('the key of a row has two columns', async () => {
 
 test('an atomic write, then an UPDATE for a whole level: Buy may not be the one who wrote the value', async () => {
   const after = (w, coins = 500) => wallet(w, 'again', coins), start = () => wallet(players(), 'me', 100);
-  const unsure = { unseen: 'maybe', written: 'not seen', before: `unknown value, "Buy", ${BUY}:31`, notes: [UNKNOWN_ROW] };
+  const unsure = { unseen: 'maybe', written: 'not seen', before: undefined, notes: [UNKNOWN_ROW] };          // Buy may have written it, so it is not named as the one before
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, 500), unsure);
   assert.deepEqual(await told(after(bonus(buy(start(), '70'))), 500, 500), { ...unsure, before: `70, "Buy", ${BUY}:31` }, 'for comparison: a plain number');
   const sure = { unseen: 'no', written: `"Buy", ${BUY}:31`, before: '100, read with GET /api/me, app/api/me/route.ts:6', notes: [] };
@@ -867,7 +867,7 @@ test('a value from a server without the tool: the card and the text for the AI s
     assert.ok(tr.prompt.startsWith(`Ekrandaki değer: 41 (sayfa /, "Azul" yazısının yanında)\nKaynak: ${WITHOUT.tr.data}\n`), tr.prompt);
   }
 
-  const noQuery = 'I have not seen this app use a database yet. I can only show where values from Postgres come from.', missing = 'I did not find this value in what the page read.';
+  const noQuery = 'I have not seen this app use pg, Drizzle on pg or Prisma yet. I can only explain values that these read from Postgres.', missing = 'I did not find this value in what the page read.';
   assert.equal(source(await ask(fromBeyond(stockShop()), 'en', [])), WITHOUT.en.data, 'nobody knows which answer had it, and nothing else on the page could');
   assert.equal(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [])), missing, 'it may have come from the other answer');
   assert.match(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [inAnswer('list', 'total', { total: 41 })])), /^This did not come from the database as it is/, 'it did');

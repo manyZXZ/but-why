@@ -175,6 +175,39 @@ test('days and times as Intl writes them in 35 languages', () => {
   assert.deepEqual(wrong, []);
 });
 
+test('a shortened number: every value that is written so after rounding, and none by its first digits', () => {
+  const all = [3, 4, 57, 57.3, 573, 600, 999, 999.5, 1000, 1200, 1204.5, 1499, 1500, 3000, 4853, 56_500, 57_250, 57_300, '57312', 57_349, 57_350, 57_500, 1_150_000, 1_249_999, 1_250_000, 2_600_000_000, 3_000_000_000, 3_000_000_000_000, -57_300];
+  for (const [text, locales, ...values] of [
+    ['57.3K', ['en-US'], 57_250, 57_300, '57312', 57_349], ['57.3K+', ['en-US'], 57_250, 57_300, '57312', 57_349], ['57K', ['en-US'], 56_500, 57_250, 57_300, '57312', 57_349, 57_350], ['57.30k', ['en-US'], 57_300],
+    ['1K', ['en-US'], 999.5, 1000, 1200, 1204.5, 1499], ['4.9K', ['en-US'], 4853], ['$1.2M', ['en-US'], 1_150_000, 1_249_999], ['1.2 million', ['en-US'], 1_150_000, 1_249_999], ['1.2 M', ['en-US'], 1_150_000, 1_249_999],
+    ['3B', ['en-US'], 2_600_000_000, 3_000_000_000], ['-57.3K', ['en-US'], -57_300], ['\u221257.3K', ['en-US'], -57_300],
+    // By the language of the page: a B is a thousand in Turkish, a billion in Spanish.
+    ['57,3\u00a0B', ['tr'], 57_250, 57_300, '57312', 57_349], ['57,3 B', ['en-US', 'tr'], 57_250, 57_300, '57312', 57_349], ['57,3B', ['tr'], 57_250, 57_300, '57312', 57_349], ['57,3 bin', ['tr'], 57_250, 57_300, '57312', 57_349], ['3 B', ['tr'], 3000],
+    ['1,2 Mn', ['tr'], 1_150_000, 1_249_999], ['3 Mr', ['tr'], 2_600_000_000, 3_000_000_000], ['3 B', ['es'], 3_000_000_000_000], ['3000 M', ['es'], 3_000_000_000], ['1,2 Mio. €', ['de'], 1_150_000, 1_249_999], ['1,2 Mn TL', ['tr'], 1_150_000, 1_249_999], ['1,2 Mio €', ['de'], 1_150_000, 1_249_999],
+    ['57.3K', ['tr'], 57_250, 57_300, '57312', 57_349], ['57,3K', ['de'], 57_250, 57_300, '57312', 57_349], ['5.7\u4e07', ['ja'], 56_500, 57_250, 57_300, '57312', 57_349, 57_350],
+    // English and Turkish do not agree, and people write a dot and no space in every language.
+    ['3B', ['tr']], ['3B', ['en', 'tr']], ['57.3B', ['en', 'tr']], ['1,200K', ['en-US']],
+    // Bytes, minutes and the color of a lamp.
+    ['3 B', ['en-US'], 3], ['3 B', ['tr'], 3000], ['3m', ['en-US'], 3], ['3000K', ['en-US'], 3000], ['57 kg', ['en-US'], 57], ['4 KEYS', ['en-US'], 4],
+  ]) assert.deepEqual(all.filter((value) => sameValue(text, value, locales)), values, `"${text}" in ${locales}`);
+  assert.ok(sameValue('3B', '3B', ['en', 'tr']), 'the name of a flat');
+});
+
+test('what Intl writes for a shortened number fits it, in every language', () => {
+  const wrong = [];
+  for (const language of languages) for (const options of [{}, { maximumFractionDigits: 1 }, { maximumFractionDigits: 0 }, { compactDisplay: 'long' }, { style: 'currency', currency: 'EUR' }]) {
+    const format = new Intl.NumberFormat(language, { notation: 'compact', ...options });
+    for (const value of [1_000, 1_249, 4_853, 21_000, 52_000, 57_312, 949_000, 1_234_567, 45_600_000, 3_000_000_000]) {
+      const text = format.format(value), types = format.formatToParts(value).map(({ type }) => type);
+      if (!types.includes('compact') || !types.includes('integer')) continue;
+      if (/\p{L}EUR/u.test(text)) continue;                  // "1 kEUR" in Mexico, up to ICU 76: it looks like a word, as "4 KEYS" does
+      if (!sameValue(text, value, [language])) wrong.push(`${language}: ${text} for ${value}`);
+      for (const other of [value * 1.6, value / 1.6]) if (sameValue(text, other, [language])) wrong.push(`${language}: ${text} for ${other}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('a text that is longer than any date takes no time', () => {
   const longest = 'Montag, 7. Dezember 2026 um 12:05:00 Osteurop\u00e4ische Normalzeit';
   assert.ok(sameValue(longest, at, ['de']));
@@ -200,7 +233,7 @@ test('the index finds what looking at every value finds, also after values were 
   const texts = Array.from({ length: 300 }, () => {
     const language = pick(locales);
     const date = new Date(day());
-    return pick([() => String(random(300)), () => (random(3000) / 100).toLocaleString(language, { style: 'currency', currency: 'USD' }), () => (random(40) * 1000).toLocaleString(language),
+    return pick([() => String(random(300)), () => (random(40) * 987).toLocaleString(language, { notation: 'compact' }), () => (random(3000) / 100).toLocaleString(language, { style: 'currency', currency: 'USD' }), () => (random(40) * 1000).toLocaleString(language),
       () => (random(3000) / 1000).toFixed(3), () => `Name ${random(80)}`, () => `u${random(50)}`, () => 'true', () => '', () => '-', () => date.toLocaleDateString(language),
       () => date.toLocaleString(language), () => date.toLocaleDateString(language, { month: 'short', day: 'numeric' }), () => date.toISOString(), () => date.toISOString().slice(0, 10),
       () => date.toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }), () => `${pad(random(24))}:${pad(random(60))}`, () => `0${random(99)}`])();
