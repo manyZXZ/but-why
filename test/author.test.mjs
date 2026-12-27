@@ -103,6 +103,8 @@ const no = {
   'a parameter without brackets has it': ["const sql = '" + BY_ID + "';\nconst run = sql => §pool.query(sql);", BY_ID],
   'a parameter in braces has it, in a function around the call': ["const sql = '" + BY_ID + "';\nfunction run({ sql, params }) { return retry(async () => { return await §pool.query(sql, params); }); }", BY_ID],
   'another function has a parameter with this text': ["const run = (text) => §pool.query(text);\nconst all = (text = '" + BY_ID + "') => run(text);", BY_ID],
+  'the function around it has a parameter of the same name, with this text': ["function f(text) { text = '" + BY_ID + "'; const run = (text) => §pool.query(text); }", BY_ID],
+  'the name is imported, and another function has it as a parameter with this text': ["import { text } from './texts';\nconst all = (text = '" + BY_ID + "') => run(text);\n§run(text);", BY_ID],
   'the text stands between two comparisons': ["f(§size(text) < most, '" + BY_ID + "', a > b);", BY_ID],
   'the constant comes from another file': ["import { TEXT } from './texts';\n§run(TEXT);", BY_ID],
   'a helper that gets the name of the text': ["const Q = { rich: 'select id from players' };\nconst run = (key) => pool.§query(Q[key]);", 'select id from players'],

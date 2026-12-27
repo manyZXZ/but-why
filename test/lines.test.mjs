@@ -149,7 +149,7 @@ test('a line that sends several tables, for somebody who does not wait: what V8 
 });
 
 test('one function that reaches the same tables through several helpers: only what came through this one counts', async () => {
-  const FIND = 'lib/find.ts:3', LIST = 'lib/list.ts:4', w = orders().request('a', 'GET /a').request('b', 'GET /b');
+  const FIND = 'lib/repository.ts:3@find', LIST = 'lib/repository.ts:8@list', w = orders().request('a', 'GET /a').request('b', 'GET /b');
   w.sql('a', [FIND, 'app/a.ts:5@a'], READ).sql('a', [LIST, 'app/a.ts:5@a'], 'select name from users');
   w.sql('b', [FIND, 'app/b.ts:7@b'], 'select name from users').sql('b', [LIST, 'app/b.ts:7@b'], READ);
   assert.deepEqual([await linesOf(w, 'a'), await linesOf(w, 'b')], [['app/a.ts:5', 'app/a.ts:5'], ['app/b.ts:7', 'app/b.ts:7']]);
