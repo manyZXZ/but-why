@@ -19,6 +19,8 @@ export interface TableWrite extends Seen { table: TableName | null; columns: str
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
 export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean }  // type: pg_type.typname, 'enum' for an enum
+export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
+  timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
 export type Models = Record<string, { schema: string | null; table: string;
   fields: { name: string; column: string; kind: 'scalar' | 'enum' | 'object'; type: string; labels: Record<string, string> | null }[] }>;  // labels: enum name -> its name in the database
 
@@ -33,7 +35,7 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'child'; parent: string; id: string | null; at: number }                  // parent led to another watched request; null: no answer came from the local server
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
   | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null; at: number }
-  | { t: 'catalog'; db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[] }
+  | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
 

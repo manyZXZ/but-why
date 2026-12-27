@@ -1,0 +1,99 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { freePort } from './postgres.mjs';
+
+const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
+const windows = process.platform === 'win32';
+
+/** A small collector that only keeps what it gets. */
+export async function startReceiver() {
+  const events = [];
+  const token = randomUUID();
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
+      if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      if (request.url === '/events') events.push(...JSON.parse(body));
+      response.end();
+    });
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  return { events, url: `http://127.0.0.1:${server.address().port}`, token,
+    stop: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
+}
+
+export const watchedEnv = ({ url, token }, root) => ({ NODE_OPTIONS: `--require="${register}"`, BUT_WHY_URL: url, BUT_WHY_TOKEN: token,
+  BUT_WHY_ROOT: root, BUT_WHY_RUN: randomUUID(), NEXT_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1' });
+
+export async function until(condition, what = 'the condition', ms = 20_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await condition();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`Waited ${ms} ms for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+export async function stopTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const gone = new Promise((resolve) => child.once('exit', resolve));
+  if (windows) await promisify(execFile)('taskkill', ['/PID', String(child.pid), '/T', '/F']).catch(() => {});
+  else process.kill(-child.pid, 'SIGKILL');
+  await gone;
+}
+
+/** Starts an app under the tool. It listens on `PORT`. `command` is the program and its arguments. */
+export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) {
+  const receiver = await startReceiver();
+  const port = await freePort();
+  const output = [];
+  const child = spawn(command[0], command.slice(1), { cwd, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...watchedEnv(receiver, cwd), PORT: String(port), ...env } });
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (part) => output.push(part));
+  const answers = () => new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
+  });
+  await until(async () => {
+    if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}:\n${output.join('')}`);
+    return answers();
+  }, 'the app', 60_000);
+  const entry = command.slice(1).find((part) => /\.[cm]?[jt]sx?$/.test(part));
+  const site = (file, mark) => {
+    const line = readFileSync(path.join(cwd, file), 'utf8').split('\n').findIndex((text) => text.trimEnd().endsWith(`// ${mark}`)) + 1;
+    if (!line) throw new Error(`No "// ${mark}" in ${file}`);
+    return { file, line };
+  };
+  return {
+    url: `http://127.0.0.1:${port}`, events: receiver.events, output, site,
+    lineOf: (name) => site(entry, name).line,
+    async get(address, options) {
+      const response = await fetch(`http://127.0.0.1:${port}${address}`, options);
+      return { id: new URL(address, 'http://a').searchParams.get('id'), requestId: response.headers.get('x-but-why-request'),
+        status: response.status, body: await response.text() };
+    },
+    async stop() {
+      await stopTree(child);
+      await receiver.stop();
+    },
+  };
+}
+
+/** Runs a script of test/fixtures/ and returns the JSON it prints, with the tool or without it. */
+export async function runScript(file, { watch = false, env = {} } = {}) {
+  const receiver = watch ? await startReceiver() : null;
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL(`../fixtures/${file}`, import.meta.url))],
+      { env: { ...process.env, ...(receiver ? watchedEnv(receiver, process.cwd()) : {}), ...env }, maxBuffer: 1 << 28 });
+    const result = JSON.parse(stdout);
+    return result;
+  } finally {
+    await receiver?.stop();
+  }
+}
