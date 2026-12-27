@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shownAs } from './support/history.mjs';
-import { cardView } from '../dist/shared/sentences.js';
+import { actionView, cardView } from '../dist/shared/sentences.js';
 import { inAnswer, inReact, world } from './support/world.mjs';
 
 // Flows that only the real history delivers: child requests, rows that come back from a write, table writes whose row is known.
@@ -287,6 +287,44 @@ test('an atomic write, then an UPDATE for a whole level: Buy may not be the one 
   assert.deepEqual(await told(after(bonus(buy(start()))), 500, undefined), { ...unsure, unseen: 'no', notes: ['I could not read the current value.'] }, 'the database gives no answer');
   assert.deepEqual(await told(bonus(after(buy(start()), 70)), 70, 500), { ...sure, unseen: 'maybe', notes: [UNKNOWN_ROW] }, 'changed after the page read it');
   assert.deepEqual(await told(after(buy(start()), 70), 70, 500), { ...sure, unseen: 'yes', notes: ['Current value: 500. I did not see this change.'] }, 'the page read what Buy left, so somebody else did it');
+});
+
+// ---- Not saved: the write that failed is named, not one that had nothing to change
+
+const ADDRESSES = 'app/api/addresses/route.ts';
+const addresses = () => world({ addresses: { id: 'int4!', user_id: 'text', city: 'text', is_default: 'bool' } }, { Address: ['addresses', { id: 'Int', user_id: 'String', city: 'String', is_default: 'Boolean' }] });
+const saveAddress = (w) => w.request('save', 'POST /api/addresses', { click: 'Save' });
+/** The first line and the cause, as the card and the text for the AI give them. */
+async function lastOf(w, lang = 'en') {
+  const last = await w.last(['save'], '/addresses', lang), [cause] = actionView(last, lang).causes;
+  assert.ok(last.prompt.includes(cause.title), last.prompt);
+  return [last.line, cause.title, ...cause.text];
+}
+
+test('the first address of a user: "unset the old default" changes 0 rows, then the INSERT fails', async () => {
+  const nothing = 'UPDATE addresses SET is_default = false WHERE user_id = $1', insert = 'INSERT INTO addresses (user_id, city, is_default) VALUES ($1, $2, true)';
+  const run = (error, tx) => {
+    const w = tx ? saveAddress(addresses()).tx(tx, 'begin') : saveAddress(addresses());
+    w.sql('save', `${ADDRESSES}:12`, nothing, ['u1'], { rowCount: 0, tx }).sql('save', `${ADDRESSES}:15`, insert, ['u1', null], { tx, error });
+    return (tx ? w.tx(tx, 'rollback') : w).response('save', 500);
+  };
+  const missing = { code: '23502', message: 'null value in column "city" violates not-null constraint' }, twice = { code: '23505', message: 'duplicate key value violates unique constraint "addresses_pkey"' };
+  for (const tx of ['t1', null]) for (const error of [missing, twice]) assert.deepEqual(await lastOf(run(error, tx)), ['"Save", POST /api/addresses, 500, no write seen',
+    'Not saved: the request returned 500, I saw no write.', `Database error: ${error.message} (${ADDRESSES}:15)`]);
+  assert.deepEqual(await lastOf(run(missing, 't1'), 'tr'), ['"Save", POST /api/addresses, 500, yazma görülmedi', 'Kayıt olmadı: istek 500 döndü, yazma görmedim.', `Veritabanı hatası: ${missing.message} (${ADDRESSES}:15)`]);
+});
+
+test('no write failed: the last one that changed 0 rows made the request fail', async () => {
+  const guard = saveAddress(addresses()).sql('save', `${ADDRESSES}:12`, 'UPDATE addresses SET is_default = false WHERE user_id = $1', ['u1'], { rowCount: 0 })
+    .sql('save', `${ADDRESSES}:19`, 'UPDATE addresses SET city = $1 WHERE id = $2', ['Bursa', 99], { rowCount: 0 }).response('save', 404);
+  assert.deepEqual(await lastOf(guard), ['"Save", POST /api/addresses, 404, 0 rows changed', `Not saved: the write at ${ADDRESSES}:19 changed 0 rows.`]);
+
+  // Prisma: a row that is not there is an error, too.
+  const message = 'An operation failed because it depends on one or more records that were required but not found. No record was found for an update.';
+  const prisma = saveAddress(addresses()).prisma('save', `${ADDRESSES}:12`, 'Address', 'updateMany', { where: { user_id: 'u1' }, data: { is_default: false } }, { count: 0 })
+    .prisma('save', `${ADDRESSES}:19`, 'Address', 'update', { where: { id: 99 }, data: { city: 'Bursa' } }, null, { error: { code: 'P2025', message } }).response('save', 500);
+  const [line, title] = await lastOf(prisma);
+  assert.deepEqual([line, title], ['"Save", POST /api/addresses, 500, 0 rows changed', `Not saved: the write at ${ADDRESSES}:19 changed 0 rows.`]);
 });
 
 // ---- Secrets: what the page or a request on the card has met does not leave the collector, wherever it stands

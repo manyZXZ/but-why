@@ -282,11 +282,15 @@ function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): st
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
 }
 
-function endingText({ status, writes, rolledBack, errors, tableWrites }: RequestInfo, t: Texts): string {
+/** P2025 says that a row was not there: that write is among those that changed 0 rows. */
+const hasFailedWrite = ({ errors }: RequestInfo): boolean => errors.some(({ write, code }) => write && code !== 'P2025');
+
+function endingText(request: RequestInfo, t: Texts): string {
+  const { status, writes, rolledBack, tableWrites } = request;
   if (status === null) return t.running;
   if (writes > 0) return t.writesSeen(writes);
   if (rolledBack) return t.rolledBack;
-  if (status < 400 && errors.some(({ write, code }) => write && code !== 'P2025')) return t.writeFailed;
+  if (hasFailedWrite(request)) return status < 400 ? t.writeFailed : t.writesSeen(0);
   return tableWrites.some(({ rows }) => rows === 0) ? t.noRows : t.writesSeen(0);
 }
 
@@ -304,10 +308,11 @@ export function openLine(request: Pick<RequestInfo, 'method' | 'path' | 'label'>
 function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): string {
   const place = (site: Seen['site']): string | null => placeText({ requestId: request.id, site }, changedFiles, t);
   const { reason } = diagnosis as Extract<Diagnosis, { kind: 'not-saved' }>;
-  const status = request.status!, unchanged = request.tableWrites.find(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine);
+  // A request ends with an error at its last write. The ones before it may have had nothing to change.
+  const status = request.status!, unchanged = request.tableWrites.filter(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine).at(reason === 'error' ? -1 : 0);
   if (reason === 'rejected') return t.notSavedFailed(status);
   if (reason === 'error' && request.rolledBack) return t.notSavedRolledBack(status, place(request.rolledBack)!);
-  return unchanged ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
+  return unchanged && (reason === 'zero-rows' || !hasFailedWrite(request)) ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
 }
 
 /** The first failed write explains the others: they only say that the transaction is over. */
