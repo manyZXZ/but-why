@@ -9,3 +9,9 @@ export async function readCell(_cell: Cell, db: string): Promise<string | null |
 }
 
 export async function refreshCatalog(_db: string): Promise<void> {}
+
+/** Called with the app's client at its first query on this database: reads later go through a connection of our own with the same settings. */
+export function readWithPg(_db: string, _client: object): void {}
+
+/** The same for a Prisma client. */
+export function readWithPrisma(_db: string, _client: object): void {}
