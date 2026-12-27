@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { card, failedSave, lostWrite, read, startPage } from './support/overlay.mjs';
 
@@ -18,9 +20,12 @@ const shop = `${recorder}<h1>Profile</h1><p>Coins <b id="coins">20</b></p><p id=
 const kinds = { 20: 'strong', Ada: 'weak', '1,204': 'cache', 'Old mug': 'strong', 41: 'computed', 42: 'candidates' };
 const xray = ({ items }) => items.map(({ text }) => ({ kind: kinds[text] ?? 'missing', stale: text === 'Old mug' }));
 
-/** Opens a page in a browser profile of its own. `said`: everything in its console, and every error that nobody handled. */
-async function open(t, body = shop, { answers, headers, ...options } = {}) {
-  const server = await startPage(body, { xray, card: lostWrite, last: failedSave, ...answers }, headers);
+/**
+ * Opens a page in a browser profile of its own. `said`: everything in its console, and every error that nobody handled.
+ * `late`: scripts by their address, each held back until `arrive[address]()`. The page need not have loaded then.
+ */
+async function open(t, body = shop, { answers, headers, head, late, ...options } = {}) {
+  const server = await startPage(body, { xray, card: lostWrite, last: failedSave, ...answers }, headers, head);
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 900, height: 700 }, ...options });
   t.after(async () => {
     await context.close();
@@ -30,8 +35,16 @@ async function open(t, body = shop, { answers, headers, ...options } = {}) {
   page.setDefaultTimeout(8_000);
   page.on('console', (message) => said.push(`${message.type()}: ${message.text()}`));
   page.on('pageerror', (error) => said.push(`pageerror: ${error}`));
-  await page.goto(server.url);
-  return { page, server, said, box: page.locator('but-why'), card: page.locator('but-why .card'), corner: page.locator('but-why .corner'), lines: page.locator('but-why .marks i') };
+  const arrive = {};
+  for (const [address, script] of Object.entries(late ?? {})) {
+    const held = new Promise((resolve) => { arrive[address] = resolve; });
+    await page.route(`**${address}`, async (route) => {
+      await held;
+      await route.fulfill({ contentType: 'text/javascript', body: script });
+    });
+  }
+  await page.goto(server.url, { waitUntil: late ? 'commit' : 'load' });
+  return { page, server, said, arrive, box: page.locator('but-why'), card: page.locator('but-why .card'), corner: page.locator('but-why .corner'), lines: page.locator('but-why .marks i') };
 }
 
 /** Alt+click in the middle of an element, like a hand does it: Playwright's own click would wait for a disabled button. */
@@ -129,6 +142,114 @@ test('a click with Alt or on the card is no click in the app: no request gets it
   assert.equal((await poll()).label, '42');
 });
 
+test('a click that no pointer made reaches the app while the tool is on: an access key, a shortcut, Enter, a click of the app itself', async (t) => {
+  const { page, card, corner } = await open(t, `<button id="save" accesskey="s">Save</button> <button id="new">New</button> <a id="file" href="/file" download>41</a> <script>
+    window.log = [];
+    for (const element of document.querySelectorAll('button, a')) element.addEventListener('click', (event) => { if (element.id === 'file') event.preventDefault(); log.push(element.id); });
+    document.getElementById('save').addEventListener('click', () => fetch('/api/items', { method: 'POST' }));
+    document.addEventListener('keydown', (event) => { if (event.altKey && event.code === 'KeyN') document.getElementById('new').click(); });</script>`);
+  const log = async () => {
+    await page.waitForFunction(() => window.log.length);
+    return page.evaluate(() => window.log.splice(0));
+  };
+  // The browser finds an access key by its text, and Playwright sends no text while Alt is down.
+  const cdp = await page.context().newCDPSession(page), s = { key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: process.platform === 'darwin' ? 3 : 1 };
+  await page.keyboard.down('Alt');
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: 's', unmodifiedText: 's', ...s });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...s });
+  await page.keyboard.up('Alt');
+  assert.deepEqual(await log(), ['save']);
+  assert.equal(await page.evaluate(() => window.__BUT_WHY_PAGE__.requests.at(-1).label), 'Save');
+  await page.keyboard.press('Alt+n');
+  assert.deepEqual(await log(), ['new']);
+
+  await page.keyboard.press('Shift');                        // the next press is not the second one of two
+  await page.keyboard.press('Alt');
+  await page.evaluate(() => document.getElementById('file').click());                        // between two taps on Alt: they lock the mode all the same
+  await page.keyboard.press('Alt');
+  await corner.getByText('Clicks open the card until you press Esc.').waitFor();
+  await page.evaluate(() => document.getElementById('file').click());
+  await page.focus('#new');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await log(), ['file', 'file', 'new']);
+  await page.click('#file');
+  await card.getByRole('heading', { name: 'Why 41?' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.log), []);
+});
+
+/** A script with which React takes over the whole document. */
+async function takeover(version) {
+  const root = fileURLToPath(new URL('..', import.meta.url)), suffix = version === 19 ? '' : `-${version}`;
+  const { outputFiles: [{ text }] } = await build({
+    stdin: { resolveDir: root, loader: 'jsx', contents: `
+      import * as React from 'react';
+      import { hydrateRoot } from 'react-dom/client';
+      const App = () => {
+        const [coins, setCoins] = React.useState(20);
+        React.useEffect(() => { window.taken = true; }, []);
+        return <html lang="en"><head><link rel="icon" href="data:," /></head><body><b id="coins">{coins}</b><button id="buy" onClick={() => setCoins(coins - 1)}>Buy</button></body></html>;
+      };
+      hydrateRoot(document, <App />);` },
+    bundle: true, write: false, format: 'iife', charset: 'utf8', logLevel: 'error', define: { 'process.env.NODE_ENV': '"development"' },
+    alias: { react: `${root}/node_modules/react${suffix}`, 'react-dom': `${root}/node_modules/react-dom${suffix}` },
+  });
+  return text;
+}
+
+const served = '<b id="coins">20</b><button id="buy">Buy</button>';
+
+for (const version of [18, 19]) {
+  test(`React ${version} takes over the whole page long after it has loaded, with lines and a card on it: it finds what the server wrote`, async (t) => {
+    const { page, box, card, lines, said, arrive } = await open(t, `${served}<script type="module">import('/react.js')</script>`, { late: { '/react.js': await takeover(version) } });
+    await page.waitForLoadState('load');
+    const value = await page.$('#coins');
+    await altClick(page, '#coins');
+    await card.getByRole('heading', { name: 'Why 20?' }).waitFor();
+    await page.keyboard.down('Alt');
+    await lines.first().waitFor();
+    arrive['/react.js']();
+    await page.waitForFunction(() => window.taken);
+    assert.equal(await value.evaluate((element) => element.isConnected), true);
+    assert.deepEqual(said.filter((line) => !line.includes('React DevTools')), []);
+    assert.deepEqual([await lines.count() > 0, await card.isVisible()], [true, true]);
+    await page.keyboard.up('Alt');
+    await page.keyboard.press('Escape');
+    await gone(box);
+    await page.click('#buy');
+    assert.equal(await page.textContent('#coins'), '19');
+  });
+
+  test(`React ${version} takes over the whole page while it is still arriving: the tool waits, then shows what was asked`, async (t) => {
+    const { page, box, card, lines, said, arrive } = await open(t, `${served}<script async src="/react.js"></script><script src="/rest.js"></script>`, { late: { '/react.js': await takeover(version), '/rest.js': '' } });
+    await page.locator('#buy').waitFor();
+    const value = await page.$('#coins');
+    await altClick(page, '#coins');
+    await page.keyboard.down('Alt');
+    assert.equal(await box.count(), 0);
+    arrive['/react.js']();
+    await page.waitForFunction(() => window.taken);
+    await card.getByRole('heading', { name: 'Why 20?' }).waitFor();
+    await lines.first().waitFor();
+    assert.equal(await page.evaluate(() => document.readyState), 'loading');
+    assert.equal(await value.evaluate((element) => element.isConnected), true);
+    assert.deepEqual(said.filter((line) => !line.includes('React DevTools')), []);
+    assert.equal(await page.locator('html > but-why').count(), 1);
+  });
+}
+
+test('Alt and a click before the page has a body: the lines come once the page is there', async (t) => {
+  const { page, lines, box, said, arrive } = await open(t, shop, { head: '<script src="/slow.js"></script>', late: { '/slow.js': '' } });
+  await page.waitForFunction(() => document.scripts.length);
+  assert.equal(await page.evaluate(() => document.body), null);
+  await page.keyboard.down('Alt');
+  await page.mouse.click(40, 20);
+  arrive['/slow.js']();
+  await lines.first().waitFor();
+  await page.keyboard.up('Alt');
+  await gone(box);
+  assert.deepEqual(said, []);
+});
+
 test('a number in a longer text is asked on its own, and the one under the pointer gets the card', async (t) => {
   const { page, server, card, lines } = await open(t, '<p><span id="text">Coins: 20 of 41</span></p>');
   await page.keyboard.down('Alt');
@@ -150,7 +271,8 @@ test('the last action in the corner opens the error text and the code line', asy
   await page.keyboard.up('Alt');
   await card.getByRole('heading', { name: 'Not saved: the request returned 500, I saw no write.' }).waitFor();
   assert.match(await card.innerText(), /null value in column "name" of relation "items" violates not-null constraint \(app\/api\/items\/route\.ts:14\)/);
-  assert.deepEqual([await clicks(page), server.bodies('last')[0].page], [[], '/']);
+  const [{ page: address, requestIds }] = server.bodies('last');
+  assert.deepEqual([await clicks(page), address, requestIds], [[], '/', ['page']], 'the collector hides the secrets of these requests');
 });
 
 for (const [locale, running, failed] of [['en-US', 'still running', 'no answer'], ['tr-TR', 'sürüyor', 'cevap gelmedi']]) {
@@ -355,10 +477,67 @@ test('a dialog that opens or closes while the tool is on: the box stays where it
   await corner.getByRole('button').click();
   await card.waitFor();
   await page.evaluate(() => own.close());
-  await page.locator('html > but-why').waitFor();
+  await page.locator('body > but-why').waitFor();
   await card.getByRole('button', { name: 'Close' }).click();
   await gone(card);
+  await page.evaluate(() => { for (const element of document.body.children) element.inert = true; });      // what a dialog library does to everything beside its dialog
+  await corner.getByRole('button').click();
+  await card.waitFor();
+});
+
+/** Two menus, the second one opened from the first and before it in the document, and a message that no click closes. */
+const menus = `<div id="more" popover style="width: 200px">Level <b id="level">42</b></div>
+  <button id="open" popovertarget="menu">Menu</button><div id="menu" popover style="width: 200px; margin-top: 200px">Coins <b id="coins">20</b> <button popovertarget="more">More</button></div>`;
+const opened = (page) => page.evaluate(() => [...document.querySelectorAll('div:popover-open')].map(({ id }) => id));
+
+test('a click in the card leaves the open menus of the page open, and the card stays when they close', async (t) => {
+  const { page, card, corner } = await open(t, menus);
+  await page.click('#open');
+  await page.click('#menu button');
+  for (const press of ['The text for your AI', 'Close']) {
+    await altClick(page, '#level');
+    await card.getByRole('button', { name: press }).click();
+    assert.deepEqual(await opened(page), ['more', 'menu']);
+  }
+  await altClick(page, '#level');
+  await card.waitFor();
+  await page.keyboard.press('Escape');
+  await gone(card);
+  assert.deepEqual(await opened(page), ['more', 'menu']);
+
+  await page.keyboard.down('Alt');
+  await corner.getByRole('button').click();
+  await page.keyboard.up('Alt');
+  await card.waitFor();
+  assert.deepEqual(await opened(page), ['more', 'menu']);
+  await page.evaluate(() => document.getElementById('menu').hidePopover());                  // closes the other one too
+  await page.locator('body > but-why').waitFor();
+  await card.getByRole('button', { name: 'The text for your AI' }).click();
+  await card.locator('pre').waitFor();
+});
+
+test('a menu that opens while the mode is locked gets its lines, though nothing in the document changes', async (t) => {
+  const { page, corner, lines } = await open(t, menus);
+  await page.focus('#open');
+  await page.keyboard.press('Alt');
+  await page.keyboard.press('Alt');
   await corner.waitFor();
+  assert.equal(await lines.count(), 0);
+  await page.keyboard.press('Enter');
+  await lines.first().waitFor();
+  await corner.getByRole('button').click();
+  assert.deepEqual(await opened(page), ['menu']);
+});
+
+test('a message that no click closes does not get the box: neither alone nor beside a modal dialog, where it could not be clicked', async (t) => {
+  const { page, box, card } = await open(t, `<div id="message" popover="manual" style="margin-top: 0">Saved</div><b id="coins">20</b><dialog id="own"><b id="level">42</b></dialog><script>message.showPopover();</script>`);
+  await altClick(page, '#coins');
+  await card.waitFor();
+  assert.equal(await page.locator('body > but-why').count(), 1);
+  await page.evaluate(() => own.showModal());
+  await altClick(page, '#level');
+  await card.getByRole('button', { name: 'Close' }).click();
+  await gone(box);
 });
 
 test('an older answer that comes late does not replace what was clicked since', async (t) => {

@@ -104,7 +104,7 @@ export function textAt(x: number, y: number): Text | null {
     }
     return found;
   };
-  if (!top) return null;
+  if (!top || !document.body) return null;
   const found = under(top) ?? under(document.body);
   if (found) return found;
   const [only, second] = textsIn(top);
