@@ -689,9 +689,13 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     // The best objects that the page still has tell: tied before loose, React before an answer. In a list only the row of the text counts.
     let best: Evidence | null = null;
+    const asked = new Set<string>();                         // many answers can have the same record
     for (const one of all) {
       if (best && (best.from !== one.from || (best.row === 'loose') !== (one.row === 'loose'))) break;
-      const [name, id] = identity(one.siblings) ?? [], values = name === undefined ? alike(one) : search.nowIn(makers, name, id!, one.key);
+      const [name, id] = identity(one.siblings) ?? [], question = `${one.from} ${one.row === 'loose'} ${name} ${id} ${one.key}`;
+      if (name !== undefined && asked.has(question)) continue;
+      asked.add(question);
+      const values = name === undefined ? alike(one) : search.nowIn(makers, name, id!, one.key);
       if (values.length) best ??= one;
       add(values, one.row !== 'loose' && (isCopied || isOwnState), id);
       if (!values.length && name !== undefined && one.from === 'json' && one.row !== 'loose') add(answered(name, id!, one.key), true, id);
