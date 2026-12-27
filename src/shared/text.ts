@@ -5,6 +5,7 @@ const en = {
   /** Lines the tool writes into the app's terminal. */
   tool: {
     off: (reason: string) => `switched off, your app goes on without it (${reason})`,
+    production: 'NODE_ENV is production',
   },
   /** The command `but-why`. */
   command: {
@@ -20,6 +21,7 @@ const en = {
 const tr: typeof en = {
   tool: {
     off: (reason: string) => `kendini kapattı, uygulaman onsuz sürüyor (${reason})`,
+    production: 'NODE_ENV production oldu',
   },
   command: {
   },
