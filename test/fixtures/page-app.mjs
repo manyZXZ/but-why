@@ -22,6 +22,7 @@ let unchanged = 0;
 
 const html = (response, text, headers = {}) => response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(text), ...headers }).end(text);
 const json = (response, value, type = 'application/json') => response.writeHead(200, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' }).end(typeof value === 'string' ? value : JSON.stringify(value));
+const own = (response, value) => json(response.setHeader('X-But-Why', '1'), value);
 const every = (response, ms, step) => {
   const timer = setInterval(step, ms);
   response.on('close', () => { clearInterval(timer); closed += 1; });
@@ -31,6 +32,11 @@ const routes = {
   '/': (request, response) => html(response, shop),
   '/no-head': (request, response) => html(response, '<!doctype html><html lang="tr" class="dark"><body><p>20</p></body></html>'),
   '/strict': (request, response) => html(response, shop, { 'Content-Security-Policy': "default-src 'none'; connect-src 'self'; script-src 'nonce-abc' 'strict-dynamic'" }),
+  // `header`: a policy in the header, `meta`: one in the page itself, each in a tag of its own.
+  '/policy': (request, response, { searchParams }) => {
+    const metas = searchParams.getAll('meta').map((policy) => `<meta http-equiv="Content-Security-Policy" content="${policy}">`);
+    html(response, shop.replace('<title>', `${metas.join('')}<title>`), searchParams.has('header') ? { 'Content-Security-Policy': searchParams.get('header') } : {});
+  },
   '/kept': (request, response) => {
     if (request.headers['if-none-match'] === '"v1"') {
       unchanged += 1;
@@ -58,10 +64,10 @@ const routes = {
   },
   '/api/counts': (request, response) => json(response, { closed, unchanged }),
   // Both sides of the tool for the page `/own`, where it does not run.
+  '/__but-why/api/page': (request, response) => { setTimeout(() => { messages += 1; own(response, {}); }, 200); },
+  '/__but-why/api/messages': (request, response) => own(response, { messages }),
+  '/__but-why/api/no-json': (request, response) => own(response, ''),
   '/api/with-id': (request, response) => { response.setHeader('X-But-Why-Request', 'request-1'); json(response, {}); },
-  '/__but-why/api/page': (request, response) => { setTimeout(() => { messages += 1; json(response, {}); }, 200); },
-  '/__but-why/api/messages': (request, response) => json(response, { messages }),
-  '/__but-why/api/no-json': (request, response) => json(response, ''),
 };
 
 http.createServer(async (request, response) => {

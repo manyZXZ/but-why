@@ -599,13 +599,13 @@ test('the first error in the overlay takes it away without a word', async (t) =>
 });
 
 test('a collector that is gone or fails is no error of the page: the card says so, and the tool stays', async (t) => {
-  const errors = [{ error: 'Error: connect ECONNREFUSED 127.0.0.1:4096' }, { error: 'TypeError: x is not a function' }];
+  const errors = [{ error: 'Error: connect ECONNREFUSED 127.0.0.1:4096', why: 'gone' }, { error: 'TypeError: x is not a function' }];
   const { page, server, card, said } = await open(t, shop, { answers: { card: (question) => errors.shift() ?? lostWrite(question) } });
   await page.route('**/__but-why/api/*', (route) => route.abort());
   await altClick(page, '#coins');
   await card.getByText('But Why does not answer. Is your app still running with it?').waitFor();
   await page.unroute('**/__but-why/api/*');
-  for (const title of ['But Why does not answer.', 'But Why could not answer: TypeError: x is not a function', 'Why 20?']) {
+  for (const title of ['Your app cannot reach the but-why command that started it.', 'But Why could not answer: TypeError: x is not a function', 'Why 20?']) {
     await page.keyboard.press('Escape');
     await altClick(page, '#coins');
     await card.getByRole('heading', { name: title }).waitFor();
