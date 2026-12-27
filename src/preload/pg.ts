@@ -153,28 +153,35 @@ function callbackOf([config, values, callback]: unknown[]): unknown {
   return callback || (typeof values === 'function' ? values : (config as Config | null)?.callback) || undefined;
 }
 
+/** The values that `pg` would send: those given beside the query win. */
+function valuesOf([config, second]: unknown[]): unknown[] {
+  const values = second && typeof second !== 'function' ? second : (config as Config | null)?.values;
+  return Array.isArray(values) ? values : [];
+}
+
+const paramsOf = (values: unknown[]): Stored[] => values.map((value) => stored(value, 0, settings.parseInputDatesAsUTC));
+
 /** Null: not a query to report. */
-function ask([config, second]: unknown[]): Asked | null {
+function ask(args: unknown[]): Asked | null {
   const { requestId, call: given, owner } = current();
-  const { text, values, submit }: Config = typeof config === 'string' ? { text: config } : (config ?? {});
+  const [config] = args;
+  const { text, submit }: Config = typeof config === 'string' ? { text: config } : (config ?? {});
   if (owner === 'tool' || typeof submit === 'function' || typeof text !== 'string') return null;
-  const sent = second && typeof second !== 'function' ? second : values;
-  const list = Array.isArray(sent) ? sent : [];
+  const values = valuesOf(args);
   // Inside a Prisma operation the call is Prisma's. A query of the app's own there, in an extension, has its own line.
   const known = owner === 'prisma' ? null : given;
   const frames = claimer || !known ? framesOf() : [];
-  const claim = claimer?.(text, list, frames) ?? null;
+  const claim = claimer?.(text, values, frames) ?? null;
   if (claim === 'hidden') return { text, params: [], call: { requestId, site: null }, via: null, claim };
   const call = claim?.call ?? known ?? takeCall(frames);
-  const { parseInputDatesAsUTC = false } = settings;
-  return { text, params: list.map((value) => stored(value, 0, parseInputDatesAsUTC)), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
+  return { text, params: paramsOf(values), call, via: !claim && owner === 'drizzle' ? 'drizzle' : null, claim };
 }
 
-/** What reaches the client while the pool hands it `given`: that query, perhaps with a comment of the client, or a statement that the client sends for it. */
+/** What reaches the client while the pool hands it `given`: that query, perhaps with a comment or other values from the client, or a statement of its own. */
 function askInPool(given: Asked, args: unknown[]): Asked | null {
   const [config] = args;
   const text = typeof config === 'string' ? config : (config as Config | null)?.text;
-  if (typeof text === 'string' && text.includes(given.text)) return { ...given, text };
+  if (typeof text === 'string' && text.includes(given.text)) return { ...given, text, params: given.claim === 'hidden' ? [] : paramsOf(valuesOf(args)) };
   const own = ask(args);
   return own && { ...own, call: { requestId: given.call.requestId, site: given.call.site } };
 }
@@ -202,7 +209,7 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
 
   // `ROLLBACK TO` answers with `ROLLBACK` as well.
   const ends = results.map(({ command }) => command).filter((command) => command === 'COMMIT' || command === 'ROLLBACK');
-  const changes: { tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null }[] = [];
+  const changes: { tx: string; state: Exclude<TxWord['state'], 'begin'>; savepoint: string | null }[] = [];
   let { tx } = connection;
   for (const [i, word] of words.entries()) {
     if (moves && !error) path.follow(statements[i]!, params);
