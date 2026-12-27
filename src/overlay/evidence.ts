@@ -18,7 +18,7 @@ interface Fiber { tag: number; key: string | null; index: number;
 /** A component that ran on the server. It has no tag. */
 interface ServerComponent { tag?: undefined; props?: Record<string, unknown> | null; owner?: Maker | null }
 type Maker = Fiber | ServerComponent;                        // what makes elements
-const MAKERS = new Set([0, 1, 2, 11, 12, 14, 15]);           // functions, classes, forwardRef, context consumers, memo
+const MAKERS = new Set([0, 1, 2, 9, 11, 14, 15]);            // functions, classes, context consumers, forwardRef, memo
 const CLASS = 1, TEXT = 6, FRAGMENT = 7;
 
 /** An array element on the way to an object. */
@@ -322,7 +322,59 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut };
 }
 
+const LABEL = 40;
+
+/** What a person would read out as a name: no lone numbers, no colon at the end. */
+function words(text: string | null | undefined): string | null {
+  const clean = (text ?? '').replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})?!.%]+$/gu, '');
+  return /\p{L}/u.test(clean) ? Array.from(clean).slice(0, LABEL).join('').trim() : null;
+}
+
+/** The nearest words before or after this text in a container. */
+function wordsNear(node: Text, container: Element, step: 'previousNode' | 'nextNode'): string | null {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  walker.currentNode = node;
+  for (let at = walker[step](); at; at = walker[step]()) {
+    const found = at.parentElement?.closest('script, style') ? null : words(at.textContent);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The heading of this cell's column, or else of its row. */
+function tableHeading(cell: HTMLTableCellElement): string | null {
+  const row = cell.parentElement as HTMLTableRowElement, table = cell.closest('table'), first = table?.rows[0];
+  const cellAt = (cells: HTMLTableCellElement[], column: number): HTMLTableCellElement | undefined => cells.find((one) => (column -= one.colSpan) < 0);
+  let column = 0;
+  for (let before = cell.previousElementSibling; before; before = before.previousElementSibling) column += (before as HTMLTableCellElement).colSpan;
+  const noHead = first && first !== row && Array.from(first.cells).every(({ tagName }) => tagName === 'TH') ? [first] : [];
+  for (const { cells } of table?.tHead ? Array.from(table.tHead.rows).reverse() : noHead) {
+    const found = words(cellAt(Array.from(cells), column)?.textContent);
+    if (found) return found;
+  }
+  return words(row.querySelector('th')?.textContent);
+}
+
 /** What stands next to this text on the page: its label. */
-export function labelFor(_node: Text): string | null {
+export function labelFor(node: Text): string | null {
+  let box = node.parentElement;
+  if (!box) return null;
+  for (;;) {                                                 // the elements around this text that hold nothing else
+    const given = words(box.getAttribute('aria-label')), beside = (box as HTMLOutputElement).labels?.[0];
+    if (given) return given;
+    if (beside && !beside.contains(node)) return words(beside.textContent);
+    if (box.parentElement?.textContent?.trim() !== node.data.trim()) break;
+    box = box.parentElement;
+  }
+  const label = box.closest('label'), cell = box.closest('td');
+  const named = label ? wordsNear(node, label, 'previousNode') ?? wordsNear(node, label, 'nextNode') : cell && tableHeading(cell);
+  if (named) return named;
+  const parts = node.data.split(/[:：=]/);                   // "Coins: 20" is one text
+  const own = parts.length === 2 && !/\d/.test(parts[0]!) ? words(parts[0]) : null;
+  if (own) return own;
+  for (let around: Element | null = box, up = 0; around && up < 4; around = around.parentElement, up++) {
+    const before = wordsNear(node, around, 'previousNode');
+    if (before || wordsNear(node, around, 'nextNode')) return before;
+  }
   return null;
 }
