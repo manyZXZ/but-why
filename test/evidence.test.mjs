@@ -326,6 +326,31 @@ test('answers: of the same question and of the same record only the newest', asy
   assert.deepEqual([big.of, big.cut], [[big.all.at(-1)], true]);
   assert.deepEqual([whole.of, whole.cut], [['react', whole.all.at(-1)], false]);
 });
+// ---- A number of the page's own beside a record that has the same one
+for (const [name, text, kind] of [
+  ['InState', '2', 'weak'], ['InStore', '2', 'weak'], ['InContext', '2', 'weak'], ['HandedOn', '2', 'weak'], ['AsChild', '2', 'weak'], ['InAtom', '2', 'weak'], ['InLaterAtom', '2', 'weak'], ['InNewAtom', '2', 'weak'],
+  // Nothing tells a number that the page copied from the answer from one of its own. It costs only the numbers from 0 to 9.
+  ['InStock', '3', 'weak'], ['Stock', '3', 'weak'], ['Price', '30', 'strong'],
+]) test(`a lone number: ${name}, ${kind} on product 2`, async () => {
+  const product = { id: 2, name: 'Lamp', price: 30, stock: 3 }, key = { id: '2' };
+  const { ids, store } = await historyOf({ reads: Object.entries(product).map(([column, value]) => ({ requestId: 'GET /api/product', table: 'products', key, column, value })), data: { '/api/product': product } });
+  await Promise.all(Object.keys(REACTS).map(async (version) => {
+    const page = await open(version, 'counts', name, { data: { '/api/product': product }, texts: ['count'] });
+    try {
+      const shown = await page.evaluate(() => window.ask('count')), { fed, older } = store.find(shown.text, LOCALES, ids);
+      assert.deepEqual([shown.text, findSource(shown, fed, older, ids, store).kind], [text, kind], `React ${version}`);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.close();
+    }
+  }));
+});
+test('an object in a Jotai atom: a state like any other, no element of a list', async () => {
+  assert.deepEqual(brief((await askBoth('UserAtom', ['coins'], undefined, {}, 'counts'))[0]), ['u1.coins at 1: none']);
+});
+test('a revoked proxy in a state, a ref, a memo, a context, an object or a list says nothing and stops nothing', async () => {
+  assert.deepEqual(brief((await askBoth('Revoked', ['coins'], undefined, {}, 'counts'))[0]), ['u1.coins at 1: none']);
+});
 // ---- The key that tells a component from its neighbours
 for (const [name, itemKey, kind] of [
   ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],

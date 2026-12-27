@@ -79,12 +79,11 @@ const isSame = (one: Maker | null | undefined, other: Maker): boolean => one ===
 /** Only these are entered: touching the `params` of a Next.js page writes errors to the app's console. */
 function isPlain(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) return false;
   try {
-    return !Object.hasOwn(value, '$$typeof');
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return (prototype === Object.prototype || prototype === Array.prototype || prototype === null) && !Object.hasOwn(value, '$$typeof');
   } catch {
-    return false;                                            // a window of another origin
+    return false;                                            // a window of another origin, or a proxy that was revoked, like an old draft of Immer
   }
 }
 
@@ -99,7 +98,11 @@ function scalar(value: unknown): Scalar | undefined {
   if (typeof value === 'string') return value.length > LONG ? undefined : value;
   if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
   if (typeof value === 'bigint') return String(value);
-  return value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : undefined;
+  try {
+    return value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : undefined;
+  } catch {
+    return undefined;                                        // a revoked proxy
+  }
 }
 
 /** True: it is the first one of that name. */
@@ -319,10 +322,13 @@ class Search {
     add(maker.memoizedProps ?? undefined, props, 0);
     if (maker.tag === CLASS) add(maker.memoizedState, kept);
     else for (let hook = maker.memoizedState; hook && typeof hook === 'object' && 'memoizedState' in hook; hook = hook.next) {
-      // `queue`: a state, a reducer or a store outside of React; refs and memos have none. A memo is kept in a pair with what it depends on.
-      const { memoizedState: state, queue } = hook, isMemo = !queue && Array.isArray(state) && state.length === 2 && (state[1] === null || Array.isArray(state[1]));
-      if (!isEffect(state)) add(isMemo ? state[0] : state, queue ? kept : null);
-      const single = queue ? scalar(state) ?? null : null;
+      // `queue`: a state, a reducer or a store outside of React; refs and memos have none.
+      // A memo is kept in a pair with what it depends on, and what Jotai reads from an atom in a reducer that starts with [value, store, atom].
+      const { memoizedState: state, queue } = hook, parts = isPlain(state) && Array.isArray(state) ? state : [];
+      const isPart = queue ? parts.length > 2 && isPlain(parts[2]) && typeof read(parts[2], 'read') === 'function' : parts.length === 2 && (parts[1] === null || Array.isArray(parts[1]));
+      const value = isPart ? parts[0] : state;
+      if (!isEffect(state)) add(value, queue ? kept : null);
+      const single = queue ? scalar(value) ?? null : null;
       if (single !== null) holding.lone.add(single);
     }
     for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue, kept);
@@ -641,6 +647,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     if (group === groups[main]) rival ||= names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
       || (count !== null && found.some(({ positions }) => positions.has(count) || positions.has(count - 1)));
   }
+  // 2 things in the cart are not product 2, and not the 2 it has in stock: a state has the value, no object of React has it, and in the answers it is an id or a single digit.
+  if (main < 0 && evidence.length && groups.some(({ isState }) => isState) && evidence.every(({ from, key }) => from === 'json' && (isOwnId(key) || /^\d$/.test(shown)))) rival = true;
   cut ||= checks < 0;
   const originOf = (): Shown['origin'] => {
     if (!start) return 'server';                             // no React around the text
