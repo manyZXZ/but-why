@@ -2,6 +2,7 @@ import type { ActionCard, Card } from '../collector/card.js';
 import type { Diagnosis } from '../collector/diagnose.js';
 import type { RequestInfo } from '../collector/store.js';
 import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
+import { isNotFound } from './rules.js';
 import { texts, type Lang } from './text.js';
 
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
@@ -289,8 +290,7 @@ function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): st
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
 }
 
-/** P2025 says that a row was not there: that write is among those that changed 0 rows. */
-const hasFailedWrite = ({ errors }: RequestInfo): boolean => errors.some(({ write, code }) => write && code !== 'P2025');
+const hasFailedWrite = ({ errors }: RequestInfo): boolean => errors.some(({ write, code }) => write && !isNotFound(code));
 
 /** Its own work shows no write, and it went on to a server that runs without the tool. */
 const isElsewhere = (request: RequestInfo): boolean =>

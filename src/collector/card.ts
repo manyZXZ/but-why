@@ -1,10 +1,11 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite } from '../shared/protocol.js';
+import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, sameValue, type Shown } from '../shared/value.js';
-import { cellId, diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, onlyReads, pageOf, type Diagnosis } from './diagnose.js';
+import { cellId, diagnoseAction, diagnoseValue, holds, isLater, isSameMoment, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';

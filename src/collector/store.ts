@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import { onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
@@ -226,7 +227,7 @@ export class HistoryStore implements History {
 
   action(tab: string): RequestInfo[] {
     const sent = inOrder([...this.requests.values()].flatMap(({ id, request, click }) => request && click?.tab === tab ? [{ ...request, id: id!, clickId: click.clickId }] : []));
-    const changing = sent.filter(({ method }) => !/^(get|head|options)$/i.test(method));
+    const changing = sent.filter(({ method }) => !onlyReads(method));
     const last = changing.filter(({ clickId }) => clickId !== null).at(-1) ?? changing.at(-1);
     return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
   }

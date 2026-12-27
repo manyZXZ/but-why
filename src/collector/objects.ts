@@ -1,4 +1,5 @@
 import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
+import { isNotFound } from '../shared/rules.js';
 import { computedFrom, isOtherState, isTriggered, MOST_ROWS, tablesOf } from './cells.js';
 import type { RowEvent, Table, Text } from './cells.js';
 import { heldText, isRounded, isText, storedText } from './stored.js';
@@ -55,7 +56,7 @@ class ObjectCells {
     // `prisma.order.delete(…).user()` gives a row of another model than the one it writes, and the arguments of the write are not here.
     const chained = action === 'create' ? !isRow(args.data) : ['update', 'upsert', 'delete'].includes(action) && !isRow(args.where), hidden = action === 'delete' ? 'delete' : 'change';
     if (error) {
-      if (!isWrite || error.code !== 'P2025') return;
+      if (!isWrite || !isNotFound(error.code)) return;
       if (chained) this.toUnknownTable(hidden, 0); else this.toTable(place, howOf(action), 0, this.columnsOf(place, args, 0), args);
       if (action === 'delete') this.kept(place, args);
     } else if (chained) {

@@ -1,8 +1,9 @@
 import type { AppEvent, Scalar } from '../shared/protocol.js';
+import { onlyReads } from '../shared/rules.js';
 import type { Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
 import { actionCardFor, cardFor, type Card, type Sources } from './card.js';
-import { cellId, diagnoseValue, onlyReads, pageOf, type Page } from './diagnose.js';
+import { cellId, diagnoseValue, pageOf, type Page } from './diagnose.js';
 import { findSource, type Source } from './match.js';
 import type { History, RequestInfo } from './store.js';
 
