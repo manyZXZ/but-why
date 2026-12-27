@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { after, before, describe, test } from 'node:test';
+import { promisify } from 'node:util';
+import pg from 'pg';
+import { askPg, readCell, readWithPg } from '../dist/preload/reader.js';
+import { startApp, until, watchedEnv } from './support/app.mjs';
+import { startCollector } from './support/collector.mjs';
+import { startPostgres } from './support/postgres.mjs';
+
+let postgres;
+let databases = 0;
+
+before(async () => { postgres = await startPostgres(); });
+after(() => postgres?.stop());
+
+/** A database of its own, so that the tests can run side by side. */
+async function database(t, sql = '') {
+  const name = `shop${++databases}`;
+  await postgres.sql(`create database ${name}`);
+  const url = Object.assign(new URL(postgres.url), { pathname: name }).href;
+  const client = new pg.Client(url);
+  await client.connect();
+  t.after(() => client.end());
+  await client.query(`create table users (id text primary key, coins int not null); insert into users values ('u1', 50); ${sql}`);
+  const ours = async () => (await client.query(`select pid from pg_stat_activity where datname = $1 and application_name = 'but-why'`, [name])).rows;
+  return { name, url, ours, sql: async (text, params) => (await client.query(text, params)).rows };
+}
+
+async function start(t, url) {
+  const collector = await startCollector(t);
+  const app = await startApp(['node', 'test/fixtures/reader/app.mjs'],
+    { env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token } });
+  t.after(() => app.stop());
+  const catalogs = () => collector.events.filter((event) => event.t === 'catalog');
+  return { ...app, collector, catalogs, catalog: () => until(() => catalogs()[0], 'the catalog'),
+    read: async (cell) => collector.ask({ do: 'read', db: catalogs()[0].db, cell: { schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins', ...cell } }) };
+}
+
+describe('the reader', { concurrency: 4 }, () => {
+  test('reads the committed value while the app holds its only connection in a transaction', async (t) => {
+    const app = await start(t, (await database(t)).url);
+    assert.equal((await app.get('/hold')).status, 200);
+    await app.catalog();
+    const begin = performance.now();
+    assert.deepEqual(await app.read({}), { value: '50' });
+    assert.ok(performance.now() - begin < 2_000);
+    assert.equal((await app.get('/coins')).body, '999');
+    await app.get('/release');
+
+    await until(() => app.collector.events.some((event) => event.t === 'tx' && event.state === 'rollback'), 'the end of the transaction');
+    assert.deepEqual(app.collector.events.filter((event) => event.t === 'sql' || event.t === 'tx').map((event) => event.state ?? event.text.split(' ')[0]),
+      ['update', 'select', 'rollback']);                                            // nothing of the reader
+  });
+
+  test('tells the catalog, again when asked', async (t) => {
+    const db = await database(t, `create type kind as enum ('a'); create domain cents as numeric(10,2); create schema shop;
+      create table shop.items (b int, a uuid, kind kind not null, price cents, primary key (a, b)); create view shop.dear as select price from shop.items`);
+    const app = await start(t, `${db.url}?options=-c%20search_path%3Dshop%2Cpublic`);
+    await app.get('/coins');
+    const { columns, ...catalog } = await app.catalog();
+    const [{ identity }] = await db.sql(`select current_database() || ':' || oid || ':' || extract(epoch from pg_postmaster_start_time()) as identity
+      from pg_database where datname = current_database()`);
+    assert.deepEqual(catalog, { t: 'catalog', db: catalog.db, identity, name: db.name, searchPath: ['shop', 'public'], timeZone: null });
+    const [{ oid }] = await db.sql(`select 'shop.items'::regclass::oid::int as oid`);
+    assert.deepEqual(columns.filter((column) => column.tableId === oid), [['b', 'int4', true], ['a', 'uuid', true], ['kind', 'enum', false], ['price', 'numeric', false]]
+      .map(([column, type, primaryKey], i) => ({ tableId: oid, schema: 'shop', table: 'items', columnId: i + 1, column, type, primaryKey })));
+    assert.deepEqual([...new Set(columns.map(({ schema, table }) => `${schema}.${table}`))].sort(), ['public.users', 'shop.dear', 'shop.items']);
+
+    await db.sql('alter table users add column nick text');
+    assert.deepEqual(await app.collector.ask({ do: 'catalog', db: catalog.db }), { done: true });
+    assert.ok(app.catalogs().at(-1).columns.some(({ table, column }) => table === 'users' && column === 'nick'));
+  });
+
+  test('the app goes on when the connection of the reader is cut', async (t) => {
+    const db = await database(t);
+    const app = await start(t, db.url);
+    await app.get('/coins');
+    await app.catalog();
+    assert.deepEqual(await app.read({}), { value: '50' });
+    assert.deepEqual((await db.sql(`select pg_terminate_backend(pid) as cut from pg_stat_activity where datname = $1 and application_name = 'but-why'`, [db.name])), [{ cut: true }]);
+    await until(async () => (await db.ours()).length === 0, 'the end of the connection');
+    assert.equal((await app.get('/coins')).status, 200);
+    assert.deepEqual(await app.read({}), { value: '50' });
+    assert.deepEqual(app.output, []);
+  });
+
+  test('its connection closes after five quiet seconds and opens again when it is needed', async (t) => {
+    const db = await database(t);
+    const app = await start(t, db.url);
+    await app.get('/coins');
+    await app.catalog();
+    assert.equal((await db.ours()).length, 1);
+    await until(async () => (await db.ours()).length === 0, 'the end of the connection', 8_000);
+    assert.deepEqual(await app.read({}), { value: '50' });
+  });
+
+  test('a refused connection leaves the app alone, says so once and works later', async (t) => {
+    const db = await database(t, `create role narrow login password 'narrow' connection limit 1; grant select on users to narrow`);
+    const app = await start(t, Object.assign(new URL(db.url), { username: `narrow`, password: 'narrow' }).href);
+    await app.get('/coins');
+    await until(() => app.output.length, 'the line in the terminal');
+    assert.match(app.output.join(''), /^but-why: .*too many connections for role "narrow".*\n$/);
+    assert.equal((await app.get('/coins')).status, 200);
+    await db.sql(`alter role narrow connection limit 2`);
+    await app.catalog();
+    assert.equal(app.output.length, 1);
+    assert.ok(app.collector.events.filter((event) => event.t === 'sql').length >= 2);
+  });
+
+  test('a short script ends within a second, and its catalog arrives', async (t) => {
+    const collector = await startCollector(t);
+    const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/script.mjs'],
+      { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: (await database(t)).url } });
+    assert.ok(Number(stdout) < 1_000, stdout);
+    assert.equal(stderr, '');
+    assert.deepEqual(collector.events.filter(({ t: kind }) => kind === 'sql' || kind === 'catalog').map((event) => event.t).sort(), ['catalog', 'sql']);
+  });
+
+  test('finds a row by any key and says when there is none', async (t) => {
+    const db = await database(t, `create type kind as enum ('a', 'b');
+      create table "Odd ""name""" (at timestamptz, id uuid, kind kind, n bigint, "Value" numeric(10,2), primary key (at, id, kind, n));
+      insert into "Odd ""name""" values ('2026-12-27T09:00:00.123456Z', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'b', 9007199254740993, 12.5);
+      create table later (id int primary key, v text)`);
+    const app = new pg.Client(db.url);
+    readWithPg(db.name, app);
+    const key = { at: '2026-12-27T09:00:00.123Z', id: 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', kind: 'b', n: '9007199254740993' };
+    const odd = { db: db.name, schema: 'public', table: 'Odd "name"', key, column: 'Value' };
+    assert.equal(await readCell(odd, db.name), '12.50');
+    assert.equal(await readCell({ ...odd, key: { ...key, n: '9007199254740992' } }, db.name), undefined);
+    await assert.rejects(readCell({ ...odd, key: null }, db.name), /not known/);
+    await assert.rejects(readCell({ ...odd, column: 'value' }, db.name), { code: '42703' });
+    await assert.rejects(readCell({ ...odd, key: { Value: '1' } }, db.name), { code: '42703' });
+
+    await db.sql(`create table newer (id int primary key, v text); insert into newer values (7, null)`);      // after the first catalog
+    assert.equal(await readCell({ ...odd, table: 'newer', key: { id: '7' }, column: 'v' }, db.name), null);
+  });
+
+  test('refuses to write, and does not call a hidden row gone', async (t) => {
+    const db = await database(t, `create role guest login password 'guest'; grant select on users to guest; alter table users enable row level security`);
+    await assert.rejects(askPg(new pg.Client(db.url))('update users set coins = 1', []), { code: '25006' });
+    assert.deepEqual(await db.sql('select coins from users'), [{ coins: 50 }]);
+
+    readWithPg('as guest', new pg.Client(Object.assign(new URL(db.url), { username: `guest`, password: 'guest' }).href));
+    await assert.rejects(readCell({ db: db.name, schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins' }, 'as guest'), /Row security/);
+  });
+
+  test('gives up after two seconds', async (t) => {
+    const db = await database(t);
+    readWithPg(db.name, new pg.Client(db.url));
+    const cell = { db: db.name, schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins' };
+    assert.equal(await readCell(cell, db.name), '50');
+    await db.sql('begin');
+    await db.sql('lock table users in access exclusive mode');
+    const begin = performance.now();
+    await assert.rejects(readCell(cell, db.name));
+    assert.ok(performance.now() - begin < 2_500);
+    await db.sql('rollback');
+    assert.equal(await readCell(cell, db.name), '50');
+  });
+});
