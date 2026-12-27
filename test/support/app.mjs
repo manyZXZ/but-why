@@ -12,8 +12,7 @@ const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import
 const windows = process.platform === 'win32';
 
 /** A small collector that only keeps what it gets. */
-export async function startReceiver() {
-  const events = [];
+export async function startReceiver(events = []) {
   const token = randomUUID();
   const server = http.createServer((request, response) => {
     let body = '';
@@ -63,10 +62,19 @@ export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) 
   const answers = () => new Promise((resolve) => {
     const socket = net.connect(port, 'localhost').on('connect', () => { socket.destroy(); resolve(true); }).on('error', () => resolve(false));
   });
-  await until(async () => {
-    if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}:\n${output.join('')}`);
-    return answers();
-  }, 'the app', 60_000);
+  const stop = async () => {
+    await stopTree(child);
+    await receiver.stop();
+  };
+  try {
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}`);
+      return answers();
+    }, 'the app', 60_000);
+  } catch (error) {
+    await stop();
+    throw new Error(`${error.message}:\n${output.join('')}`);
+  }
   const entry = command.slice(1).find((part) => /\.[cm]?[jt]sx?$/.test(part));
   const site = (file, mark) => {
     const line = readFileSync(path.join(cwd, file), 'utf8').split('\n').findIndex((text) => text.trimEnd().endsWith(`// ${mark}`)) + 1;
@@ -81,21 +89,17 @@ export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) 
       return { id: new URL(address, 'http://a').searchParams.get('id'), requestId: response.headers.get('x-but-why-request'),
         status: response.status, body: await response.text() };
     },
-    async stop() {
-      await stopTree(child);
-      await receiver.stop();
-    },
+    stop,
   };
 }
 
-/** Runs a script of test/fixtures/ and returns the JSON it prints, with the tool or without it. */
-export async function runScript(file, { watch = false, env = {} } = {}) {
-  const receiver = watch ? await startReceiver() : null;
+/** Runs a script of test/fixtures/ and returns the JSON it prints, with the tool or without it. The tool's events go into `events`. */
+export async function runScript(file, { watch = false, env = {}, events = [] } = {}) {
+  const receiver = watch ? await startReceiver(events) : null;
   try {
     const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL(`../fixtures/${file}`, import.meta.url))],
       { env: { ...process.env, ...(receiver ? watchedEnv(receiver, process.cwd()) : {}), ...env }, maxBuffer: 1 << 28 });
-    const result = JSON.parse(stdout);
-    return result;
+    return JSON.parse(stdout);
   } finally {
     await receiver?.stop();
   }
