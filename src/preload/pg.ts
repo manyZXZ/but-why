@@ -259,7 +259,7 @@ function report({ text, params, call, via }: Asked, db: string, tx: string | nul
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
   if (ownPath && result?.rows) astray.add(result.rows);
   send({
-    t: 'sql', ...originOf(call), at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
+    t: 'sql', ...originOf(call, text), at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
     rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
   });
 }

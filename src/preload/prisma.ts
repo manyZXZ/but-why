@@ -412,7 +412,7 @@ function begin(client: Client, operation: Operation): Finish | undefined {
       send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
         error: own ? { code: error?.code ?? null, message: reasonOf(error) } : null,
-        ...originOf(call), at: tick() });
+        ...originOf(call, sql?.text), at: tick() });
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
     else if (inside && failed) inside.aborted ||= refused(error);

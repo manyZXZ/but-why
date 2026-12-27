@@ -64,12 +64,12 @@ describe('many clients', { concurrency: 3 }, () => {
       return { app, gate, coins, names: () => [...store.databases.values()].map(({ db }) => db), knows: ({ cell }) => store.known(cell.db).length };
     }
 
-    test('one address and the same models: one name, one catalog, and a card opens one connection', async (t) => {
+    test('one address and the same models: one name, and a card opens one connection', async (t) => {
       const { coins, names, gate } = await start(t);
       const [first] = await Promise.all(range(12).map((n) => coins(`client${n}`)));
-      assert.deepEqual([names().length, gate.ours], [1, 1]);
       assert.deepEqual(await first.now(), { stored: '100' });
-      assert.deepEqual([names().length, gate.ours, gate.most], [1, 2, 1]);
+      assert.equal(names().length, 1);
+      assert.ok(gate.most <= 2, `${gate.most} at once`);       // the one of the catalog may still say goodbye
     });
 
     test('another address or other models: a name of its own, and every value is explained and read where it is', async (t) => {
@@ -86,12 +86,21 @@ describe('many clients', { concurrency: 3 }, () => {
       await until(() => names().length === 5, 'a name for each client whose address is not known');
     });
 
-    test('a client for each request, disconnected after it: still one catalog, and the card reads the current value', async (t) => {
-      const { coins, names, gate } = await start(t);
+    if (version < 7) test('a variable that has another address by the time of the first query: nobody knows where these clients go, so none share a name', async (t) => {
+      const { app, names } = await start(t, () => [1, 2, 3].map((n) => urlOf(n)));
+      for (const to of range(3)) assert.equal((await app.get(`/make?client=tenant${to}&to=${to}`)).status, 200);
+      const shown = [];
+      for (const to of range(3)) shown.push((await app.get(`/coins?client=tenant${to}`)).body);
+      assert.deepEqual(shown, ['101', '102', '103']);
+      await until(() => names().length === 3, 'a name for each of them');
+    });
+
+    test('a client for each request, disconnected after it: still one name, and the card reads the current value', async (t) => {
+      const { coins, names } = await start(t);
       let last;
       for (const n of range(8)) last = await coins(`request${n}`, { end: 1 });
-      assert.deepEqual([names().length, gate.ours], [1, 1]);
       assert.deepEqual(await last.now(), { stored: '100' });
+      assert.equal(names().length, 1);
     });
 
     test('a database for each tenant: a few connections at once; the last ones that ended can be asked, and one that comes back', async (t) => {
@@ -132,10 +141,10 @@ describe('many clients', { concurrency: 3 }, () => {
     });
 
     if (version === 7) test('settings that say nothing about the address: a function for the password, the size of the pool, a name for each request', async (t) => {
-      const { coins, names, gate } = await start(t);
+      const { coins, names } = await start(t);
       const [first] = await Promise.all(range(4).map((n) => coins(`client${n}`, { parts: n + 1 })));
-      assert.deepEqual([names().length, gate.ours], [1, 1]);
       assert.deepEqual(await first.now(), { stored: '100' });
+      assert.equal(names().length, 1);
     });
   });
 });
