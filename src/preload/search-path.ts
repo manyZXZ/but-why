@@ -43,9 +43,21 @@ export class SearchPath {
     this.savepoints.unshift({ name, own: this.own, kept: this.kept });
   }
 
+  /** The savepoints after this one are gone then. */
   rollbackTo(name: string | null): void {
-    const found = this.savepoints.find((savepoint) => savepoint.name === name);
-    if (found) ({ own: this.own, kept: this.kept } = found);
+    const at = this.indexOf(name);
+    if (at < 0) return this.savepoint(name);                 // it comes from a text that has failed, see `lose`
+    this.savepoints.splice(0, at);
+    ({ own: this.own, kept: this.kept } = this.savepoints[0]!);
+  }
+
+  release(name: string | null): void {
+    this.savepoints.splice(0, this.indexOf(name) + 1);
+  }
+
+  /** Several can have one name: the newest counts. */
+  private indexOf(name: string | null): number {
+    return this.savepoints.findIndex((savepoint) => savepoint.name === name);
   }
 
   end(committed: boolean): void {
@@ -53,8 +65,14 @@ export class SearchPath {
     this.savepoints = [];
   }
 
-  /** It is not known what became of it. */
-  lose(): void {
-    this.own = this.kept = this.before = true;
+  /**
+   * A text of several statements has failed, and how far it came is not known. So each path may be any of those that were
+   * there before, or a new one if a statement `moves` it.
+   */
+  lose(moves: boolean): void {
+    this.kept ||= moves || this.before || this.savepoints.some(({ kept }) => kept);
+    this.own ||= this.kept || this.savepoints.some(({ own }) => own);
+    this.before ||= this.kept;
+    for (const savepoint of this.savepoints) ({ own: savepoint.own, kept: savepoint.kept } = this);
   }
 }

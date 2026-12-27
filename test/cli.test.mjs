@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
 import http from 'node:http';
@@ -88,8 +88,8 @@ import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(
   };
 }
 
-/** What only the collector with this token knows. Every answer of it has this in a header, and `/health` also as its text. */
-const proofOf = (token) => createHash('sha256').update(token).digest('hex');
+/** What only the collector with this token can answer to the question that comes with a request. */
+const proofOf = (token, question) => createHmac('sha256', token).update(question).digest('hex');
 
 /** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. */
 async function otherTerminal(t, { entry }) {
@@ -97,9 +97,10 @@ async function otherTerminal(t, { entry }) {
   const events = [];
   const streams = [];
   const server = http.createServer((request, response) => {
-    if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
-    response.setHeader('x-but-why-proof', proofOf(token));
-    if (request.url === '/health') return response.end(proofOf(token));
+    const isHealth = request.url === '/health';
+    if (!isHealth && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+    response.setHeader('x-but-why-proof', proofOf(token, request.headers['x-but-why-question']));
+    if (isHealth) return response.end();
     if (request.url.startsWith('/watching')) streams.push(response);
     if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
     let body = '';
@@ -272,10 +273,11 @@ describe('but-why', { concurrency: 4 }, () => {
   for (const [program, answer] of [
     ['gives its page for every address', (response) => response.setHeader('content-type', 'text/html').end('<!doctype html>')],
     ['is a collector with another token', (response) => response.writeHead(401).end()],
+    ['repeats what the collector once said', (response) => response.setHeader('x-but-why-proof', proofOf('old', 'an older question')).end()],
   ]) test(`a program that took over the port of a dead collector is not one, even if it ${program}`, async (t) => {
     const asked = [];
     const foreign = http.createServer((request, response) => {
-      asked.push(`${request.method} ${request.url}`);
+      asked.push([request.method, request.url, request.headers.authorization ?? 'without the token'].join(' '));
       answer(response);
     }).listen(0, '127.0.0.1');
     t.after(() => { foreign.close(); foreign.closeAllConnections(); });
@@ -291,7 +293,7 @@ describe('but-why', { concurrency: 4 }, () => {
     await start(await deadPid());
     assert.deepEqual(asked, []);
     await start(process.pid);                                // by now another program has the number of that process too
-    assert.deepEqual([...new Set(asked)], ['GET /health']);
+    assert.deepEqual([...new Set(asked)], ['GET /health without the token']);
   });
 
   test('the terminal with the collector closes: another one starts its own within 2 seconds', async (t) => {
@@ -310,8 +312,8 @@ describe('but-why', { concurrency: 4 }, () => {
     }, 'a new collector');
     assert.ok(Date.now() - start < 2_000, `${Date.now() - start} ms`);
     assert.ok(others.some(({ child }) => child.pid === now.pid));
-    const answer = await fetch(`${now.url}/health`, { headers: { authorization: `Bearer ${now.token}` } });
-    assert.deepEqual([answer.status, await answer.text()], [200, proofOf(now.token)]);
+    const answer = await fetch(`${now.url}/health`, { headers: { 'x-but-why-question': 'who?' } });
+    assert.deepEqual([answer.status, answer.headers.get('x-but-why-proof')], [200, proofOf(now.token, 'who?')]);
   });
 
   test('the command with the collector ends while another one listens to it: it returns at once, and the other one goes on', async (t) => {

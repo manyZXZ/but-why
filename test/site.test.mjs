@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
 import { framesOf, hot, keepSource, siteFromFrames } from '../dist/preload/site.js';
@@ -44,13 +45,14 @@ test('a file of Next.js: the place in its map, and none for the code of a module
   const fileOf = (chunk) => `${root}\\${chunk.replaceAll('/', '\\')}`;
   const sections = (...parts) => JSON.stringify({ version: 3, sources: [], sections: parts.map(([start, ...map]) => (
     { offset: { line: start, column: 0 }, map: JSON.parse(mapTo(...map)) })) });
-  const load = (chunk, line) => keepSource(fileOf(chunk), `module.exports = [];\n\n${inline(sections([4, `${inUrl}/app/a.ts`, 17, line], [40, `${inUrl}/app/b.ts`, 10, 3]))}`);
+  const version = (line) => ({ sourcesContent: [`a query in line ${line}`] });
+  const load = (chunk, line) => keepSource(fileOf(chunk), `module.exports = [];\n\n${inline(sections([4, `${inUrl}/app/a.ts`, 17, line, version(line)], [40, `${inUrl}/app/b.ts`, 10, 3, version(3)]))}`);
   for (const chunk of [one, two]) load(chunk, 12);
   for (const chunk of [one, two]) assert.deepEqual(siteOf(root, [fileOf(chunk), 21, 176]), { file: 'app/a.ts', line: 12 });
   assert.equal(siteOf(root, [fileOf(one), 3, 1]), null, 'a line that the map does not know');
 
   const replaced = `${inUrl}/${one.replace('[', '%5B').replace(']', '%5D')}?id=%5Bproject%5D/app/a.ts+%5Bapp-route%5D+(ecmascript)`;
-  const code = `(() => {})\n\n//# sourceURL=${replaced}\n${inline(sections([4, `${inUrl}/app/a.ts`, 21, 14]))}`;
+  const code = `(() => {})\n\n//# sourceURL=${replaced}\n${inline(sections([4, `${inUrl}/app/a.ts`, 21, 14, version(14)]))}`;
   assert.equal(hot(code), code);
   assert.deepEqual(siteOf(root, [replaced, 25, 176]), { file: 'app/a.ts', line: 14 });
   for (const chunk of [one, two]) {
@@ -64,6 +66,53 @@ test('a file of Next.js: the place in its map, and none for the code of a module
 
 test('only packages and Node itself: no line', () => {
   assert.equal(siteOf(root, [`${packages}\\pg\\lib\\client.js`, 560], ['node:internal/process/task_queues', 105]), null);
+});
+
+test('Next.js reads a chunk after the update of a module in it: the new code has its line, the old code has none', async () => {
+  const source = path.join(folder, 'src/route.ts');
+  await mkdir(path.dirname(source), { recursive: true });
+  const chunk = (name) => path.join(folder, `.next/dev/server/chunks/${name}.js`);
+  const mapOf = (line, content = `a query in line ${line}`) => inline(mapTo(pathToFileURL(source).href, 5, line, { sourcesContent: [content] }));
+  const read = (name, ...map) => keepSource(chunk(name), `module.exports = [];\n${mapOf(...map)}`);
+  // The address names the chunk that the module will be in.
+  const update = (name, layer, ...map) => {
+    const address = `${pathToFileURL(chunk(name)).href}?id=route.ts+[${layer}]`;
+    hot(`(() => {})\n\n//# sourceURL=${address}\n${mapOf(...map)}`);
+    return address;
+  };
+  const lineOf = (file) => siteOf(folder, [file, 5])?.line ?? null;
+  const edit = (line) => writeFile(source, `a query in line ${line}`);
+
+  await edit(10);
+  read('first', 10);
+  assert.equal(lineOf(chunk('first')), 10);
+
+  await edit(12);
+  const [route, page] = ['app-route', 'app-rsc'].map((layer) => update('second', layer, 12));
+  assert.deepEqual([route, page].map(lineOf), [12, 12], 'one file for two layers');
+  read('second', 12);
+  assert.deepEqual([route, page].map(lineOf), [12, 12], 'the chunk holds the same version');
+  assert.equal(lineOf(chunk('first')), null);
+
+  await edit(14);
+  const newest = update('third', 'app-route', 14);
+  read('third', 12);
+  assert.equal(lineOf(newest), 14, 'the chunk on the disk is still behind');
+  assert.deepEqual([route, page, chunk('first')].map(lineOf), [null, null, null]);
+
+  await edit(10);
+  update('third', 'app-route', 10);
+  assert.equal(lineOf(chunk('first')), 10, 'the edits were taken back');
+  assert.equal(lineOf(route), null);
+});
+
+test('versions that cannot be told apart, because the map does not hold the source: the line as it stands in the map', () => {
+  const chunk = `${root}\\.next\\dev\\server\\chunks\\without.js`, address = `${inUrl}/.next/dev/server/chunks/without.js?id=c.ts`;
+  const map = (line) => inline(mapTo(`${inUrl}/app/c.ts`, 5, line));
+  keepSource(chunk, `module.exports = [];\n${map(20)}`);
+  hot(`(() => {})\n\n//# sourceURL=${address}\n${map(22)}`);
+  keepSource(chunk, `module.exports = [1];\n${map(22)}`);
+  assert.deepEqual([chunk, address].map((file) => siteOf(root, [file, 5])), [22, 22].map((line) => ({ file: 'app/c.ts', line })));
 });
 
 test("a file of Next.js's own: no line, although its map leads out of the package", () => {
@@ -149,7 +198,7 @@ test('the map file changed after loading: the line of the map the code was loade
 
 test('a file is edited and loaded again: no line for the old code that still runs', async () => {
   const seen = await runScript('edited.mjs', { watch: true, env: { BUT_WHY_ROOT: folder } });
-  assert.equal(Object.keys(seen).length, 6);
+  assert.equal(Object.keys(seen).length, 7);
   for (const [way, { sites, lines: [first, edited], file }] of Object.entries(seen)) {
     assert.notEqual(first, edited);
     assert.deepEqual(sites, [{ file, line: first }, null, { file, line: edited }, { file, line: first }], way);

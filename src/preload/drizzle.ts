@@ -3,7 +3,7 @@ import type { Models, Stored } from '../shared/protocol.js';
 import { current, isOpen, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
-import { dbOf, dbOfPool } from './pg.js';
+import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
 
 // What this file reads from Drizzle's objects. Drizzle's own types leave most of it out.
 interface Column { name: string; enum?: unknown; getSQLType(): string }
@@ -58,11 +58,14 @@ export function run<T>(query: object, execute: () => T): T | undefined {
   if (kindOf(query) !== 'PgRaw') return undefined;
   // Nothing leads from raw SQL to its session, so it runs in here. An error keeps ten frames, and the app's own line can be the tenth.
   const { stackTraceLimit } = Error;
-  if (stackTraceLimit > 0) Error.stackTraceLimit = stackTraceLimit + ROOM;
+  const wider = stackTraceLimit + ROOM;
+  quietly(() => {                                            // it throws in a process with --frozen-intrinsics
+    if (stackTraceLimit > 0) Error.stackTraceLimit = wider;
+  });
   try {
     return runAs(query, execute);
   } finally {
-    if (Error.stackTraceLimit === stackTraceLimit + ROOM) Error.stackTraceLimit = stackTraceLimit;
+    if (Error.stackTraceLimit === wider) Error.stackTraceLimit = stackTraceLimit;
   }
 }
 
@@ -113,7 +116,7 @@ function watchPrepared(query: object, prepared: Prepared): void {
   call.names = Object.keys(row as object);
   prepared.customResultMapper = (...args) => {
     const result = mapper(...args);
-    quietly(() => sendObjects(relational, result));
+    quietly(() => sendObjects(relational, result, hasOwnPath(args[0])));
     return result;
   };
 }
@@ -122,7 +125,7 @@ function watchPrepared(query: object, prepared: Prepared): void {
 const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
 
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
-function sendObjects(query: RelationalQuery, rows: unknown): void {
+function sendObjects(query: RelationalQuery, rows: unknown, ownPath: boolean): void {
   const { requestId, site } = callOf(query)!;
   const { client } = query.session;
   const db = 'connectionParameters' in client ? dbOf(client.connectionParameters!) : dbOfPool(client);
@@ -131,7 +134,7 @@ function sendObjects(query: RelationalQuery, rows: unknown): void {
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
   send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: query.mode === 'first' ? 'findFirst' : 'findMany', args: {}, result,
-    truncated: kept.truncated, error: null, requestId, site, at: tick() });
+    truncated: kept.truncated, error: null, requestId, site, at: tick(), ...(ownPath && { ownPath }) });
 }
 
 // Per database what was sent last, and which schemas it holds just as they are.

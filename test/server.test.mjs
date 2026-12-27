@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -67,7 +67,7 @@ function run(t, { url, token }, code, env = {}) {
 
 test('without the token: 401', async (t) => {
   const collector = await start(t);
-  for (const [method, address] of [['POST', '/events'], ['GET', '/commands'], ['POST', '/answers'], ['GET', '/watching?run=run-1'], ['GET', '/health'], ['POST', '/api/card'], ['GET', '/nothing']]) {
+  for (const [method, address] of [['POST', '/events'], ['GET', '/commands'], ['POST', '/answers'], ['GET', '/watching?run=run-1'], ['POST', '/health'], ['GET', '/health/x'], ['POST', '/api/card'], ['GET', '/nothing']]) {
     for (const authorization of ['', 'Bearer ', 'Bearer wrong', collector.token]) {
       const { status } = await collector.call(address, { method, headers: { authorization } });
       assert.equal(status, 401, `${method} ${address} with "${authorization}"`);
@@ -76,13 +76,53 @@ test('without the token: 401', async (t) => {
   assert.deepEqual([(await collector.call('/health')).status, (await collector.call('/nothing')).status, (await collector.call('/events')).status], [200, 404, 404]);
 });
 
-test('every answer proves that it comes from the collector, a refusal proves nothing', async (t) => {
-  const collector = await start(t), proof = createHash('sha256').update(collector.token).digest('hex');
-  const proofOf = ({ headers }) => headers.get('x-but-why-proof');
-  assert.equal(proofOf(await collector.call('/events', { body: [] })), proof);
-  assert.equal(proofOf(await collector.call('/answers', { body: { id: '1', done: true } })), proof);
-  assert.equal(await (await collector.call('/health')).text(), proof);
-  assert.equal(proofOf(await fetch(`${collector.url}/health`)), null);
+test('the collector proves who it is to everybody who asks for /health, and in every other answer: only for the question that came with the request', async (t) => {
+  const collector = await start(t), proofOf = (question) => createHmac('sha256', collector.token).update(question).digest('hex');
+  for (const [address, body] of [['/events', []], ['/answers', { id: '1', done: true }]]) {
+    assert.equal((await collector.call(address, { body, headers: { 'x-but-why-question': address } })).headers.get('x-but-why-proof'), proofOf(address));
+  }
+  const ask = (address, headers = {}) => new Promise((resolve, reject) => {                // `fetch` sets the host itself
+    http.get(collector.url + address, { agent: false, headers }, (response) => {
+      let text = '';
+      response.setEncoding('utf8').on('data', (part) => { text += part; }).on('end', () => resolve([response.statusCode, response.headers['x-but-why-proof'], text])).on('error', reject);
+    }).on('error', reject);
+  });
+  const own = { authorization: `Bearer ${collector.token}` };
+  for (const question of ['1', '2']) {
+    assert.deepEqual(await ask('/health', { 'x-but-why-question': question }), [200, proofOf(question), '']);
+    assert.deepEqual(await ask('/nothing', { ...own, 'x-but-why-question': question }), [404, proofOf(question), '']);
+    assert.deepEqual(await ask('/nothing', { 'x-but-why-question': question }), [401, undefined, '']);
+  }
+  for (const nothing of [{}, { 'x-but-why-question': '' }]) assert.deepEqual(await ask('/health', nothing), [200, undefined, ''], 'a fixed proof could be used again');
+
+  // The page of another website, which reaches this port under a name of its own.
+  const { port } = new URL(collector.url);
+  for (const host of [`shop.example:${port}`, `127.0.0.1.shop.example:${port}`, `localhost:${port}`, 'shop.example']) {
+    for (const [address, headers] of [['/health', {}], ['/nothing', own]]) assert.deepEqual(await ask(address, { ...headers, host, 'x-but-why-question': '1' }), [403, undefined, ''], `${address} on ${host}`);
+  }
+});
+
+test('the collector waits for an app that stands at a breakpoint in the middle of a request, however long', async (t) => {
+  const { createServer } = http, silent = (port) => {
+    const it = { socket: net.connect(Number(port), '127.0.0.1'), heard: '' };
+    it.socket.setEncoding('utf8').on('data', (part) => { it.heard += part; }).on('error', () => {});
+    t.after(() => it.socket.destroy());
+    return it;
+  };
+  // Node's own web server gives up on such a connection after a minute. Here after 50 ms, if nobody tells it not to.
+  t.mock.method(http, 'createServer', (handler) => createServer({ headersTimeout: 50, requestTimeout: 50, connectionsCheckingInterval: 10 }, handler));
+  const collector = await start(t), other = http.createServer(() => {}).listen(0, '127.0.0.1');
+  t.after(() => { other.close(); other.closeAllConnections(); });
+  await once(other, 'listening');
+  const host = new URL(collector.url).host, app = silent(new URL(collector.url).port);
+  await once(app.socket, 'connect');
+  app.socket.write(`GET /health HTTP/1.1\r\nhost: ${host}\r\n`);
+  const plain = silent(other.address().port);
+  await until(() => plain.heard.startsWith('HTTP/1.1 408'), 'Node to give up on the other one');
+  assert.equal(app.heard, '');
+  app.socket.write('x-but-why-question: 1\r\n\r\n');
+  await until(() => app.heard.includes('\r\n\r\n'), 'the answer');
+  assert.match(app.heard, /^HTTP\/1.1 200 OK\r\nx-but-why-proof: [0-9a-f]{64}\r\n/);
 });
 
 test('listens on 127.0.0.1 only and creates no file', async (t) => {

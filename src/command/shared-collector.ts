@@ -3,11 +3,10 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Collector } from '../collector/server.js';
 import { readOwnFile } from '../shared/own-file.js';
-import { proofOf } from '../shared/proof.js';
+import { askForProof } from '../shared/proof.js';
 
 export interface Watching { name: string; known: boolean }
 interface Place { url: string; token: string; pid: number }
@@ -62,7 +61,9 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
         return place;
       });
     };
-    stream = ask(place, `/watching?run=${run}`, (response) => {
+    const proof = askForProof(place.token), headers = { ...proof.headers, authorization: `Bearer ${place.token}` };
+    stream = http.get(`${place.url}/watching?run=${run}`, { agent: false, headers }, (response) => {
+      if (!proof.isIn(response)) response.destroy();
       let rest = '';
       response.setEncoding('utf8').on('data', (part: string) => {
         const lines = (rest + part).split('\n');
@@ -162,16 +163,13 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** Whether the collector itself answers: by now its port may belong to a program that says yes to everything. */
-function answers(place: Place): Promise<boolean> {
+/** Whether the collector itself answers: by now its port may belong to a program that says yes to everything. That one does not get the token. */
+function answers({ url, token }: Place): Promise<boolean> {
+  const { headers, isIn } = askForProof(token);
   return new Promise((resolve) => {
-    const request = ask(place, '/health', (response) => {
-      text(response).then((answer) => resolve(answer === proofOf(place.token)), () => resolve(false));
-    }, AbortSignal.timeout(300));
-    request.on('error', () => resolve(false));
+    http.get(`${url}/health`, { agent: false, headers, signal: AbortSignal.timeout(300) }, (response) => {
+      response.on('error', () => {}).resume();
+      resolve(isIn(response));
+    }).on('error', () => resolve(false));
   });
-}
-
-function ask({ url, token }: Place, address: string, answered: (response: http.IncomingMessage) => void, signal?: AbortSignal): http.ClientRequest {
-  return http.get(url + address, { agent: false, headers: { authorization: `Bearer ${token}` }, signal }, answered);
 }

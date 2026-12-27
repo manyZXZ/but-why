@@ -11,6 +11,7 @@ export interface Frame { file: string; line: number; column: number; script?: No
 
 /** What is known of the last text of a file. Its source map is unread until somebody needs it; the sources are relative to `base`, behind `root`. */
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
+  sources?: Map<string, string | null>;                      // the files it was made from, with their text at that time if the map holds it
   no: number;                                                // of this load; the next one has a higher number
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
 
@@ -20,8 +21,8 @@ const ownPath = fileURLToPath(ownFolder);
 
 // By path with "/", and by address for a module that Next.js replaced while it ran. Null: cannot be read.
 const kept = new Map<string, Kept | null>();
-/** The files of the app that Next.js replaced while it ran, and with which load. Every chunk that was loaded before has older code of them. */
-const replaced = new Map<string, number>();
+/** The files of the app that Next.js replaced while it ran, with the last text for each. */
+const replaced = new Map<string, Kept>();
 let loads = 0;
 
 // All of this handles paths as text, so that it does the same on every system.
@@ -105,9 +106,10 @@ function bytesIn(address: string): Buffer {
 export function hot(code: string): string {
   const file = lastAddress('sourceURL', code);
   const text = transformSource(file ?? '', code);
-  if (file) {
+  if (file && !inPackage(file)) {
     keepSource(file, code, `(require) => ${text}`);          // this is what Next.js gives to `eval`
-    for (const source of sourcesOf(keptOf(file)!)) replaced.set(source, loads);
+    const own = kept.get(file)!;
+    for (const source of sourcesOf(own).keys()) replaced.set(source, own);
   }
   return text;
 }
@@ -158,18 +160,34 @@ function originalOf(source: string, { base, root = '' }: Pick<Kept, 'base' | 'ro
   return isAbsolute(root + source) ? slashes(root + source) : pathOf(addressOf(root + source, base));
 }
 
-/** The files that a text was made from. Next.js writes maps in sections. */
-function sourcesOf(own: Kept): string[] {
-  const { sources, sections = [] } = (own.map?.payload ?? { sources: [] }) as SourceMapPayload & { sections?: { map: SourceMapPayload }[] };
-  return [...sources, ...sections.flatMap(({ map }) => map.sources)].flatMap((source) => (source ? originalOf(source, own) : []));
+/** Next.js writes maps in sections. */
+function sourcesOf(own: Kept): Map<string, string | null> {
+  if (own.map === undefined) read(own);
+  if (own.sources) return own.sources;
+  const { sections = [], ...whole } = (own.map?.payload ?? { sources: [] }) as SourceMapPayload & { sections?: { map: SourceMapPayload }[] };
+  return own.sources = new Map([whole, ...sections.map(({ map }) => map)].flatMap(({ sources, sourcesContent }) =>
+    sources.flatMap((source, i) => (source ? [[originalOf(source, own), sourcesContent?.[i] ?? null] as const] : []))));
+}
+
+function textOnDisk(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 /** Whether this is code of an older version of its file that still runs: after the edit, its lines are others. */
 function isOutdated({ file, script }: Frame, original: string): boolean {
   const own = keptOf(file);
   if (!own) return false;
-  const last = Math.max(replaced.get(original) ?? 0, kept.get(chunkOf(file))?.no ?? 0);
-  return own.no < last || (own.older.size > 0 && script !== undefined && own.older.has(script.getScriptHash()));
+  if (own.older.size && script && own.older.has(script.getScriptHash())) return true;
+  // A later text is not always a newer version: after an update Next.js reads the whole chunk, with the same code in it or, for a
+  // moment, the code before.
+  const later = [replaced.get(original), kept.get(chunkOf(file))].flatMap((text) => (text && text.no > own.no ? [text] : []));
+  const version = later.length ? sourcesOf(own).get(original) : null;
+  if (typeof version !== 'string' || version === textOnDisk(original)) return false;
+  return later.some((text) => (sourcesOf(text).get(original) ?? version) !== version);
 }
 
 function addressOf(source: string, base: string): string {

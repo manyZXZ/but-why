@@ -95,7 +95,7 @@ test('a list drawn in place: the row of the text is bound to its key, the other 
   const [one, two] = await askBoth('Inline', ['u1', 'u2']);
   assert.deepEqual(brief(one), ['u1.coins at 1: bound', 'u2.coins at 1: loose']);
   assert.deepEqual(brief(two), ['u2.coins at 1: bound', 'u1.coins at 1: loose']);
-  assert.deepEqual(two.evidence[0], { from: 'react', requestId: null, key: 'coins', siblings: { id: 'u2', name: 'Bo', coins: 20 }, distance: 1, row: 'bound', passed: false, asProp: false });
+  assert.deepEqual(two.evidence[0], { from: 'react', requestId: null, key: 'coins', siblings: { id: 'u2', name: 'Bo', coins: 20 }, distance: 1, row: 'bound', passed: false, asProp: false, itemKey: null });
   assert.deepEqual([two.rowHints, two.rival, two.literal, two.cut], [['u2'], false, false, false]);
 });
 test('a row component gets the whole record: no array on the way', async () => {
@@ -287,6 +287,44 @@ test('answers: of the same question only the newest, of many questions to one pa
   const [some, every] = await evidenceOf(Array.from({ length: 30 }, (_, i) => [`/api/me?t=${i}`]));
   assert.deepEqual([some, every.length], [every.slice(-20).reverse(), 30]);
 });
+// ---- The key that tells a component from its neighbours
+for (const [name, itemKey, kind] of [
+  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
+  ['Grouped', 'starter', 'weak'], ['InBoxes', 'small', 'weak'], ['NewKeys', 'small', 'weak'], ['TwoKits', 'small', 'weak'], ['Numbers', '2', 'weak'], ['KitNumbers', '2', 'weak'],
+  ['Alone', null, 'strong'], ['Places', null, 'strong'], ['Unnamed', null, 'strong'], ['Transition', null, 'strong'], ['Panel', null, 'strong'], ['Beside', null, 'strong'], ['Panels', null, 'strong'], ['Cells', null, 'strong'],
+  ['KitPlaces', null, 'strong'], ['BoxPlaces', null, 'strong'], ['CellPlaces', null, 'strong'], ['Lines', null, 'strong'], ['NewPlaces', null, 'strong'], ['BoxTransition', null, 'strong'], ['Record', undefined, 'strong'],
+]) test(`itemKey: ${name}, ${kind} on the coins of the user`, async () => {
+  const me = { id: 'u1', name: 'Ada', coins: 20 }, key = { id: 'u1' }, asked = kind === 'weak' || /^(?:Places|Unnamed)$/.test(name) ? 'Small pack' : 'stat';
+  const { ids, store } = await historyOf({ reads: Object.entries(me).map(([column, value]) => ({ requestId: 'GET /api/me', table: 'users', key, column, value })), data: { '/api/me': me } });
+  await Promise.all(Object.keys(REACTS).map(async (version) => {
+    const page = await open(version, 'items', name, { data: { '/api/me': me }, texts: [asked] });
+    try {
+      const shown = await page.evaluate((text) => window.ask(text), asked), { fed, older } = store.find(shown.text, LOCALES, ids);
+      assert.deepEqual([shown.text, shown.evidence.find(({ asProp }) => asProp)?.itemKey], ['20', itemKey], `React ${version}`);
+      assert.ok(shown.evidence.every((one) => one.asProp || one.itemKey === null), 'null for everything else');
+      assert.equal(findSource(shown, fed, older, ids, store).kind, kind, `React ${version}`);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.close();
+    }
+  }));
+});
+test('itemKey of a component that ran on the server: its own key unless that is a number, else one that its owner wrote around it', async () => {
+  const keys = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
+    const element = document.querySelector('[data-t="u2"]'), item = element.closest('li'), list = { name: 'List', env: 'Server', key: null, owner: null, props: {} };
+    const own = (node, owner) => {
+      const fiber = node[Object.keys(node).find((name) => name.startsWith('__reactFiber$'))];
+      for (const copy of [fiber, fiber.alternate]) if (copy) copy._debugOwner = owner;
+    };
+    return [['small', null], ['.$small', null], ['1', null], [null, null], [null, list], ['1', list], ['.0', list]].map(([key, around]) => {
+      own(element, { name: 'Price', env: 'Server', key, owner: list, props: { amount: 20 } });
+      own(item, around);
+      collector.beginSearch();
+      return window.ask('u2').evidence.find(({ asProp }) => asProp).itemKey;
+    });
+  }));
+  assert.deepEqual(keys, ['small', 'small', null, null, 'u2', 'u2', 'u2']);
+});
 // ---- What the page holds by now in place of the shown value
 const order = (id, status) => ({ id, status, customer: { 12: 'Ali', 13: 'Bora', 14: 'Can' }[id] }), PAIR = [order(12, 'pending'), order(13, 'shipped')];
 for (const [name, asked, held, orders = PAIR, now = 'shipped'] of [
@@ -328,7 +366,7 @@ test('a text that React did not make: only the answers know it', async () => {
     return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
   }));
   assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [],
-    evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false }] });
+    evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false, itemKey: null }] });
 });
 test('a component that ran on the server: its props and those of its owner', async () => {
   const [row] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
