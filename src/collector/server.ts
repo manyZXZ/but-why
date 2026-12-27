@@ -1,6 +1,162 @@
-import type { Cell } from '../shared/protocol.js';
-import type { History, Now } from './store.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
+import { answerPage } from './api.js';
+import { storedText, tablesOf } from './cells.js';
+import { HistoryStore, type Database, type Now } from './store.js';
 
-export interface Collector { url: string; token: string; store: History; readNow(cell: Cell): Promise<Now>;
+type Watching = { name: string; known: boolean };
+type Question = Command extends infer Each ? Each extends Command ? Omit<Each, 'id'> : never : never;
+
+export interface Collector { url: string; token: string; store: HistoryStore; readNow(cell: Cell): Promise<Now>;
   root(run: string): string | null;                          // the project root of that command
-  onWatching(run: string, listener: (event: { name: string; known: boolean }) => void): void; close(): Promise<void> }
+  onWatching(run: string, listener: (event: Watching) => void): void; close(): Promise<void> }
+
+const PATIENCE = 2_000;                                      // ms for an answer of the app
+
+/** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it, and only with the token. */
+export async function startCollector(): Promise<Collector> {
+  const store = new HistoryStore();
+  const token = randomBytes(32).toString('hex');
+  const roots = new Map<string, string>();
+  const processes = new Map<ServerResponse, string>();       // the open answers to `GET /commands`, with their run
+  const questions = new Map<string, (answer: Answer | null) => void>();
+  const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
+
+  /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
+  const ask = (run: string, question: Question): Promise<Answer | null> | null => {
+    const asked = [...processes].filter(([, its]) => its === run);
+    if (!asked.length) return null;
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      const done = (answer: Answer | null): void => {
+        clearTimeout(timer);
+        questions.delete(id);
+        resolve(answer);
+      };
+      const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), PATIENCE).unref();
+      questions.set(id, done);
+      for (const [stream] of asked) stream.write(lineOf({ id, ...question }));
+    });
+  };
+  store.askCatalog = (run, db) => ask(run, { do: 'catalog', db });
+
+  const readFrom = async (database: Database, cell: Cell): Promise<Now> => {
+    const { run, db, catalog } = database;
+    const answer = await ask(run, { do: 'read', db, cell });
+    if (!answer) throw new Error('not connected');
+    if ('gone' in answer) return { gone: true };
+    if ('value' in answer) {
+      const type = tablesOf(catalog!).find(cell)?.columns.find(({ column }) => column === cell.column)?.type ?? '';
+      const stored = storedText(answer.value, type);
+      if (stored !== undefined) return { stored };
+    }
+    const { code, message } = 'error' in answer ? answer.error : { code: null, message: 'not readable' };
+    if (code === '42703' || code === '42P01') void store.refresh(database);        // no such column or table: our catalog is old
+    throw new Error(message);
+  };
+
+  const readNow = (cell: Cell): Promise<Now> => Promise.any(store.known(cell.db).map((database) => readFrom(database, cell)))
+    .catch(({ errors: [first] }: AggregateError) => ({ error: (first as Error | undefined)?.message ?? 'not connected' }));
+
+  const watchedBy = (run: string) => {
+    const its = watched.get(run) ?? { events: new Map<string, Watching>(), listeners: new Set<(event: Watching) => void>() };
+    watched.set(run, its);
+    return its;
+  };
+  /** Tells what came so far, then everything new. */
+  const listen = (run: string, listener: (event: Watching) => void): (() => void) => {
+    const { events, listeners } = watchedBy(run);
+    events.forEach(listener);
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const hear = (run: string, { name, known }: Watching): void => {
+    const { events, listeners } = watchedBy(run), id = JSON.stringify([name, known]);
+    if (events.has(id)) return;                              // every process of a command reports the same libraries
+    events.set(id, { name, known });
+    for (const listener of listeners) listener({ name, known });
+  };
+
+  const take = async (request: IncomingMessage, run: string): Promise<void> => {
+    const root = decodeURIComponent(String(request.headers['x-but-why-root'] ?? ''));
+    const events = await bodyOf(request) as AppEvent[];
+    if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
+    if (root) roots.set(run, root);
+    for (const event of events) if (event.t === 'watching') hear(run, event);
+    await store.add(events.filter(({ t }) => t !== 'watching'), run);
+  };
+
+  /** An answer that stays open and gets a line now and then. */
+  const stream = (response: ServerResponse, closed: () => void): void => {
+    response.on('error', () => {}).on('close', closed);
+    response.writeHead(200, { 'content-type': 'application/x-ndjson' }).flushHeaders();
+  };
+
+  const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (request.headers.authorization !== `Bearer ${token}`) return void response.writeHead(401).end();
+    const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), run = String(request.headers['x-but-why-run'] ?? '');
+    switch (`${request.method} ${pathname}`) {
+      case 'GET /health': return void response.end();
+      case 'POST /events':
+        await take(request, run);
+        return void response.end();
+      case 'GET /commands':
+        stream(response, () => processes.delete(response));
+        processes.set(response, run);
+        return;
+      case 'POST /answers': {
+        const reply = await bodyOf(request) as Answer;
+        questions.get(reply.id)?.(reply);
+        return void response.end();
+      }
+      case 'GET /watching': {
+        let stop = (): void => {};
+        stream(response, () => stop());
+        stop = listen(searchParams.get('run') ?? '', (event) => response.write(lineOf(event)));
+        return;
+      }
+    }
+    const name = request.method === 'POST' ? /^\/api\/([\w-]+)$/.exec(pathname)?.[1] : undefined;
+    if (!name) return void response.writeHead(404).end();
+    const result = await (async () => {
+      const body = await bodyOf(request);
+      await store.add([]);                                   // what came before the question counts
+      return answerPage(collector, name, body);
+    })().catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result ?? null));
+  };
+
+  const server = http.createServer((request, response) => {
+    answer(request, response).catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(error instanceof SyntaxError || error instanceof URIError ? 400 : 500);
+      response.end();
+    });
+  });
+  server.keepAliveTimeout = 0;                               // else a batch may be sent on a connection that is just being closed
+  await new Promise<void>((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
+
+  const collector: Collector = {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token, store, readNow,
+    root: (run) => roots.get(run) ?? null,
+    onWatching: (run, listener) => void listen(run, listener),
+    async close() {
+      for (const done of [...questions.values()]) done(null);
+      if (!server.listening) return;
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    },
+  };
+  return collector;
+}
+
+const lineOf = (value: unknown): string => `${JSON.stringify(value)}\n`;
+
+async function bodyOf(request: IncomingMessage): Promise<unknown> {
+  const parts: Buffer[] = [];
+  for await (const part of request) parts.push(part as Buffer);
+  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+}
