@@ -77,6 +77,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
 - A count that equals two ids, such as 2 beside product 2 and player 2, offers the two ids and does not say that it may be a count.
 - An order number shown alone, as in "Order 40 created" when the answer holds only `orderId`, can be weakly matched to another cell that holds 40, such as a stock.
+- A sentence that starts or ends with a number, such as "30 days left to pay", can be weakly matched to a cell of a page you opened before. The card then says that it may have come from a cache.
 - An answer over 2 MB is not read, nor is one that takes more than a second to come in once it has started. Once the answers of a page pass 20 MB together, the oldest are let go. In these cases a match is weak unless a React component holds the whole record.
 - Only the newest 300 requests of a page are kept. Once an answer is gone that no newer request asked for again, the same holds: weak without the whole record.
 - Without the primary key in the result or the condition: table and column only, no history.
