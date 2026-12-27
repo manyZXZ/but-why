@@ -24,7 +24,7 @@ export interface History {
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
-  firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row
+  firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
   queried(requestIds: string[], root: (run: string) => string | null): boolean;         // whether the projects of these requests have used a database; any project, if none of them is known
@@ -500,6 +500,7 @@ export class HistoryStore implements History {
     }
     for (const write of tableWrites) {
       const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
+      write.ranAt = write.at;
       write.at = at;
       this.tables.set(id, list);
       insert(list, write);
@@ -531,8 +532,8 @@ export class HistoryStore implements History {
     (owner.saved ? this.writers : this.readers).add(owner);
   }
 
-  private placeOf({ cell, requestId, at }: CellRead | CellWrite): Place {
-    const { db, schema, table, key } = cell, id = rowIdOf(cell);
+  private placeOf(seen: CellRead | CellWrite): Place {
+    const { cell, requestId } = seen, { db, schema, table, key } = cell, id = rowIdOf(cell), at = 'ranAt' in seen ? seen.ranAt : seen.at;
     let row = this.rows.get(id);
     if (row && at < row.first.at) row.first = { requestId, at };
     if (!row) {

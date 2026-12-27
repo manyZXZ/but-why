@@ -49,9 +49,9 @@ const isWords = (name: Scalar): boolean => typeof name === 'string' && name.leng
 const OF_KEYS = /invit(?:e|ation)|licen[cs]e|coupon|voucher|credential|session|token|secret|webhook|davet|lisans|kupon/i;
 /** Up to three ordinary words, like "checkout" or "orders:read". A key can be made of letters alone, but then it is longer. */
 const PLAIN = /^\p{Ll}{1,15}(?:[_.:/-]\p{Ll}{1,15}){0,2}$/u;
-/** Whether a value in columns that are called like a secret only names something: a feature, a page, a right, or the setting whose value stands beside it. */
-const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string' && columns.every((column) => SETTING.test(column))
-  && (columns.some((column) => /^(?:key|anahtar)$/i.test(column)) ? PLAIN.test(value) && (besideValue || !isSecret(value)) : besideValue && isWords(value));
+/** Whether a value in columns that are called like a secret only names something: the setting whose value stands beside it, or else a feature, a page or a right. */
+const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string'
+  && (besideValue ? columns.every((column) => SETTING.test(column)) && isWords(value) : columns.every((column) => /^(?:key|anahtar)$/i.test(column)) && PLAIN.test(value) && !isSecret(value));
 /** Without a value beside it only a name as code writes it counts: "Sea salt" is a product. */
 const namesSecret = (name: Scalar, besideValue: boolean): boolean =>
   typeof name === 'string' && name.length <= 80 && isSecret(name) && (besideValue || /^\S*(?:[\p{L}\d][_.:-]\p{L}|\p{Ll}\p{Lu})\S*$/u.test(name));
@@ -259,7 +259,8 @@ function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, t
   const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read)), readLast = !last || !isLater(last, read);
   const since = readLast && !asRead ? read.at : last?.at ?? -Infinity;
   // An INSERT changes no row, but it may have made this one if nobody had seen it before. A DELETE changes none either, and an UPDATE takes none away.
-  const isNew = ({ at, requestId }: TableWrite): boolean => !first || first.at >= at || (requestId !== null && requestId === first.requestId);
+  // Its own request sees the new row at once, the others from the COMMIT on.
+  const isNew = ({ at, ranAt = at, requestId }: TableWrite): boolean => !first || first.at >= (requestId !== null && requestId === first.requestId ? ranAt : at);
   const mayExplain = (write: TableWrite): boolean => (write.how === 'insert' ? !last && asRead && isNew(write) : gone ? write.columns === null : write.how !== 'delete');
   const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayExplain(write)) ?? null;
 

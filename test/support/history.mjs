@@ -35,8 +35,8 @@ export function story() {
       return steps;
     },
     /** A write whose row is not known, or one that changed nothing. */
-    change(requestId, table, rows, { site, columns = null, zeroIsFine = false, key = null, how, at: given } = {}) {
-      const write = { requestId, site: siteOf(site), at: when(given), table: table && { db: 'app', schema: 'public', table }, columns, rows, zeroIsFine, key, ...(how && { how }) };
+    change(requestId, table, rows, { site, columns = null, zeroIsFine = false, key = null, how, at: given, ranAt } = {}) {
+      const write = { requestId, site: siteOf(site), at: when(given), table: table && { db: 'app', schema: 'public', table }, columns, rows, zeroIsFine, key, ...(how && { how }), ...(ranAt !== undefined && { ranAt }) };
       const request = requests.get(requestId);
       request?.tableWrites.push(write);
       if (rows === 0) return steps;
