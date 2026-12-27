@@ -305,7 +305,11 @@ test('a time that came back and is not of this moment was not set by this write'
   assert.deepEqual(times({ readAt: null, createdAt: old, updatedAt: '2026-12-27T09:00:00.100Z' }), [['updated_at']]);
   assert.deepEqual(times({ readAt: null, createdAt: old, updatedAt: old }), []);
   assert.deepEqual(times({ createdAt: old }), [['read_at', 'updated_at']]);
-  assert.deepEqual(toRows(run('Note.upsert', { where, update: { body: 'x' }, create: { id: 1, body: 'x', readAt: old } }, { id: 1, readAt: old, createdAt: old, updatedAt: old }, now)), [['notes', ['id', 'read', 'read_at'], null, { id: '1' }]]);
+  // The row of an upsert may be new, and there a column without a value is null.
+  const upsert = (create, result) => toRows(run('Note.upsert', { where, update: { body: 'x' }, create: { id: 1, body: 'x', ...create } }, { id: 1, createdAt: old, updatedAt: old, ...result }, now));
+  assert.deepEqual(upsert({ readAt: old }, { readAt: old }), [['notes', ['id', 'read', 'read_at'], null, { id: '1' }]]);
+  assert.deepEqual(upsert({}, { readAt: null }), [['notes', ['id', 'read', 'read_at'], null, { id: '1' }]]);
+  assert.deepEqual(upsert({}, { readAt: old }), [['notes', ['id', 'read'], null, { id: '1' }]]);
   // An adapter writes and reads a `timestamptz` in the clock of the session: what Prisma set comes back as it was. A `date` is as old as its day.
   const zoned = { ...now, catalog: catalogOf({ notes: { ...TABLES.notes, read_at: 'timestamptz', updated_at: 'date' } }, { timeZone: 'Europe/Istanbul' }) };
   assert.deepEqual(times({ readAt: '2026-12-27T09:00:00.100Z', createdAt: old, updatedAt: '2026-12-27T00:00:00.000Z' }, zoned), [['read_at', 'updated_at']]);

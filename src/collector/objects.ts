@@ -130,7 +130,9 @@ class ObjectCells {
       }
       this.generated(place, key, sets, row);
     } else if (sets.length) this.toTable(place, 1, written, {});
-    const old = place.table?.triggered ? [] : place.columns.filter(({ field, column }) => field.type === 'DateTime' && !names(create, field.name) && this.isOld(row?.[field.name], column));
+    // In a new row a time without a value is null.
+    const isOld = ({ field, column }: Column) => field.type === 'DateTime' && !names(create, field.name) && row?.[field.name] !== null && this.isOld(row?.[field.name], column);
+    const old = place.table?.triggered ? [] : place.columns.filter(isOld);
     const others = this.allColumns(place)?.filter((name) => !written?.includes(name) && !old.some(({ column }) => column.column === name)) ?? null;
     if (others?.length !== 0) this.toTable(place, null, others, {}, key);
     for (const data of [create, update]) this.nested(place, data, null, false, false, key);
