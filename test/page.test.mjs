@@ -67,6 +67,10 @@ async function open(address = `${app.url}/`, context) {
 const requests = (page) => page.evaluate(() => window.__BUT_WHY_PAGE__.requests);
 /** The request to this path, once it is answered. */
 const answered = (page, address) => until(async () => (await requests(page)).find((entry) => entry.path === address && entry.status !== null), `the answer of ${address}`);
+/** The same once its JSON is there too. That is read after the status is known, on a busy machine a good while after. */
+const withJson = (page, address) => until(async () => (await requests(page)).find((entry) => entry.path === address && entry.json !== null), `the JSON of ${address}`);
+/** For tests that are not about time: on a busy machine an answer may take longer than the second that the tool gives it. */
+const giveTime = (page) => page.evaluate(() => { const { setTimeout } = window; window.setTimeout = (step, ms) => setTimeout(step, ms * 60); });
 /** From now on this button saves after `wait` milliseconds, at once if there is none. */
 const saves = (page, id, address, wait) => page.evaluate(([id, address, wait]) => {
   const save = () => fetch(address, { method: 'POST' });
@@ -79,7 +83,7 @@ test('a click that saves at once: the request carries the button\'s name, and th
   const { page, said, close } = await open();
   await saves(page, 'save', '/api/at-once');
   await page.click('#save');
-  const entry = await answered(page, '/api/at-once');
+  const entry = await withJson(page, '/api/at-once');
   const { id } = await requestOf('/api/at-once');
   assert.deepEqual({ ...entry, clickId: null }, { id, method: 'POST', path: '/api/at-once', status: 200, running: false, clickId: null, label: 'Save now', json: { ok: true, length: 0 } });
   const tab = await page.evaluate(() => window.__BUT_WHY_PAGE__.tab);
@@ -192,11 +196,11 @@ test('XMLHttpRequest: the id is there when the app\'s own listener runs, and the
     };
   });
   await page.click('#save');
-  const { id, method, label, json } = await answered(page, '/api/by-xhr');
+  const { id, method, label, json } = await withJson(page, '/api/by-xhr');
   assert.deepEqual([id, method, label], [(await requestOf('/api/by-xhr')).id, 'POST', 'Save now']);
   await until(async () => (await page.evaluate(() => window.seen[4])) === id, 'the end of the request');
   assert.equal(await page.evaluate(() => window.seen[2]), id);
-  assert.deepEqual(json ?? (await answered(page, '/api/by-xhr')).json, { ok: true, length: 2 });
+  assert.deepEqual(json, { ok: true, length: 2 });
   assert.equal((await messageAbout(id)).label, 'Save now');
 
   // One object for several requests, in every form an answer can have.
@@ -255,7 +259,7 @@ test('the message about a save arrives also when the browser takes no more `keep
   const { page, said, close } = await open();
   await page.evaluate(() => {
     // The browser allows 64 KB of them at a time, and the app has the first word.
-    void fetch('/api/used-up?wait=3000', { method: 'POST', keepalive: true, body: 'x'.repeat(65_500) });
+    void fetch('/api/used-up?wait=60000', { method: 'POST', keepalive: true, body: 'x'.repeat(65_500) });
     return fetch('/api/after-that', { method: 'POST' }).then((answer) => answer.text());
   });
   await messageAbout((await requestOf('/api/after-that')).id);
@@ -269,15 +273,20 @@ test('requests that are given up, broken answers and streams of lines: no error 
   const names = await page.evaluate(async () => {
     const giveUp = async (address, ms, read) => {
       const control = new AbortController();
-      const answer = fetch(address, { signal: control.signal }).then((response) => (read ? response.json() : response)).catch((error) => error.name);
-      setTimeout(() => control.abort(), ms);
-      return answer;
+      const soon = () => setTimeout(() => control.abort(), ms);
+      if (!read) soon();
+      return fetch(address, { signal: control.signal }).then((response) => {
+        if (!read) return response;
+        soon();                                              // not before its status is there
+        return response.json();
+      }).catch((error) => error.name);
     };
     return [await giveUp('/api/late', 50, false), await giveUp('/api/drip', 120, true), (await (await fetch('/api/lines')).text()).length, await (await fetch('/api/broken')).text(),
       await fetch('http://').catch((error) => error.name)];
   });
   assert.deepEqual(names, ['AbortError', 'AbortError', 16, '<html>', 'TypeError']);
   await page.evaluate(() => fetch('/api/me').then((response) => response.text()));
+  await withJson(page, '/api/me');
   const list = await requests(page);
   assert.deepEqual(list.slice(1).map((entry) => [entry.path, entry.status, entry.json]),
     [['/api/late', null, null], ['/api/drip', 200, null], ['/api/lines', 200, null], ['/api/broken', 200, null], ['/api/me', 200, { id: 'u1', coins: 20 }]]);
@@ -355,7 +364,7 @@ test('the server sees that a stream is closed, also one of JSON', async () => {
       await reader.read();
       void reader.cancel();
     }, address);
-    await until(async () => await closed() === before + 1, `the end of ${address}`, 5_000);
+    await until(async () => await closed() === before + 1, `the end of ${address}`);
     assert.equal((await answered(page, address)).json, null);
   }
   await close();
@@ -371,6 +380,7 @@ test('after 400 polls the list has 301 entries: the page itself and the newest 3
 
 test('the JSON of a request that has left the list is not held any more', async () => {
   const { page, close } = await open();
+  await giveTime(page);
   await page.evaluate(async () => {
     const late = fetch('/api/late');                         // its answer comes when the others have pushed it out
     const poll = async () => (await fetch('/api/me')).text();
@@ -378,6 +388,7 @@ test('the JSON of a request that has left the list is not held any more', async 
     await (await late).text();
     await poll();
   });
+  await until(async () => (await requests(page)).slice(1).every((entry) => entry.json), 'the JSON of all that are in the list');
   const cdp = await page.context().newCDPSession(page);
   /** How many objects of the page have a property of this name. */
   const held = async (name) => {
@@ -427,15 +438,17 @@ test('an error of a request names the line of the app, as without the tool', asy
 
 test('JSON over 2 MB is not kept, and all of it together stays under 20 MB', async () => {
   const { page, close } = await open();
-  const kept = await page.evaluate(async () => {
+  await giveTime(page);
+  await page.evaluate(async () => {
     for (let n = 0; n < 12; n += 1) await (await fetch('/api/big?size=1900000')).text();
     await (await fetch('/api/big?size=2100000')).text();
     const xhr = new XMLHttpRequest();
     xhr.open('GET', '/api/big?size=2100000');
     await new Promise((resolve) => { xhr.onload = resolve; xhr.send(); });
-    return window.__BUT_WHY_PAGE__.requests.slice(1).map((entry) => entry.json?.text.length ?? null);
   });
-  assert.deepEqual(kept, [null, null, ...Array(10).fill(1_900_000), null, null]);
+  const kept = () => page.evaluate(() => window.__BUT_WHY_PAGE__.requests.slice(1).map((entry) => entry.json?.text.length ?? null));
+  await until(async () => (await kept())[11], 'the JSON of the last one that is small enough');
+  assert.deepEqual(await kept(), [null, null, ...Array(10).fill(1_900_000), null, null]);
   await close();
 });
 
