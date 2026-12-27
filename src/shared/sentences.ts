@@ -4,9 +4,6 @@ import type { RequestInfo } from '../collector/store.js';
 import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
 import { texts, type Lang } from './text.js';
 
-/** Whether reads of the page are missing in the history. */
-type MayLack = Partial<Pick<RequestInfo, 'incomplete'>>;
-
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
 
 type Texts = (typeof texts)['en']['card'];
@@ -185,7 +182,7 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
 
-export function cardView(card: Card & MayLack, lang: Lang, now = Date.now()): CardView {
+export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
   const t = texts[lang].card;
   const { source } = card;
   const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [];
@@ -244,7 +241,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 }
 
 /** The text that is copied for an AI. */
-export function cardPrompt(card: Card & MayLack, lang: Lang): string {
+export function cardPrompt(card: Card, lang: Lang): string {
   const t = texts[lang].card;
   const { source, diagnoses } = card;
   const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, 40))];
