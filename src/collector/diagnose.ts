@@ -31,11 +31,12 @@ function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
 export function pageOf(store: History, requestIds: string[], late = false): Page {
   const addressOf = ({ method, path }: RequestInfo): string => `${method} ${path}`;
   const requests = requestIds.flatMap((id) => store.request(id) ?? []), addresses = new Set(requests.map(addressOf));
-  const answered = requests.filter(({ status }) => status !== null).length;
-  const older = !late && requestIds.length > 0 && !store.heardOf(requestIds[0]!);          // an app tells of a request before it answers it
+  // An app tells of a request before it answers it. So one that never came here was answered by somebody else, or before the tool was started.
+  const older = !late && requestIds.length > 0 && store.heardOf(requestIds[0]!) === false;
   let readsOf: Page['readsOf'] | undefined;
   return { store, requestIds, requests, older,
-    incomplete: older || store.forgot(requestIds) || (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
+    incomplete: store.forgot(requestIds) || requestIds.some((id) => !store.heardOf(id))
+      || requests.some(({ incomplete, status }) => incomplete || (late && status === null)),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);

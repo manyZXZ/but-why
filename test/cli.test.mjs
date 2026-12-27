@@ -714,6 +714,7 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
       const found = await ask();
       return found.source?.kind === 'strong' && found.writes.length && found;
     }, 'a strong match with a write');
+    const kept = await get(port, '/api/me');                  // a page of the second terminal, which stays open
     const card = await strong(() => cardOf(webPort, [idOf(opened), idOf(read)], '20'));
     assert.deepEqual([card.writes[0].value, card.writes[0].site], [20, write]);
     assert.equal(card.requests[card.writes[0].requestId].path, '/api/set/20');
@@ -727,6 +728,11 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     assert.equal((await cardOf(port, [randomUUID()], '20')).error, undefined);          // a question that comes right then is answered too
     assert.equal(app.collector().pid, apis.child.pid);
     assert.ok(Date.now() - closed < 2_000);
+    const old = await until(async () => {
+      const found = await cardOf(port, [idOf(kept)], '20');
+      return found.older && found;
+    }, 'a card that says that its page is older than the history');
+    assert.match(old.prompt, /\nSource: But Why was started after this page was opened\. Reload the page\.\n/);
     await get(port, '/api/set/30', { method: 'POST' });
     const again = await get(port, '/api/me');
     const later = await strong(() => cardOf(port, [idOf(again)], '30'));

@@ -435,6 +435,16 @@ test('relay: the page asks while the app is busy, then the collector goes and an
   assert.deepEqual(busy.output, []);
 });
 
+test('the browser asks for a script, a style or a picture: the event says so, because no page knows the id of that', async () => {
+  const told = [];
+  for (const target of [undefined, 'document', 'empty', 'script', 'style', 'image']) {
+    const answer = await send(`${app.url}/one-end`, { headers: target ? { 'sec-fetch-dest': target } : {} });
+    const { asset } = await until(() => events('request').find((event) => event.id === id(answer)), 'the request');
+    told.push([target, asset]);
+  }
+  assert.deepEqual(told, [[undefined, undefined], ['document', undefined], ['empty', undefined], ['script', true], ['style', true], ['image', true]]);
+});
+
 test('relay: what the app has sent before has not arrived after half a second: the question goes on, and says so', async () => {
   const isLate = async () => {
     await send(`${app.url}/__but-why/api/card`, { method: 'POST', content: '{}' });

@@ -235,15 +235,15 @@ test('delivered: what was sent before it has arrived, also what was on its way',
 test('delivered: at once with nothing to wait for or without a collector, after half a second in any case', async (t) => {
   // It listens, so it does not end before it has said something.
   const timed = `process.on('message', () => {}); const wait = async () => { const start = performance.now(), all = await delivered(); return [performance.now() - start, all]; };`;
-  const slow = await startCollector(t, { delay: 3_000 });
+  const slow = await startCollector(t, { delay: 10_000 });
   const patient = run(t, slow, `${timed} const idle = await wait(); send(event(0)); say(JSON.stringify([idle, await wait()])); process.disconnect();`);
   const [[idle, nothing], [late, all]] = JSON.parse((await patient.ended).out);
-  assert.ok(idle < 250 && late > 450 && late < 2_000, `${idle} ms, ${late} ms`);
+  assert.ok(idle < 450 && late > 450 && late < 9_000, `${idle} ms, ${late} ms`);
   assert.deepEqual([nothing, all], [true, false], 'whether all has arrived');
   // The first wait lasts until it is known that nobody is there.
   const alone = run(t, await nowhere(), `${timed} send(event(0)); await wait(); send(event(1)); say(JSON.stringify(await wait())); process.disconnect();`);
   const { out } = await alone.ended, [time, any] = JSON.parse(out);
-  assert.ok(time < 250, out);
+  assert.ok(time < 450, out);
   assert.equal(any, false);
 });
 

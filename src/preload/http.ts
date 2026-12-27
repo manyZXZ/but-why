@@ -100,7 +100,8 @@ function isLocal(request: IncomingMessage): boolean {
 }
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
-  send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick() });
+  const isAsset = !/^(?:document|empty)$/.test(request.headers['sec-fetch-dest'] ?? 'empty');
+  send({ t: 'request', id, method: request.method ?? 'GET', path: pathOf(request), at: tick(), ...(isAsset && { asset: true }) });
   openRequest(id);
   const { socket } = request;
   const open = waiting.get(socket) ?? new Set<string>();

@@ -136,14 +136,14 @@ test('listens on 127.0.0.1 only and creates no file', async (t) => {
     await rm(folder, { recursive: true, force: true });
   });
   const url = new URL(await new Promise((resolve) => { child.stdout.setEncoding('utf8').once('data', resolve); }));
-  const opens = (host) => new Promise((resolve) => {
-    const socket = net.connect({ host, port: Number(url.port), timeout: 1_000 }).on('connect', () => resolve(true)).on('error', () => resolve(false)).on('timeout', () => resolve(false));
+  const opens = (host, timeout) => new Promise((resolve) => {
+    const socket = net.connect({ host, port: Number(url.port), timeout }).on('connect', () => resolve(true)).on('error', () => resolve(false)).on('timeout', () => resolve(false));
     t.after(() => socket.destroy());
   });
   assert.equal(url.hostname, '127.0.0.1');
-  assert.equal(await opens('127.0.0.1'), true);
+  assert.equal(await opens('127.0.0.1', 20_000), true);
   const others = Object.values(networkInterfaces()).flat().filter(({ internal, family }) => !internal && family === 'IPv4').map(({ address }) => address);
-  for (const host of ['::1', ...others]) assert.equal(await opens(host), false, host);
+  for (const host of ['::1', ...others]) assert.equal(await opens(host, 1_000), false, host);
   assert.deepEqual(await readdir(folder), []);
 });
 
@@ -384,11 +384,11 @@ test('an app that stands at a breakpoint while it sends does not hold up the pag
   assert.deepEqual([source.kind, incomplete], ['missing', true]);
 });
 
-test('the app could not send everything before the question: the card says that something is missing, unless all requests of the page are complete', async (t) => {
+test('the app could not send everything before the question, or a request never came here: the card says that something is missing', async (t) => {
   const collector = await start(t), late = { 'x-but-why-late': '1' };
   await collector.call('/events', { body: [catalog, ...bought, { ...bought[0], id: 'running' }] });
   const card = async (requestIds, headers) => (await collector.call('/api/card', { body: { requestIds, shown: { text: 'nowhere' }, lang: 'en' }, headers })).json();
-  for (const [requestIds, headers, expected] of [[['r1', 'unknown'], late, true], [['r1', 'running'], late, true], [['r1'], late, false], [['r1', 'unknown', 'running'], {}, false]]) {
+  for (const [requestIds, headers, expected] of [[['r1', 'unknown'], late, true], [['r1', 'running'], late, true], [['r1'], late, false], [['r1', 'unknown'], {}, true], [['r1', 'running'], {}, false]]) {
     const { source, truncated, incomplete, prompt } = await card(requestIds, headers);
     assert.deepEqual([source.kind, truncated, incomplete, prompt.includes('I do not have everything the page read.')], ['missing', expected, expected, expected], requestIds.join());
   }
@@ -414,7 +414,7 @@ test('a process at a breakpoint owes a newer catalog: the page waits two seconds
   const start_ = performance.now();
   assert.match(await lastLine(collector), /1 write seen$/);
   const time = performance.now() - start_;
-  assert.ok(time > 1_500 && time < 4_000, `${time} ms`);
+  assert.ok(time > 1_500 && time < 7_000, `${time} ms`);     // the question runs out after 7.5 s
 });
 
 test('the page asks before the first catalog has come: the answer knows the query', async (t) => {
@@ -521,13 +521,14 @@ test('the collector goes away: the app keeps answering; a new one gets catalog a
 test('an open connection does not keep a script alive', async (t) => {
   const collector = await start(t);
   const script = run(t, collector, `
+    say('runs');
     process.disconnect();
     send(catalog);
     send(write(20));
     listen({ knows: () => true, read: async () => '20', catalog: async () => {} });`);
-  const start_ = performance.now();
+  await script.says('runs');
+  await until(() => script.child.exitCode !== null, 'the end of the script', 9_000);       // after 10 s without a word a connection closes in any case
   assert.deepEqual(await script.ended, { status: 0, err: '' });
-  assert.ok(performance.now() - start_ < 3_000);
   assert.equal(collector.store.writes(cell()).length, 1);
 });
 

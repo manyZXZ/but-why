@@ -35,11 +35,11 @@ const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|for
 // Anywhere in the name without its separators, which may be in the wrong place: APIkey.
 const SECRET = new RegExp([
   /password|passwd|pwd|pwhash|passphrase|passcode|pincode|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
-  /parola|sifre|gizli(?:soru|ceva[pb])|(?:dogrulama|guvenlik|onay|davet|kurtarma|sms|giris|aktivasyon)kod|kredikart/,
+  /parola|sifre|gizli(?:soru|ceva[pb])|guvenlik(?:sorusu)?ceva[pb]|(?:dogrulama|guvenlik|onay|davet|kurtarma|yenileme|sms|giris|aktivasyon)kod|kredikart/,
 ].map(({ source }) => source).join('|'));
 const SECRET_WORDS = new RegExp([
   /(?:^|_)(?:pass|pw|pin|cv[cv]2?|t?otp|jwt|cookies?|sid|session_?id|connection_?string|dsn|iban|(?:card|cc)_?(?:number|no)|kart_?(?:no|numarasi)|hash|salt|nonce|signature|pem|keys?|anahtari?)(?:_|$)/,
-  /(?:^|_)(?:(?:recovery|backup|verification|confirmation|activation|access|invite|reset|login|sms|mfa|2fa|two_?factor|o?auth|security)_?code|security_?answer|(?:reset|login)_?link)s?(?:_|$)/,
+  /(?:^|_)(?:(?:recovery|backup|verification|confirmation|activation|access|invite|reset|login|sms|mfa|2fa|two_?factor|one_?time|door|o?auth|security)_?code|security_?answer|(?:reset|login)_?link)s?(?:_|$)/,
   /(?:^|_)(?:database|db|redis|mongo(?:db)?|amqp|webhook|connection)_?ur[li]s?(?:_|$)/,  // often with a password in it
   /(?:^|_)(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth)[^_]*keys?(?:_|$)/,
   // Tokens in the plural are something to count, unless one of these words comes before them. So is token_count.

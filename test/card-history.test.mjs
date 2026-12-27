@@ -69,14 +69,14 @@ test('the page has loaded the filtered list again without the order: the word "p
   const LIST = 'app/api/orders/route.ts:5', stale = `stale: ${ORDERS}:14`, param = inReact('status', { status: 'pending' });
   const load = (w, id, rows, { path = '/api/orders', line = LIST } = {}) => w.request(id, `GET ${path}`).sql(id, line, 'SELECT id, status, customer FROM orders WHERE status = $1', ['pending'], { table: 'orders', rows }).response(id);
   const ship = (w) => w.request('ship', 'PUT /api/orders/12', { click: 'Ship' }).sql('ship', `${ORDERS}:14`, 'UPDATE orders SET status = $1 WHERE id = $2', ['shipped', 12], { rowCount: 1 }).response('ship');
-  const said = (w, evidence) => w.cause('pending', ['open', 'ship', 'again'], 'shipped', { origin: 'state', evidence });
+  const said = (w, evidence, ids = ['open', 'ship', 'again']) => w.cause('pending', ids, 'shipped', { origin: 'state', evidence });
   const reloaded = (more) => load(ship(load(orders(), 'open', [order('pending')])), 'again', [], more);
   assert.equal(await said(reloaded(), []), 'no', 'a state of its own');
   assert.equal(await said(reloaded(), [param]), 'no', 'a parameter of the address');
   assert.equal(await said(reloaded(), [inReact('status', order('pending'))]), stale, 'a panel beside the list still has the order');
   assert.equal(await said(reloaded({ path: '/api/stats' }), []), stale, 'another address');
   assert.equal(await said(reloaded({ line: 'app/api/orders/route.ts:30' }), []), stale, 'another query');
-  assert.equal(await said(ship(load(orders(), 'open', [order('pending')])), []), stale, 'nobody loaded it again');
+  assert.equal(await said(ship(load(orders(), 'open', [order('pending')])), [], ['open', 'ship']), stale, 'nobody loaded it again');
 });
 
 test('the server has made the filtered list again without the order: the word "pending" above the list is not stale', async () => {

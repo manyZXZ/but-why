@@ -38,7 +38,8 @@ export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'driz
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
   ownPath?: true }                                           // as in SqlEvent: a model without a schema tells nothing
 export type AppEvent = SqlEvent | ObjectsEvent
-  | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
+  | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
+      asset?: true }                                           // the browser wants a script, a picture or the like, so no page learns the id
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
