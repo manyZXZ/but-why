@@ -16,9 +16,9 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
    */
   origin: 'state' | 'server' | null;
   /**
-   * What the page holds by now in place of the shown value: the lone values in the states of the component that got the evidence as props, and for
-   * the objects of the evidence that have an id, the same field of the same record in the nearest state around the text. Nothing where that state has the
-   * shown value too: then the text is still the old one.
+   * What the page holds by now in place of the shown value: the lone values in the states of the component that got the evidence as props, and the same
+   * field of the same record in the nearest state around the text, or else in the newest answer. Nothing where that state has the shown value too: then the
+   * text is still the old one. If a component still has the shown value, a newer one counts only if the text is a choice or the page writes the newer one too.
    */
   held: Scalar[] }
 

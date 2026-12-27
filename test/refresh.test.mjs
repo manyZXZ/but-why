@@ -16,36 +16,42 @@ let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
 after(async () => { await browser?.close(); });
 
-const TABLES = { orders: { id: 'int4!', status: 'text', customer: 'text' }, products: { id: 'int4!', name: 'text', price: 'int4' }, reviews: { id: 'int4!', rating: 'int4' } };
+const TABLES = { orders: { id: 'int4!', status: 'text', customer: 'text' }, products: { id: 'int4!', name: 'text', price: 'int4', stock: 'int4' }, reviews: { id: 'int4!', rating: 'float8' },
+  bookings: { id: 'int4!', day: 'date' }, notes: { id: 'int4!', text: 'text' }, accounts: { id: 'int4!', plan: 'text', seats: 'int4' } };
 const ROWS = {
   orders: [{ id: 12, status: 'pending', customer: 'Ali' }, { id: 13, status: 'shipped', customer: 'Bora' }, { id: 14, status: 'shipped', customer: 'Can' }],
-  products: [{ id: 3, name: 'Mug', price: 20 }],
-  reviews: [{ id: 7, rating: 3 }],
+  products: [{ id: 3, name: 'Mug', price: 20, stock: 2 }], reviews: [{ id: 7, rating: 3 }], bookings: [{ id: 4, day: '2027-01-05' }], notes: [{ id: 5, text: 'call back' }], accounts: [{ id: 1, plan: 'free', seats: 5 }],
 };
-const CHANGED = { orders: 'status', products: 'price', reviews: 'rating' };
-/** The rows that this request reads, or the row as this one leaves it. */
-function answerTo(address, body) {
+/** The rows that a request to this address reads. `body`: what it changes in them. */
+function rowsAt(address, body) {
   const { pathname, searchParams } = new URL(address, 'http://shop.localhost'), [, , table, id] = pathname.split('/'), wanted = searchParams.get('status');
-  const rows = ROWS[table].filter((row) => (id ? row.id === Number(id) : !wanted || row.status === wanted)).map((row) => ({ ...row, ...body }));
-  return { table, id, rows, json: id ? rows[0] : rows };
+  return { table, id, rows: ROWS[table].filter((row) => (id ? row.id === Number(id) : !wanted || row.status === wanted)).map((row) => ({ ...row, ...body })) };
+}
+/** What the app answers. Nobody needs the id of their own account. */
+function answerAt(address, body) {
+  const { table, id, rows } = rowsAt(address, body), all = table === 'accounts' ? rows.map(({ id: _, ...rest }) => rest) : rows;
+  return id ? all[0] : all;
 }
 
-/** Clicks, waits until the answer is there and the page has been still for three frames, and asks about one text. */
-async function ask(version, name, text) {
-  const page = await browser.newPage(), errors = [];
+/** Types and picks, clicks, waits until the answer is there and the page has been still for three frames, and asks about one text. */
+async function ask(version, name, text, { pick, type }) {
+  const page = await browser.newPage(), errors = [], calls = [];
   try {
     page.on('pageerror', ({ message }) => errors.push(message)).on('console', (message) => message.type() === 'error' && errors.push(message.text()));
     await page.route('**/*', (route) => {
-      const request = route.request(), { pathname, search } = new URL(request.url());
+      const request = route.request(), { pathname, search } = new URL(request.url()), address = pathname + search, body = request.postDataJSON();
       if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
       if (!pathname.startsWith('/api/')) return route.fulfill({ status: 204 });
-      return route.fulfill({ json: answerTo(pathname + search, request.postDataJSON()).json, headers: { 'x-but-why-request': `${request.method()} ${pathname}${search}` } });
+      const id = `request ${calls.push({ id: `request ${calls.length + 1}`, address, body })}`;
+      return route.fulfill({ json: answerAt(address, body), headers: { 'x-but-why-request': id } });
     });
     await page.goto('http://shop.localhost/');
-    await page.evaluate(([data, wanted]) => { window.data = data; window.page = wanted; }, [{ order: ROWS.orders[0], product: ROWS.products[0], review: ROWS.reviews[0] }, name]);
+    await page.evaluate(([data, wanted]) => { window.data = data; window.page = wanted; }, [{ account: answerAt('/api/accounts/1'), orders: ROWS.orders, order: ROWS.orders[0], product: ROWS.products[0], review: ROWS.reviews[0], booking: ROWS.bookings[0] }, name]);
     await page.addScriptTag({ content: await collector });
     await page.evaluate(() => collector.startNet(null));
     await page.addScriptTag({ content: await fixtures[version] });
+    if (pick) await page.selectOption('[data-t="pick"]', pick);
+    if (type) await page.fill('[data-t="type"]', type);
     await page.click('[data-t="act"]');
     await page.waitForFunction((wanted) => {
       const now = document.body.innerHTML, isAnswered = window.__BUT_WHY_PAGE__.requests.some(({ method, json }) => method === 'PUT' && json);
@@ -53,53 +59,64 @@ async function ask(version, name, text) {
       window.last = now;
       return window.still >= 3;
     }, text, { timeout: 10_000 });
-    const answer = await page.evaluate((wanted) => {
-      const node = document.querySelector(`[data-t="${wanted}"]`).firstChild, { requests } = window.__BUT_WHY_PAGE__, locales = ['en-US'];
+    const shown = await page.evaluate((wanted) => {
+      const node = document.querySelector(`[data-t="${wanted}"]`).firstChild, locales = ['en-US'];
       collector.beginSearch();
-      return { shown: { text: node.data, locales, ...collector.evidenceFor(node, node.data, locales, requests) }, requests: requests.flatMap(({ id, method }) => (id ? { id, method } : [])) };
+      return { text: node.data, locales, ...collector.evidenceFor(node, node.data, locales, window.__BUT_WHY_PAGE__.requests) };
     }, text);
     assert.deepEqual(errors, []);
-    return answer;
+    return { shown, calls };
   } finally {
     await page.close();
   }
 }
 
-/** What the server did for these requests. `page`: the one for the document, for a page that starts with data of the server. */
-function serverOf(requests, page) {
+/** What the server did for these calls. `page`: what the document itself has read, for a page that starts with data of the server. */
+function serverOf(calls, page) {
   const w = world(TABLES);
-  const read = (id, address) => {
-    const { table, rows, id: one } = answerTo(address);
-    w.request(id, `GET ${address}`).sql(id, `app/${table}/data.ts:6`, `SELECT * FROM ${table}${one ? ' WHERE id = $1' : ''}`, one ? [one] : [], { table, rows }).response(id);
-  };
-  if (page) read('page', page);
-  for (const { id, method } of requests) {
-    const address = id.split(' ')[1];
-    if (method === 'GET') read(id, address);
-    else {
-      const { table, id: one } = answerTo(address), column = CHANGED[table], after = { orders: 'shipped', products: 15, reviews: 5 }[table];
-      w.request(id, `PUT ${address}`, { click: 'Save' })
-        .sql(id, `app/api/${table}/[id]/route.ts:14`, `UPDATE ${table} SET ${column} = $1 WHERE id = $2 RETURNING *`, [after, one], { table, rows: answerTo(address, { [column]: after }).rows }).response(id);
-    }
+  for (const { id, address, body } of [...(page ? [{ id: 'page', address: page }] : []), ...calls]) {
+    const { table, id: one, rows } = rowsAt(address, body), [[column, value] = []] = Object.entries(body ?? {});
+    if (body) w.request(id, `PUT ${address}`, { click: 'Save' }).sql(id, `app/api/${table}/[id]/route.ts:14`, `UPDATE ${table} SET ${column} = $1 WHERE id = $2 RETURNING *`, [value, one], { table, rows }).response(id);
+    else w.request(id, `GET ${address}`).sql(id, `app/${table}/data.ts:6`, `SELECT * FROM ${table}${one ? ' WHERE id = $1' : ''}`, one ? [one] : [], { table, rows }).response(id);
   }
   return w;
 }
 
-const SHIPPED = 'stale: app/api/orders/[id]/route.ts:14';
-const NOT_YET = ['Queue', 'Memoized', 'Beside', 'Message'];
-// The last column is what a person would say who knows the page. These answers were written down before the rule that gives them.
-for (const [name, text, old, now, page, why, right] of [
-  ['Undo', 'was', 'pending', 'shipped', null, 'the page tells what the status was, to offer the way back', 'no'],
-  ['Sale', 'was', '$20.00', 15, '/api/products/3', 'the old price is crossed out beside the new one', 'no'],
-  ['Stars', 'star-3', '3', 5, '/api/reviews/7', 'the five answers are written out, and the chosen one is only marked', 'no'],
-  ['Queue', 'filter', 'pending', 'shipped', null, 'the heading names the filter, and what is done leaves the list', 'no'],
-  ['Memoized', 'row-12', 'pending', 'shipped', null, 'a row is only drawn again if its id changes', SHIPPED],
-  ['Beside', 'row-12', 'pending', 'shipped', null, 'the answer goes into the panel, and the table keeps its own row', SHIPPED],
-  ['Message', 'status', 'pending', 'shipped', '/api/orders/12', 'a message says what was saved, and the status above it is still the one from the server', SHIPPED],
-]) test(`${name}: ${right === 'no' ? 'healthy' : 'stale'}, ${why}`, { todo: NOT_YET.includes(name) }, async () => {
-  for (const version of Object.keys(REACTS)) {
-    const { shown, requests } = await ask(version, name, text), w = serverOf(requests, page);
+const NO = 'no', changed = (table) => `stale: app/api/${table}/[id]/route.ts:14`, SHIPPED = changed('orders'), LEFT = changed('products');
+const ORDER = '/api/orders/12', ORDERS = '/api/orders', MUG = '/api/products/3';
+// `right` is what a person would say who knows the page. These answers were written down before the rule that gives them.
+// `said`: what the tool says where it is wrong. It keeps quiet about a stale value rather than accuse a healthy page.
+for (const [name, text, old, right, why, { page, said = right, ...act } = {}] of [
+  ['Undo', 'was', 'pending', NO, 'the page tells what the status was, to offer the way back'],
+  ['Sale', 'was', '$20.00', NO, 'the old price is crossed out beside the new one', { page: MUG }],
+  ['Stars', 'star-3', '3', NO, 'the five answers are written out, and the chosen one is only marked', { page: '/api/reviews/7' }],
+  ['Queue', 'filter', 'pending', NO, 'the heading names the filter, and what is done leaves the list'],
+  ['Routed', 'param', 'pending', NO, 'the filter stands in the address'],
+  ['Routed', 'title', 'pending', NO, 'the filter stands in the address, and the heading is a component'],
+  ['Aside', 'filter', 'pending', NO, 'the filter is at the top, and the open order is loaded further down'],
+  ['Changed', 'was', 'pending', NO, 'the message names the old value and the new one'],
+  ['UndoRows', 'was', 'pending', NO, 'every row says what it was', { page: ORDERS }],
+  ['Details', 'was', 'pending', NO, 'the row of the list is two rows of a table, and the first one has the new value', { page: ORDERS }],
+  ['Moved', 'was', 'Jan 5, 2027', NO, 'the new day stands in a sentence', { page: '/api/bookings/4' }],
+  ['Average', 'was', '3', NO, 'the new average is rounded', { page: '/api/reviews/7' }],
+  ['Cleared', 'was', 'call back', NO, 'the note is gone, and nothing can stand in its place'],
+  ['Plans', 'plan-free', 'free', NO, 'both plans are written out, and the answer has no id', { page: '/api/accounts/1' }],
+  ['Steps', 'step', 'pending', NO, 'the steps are written out', { page: ORDER }],
+  ['Memoized', 'row-12', 'pending', SHIPPED, 'a row is only drawn again if its id changes'],
+  ['Beside', 'row-12', 'pending', SHIPPED, 'the answer goes into the panel, and the table keeps its own row'],
+  ['Message', 'status', 'pending', SHIPPED, 'a message says what was saved, and the status above it is still the one from the server', { page: ORDER, said: NO }],
+  ['Edited', 'row-12', 'pending', SHIPPED, 'only the select beside it has the new value', { pick: 'shipped' }],
+  ['EditedList', 'row-12', 'pending', SHIPPED, 'only the select beside it has the new value, and the rows came from the server', { page: ORDERS, pick: 'shipped' }],
+  ['Draft', 'status', 'pending', SHIPPED, 'only the draft in the form has the new value', { page: ORDER, type: 'shipped' }],
+  ['Copied', 'status', 'pending', SHIPPED, 'the child has copied the status when it was new'],
+  ['Forgotten', 'status', 'pending', SHIPPED, 'the memo does not depend on the order'],
+  ['Elsewhere', 'status', 'pending', SHIPPED, 'the answer goes into another state'],
+  ['Stock', 'stock', '2', LEFT, 'one is chosen, and by coincidence one is left', { page: MUG }],
+  ['Count', 'stock', '2', LEFT, 'the new stock is typed and nowhere else', { page: MUG, type: '9' }],
+]) test(`${name}, ${text}: ${right === NO ? 'healthy' : 'stale'}, ${why}${said === right ? '' : ' (missed: a healthy page writes the new value too)'}`, async () => {
+  await Promise.all(Object.keys(REACTS).map(async (version) => {
+    const { shown, calls } = await ask(version, name, text, act), w = serverOf(calls, page), now = Object.values(calls.at(-1).body)[0];
     assert.equal(shown.text, old);
-    assert.equal(await w.cause(shown.text, [...(page ? ['page'] : []), ...requests.map(({ id }) => id)], now, shown), right, `React ${version}, held: ${JSON.stringify(shown.held)}`);
-  }
+    assert.equal(await w.cause(shown.text, [...(page ? ['page'] : []), ...calls.map(({ id }) => id)], now, shown), said, `React ${version}, held: ${JSON.stringify(shown.held)}`);
+  }));
 });
