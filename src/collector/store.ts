@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import { onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { Lines } from './lines.js';
@@ -22,6 +23,7 @@ export interface History {
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
+  readsOf(cell: Cell): CellRead[];                           // by all requests
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
@@ -184,6 +186,11 @@ export class HistoryStore implements History {
       [...places.values()].flatMap(({ column, last }) => last ? [...column.names].map((name) => [name, last.value]) : [])) }));
   }
 
+  readsOf(cell: Cell): CellRead[] {
+    const place = this.rows.get(rowIdOf(cell))?.places.get(cell.column);
+    return [...this.readers, ...this.writers].flatMap(({ reads }) => [...reads].filter((kept) => kept.place === place).map(({ read }) => read));
+  }
+
   writes(cell: Cell): CellWrite[] {
     return [...this.rows.get(rowIdOf(cell))?.places.get(cell.column)?.writes ?? []].reverse();
   }
@@ -239,7 +246,7 @@ export class HistoryStore implements History {
 
   action(tab: string): RequestInfo[] {
     const sent = inOrder([...this.requests.values()].flatMap(({ id, request, click }) => request && click?.tab === tab ? [{ ...request, id: id!, clickId: click.clickId }] : []));
-    const changing = sent.filter(({ method }) => !/^(get|head|options)$/i.test(method));
+    const changing = sent.filter(({ method }) => !onlyReads(method));
     const last = changing.filter(({ clickId }) => clickId !== null).at(-1) ?? changing.at(-1);
     return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
   }

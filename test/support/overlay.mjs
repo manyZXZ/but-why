@@ -41,7 +41,7 @@ export const request = (id, method, path, label = null, more = {}) => ({ id, run
 
 /** An answer to `card`, in the language that was asked for. */
 export function card({ shown, page, label, lang }, source, more = {}) {
-  const made = { source, page, label, read: source.read ?? null, readAt: source.read?.site ? [source.read.site] : [], writes: [], later: [], requests: {}, readRows: [], now: null, unseen: 'no', suspect: null, diagnoses: [],
+  const made = { source, page, label, read: source.read ?? null, readAt: source.read?.site ? [source.read.site] : [], before: null, writes: [], later: [], requests: {}, readRows: [], now: null, unseen: 'no', suspect: null, diagnoses: [],
     truncated: false, forgotWrites: false, changedFiles: [], text: shown.text, writerSeen: true, ...more };
   return { ...made, prompt: cardPrompt(made, lang) };
 }
