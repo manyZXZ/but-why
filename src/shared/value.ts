@@ -10,29 +10,288 @@ export interface Evidence { from: 'json' | 'react'; requestId: string | null;
 export interface Shown { text: string; locales: string[]; evidence: Evidence[]; rowHints: string[];   // rowHints: the React keys above, from the inside out
   rival: boolean; literal: boolean; cut: boolean }           // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
 
+const SECRET = /password|passwd|pwd|passphrase|parola|sifre|secret|apikey|credential/;
+const SECRET_PART = /^(?:keys?|hash|salt|otp|pin|cvv|anahtar|(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth).*keys?)$/;
+const COUNTED = /^(?:count|used|usage|limit|max|total|left|balance)$/;
+
 /** Whether this column holds something that must not be shown. */
 export function isSecret(column: string): boolean {
-  return /pass|secret|token|apikey/i.test(column);
+  const parts = column.replace(/[şŞ]/g, 's').replace(/[ıİ]/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
+    .toLowerCase().split(/[^\p{L}\p{N}]+/u);
+  const name = parts.join('');
+  if (SECRET.test(name) || parts.some((part) => SECRET_PART.test(part))) return true;
+  return name.includes('token') && !parts.some((part) => COUNTED.test(part));      // token_count is a number to show
 }
 
-/** Whether this text on screen shows this value. */
-export function sameValue(text: string, value: Scalar, _locales: string[]): boolean {
-  return value !== null && text.trim() === String(value);
+/** What a text on screen can mean. */
+interface Reading {
+  text: string;
+  numbers: { number: string; decimals?: number }[];          // decimals: only if the value itself is written with that many
+  beside: string;                                            // the letters around one or two digits: "Dec 7" and "5 PM" are no numbers
+  clock: { face: string; utc: boolean } | null;              // the text is a moment in the form 2026-12-07T09:05, or the start of one
+  days: { name: string; time: Time | null }[];               // what may be the name of a day, and the time beside it
 }
+interface Time { hour: number; minute: string; second: string | undefined; words: string }      // words: the rest of the text, AM or PM among it
+/** What a value is. A face is what a clock shows at that moment: 2026-12-07T12:05:00.000. Without a time zone there are two. */
+type Form = { kind: 'text'; text: string } | { kind: 'number'; number: string; decimals: number } | { kind: 'date'; local: string[]; utc: string[] };
+
+const NUMBER = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
+const MOMENT = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)? ?(Z|[+-]\d\d(?::?\d\d){0,2})?)?$/;
+const TIME = /(?<![\d.:/-])(\d{1,2})(?:[:.]| ?h ?)(\d\d)(?:[:.](\d\d)(?:[.,]\d+)?)?(?!\d|[.:/-]\d)/g;
+const GROUPED = /^([1-9]\d{0,2}([,.' ])(?:\d{2,3}\2)*\d{3})(?:(?!\2)[.,](\d+))?$/;
+const PLAIN = /^(0|[1-9]\d*)(?:[.,](\d+))?$/;
+
+const clean = (text: string): string => text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+/** Digits of any script as 0-9. The blocks of India start at 6 of a row of 16, the others at 0. */
+const latin = (text: string): string => text.replace(/(?=\p{Nd})[\u0660-\uffff]/gu, (digit) => {
+  const code = digit.charCodeAt(0);
+  return String((code & 15) - (code >= 0x900 && code < 0xe00 ? 6 : 0));
+});
+/** One way to write a number, so that text can be compared and no digit of a long one is lost. */
+function plainNumber(minus: boolean, whole: string, fraction = ''): string {
+  const number = [whole.replace(/^0+(?=\d)/, ''), fraction.replace(/0+$/, '')].filter(Boolean).join('.');
+  return minus && number !== '0' ? `-${number}` : number;
+}
+
+const NO_NUMBER = { numbers: [], beside: '' };
+const letters = (text: string): string => text.toLowerCase().replace(/[^\p{L}]/gu, '');
+
+function numbersIn(shown: string): Pick<Reading, 'numbers' | 'beside'> {
+  const text = latin(shown).replace(/[\u2212\u2013]/g, '-').replace(/\u2019/g, "'").replace(/\u066b/g, '.').replace(/\u066c/g, ',');
+  const [, before = '', digits = '', after = ''] = /^(\D*)(\d(?:.*\d)?)(\D*)$/.exec(text) ?? [];
+  // Up to four characters at each end are a currency or "%". Small letters right before the digits are a name: u1, v2.
+  if (/^\p{Ll}+$/u.test(before) || [before, after].some((end) => end.replace(/[ ()+-]/g, '').length > 4)) return NO_NUMBER;
+  const minus = before.includes('-') || (before.includes('(') && after.includes(')'));
+  const grouped = GROUPED.exec(digits);
+  const plain = PLAIN.exec(digits);
+  const whole = (grouped ?? plain)?.[1]?.replace(/\D/g, '');
+  const fraction = grouped ? grouped[3] : plain?.[2];
+  if (whole === undefined) return NO_NUMBER;                      // a time, a date, a phone number
+  const found: Reading['numbers'] = [{ number: plainNumber(minus, whole, fraction) }];
+  if (grouped && plain) found.push({ number: plainNumber(minus, plain[1]!, plain[2]), decimals: 3 });      // 20.000 may be 20 written with three decimals
+  if (fraction?.length === 2) found.push({ number: plainNumber(minus, whole + fraction), decimals: 0 });   // 19.99 may be kept as 1999 cents
+  return { numbers: found, beside: digits.length < 3 ? letters(before + after) : '' };
+}
+
+const dayName = (text: string): string => text.replace(/[,،、]$/, '').replace(/(?<!\d)0+(?=\d)/g, '');
+
+function daysIn(shown: string): Reading['days'] {
+  if (!/\p{Nd}/u.test(shown)) return [];
+  const text = latin(shown);
+  const found: Reading['days'] = [{ name: dayName(text), time: null }];
+  for (const match of text.matchAll(TIME)) {
+    const [before, after] = [text.slice(0, match.index), text.slice(match.index + match[0].length)].map((part) => part.split(' ').filter(Boolean)) as [string[], string[]];
+    const add = (day: string[], ...rest: string[][]): void => {
+      if (day.some((word) => /\d/.test(word))) found.push({ name: dayName(day.join(' ')),
+        time: { hour: Number(match[1]), minute: match[2]!, second: match[3], words: letters(rest.flat().join('')) } });
+    };
+    // Between day and time stand up to three words: "at", "a las", "오후". In Vietnamese the time comes first.
+    for (let words = 0; words <= 3; words++) {
+      const end = Math.max(before.length - words, 0);
+      add(before.slice(0, end), before.slice(end), after);
+      add(after.slice(words), before, after.slice(0, words));
+    }
+  }
+  return found;
+}
+
+const faceOf = (at: number): string => new Date(at).toISOString().slice(0, 23);
+const localFaceOf = (at: number): string => faceOf(at - new Date(at).getTimezoneOffset() * 60_000);
+
+/** The clock faces of a moment written as 2026-12-07T09:05:00.000Z, as Postgres writes it, or as a day alone. */
+function facesOf(text: string): { local: string[]; utc: string[]; zoned: boolean } | null {
+  const [, day, time = '00:00', second = '00', fraction = '', zone] = MOMENT.exec(text) ?? [];
+  if (!day) return null;
+  const face = `${day}T${time}:${second}.${fraction.slice(0, 3).padEnd(3, '0')}`;
+  const asUtc = Date.parse(`${face}Z`);
+  if (Number.isNaN(asUtc) || faceOf(asUtc) !== face) return null;                  // February 30
+  const [sign, hours, minutes = 0, seconds = 0] = zone && zone !== 'Z' ? [zone[0] === '-' ? -1 : 1, ...zone.slice(1).match(/\d\d/g)!.map(Number)] : [0, 0];
+  const moments = zone ? [asUtc - sign! * (hours! * 3600 + minutes * 60 + seconds) * 1000] : [asUtc, Date.parse(face)];
+  if (zone === 'Z' && face.endsWith('T00:00:00.000')) moments.push(Date.parse(face));                      // a column of type date, as Prisma gives it
+  return { local: [...new Set(moments.map(localFaceOf))], utc: [...new Set(moments.map(faceOf))], zoned: zone !== undefined };
+}
+
+function clockIn(text: string): Reading['clock'] {
+  const faces = facesOf(text);
+  if (!faces) return null;
+  const [, , time, second, fraction] = MOMENT.exec(text)!;
+  const length = fraction ? 20 + Math.min(fraction.length, 3) : second ? 19 : time ? 16 : 10;              // as exact as the text is
+  return { face: (faces.zoned ? faces.utc[0]! : text.replace(' ', 'T')).slice(0, length), utc: faces.zoned };
+}
+
+let last: Reading | null = null;                             // the same text is often compared with many values
+
+function read(shown: string): Reading {
+  const text = clean(shown);
+  if (last?.text !== text) last = { text, ...numbersIn(text), clock: clockIn(text), days: daysIn(text) };
+  return last;
+}
+
+function formOf(value: Exclude<Scalar, null>): Form {
+  const text = String(value);
+  const number = NUMBER.exec(text);
+  if (number) return { kind: 'number', number: plainNumber(number[1] === '-', number[2]!, number[3]), decimals: number[3]?.length ?? 0 };
+  const faces = facesOf(text);
+  return faces ? { kind: 'date', local: faces.local, utc: faces.utc } : { kind: 'text', text: clean(text) };
+}
+
+const DAY_FORMATS: Intl.DateTimeFormatOptions[] = [{ dateStyle: 'full' }, { dateStyle: 'long' }, { dateStyle: 'medium' }, { dateStyle: 'short' }, {},
+  ...(['short', 'long'] as const).flatMap((month) => [{ month, day: 'numeric' }, { year: 'numeric', month, day: 'numeric' }] as const)];
+
+/** How one language names days. Every day is formatted once. */
+class Calendar {
+  readonly days = new Map<string, string[]>();               // by name; "Dec 7" is a day of every year
+  readonly halves: string[];                                 // the word for AM or PM at each hour
+  readonly words: Set<string>;                               // these and the names of the months, as they stand beside a number
+  private readonly names = new Map<string, Set<string>>();
+  private readonly formats: Intl.DateTimeFormat[];
+
+  constructor(language: string) {
+    this.formats = DAY_FORMATS.map((format) => new Intl.DateTimeFormat(language, format));
+    const hours = new Intl.DateTimeFormat(language, { hour: 'numeric', hour12: true });
+    this.halves = Array.from({ length: 24 }, (_, hour) =>
+      letters(hours.formatToParts(new Date(2026, 0, 1, hour)).find((part) => part.type === 'dayPeriod')?.value ?? ''));
+    const months = (['short', 'long'] as const).map((month) => new Intl.DateTimeFormat(language, { month, day: 'numeric' }));
+    this.words = new Set([...this.halves, ...months.flatMap((format) => Array.from({ length: 12 }, (_, month) => letters(format.format(new Date(2026, month, 7)))))]);
+    this.words.delete('');
+  }
+
+  /** The names of a day like 2026-12-07, without leading zeros: this covers the forms with two digits. */
+  namesOf(day: string): Set<string> {
+    let names = this.names.get(day);
+    if (!names) {
+      const noon = new Date(`${day}T12:00:00`);
+      names = new Set([day, ...this.formats.map((format) => format.format(noon))].map((name) => dayName(latin(clean(name)))));
+      this.names.set(day, names);
+      for (const name of names) this.days.set(name, [...this.days.get(name) ?? [], day]);
+    }
+    return names;
+  }
+}
+
+const calendars = new Map<string, Calendar | null>();
+
+function calendarsOf(locales: string[]): Calendar[] {
+  return [...new Set([...locales, 'en-US'])].flatMap((locale) => {
+    let calendar = calendars.get(locale);
+    if (calendar === undefined) {
+      try {
+        calendar = new Calendar(locale.replaceAll('_', '-'));
+      } catch {
+        calendar = null;                                     // <html lang> can hold anything
+      }
+      calendars.set(locale, calendar);
+    }
+    return calendar ?? [];
+  });
+}
+
+function sameTime({ hour, minute, second, words }: Time, face: string, known: Calendar[]): boolean {
+  if (minute !== face.slice(14, 16) || (second && second !== face.slice(17, 19))) return false;
+  const real = Number(face.slice(11, 13));
+  const halves = known.map((calendar) => calendar.halves).filter(([half]) => half);
+  if (halves.some((each) => words.includes(each[real]!))) return hour % 12 === real % 12;
+  return hour === real && !halves.some((each) => each.some((half) => words.includes(half)));
+}
+
+function fits(shown: Reading, value: Exclude<Scalar, null>, locales: string[]): boolean {
+  if (!shown.text) return false;
+  const form = formOf(value);
+  if (form.kind === 'text') return shown.text === form.text;
+  if (shown.text === String(value)) return true;
+  if (form.kind === 'number') return shown.numbers.some(({ number, decimals = form.decimals }) => number === form.number && decimals === form.decimals)
+    && !(shown.beside && calendarsOf(locales).some((calendar) => calendar.words.has(shown.beside)));
+  const { clock, days } = shown;
+  if (clock && [...form.utc, ...(clock.utc ? [] : form.local)].some((face) => face.startsWith(clock.face))) return true;
+  const known = calendarsOf(locales);
+  return days.some(({ name, time }) => form.local.some((face) =>
+    (!time || sameTime(time, face, known)) && known.some((calendar) => calendar.namesOf(face.slice(0, 10)).has(name))));
+}
+
+/** Whether this text on screen shows this value. Dates are written the usual ways and compared, never parsed. */
+export function sameValue(text: string, value: Scalar, locales: string[]): boolean {
+  return value !== null && fits(read(text), value, locales);
+}
+
+type Values = Set<Exclude<Scalar, null>>;
+type Faces = Map<string, Map<string, Values>>;               // day, then time: 2026-12-07, 12:05
 
 /** Finds by `sameValue` without walking through every value. */
 export class ValueIndex<T> {
-  private entries: { value: Scalar; item: T }[] = [];
+  private readonly items = new Map<Scalar, Set<T>>();
+  private readonly texts = new Map<string, Values>();
+  private readonly numbers = new Map<string, Values>();
+  private readonly local: Faces = new Map();
+  private readonly utc: Faces = new Map();
+  private readonly days: string[] = [];                      // every local day seen so far
+  private readonly named = new Map<Calendar, number>();      // how many of them this language has named
 
   add(value: Scalar, item: T): void {
-    this.entries.push({ value, item });
+    if (value === null) return;
+    const items = this.items.get(value);
+    if (items) {
+      items.add(item);
+      return;
+    }
+    this.items.set(value, new Set([item]));
+    this.place(value, (places, key) => {
+      const values = places.get(key);
+      if (values) values.add(value);
+      else places.set(key, new Set([value]));
+    });
   }
 
   delete(value: Scalar, item: T): void {
-    this.entries = this.entries.filter((entry) => entry.value !== value || entry.item !== item);
+    const items = this.items.get(value);
+    if (value === null || !items?.delete(item) || items.size) return;
+    this.items.delete(value);
+    this.place(value, (places, key) => {
+      const values = places.get(key);
+      if (values?.delete(value) && !values.size) places.delete(key);
+    });
   }
 
+  /** Every item whose value fits, once, in no particular order. */
   find(text: string, locales: string[]): T[] {
-    return this.entries.filter((entry) => sameValue(text, entry.value, locales)).map((entry) => entry.item);
+    const shown = read(text);
+    if (!shown.text) return [];
+    const found = new Set<Exclude<Scalar, null>>(this.texts.get(shown.text));
+    const check = (values: Values | undefined): void => values?.forEach((value) => { if (fits(shown, value, locales)) found.add(value); });
+    const all = (times: Map<string, Values> | undefined): void => times?.forEach((values) => values.forEach((value) => found.add(value)));
+    for (const { number } of shown.numbers) check(this.numbers.get(number));
+    if (shown.clock) {
+      const [day, time] = shown.clock.face.split('T');
+      for (const faces of shown.clock.utc ? [this.utc] : [this.utc, this.local]) {
+        if (time) check(faces.get(day!)?.get(time.slice(0, 5)));
+        else all(faces.get(day!));
+      }
+    }
+    if (shown.days.length && this.days.length) for (const calendar of calendarsOf(locales)) {
+      for (let i = this.named.get(calendar) ?? 0; i < this.days.length; i++) calendar.namesOf(this.days[i]!);
+      this.named.set(calendar, this.days.length);
+      for (const { name, time } of shown.days) for (const day of calendar.days.get(name) ?? []) {
+        const times = this.local.get(day);
+        if (!time) all(times);
+        else for (const hour of [time.hour, (time.hour + 12) % 24]) check(times?.get(`${String(hour).padStart(2, '0')}:${time.minute}`));
+      }
+    }
+    return [...new Set([...found].flatMap((value) => [...this.items.get(value)!]))];
+  }
+
+  /** Calls back for every place where this value is looked for. */
+  private place(value: Exclude<Scalar, null>, each: (places: Map<string, Values>, key: string) => void): void {
+    const form = formOf(value);
+    if (form.kind === 'number') each(this.numbers, form.number);
+    if (form.kind === 'text') each(this.texts, form.text);
+    if (form.kind !== 'date') return;
+    for (const [faces, places] of [[form.local, this.local], [form.utc, this.utc]] as const) for (const face of faces) {
+      const day = face.slice(0, 10);
+      let times = places.get(day);
+      if (!times) {
+        places.set(day, times = new Map());
+        if (places === this.local) this.days.push(day);
+      }
+      each(times, face.slice(11, 16));
+    }
   }
 }
