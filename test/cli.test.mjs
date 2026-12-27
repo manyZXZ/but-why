@@ -10,7 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { Lines } from '../dist/command/lines.js';
 import { commandLine } from '../dist/command/run.js';
+import { texts } from '../dist/shared/text.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
@@ -20,9 +22,9 @@ const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const cli = path.join(dist, 'cli.js');
 const pgModule = import.meta.resolve('pg');
 
-/** Runs inside the command: the tool's timers of 30 seconds wait until the test says that the time has passed. */
+/** Runs inside the command: the tool's timers of 30 and of 4 seconds wait until the test says that the time has passed. */
 const HOLD = `const held = [], real = setTimeout;
-globalThis.setTimeout = (step, ms, ...rest) => (ms === 30_000 ? held.push(step) : real(step, ms, ...rest));
+globalThis.setTimeout = (step, ms, ...rest) => (ms === 30_000 || ms === 4_000 ? held.push(step) : real(step, ms, ...rest));
 process.on('message', async (count) => {
   while (held.length < count) await new Promise((resolve) => real(resolve, 10));
   for (const step of held.splice(0)) step();
@@ -59,7 +61,7 @@ async function project(t, files = {}, name = 'app') {
       if (!found && terminal.code !== null) throw new Error(`Ended with ${terminal.code}:\n${terminal.out}${terminal.err}`);
       return found?.[1].trim();
     }, word);
-    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things: 1 a server, 2 also a query since the first page. */
+    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things: 1 a server, 2 also a query since the first page, 3 also a library since its answer. */
     terminal.later = (count = 1) => {
       child.send(count);
       return until(() => terminal.err.includes('30 seconds later'), 'the 30 seconds');
@@ -144,6 +146,40 @@ async function deadPid() {
   await new Promise((resolve) => child.on('exit', resolve));
   return child.pid;
 }
+
+test('a project without pg, Drizzle and Prisma: one line soon after the first page, unless another line has said enough', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** What stands in the terminal after these steps: a name that the command hears, or seconds that pass. */
+  const after = (steps, { packages = [], lang = 'en' } = {}) => {
+    const said = [], lines = new Lines(texts[lang].command, (line) => said.push(line));
+    lines.start(packages, ['mongodb', 'postgres']);
+    for (const step of steps) {
+      if (typeof step === 'number') t.mock.timers.tick(step * 1_000);
+      else lines.heard({ name: step.replace(' (not watched)', ''), known: !step.endsWith(' (not watched)') });
+    }
+    lines.stop();
+    return said;
+  };
+  const opened = ['http', 'request', 'response'];
+  const nothing = 'I have not seen pg, Drizzle or Prisma in your app yet; I can only show where values from Postgres come from';
+  assert.deepEqual(after([...opened, 5]), [nothing]);
+  assert.deepEqual(after([...opened, 5], { lang: 'tr' }), ["uygulamanda henüz pg, Drizzle ya da Prisma görmedim; yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim"]);
+  assert.deepEqual(after([...opened, 5, ...opened, 40]), [nothing], 'once');
+  assert.deepEqual(after([31, ...opened, 5]), ['I did not see the server; package.json may be setting NODE_OPTIONS again', nothing], 'the app was built first');
+
+  assert.deepEqual(after([...opened, 3]), [], 'the page may be asking for its data');
+  assert.deepEqual(after(['http', 'request', 20]), [], 'Next.js may be compiling the page');
+  assert.deepEqual(after(['library', ...opened, 40]), [], 'another terminal of the project has one');
+  assert.deepEqual(after([...opened, 2, 'pg 8.23.1', 40]), ['pg 8.23.1 is watched']);
+  assert.deepEqual(after([...opened, 40], { packages: ['pg'] }), ['will watch: pg']);
+  for (const name of ['mongodb', 'postgres']) {
+    assert.deepEqual(after([...opened, 40], { packages: [name] }), [`${name} is not watched`]);
+    assert.deepEqual(after([`${name} (not watched)`, ...opened, 40]), [`${name} is not watched`]);
+  }
+  // It may well be in there.
+  assert.deepEqual(after(['http2 (not watched)', ...opened, 40]), ['the HTTPS (HTTP/2) server is not watched']);
+  assert.deepEqual(after(['Node 20.19.4 (not watched)', ...opened, 40]), ['Node 20.19.4 is not watched; I need 22.15 or newer, without --no-experimental-require-module']);
+});
 
 describe('but-why', { concurrency: 4 }, () => {
   let postgres;
@@ -534,8 +570,8 @@ setInterval(() => {}, 1000);` };
     const [seen, unseen] = [app.run(['npm', 'run', 'dev'], { inside: HOLD }), app.run(['npm', 'run', 'set'], { inside: HOLD })];
     assert.match(await (await get(await seen.said('listening'))).text(), /overlay\.js/);
     assert.doesNotMatch(await (await get(await unseen.said('listening'))).text(), /overlay\.js/);
-    await Promise.all([seen.later(2), unseen.later()]);
-    assert.deepEqual(seen.lines(), []);
+    await Promise.all([seen.later(3), unseen.later()]);
+    assert.deepEqual(seen.lines(), ['I have not seen pg, Drizzle or Prisma in your app yet; I can only show where values from Postgres come from']);
     assert.deepEqual(unseen.lines(), ['I did not see the server; package.json may be setting NODE_OPTIONS again']);
   });
 
@@ -624,7 +660,7 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     assert.deepEqual([card.writes[0].value, card.writes[0].site], [20, write]);
     assert.equal(card.requests[card.writes[0].requestId].path, '/api/set/20');
 
-    await Promise.all([pages.later(2), apis.later(2)]);
+    await Promise.all([pages.later(3), apis.later(3)]);
     assert.deepEqual(pages.lines(), ['will watch: pg']);
     assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
 

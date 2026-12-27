@@ -27,7 +27,7 @@ export async function startCollector(): Promise<Collector> {
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
   const questions = new Map<string, (answer: Answer | null) => void>();
-  const queried = new Map<string, Set<string>>();            // by root: the libraries whose queries came
+  const common = new Map<string, Set<string>>();             // by root: what every command there hears
   const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
   const batches = new Map<string, { no: number; taken: Promise<void> }>();       // the last one of every process
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
@@ -87,12 +87,15 @@ export async function startCollector(): Promise<Collector> {
     for (const listener of listeners) listener({ name, known });
   };
 
-  /** The first request of a command, and the first query of Drizzle and Prisma for every command in the same project. */
+  /** The first request of a command and the first answer. For every command in the same project: a library was loaded, and the first query of Drizzle and Prisma. */
   const notice = (run: string, root: string, events: AppEvent[]): void => {
-    if (events.some(({ t }) => t === 'request')) hear(run, { name: 'request', known: true });
-    const names = queried.get(root) ?? new Set<string>();
-    queried.set(root, names);
-    for (const event of events) if ('via' in event && event.via) names.add(event.via === 'prisma' ? 'Prisma query' : 'Drizzle query');
+    for (const name of ['request', 'response']) if (events.some(({ t }) => t === name)) hear(run, { name, known: true });
+    const names = common.get(root) ?? new Set<string>();
+    common.set(root, names);
+    for (const event of events) {
+      if ('via' in event && event.via) names.add(event.via === 'prisma' ? 'Prisma query' : 'Drizzle query');
+      if (event.t === 'watching' && !/^(?:http|Node )/.test(event.name)) names.add('library');
+    }
     for (const [other, its] of roots) if (its === root) for (const name of names) hear(other, { name, known: true });
   };
 
