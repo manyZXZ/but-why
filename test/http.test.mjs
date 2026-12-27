@@ -120,7 +120,7 @@ test('an answer that is no page is the same with and without the tool', async ()
     const { date, 'x-but-why-request': own, ...rest } = headers;
     return { status, message, headers: rest, body: body.toString('latin1') };
   };
-  for (const path of ['/attachment', '/json', '/json-head', '/json-parts', '/bad-header', '/bad-status']) {
+  for (const path of ['/attachment', '/json', '/json-head', '/json-parts', '/late-type', '/bad-header', '/bad-status']) {
     for (const options of [{ headers: PAGE }, {}, { method: 'HEAD', headers: PAGE }]) {
       assert.deepEqual(await seen(app.url + path, options), await seen(plain.url + path, options), `${options.method ?? 'GET'} ${path}`);
     }

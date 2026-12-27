@@ -46,10 +46,14 @@ export function watchHttp(): void {
 
 const pathOf = (request: IncomingMessage): string => (request.url ?? '/').split('?')[0]!;
 
+/** Whether a page of another website or of another server sent this request. */
+function isForeign({ headers: { host = '', origin } }: IncomingMessage): boolean {
+  return origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host.toLowerCase());
+}
+
 /** Whether a request was sent on this machine, by a page of this server. Not so: a phone in the same network, another website. */
-function fromOwnPage({ socket, headers: { host = '', origin } }: IncomingMessage): boolean {
-  return /^(?:::1$|(?:::ffff:)?127\.)/.test(socket.remoteAddress ?? '') && LOCAL_HOST.test(host)
-    && (origin === undefined || (URL.canParse(origin) && new URL(origin).host === host.toLowerCase()));
+function fromOwnPage(request: IncomingMessage): boolean {
+  return /^(?:::1$|(?:::ffff:)?127\.)/.test(request.socket.remoteAddress ?? '') && LOCAL_HOST.test(request.headers.host ?? '') && !isForeign(request);
 }
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
@@ -58,8 +62,7 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
     if (response.headersSent) send({ t: 'response', id, status: response.statusCode, at: tick() });
   }));
 
-  const { host, origin } = request.headers;
-  const foreign = origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host?.toLowerCase());
+  const foreign = isForeign(request);
   const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && fromOwnPage(request);
   if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
   const addScript = page ? scriptFor(id, response) : null;
@@ -121,10 +124,16 @@ function scriptFor(id: string, response: ServerResponse): () => void {
   const { write, end } = response;
   let tag = '';
   let held: Buffer | null = null;                            // the start of the page, until it is clear where the script goes. Null: nothing to add (any more)
+  let begun = false;
 
   const isBody = (chunk: unknown): chunk is string | Uint8Array => typeof chunk === 'string' || chunk instanceof Uint8Array;
-  // Written before the body, so that it is decided how the body goes on. An answer that is no page keeps its order, and its length.
-  const openHead = (): void => { if (!response.headersSent && isOn() && isPage(response)) response.writeHead(response.statusCode); };
+  // The head of a page goes out before its first piece, so that it is decided what happens to the piece. An answer that is no page keeps
+  // the order that Node gives it, and with it its length. If it turns into a page after that, it is too late for the script.
+  const begin = (chunk: unknown): void => {
+    if (begun || !isBody(chunk)) return;
+    if (!response.headersSent && isOn() && isPage(response)) response.writeHead(response.statusCode);
+    begun = true;
+  };
   const withScript = (chunk: string | Uint8Array, encoding: unknown, last: boolean): Buffer => {
     const text = typeof chunk === 'string';
     const start = Buffer.concat([held!, text ? Buffer.from(chunk, Buffer.isEncoding(encoding as string) ? encoding as BufferEncoding : 'utf8') : chunk]);
@@ -139,20 +148,20 @@ function scriptFor(id: string, response: ServerResponse): () => void {
 
   response.write = function (this: ServerResponse, ...args: unknown[]): boolean {
     const [chunk, encoding] = args;
-    if (isBody(chunk)) openHead();
+    begin(chunk);
     const list = held && isBody(chunk) ? [withScript(chunk, encoding, false), args.find((arg) => typeof arg === 'function')] : args;
     return (write as (...list: unknown[]) => boolean).apply(this, list);
   } as typeof response.write;
   response.end = function (this: ServerResponse, ...args: unknown[]): ServerResponse {
     const [chunk, encoding] = args;
-    if (isBody(chunk)) openHead();
+    begin(chunk);
     const list = held ? [withScript(isBody(chunk) ? chunk : '', encoding, true), args.find((arg) => typeof arg === 'function')] : args;
     return (end as (...list: unknown[]) => ServerResponse).apply(this, list);
   } as typeof response.end;
 
   return () => {
     held = null;
-    if (!isPage(response)) return;
+    if (begun || !isPage(response)) return;
     held = Buffer.alloc(0);
     const policy = String(response.getHeader('content-security-policy') ?? '');
     const nonce = (/script-src(?:-elem)?\s[^;]*?'nonce-([\w+/=-]+)'/i.exec(policy) ?? /'nonce-([\w+/=-]+)'/i.exec(policy))?.[1];
