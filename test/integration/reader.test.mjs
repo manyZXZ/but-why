@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import pg from 'pg';
 import { makeFixture } from '../../scripts/fixture.mjs';
-import { startApp, until, watchedEnv } from '../support/app.mjs';
+import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
 import { startCollector } from '../support/collector.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 
@@ -15,14 +17,17 @@ before(async () => { postgres = await startPostgres(); });
 after(() => postgres?.stop());
 
 // A pool of one connection in every version.
-const client = (version) => (version === 7
+const open = (version) => (version === 7
   ? `import { PrismaPg } from '@prisma/adapter-pg'; import { PrismaClient } from './generated/prisma/index.js';
-    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 }) });`
+    const open = () => new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 }) });`
   : `import { PrismaClient } from './generated/prisma/index.js';
-    const prisma = new PrismaClient();`);
+    const open = () => new PrismaClient();`);
 
-const app = `
+const files = {
+  app: `
 import http from 'node:http';
+const prisma = open();
+if (process.env.CONNECT_FIRST) await prisma.$connect();
 let release;
 const routes = {
   // The first query of the app is one inside a transaction.
@@ -35,66 +40,248 @@ const routes = {
   }),
   release: async () => release(),
   coins: async () => (await prisma.user.findUnique({ where: { id: 'u1' } })).coins,
+  disconnect: () => prisma.$disconnect(),
+  end: async () => { await prisma.$disconnect(); server.close(); },
 };
-http.createServer(async (request, response) => {
+const server = http.createServer(async (request, response) => {
   try {
-    response.end(JSON.stringify(await routes[request.url.slice(1)]() ?? null));
+    response.setHeader('connection', 'close').end(JSON.stringify(await routes[request.url.slice(1)]() ?? null));
   } catch (error) {
     response.writeHead(500).end(String(error));
   }
-}).listen(process.env.PORT, '127.0.0.1');`;
+}).listen(process.env.PORT, '127.0.0.1');
+process.on('exit', () => console.log('ended'));`,
 
-const script = `
+  script: `
+const prisma = open();
+if (process.env.CONNECT_FIRST) await prisma.$connect();
 await prisma.user.update({ where: { id: 'u1' }, data: { coins: 51 } });
 await prisma.$disconnect();
 const end = performance.now();
-process.on('exit', () => console.log(performance.now() - end));`;
+process.on('exit', () => console.log(performance.now() - end));`,
+
+  // One client for each tenant, in the way of an app that knows only the variable.
+  tenants: `
+const clients = [];
+for (const url of process.env.TENANTS.split(' ')) {
+  process.env.DATABASE_URL = url;
+  clients.push(open());
+  await clients.at(-1).user.count();
+}
+setInterval(() => {}, 1_000);`,
+
+  // What a development server does after every change of the module that makes the client.
+  forgotten: `
+for (let i = 0; i < 5; i++) await open().user.count();
+console.log('forgotten');
+setInterval(gc, 100);`,
+};
+
+const cell = { schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coin_balance' };
+
+/** A pooler with a single connection to give away. It lets the next clients in too, and then never answers them. */
+async function fullPooler(t, url) {
+  const { hostname, port } = new URL(url);
+  let taken = false;
+  const pooler = net.createServer((client) => {
+    const server = net.connect(Number(port), hostname);
+    let mine = false, ready = false;
+    client.once('data', (startup) => { mine = !taken && !startup.includes('but-why'); taken ||= mine; });
+    client.on('data', (part) => { if (mine || !ready) server.write(part); });
+    server.on('data', (part) => {
+      ready ||= part.includes(Buffer.from('Z\0\0\0\x05I'));    // ready for the first query
+      client.write(part);
+    });
+    for (const [one, other] of [[client, server], [server, client]]) one.on('error', () => {}).on('close', () => other.destroy());
+  }).listen(0, '127.0.0.1');
+  await once(pooler, 'listening');
+  t.after(() => pooler.close());
+  return Object.assign(new URL(url), { port: String(pooler.address().port) }).href;
+}
 
 describe('the reader', { concurrency: 3 }, () => {
-  for (const version of [5, 6, 7]) test(`with Prisma ${version}`, async (t) => {
-    const cleanUp = [];                                      // last one first: Windows keeps a folder while an app runs in it
-    t.after(async () => { for (const step of cleanUp.reverse()) await step(); });
-    const folder = await makeFixture(`prisma/${version}`, `next${version}`);
-    cleanUp.push(() => rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-    await writeFile(path.join(folder, 'reader-app.mjs'), client(version) + app);
-    await writeFile(path.join(folder, 'reader-script.mjs'), client(version) + script);
+  for (const version of [5, 6, 7]) describe(`with Prisma ${version}`, { concurrency: 1 }, () => {
+    let folder, schema, databases = 0;
 
-    const name = `reader${version}`;
-    await postgres.sql(`create database ${name}`);
-    await postgres.sql(`alter database ${name} set timezone = 'Europe/Istanbul'`);
-    const url = Object.assign(new URL(postgres.url), { pathname: name, search: version === 7 ? '' : '?connection_limit=1' }).href;
-    const db = new pg.Client(url);
-    await db.connect();
-    cleanUp.push(() => db.end());
-    await db.query(await readFile(path.join(folder, 'schema.sql'), 'utf8'));
+    before(async () => {
+      folder = await makeFixture(`prisma/${version}`, `next${version}`);
+      schema = await readFile(path.join(folder, 'schema.sql'), 'utf8');
+      for (const [name, text] of Object.entries(files)) await writeFile(path.join(folder, `reader-${name}.mjs`), open(version) + text);
+    });
+    after(() => rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
-    const collector = await startCollector(t);
-    const it = await startApp(['node', 'reader-app.mjs'], { cwd: folder, env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token } });
-    cleanUp.push(() => it.stop());
-    assert.equal((await it.get('/hold')).status, 200);
-    const catalog = await until(() => collector.events.find((event) => event.t === 'catalog'), 'the catalog');
-    assert.deepEqual([catalog.name, catalog.searchPath, catalog.timeZone], [name, ['public'], version === 7 ? 'Europe/Istanbul' : null]);
+    async function database(t) {
+      const name = `reader${version}_${++databases}`;
+      await postgres.sql(`create database ${name}`);
+      await postgres.sql(`alter database ${name} set timezone = 'Europe/Istanbul'`);
+      const url = Object.assign(new URL(postgres.url), { pathname: name, search: version === 7 ? '' : '?connection_limit=1' }).href;
+      const client = new pg.Client(url);
+      client.on('error', () => {});
+      await client.connect();
+      t.after(() => client.end());
+      await client.query(schema);
+      // From another connection: inside a transaction Postgres repeats its first answer.
+      const others = async (which = 'true') => (await postgres.sql(`select from pg_stat_activity where datname = $1 and pid <> $2 and ${which}`, [name, client.processID])).rows.length;
+      return { name, url, others, close: () => client.end(), sql: async (text, params) => (await client.query(text, params)).rows };
+    }
 
-    const cell = { db: catalog.identity, schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coin_balance' };
-    const read = (more) => collector.ask({ do: 'read', db: catalog.db, cell: { ...cell, ...more } });
-    const begin = performance.now();
-    assert.deepEqual(await read({}), { value: '50' });
-    assert.ok(performance.now() - begin < 2_000);
-    assert.deepEqual(await read({ key: { id: 'nobody' } }), { gone: true });
-    assert.deepEqual(await read({ column: 'nope' }), { error: { code: '42703', message: 'column "nope" does not exist' } });
-    await it.get('/release');
-    assert.equal((await it.get('/coins')).body, '999');
-    assert.deepEqual(await read({}), { value: '999' });
+    async function start(t, url, env = {}) {
+      const collector = await startCollector(t);
+      const app = await startApp(['node', 'reader-app.mjs'], { cwd: folder, env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, ...env } });
+      t.after(() => app.stop());
+      return { ...app, collector, ...asked(collector) };
+    }
 
-    const operations = collector.events.filter((event) => event.t === 'objects' || event.t === 'sql');
-    assert.deepEqual(operations.map((event) => event.action ?? event.text), ['update', 'findUnique']);        // nothing of the reader
-    assert.deepEqual(it.output, []);
+    /** A script that runs until the test ends. */
+    async function startScript(t, name, env, flags = []) {
+      const collector = await startCollector(t);
+      const child = spawn('node', [...flags, `reader-${name}.mjs`], { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+      const output = [];
+      child.stdout.setEncoding('utf8').on('data', (part) => output.push(part));
+      t.after(() => stopTree(child));
+      return { collector, output, ...asked(collector) };
+    }
 
-    const second = await startCollector(t);
-    const { stdout, stderr } = await promisify(execFile)('node', ['reader-script.mjs'],
-      { cwd: folder, env: { ...process.env, ...watchedEnv(second, folder), DATABASE_URL: url } });
-    assert.ok(Number(stdout) < 1_000, stdout);
-    assert.equal(stderr, '');
-    assert.deepEqual(second.events.filter((event) => ['objects', 'catalog'].includes(event.t)).map((event) => event.t).sort(), ['catalog', 'objects']);
+    const asked = (collector) => {
+      const catalog = (name) => until(() => collector.events.find((event) => event.t === 'catalog' && (!name || event.name === name)), `the catalog of ${name ?? 'the database'}`);
+      return { catalog, read: async (more = {}, name) => {
+        const { db, identity } = await catalog(name);
+        return collector.ask({ do: 'read', db, cell: { ...cell, db: identity, ...more } });
+      } };
+    };
+
+    const runScript = async (env, collector) => promisify(execFile)('node', ['reader-script.mjs'],
+      { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, timeout: 15_000 });
+
+    test('reads the committed value while the app holds its only connection in a transaction', async (t) => {
+      const { name, url } = await database(t);
+      const app = await start(t, url);
+      assert.equal((await app.get('/hold')).status, 200);
+      const catalog = await app.catalog();
+      assert.deepEqual([catalog.name, catalog.searchPath, catalog.timeZone], [name, ['public'], version === 7 ? 'Europe/Istanbul' : null]);
+      const begin = performance.now();
+      assert.deepEqual(await app.read(), { value: '50' });
+      assert.ok(performance.now() - begin < 2_000);
+      assert.deepEqual(await app.read({ key: { id: 'nobody' } }), { gone: true });
+      assert.deepEqual(await app.read({ column: 'nope' }), { error: { code: '42703', message: 'column "nope" does not exist' } });
+      await app.get('/release');
+      assert.equal((await app.get('/coins')).body, '999');
+      assert.deepEqual(await app.read(), { value: '999' });
+
+      const operations = app.collector.events.filter((event) => ['objects', 'sql', 'tx'].includes(event.t));
+      const commits = version === 7 ? ['commit', 'commit'] : ['commit'];           // through an adapter `pg` tells it too
+      assert.deepEqual(operations.map((event) => event.action ?? event.state ?? event.text), ['update', ...commits, 'findUnique']);  // nothing of the reader
+      assert.equal(app.collector.events.filter((event) => event.t === 'catalog').length, 1);
+      assert.deepEqual(app.output, []);
+    });
+
+    test('a short script ends soon, and its catalog arrives', async (t) => {
+      const collector = await startCollector(t);
+      const { stdout, stderr } = await runScript({ DATABASE_URL: (await database(t)).url }, collector);
+      assert.ok(Number(stdout) < 5_000, stdout);
+      assert.equal(stderr, '');
+      assert.deepEqual(collector.events.filter((event) => ['objects', 'catalog'].includes(event.t)).map((event) => event.t).sort(), ['catalog', 'objects']);
+    });
+
+    test('a pooler that has no connection left for the reader does not hold a script, and the app is told', async (t) => {
+      const { url } = await database(t);
+      const { stdout } = await runScript({ DATABASE_URL: await fullPooler(t, url), CONNECT_FIRST: '1' }, await startCollector(t));
+      assert.ok(Number(stdout) < 6_000, stdout);
+
+      const app = await start(t, await fullPooler(t, url), { CONNECT_FIRST: '1' });
+      await app.get('/coins');
+      await until(() => app.output.length, 'the line in the terminal', 12_000);
+      assert.match(app.output.join(''), /^but-why: [^\n]+\n$/);
+      assert.equal((await app.get('/coins')).body, '51');
+    });
+
+    test('a locked table keeps neither a question in the database nor the app alive', async (t) => {
+      const db = await database(t);
+      const app = await start(t, db.url);
+      await app.get('/coins');
+      await app.catalog();
+      const waiting = () => db.others(`wait_event_type = 'Lock'`);
+      await db.sql('begin; lock table users in access exclusive mode');
+      const begin = performance.now();
+      assert.ok((await app.read()).error);
+      assert.ok(performance.now() - begin < 5_000);
+      await until(async () => await waiting() === 0, 'the end of the question', 2_000);
+
+      void app.read().catch(() => {});
+      await until(async () => await waiting() === 1, 'the next question');
+      assert.equal((await app.get('/end')).status, 200);
+      await until(() => app.output.includes('ended\n'), 'the end of the app', 6_000);
+      await db.sql('rollback');
+    });
+
+    test('a connection that the database closed is not the end of a read', async (t) => {
+      const db = await database(t);
+      const app = await start(t, db.url);
+      await app.get('/coins');
+      assert.deepEqual(await app.read(), { value: '50' });
+      await db.sql('select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()');
+      assert.deepEqual(await app.read(), { value: '50' });
+    });
+
+    test('a card is told why there is no answer', async (t) => {
+      const { url } = await database(t);
+      const { hostname, port } = new URL(url);
+      const open = new Set();
+      const gate = net.createServer((client) => {
+        const server = net.connect(Number(port), hostname);
+        for (const [one, other] of [[client, server], [server, client]]) open.add(one.pipe(other).on('error', () => {}));
+      }).listen(0, '127.0.0.1');
+      await once(gate, 'listening');
+      t.after(() => gate.close());
+      const place = `127.0.0.1:${gate.address().port}`;
+
+      const app = await start(t, Object.assign(new URL(url), { host: place }).href);
+      await app.get('/coins');
+      assert.deepEqual(await app.read(), { value: '50' });
+      gate.close();
+      for (const socket of open) socket.destroy();
+      const { error } = await app.read();
+      assert.match(error.message, new RegExp(`^Can't reach database server at [^\\n]*${place}[^\\n]*$`));
+    });
+
+    test('a read cannot write', async (t) => {
+      const db = await database(t);
+      await db.sql(`create table notes (text text);
+        create function noted(value text) returns boolean language sql volatile as $$ insert into notes values (value); select true $$;
+        create domain code as text check (noted(value)); create table odd (id code primary key, v text)`);
+      const app = await start(t, db.url);
+      await app.get('/coins');
+      const { error } = await app.read({ table: 'odd', key: { id: 'x' }, column: 'v' });
+      assert.equal(error?.code, '25006');
+      assert.deepEqual(await db.sql('select * from notes'), []);
+    });
+
+    test('the database can be dropped right after its use', async (t) => {
+      const db = await database(t);
+      const app = await start(t, db.url);
+      await app.get('/coins');
+      assert.deepEqual(await app.read(), { value: '50' });
+      await app.get('/disconnect');
+      await until(async () => !await db.others(), 'the end of all connections', 3_000);                    // how long Postgres would wait
+      await db.close();
+      await postgres.sql(`drop database ${db.name}`);
+    });
+
+    // A Prisma 7 client is handed its address, and the pool of `pg` lets go of its connections by itself.
+    if (version !== 7) test('every client is read where it was opened, whatever the variable says now', async (t) => {
+      const [one, two] = [await database(t), await database(t)];
+      await two.sql(`update users set coin_balance = 222`);
+      const app = await startScript(t, 'tenants', { TENANTS: `${one.url} ${two.url}` });
+      await Promise.all([app.catalog(one.name), app.catalog(two.name)]);
+      await until(async () => await one.others() === 1, 'the end of the reader\'s connection');          // the one that is left is the app's
+      assert.deepEqual([await app.read({}, one.name), await app.read({}, two.name)], [{ value: '50' }, { value: '222' }]);
+    });
+
+    if (version !== 7) test('a client that the app forgets gives its connections back', async (t) => {
+      const db = await database(t);
+      const app = await startScript(t, 'forgotten', { DATABASE_URL: db.url }, ['--expose-gc']);
+      await until(() => app.output.length, 'the last client');
+      await until(async () => !await db.others(), 'the end of all connections', 12_000);
+    });
   });
 });

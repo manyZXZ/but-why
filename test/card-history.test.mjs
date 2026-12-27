@@ -35,6 +35,51 @@ test('a fixed bar 10 20 30, after the rating went from 30 to 50: 30 is not stale
   assert.equal(await w.cause(30, ['open', 'rate'], 50, { origin: null, evidence: [inAnswer('open', 'rating', { id: 7, rating: 30 })], rowHints: ['30'], rival: true }), 'no');
 });
 
+// What the server gives a component stays in its props for good. The component often copies it, `useState(order)`, and only the copy gets the new value.
+const inProps = (more) => ({ origin: 'server', evidence: [inReact('status', order('pending'))], ...more });
+
+test('the page holds the new value in a state of its own: a button, a tab or a heading that says "pending" is not stale', async () => {
+  const w = shipped(), page = ['open', 'ship'], said = (more, now = 'shipped') => w.cause('pending', page, now, more);
+  assert.equal(await said(inProps({ held: ['shipped'] })), 'no', 'a button that is written out');
+  assert.equal(await said(inProps({ held: ['shipped'] }), undefined), 'no', 'the database gives no answer');
+  assert.equal(await said({ origin: 'state', evidence: oldAnswer({ row: 'loose' }), held: ['shipped'] }), 'no', 'the tab of a filter');
+  for (const held of [undefined, [], ['delivered', true, null, 12], 'shipped', [['shipped'], { status: 'shipped' }]]) assert.equal(await said(inProps({ held })), `stale: ${ORDERS}:14`, `the new value is nowhere: ${JSON.stringify(held)}`);
+});
+
+test('the text is the React key of its place: an item of a list that the code wrote is not stale', async () => {
+  const w = shipped(), page = ['open', 'ship'];
+  assert.equal(await w.cause('pending', page, 'shipped', inProps({ rowHints: ['pending'], rival: true })), 'no');
+  assert.equal(await w.cause(' pending ', page, 'shipped', inProps({ rowHints: ['12', 'pending'] })), 'no', 'further out');
+  assert.equal(await w.cause('pending', page, 'shipped', inProps({ rowHints: ['12'] })), `stale: ${ORDERS}:14`, 'the row of the order');
+});
+
+test('the page took the new value, then somebody else changed it again: only the text that shows the order is stale', async () => {
+  const w = change(shipped(), 'other', 'POST /api/admin/orders/12', 'delivered', { page: false }).response('other'), page = ['open', 'ship'];
+  assert.equal(await w.cause('shipped', page, 'delivered', { origin: 'state', evidence: [inReact('status', order('shipped'))] }), `stale: ${ORDERS}:14`);
+  assert.equal(await w.cause('pending', page, 'delivered', inProps({ held: ['shipped'] })), 'no', 'the button');
+});
+
+test('the new value in another form is the same value', async () => {
+  for (const [type, before, after, stored, held] of [['int4', 30, 40, '40', 40], ['numeric', '19.90', '24.50', '24.50', 24.5], ['bool', true, false, 'false', false],
+    ['timestamptz', '2026-12-27T09:00:00.000Z', '2026-12-28T09:00:00.000Z', '2026-12-28 09:00:00+00', '2026-12-28T09:00:00.000Z'], ['text', 'Bora', null, null, null]]) {
+    const w = world({ things: { id: 'int4!', thing: type } }), thing = { id: 7, thing: before };
+    w.request('open', 'GET /things/7').sql('open', 'app/things/page.tsx:4', 'SELECT id, thing FROM things WHERE id = $1', [7], { table: 'things', rows: [thing] }).response('open');
+    w.request('save', 'PUT /api/things/7', { click: 'Save' }).sql('save', 'app/api/things/route.ts:9', 'UPDATE things SET thing = $1 WHERE id = $2 RETURNING thing', [after, 7], { table: 'things', rows: [{ thing: after }] }).response('save');
+    const said = (more) => w.card(shownAs(String(before), { origin: 'server', evidence: [inReact('thing', thing)], ...more }), ['open', 'save'], stored);
+    assert.deepEqual((await said({ held: [held] })).diagnoses, [], type);
+    assert.deepEqual((await said({ held: [] })).diagnoses.map(({ kind }) => kind), ['stale'], `${type}, for comparison`);
+  }
+});
+
+test('a row of a list that nobody refreshed is stale, although another row says the new value', async () => {
+  const w = world({ orders: { id: 'int4!', status: 'text', customer: 'text' } }), other = { id: 13, status: 'shipped', customer: 'Bora' }, page = ['list', 'ship'];
+  w.request('list', 'GET /api/orders').sql('list', `${ORDERS}:4`, 'SELECT id, status, customer FROM orders', [], { table: 'orders', rows: [order('pending'), other] }).response('list');
+  change(w, 'ship', 'PUT /api/orders/12', 'shipped', { click: 'Ship' }).response('ship');
+  const inRow = (row) => ({ origin: 'state', rowHints: [String(row.id)], evidence: [inReact('status', row, { row: 'bound' }), inAnswer('list', 'status', row, { row: 'bound' })] });
+  assert.equal(await w.cause('pending', page, 'shipped', { ...inRow(order('pending')), held: [] }), `stale: ${ORDERS}:14`);
+  assert.equal(await w.cause('shipped', page, 'shipped', { ...inRow(other), held: ['pending'] }), 'no');
+});
+
 test('the page keeps the old value in its state: stale, also if only an answer shows where it came from', async () => {
   const buy = shipped();
   for (const origin of ['state', undefined]) assert.equal(await buy.cause('pending', ['open', 'ship'], 'shipped', { origin, evidence: oldAnswer() }), `stale: ${ORDERS}:14`, String(origin));
@@ -289,6 +334,75 @@ test('an atomic write, then an UPDATE for a whole level: Buy may not be the one 
   assert.deepEqual(await told(after(buy(start()), 70), 70, 500), { ...sure, unseen: 'yes', notes: ['Current value: 500. I did not see this change.'] }, 'the page read what Buy left, so somebody else did it');
 });
 
+const CART = 'app/api/cart/route.ts', PLUS = 'app/api/cart/plus/route.ts:9', PRISMA = { CartItem: ['cart_items', { id: 'Int', product: 'String', qty: 'Int' }] };
+const mugs = (qty) => ({ id: 5, product: 'Mug', qty });
+const showCart = (w, id, rows) => w.request(id, 'GET /api/cart').sql(id, `${CART}:5`, 'SELECT id, product, qty FROM cart_items ORDER BY id', [], { table: 'cart_items', rows }).response(id);
+const plus = (w) => w.sql('plus', PLUS, 'UPDATE cart_items SET qty = qty + 1 WHERE id = $1', [5], { rowCount: 1 });
+const cart = () => world({ cart_items: { id: 'int4!', product: 'text', qty: 'int4' } }, PRISMA);
+/** Who wrote the number in the row of this item, and what the card is not sure about. */
+const inCart = async (w, item, ids, now = item.qty) => {
+  const card = await w.card(shownAs(String(item.qty), { origin: 'state', evidence: [inReact('qty', item, { row: 'bound' })], rowHints: [`item-${item.id}`] }), ids, now), { lines, notes } = cardView(card, 'en');
+  return [lines.find(({ name }) => name === 'Written').text.replace(/^.*(ago|now|0 s), /, ''), card.unseen, ...notes];
+};
+
+test('an atomic write, then something happens to other rows of the table: the write keeps its value', async () => {
+  const OTHER = 'app/api/cart/other/route.ts:12', by = `POST /api/cart/plus, ${PLUS}`;
+  const flow = (step, sameRequest) => {
+    const w = plus(cart().request('plus', 'POST /api/cart/plus'));
+    if (!sameRequest) w.response('plus').request('other', 'POST /api/cart/other');
+    step(w, sameRequest ? 'plus' : 'other');
+    return showCart(w.response(sameRequest ? 'plus' : 'other'), 'list', [mugs(3)]);
+  };
+  const add = 'INSERT INTO cart_items (product, qty) VALUES ($1, 1)';
+  for (const [name, step] of Object.entries({
+    INSERT: (w, id) => w.sql(id, OTHER, add, ['Plate'], { rowCount: 1 }),
+    'INSERT … ON CONFLICT DO NOTHING': (w, id) => w.sql(id, OTHER, `${add} ON CONFLICT DO NOTHING`, ['Plate'], { rowCount: 1 }),
+    DELETE: (w, id) => w.sql(id, OTHER, 'DELETE FROM cart_items WHERE qty <= 0', [], { rowCount: 2 }),
+    createMany: (w, id) => w.prisma(id, OTHER, 'CartItem', 'createMany', { data: [{ product: 'Plate', qty: 1 }, { product: 'Cup', qty: 1 }] }, { count: 2 }),
+    deleteMany: (w, id) => w.prisma(id, OTHER, 'CartItem', 'deleteMany', { where: { qty: { lte: 0 } } }, { count: 2 }),
+  })) for (const sameRequest of [false, true]) assert.deepEqual(await inCart(flow(step, sameRequest), mugs(3), ['list']), [by, 'no'], `${name}, ${sameRequest ? 'the same request' : 'another one'}`);
+  for (const [name, step] of Object.entries({
+    UPDATE: (w, id) => w.sql(id, OTHER, 'UPDATE cart_items SET qty = 9 WHERE product LIKE $1', ['M%'], { rowCount: 3 }),
+    'INSERT … ON CONFLICT DO UPDATE': (w, id) => w.sql(id, OTHER, `${add} ON CONFLICT (product) DO UPDATE SET qty = cart_items.qty + 1`, ['Mug'], { rowCount: 1 }),
+    updateMany: (w, id) => w.prisma(id, OTHER, 'CartItem', 'updateMany', { where: { product: 'Mug' }, data: { qty: 9 } }, { count: 3 }),
+  })) assert.deepEqual(await inCart(flow(step, false), mugs(3), ['list']), ['not seen', 'maybe', `Current value: 3. I saw a write to this table but do not know which row: ${OTHER}`], name);
+});
+
+test('a new row without its id: the INSERT may have written it, but not a row that was there before', async () => {
+  const plate = { id: 6, product: 'Plate', qty: 1 }, ADD = 'app/api/cart/add/route.ts:12', may = ['not seen', 'maybe', `Current value: 1. I saw a write to this table but do not know which row: ${ADD}`];
+  const added = (render) => {
+    const w = showCart(cart(), 'first', [mugs(2)]).request('add', 'POST /api/cart/add', { click: 'Add' }).sql('add', ADD, 'INSERT INTO cart_items (product, qty) VALUES ($1, 1)', ['Plate'], { rowCount: 1 });
+    if (render) w.sql('add', `${CART}:5`, 'SELECT id, product, qty FROM cart_items ORDER BY id', [], { table: 'cart_items', rows: [mugs(2), plate] });
+    return showCart(w.response('add'), 'again', [mugs(2), plate]);
+  };
+  for (const render of [false, true]) for (const [name, ids] of [['the same page', ['first', 'add', 'again']], ['loaded again', ['again']]]) {
+    assert.deepEqual(await inCart(added(render), plate, ids), may, `the new row, ${name}`);
+    assert.deepEqual(await inCart(added(render), mugs(2), ids), ['not seen', 'no'], `the old row, ${name}`);
+    assert.deepEqual(await inCart(added(render), mugs(2), ids, 7), ['not seen', 'yes', 'Current value: 7. I did not see this change.'], `the old row, changed by psql, ${name}`);
+  }
+});
+
+test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UPDATE did not', async () => {
+  const gone = async (text) => (await inCart(showCart(cart(), 'list', [mugs(0)]).request('other', 'POST /api/cart/other').sql('other', 'app/api/cart/other/route.ts:12', text, [], { rowCount: 2 }).response('other'), mugs(0), ['list'], 'gone')).slice(1);
+  assert.deepEqual(await gone('DELETE FROM cart_items WHERE qty <= 0'), ['maybe', 'This row no longer exists. I saw a write to this table but do not know which row: app/api/cart/other/route.ts:12']);
+  for (const text of ["INSERT INTO cart_items (product, qty) VALUES ('Cup', 1), ('Jug', 1)", "UPDATE cart_items SET qty = 1 WHERE product = 'Cup'"]) assert.deepEqual(await gone(text), ['yes', 'This row no longer exists. I did not see this change.'], text);
+});
+
+test('the history had no room for all that the page read: the card says so, and not that the list was too long', async () => {
+  const rows = (from) => Array.from({ length: 20 }, (_, i) => ({ id: from + i, name: `Player ${from + i}` }));
+  const read = (w, id, from, options) => w.request(id, `GET /api/${id}`).sql(id, 'app/api/players/route.ts:4', 'SELECT id, name FROM players', [], { table: 'players', rows: rows(from), ...options }).response(id);
+  const ask = async (cells, lang, name = 'Player 1', options) => {
+    const w = read(read(world({ players: { id: 'int4!', name: 'text' } }, {}, { requests: 100, cells }), 'old', 1), 'new', 101, options);
+    const card = await w.card(shownAs(name, { evidence: [inAnswer('old', 'name', { id: 1, name })] }), ['old', 'new'], undefined, { lang }), { notes } = cardView(card, lang);
+    for (const note of notes) assert.ok(card.prompt.split('\n').includes(note), card.prompt);
+    return [card.source.kind, card.truncated, card.incomplete, notes];
+  };
+  assert.deepEqual(await ask(60, 'en'), ['missing', true, true, ['I do not have everything the page read.']]);
+  assert.deepEqual(await ask(60, 'tr'), ['missing', true, true, ['Sayfanın okuduklarının hepsi bende yok.']]);
+  assert.deepEqual(await ask(1_000, 'en', 'Player 999', { truncated: true }), ['missing', true, false, ['I could only look at the first 200 rows of the list.']], 'a list with more rows than came');
+  assert.deepEqual((await ask(1_000, 'en')).slice(0, 3), ['strong', false, false], 'room for all of it');
+});
+
 // ---- Not saved: the write that failed is named, not one that had nothing to change
 
 const ADDRESSES = 'app/api/addresses/route.ts';
@@ -458,6 +572,60 @@ test('a column of keys is not taken for the names of settings, and "true" is no 
   const typed = await w.card(shownAs('hunter', { evidence: [inReact('password', { password: 'hunter', value: 3 })] }), ['list']);
   assert.equal(typed.text, '•••');
   assert.equal((await w.card(shownAs('theme', { evidence: [inReact('key', { key: 'theme', value: 'dark' })] }), ['list'])).text, 'theme');
+});
+
+/** The page asks what is switched on, then "Pay" changes an order. */
+const checkout = (table, columns, rows) => world({ [table]: columns, orders: { id: 'int4!', total: 'int4' } })
+  .request('start', 'GET /api/start').sql('start', 'lib/start.ts:3', `SELECT * FROM ${table}`, [], { table, rows }).response('start')
+  .request('pay', 'POST /api/cart', { click: 'Pay' }).sql('pay', 'app/checkout/actions.ts:31', 'UPDATE orders SET total = $1 WHERE id = $2', [40, 12], { rowCount: 1 }).response('pay')
+  .request('open', 'GET /api/orders/12').sql('open', 'app/dashboard/page.tsx:6', 'SELECT id, total FROM orders WHERE id = $1', [12], { table: 'orders', rows: [{ id: 12, total: 40 }] }).response('open');
+const total = (w, more) => w.card(shownAs('40', { evidence: [inReact('total', { id: 12, total: 40 })] }), ['start', 'pay', 'open'], 40, more);
+const failed = (w, requestId = 'bad') => w.request(requestId, 'POST /api/cart', { click: 'Pay' })
+  .sql(requestId, 'app/checkout/actions.ts:44', 'INSERT INTO orders (total) VALUES ($1)', [null], { error: { code: '23502', message: 'null value in column "total"' } }).response(requestId, 500);
+
+test('words in a column called key name a feature, a page or a right, and are shown', async () => {
+  const words = ['checkout', 'dashboard', 'cart', 'new_invoice', 'orders:read', 'beta.search-box', 'app/checkout'];
+  for (const [table, columns, row] of [
+    ['feature_flags', { key: 'text!', enabled: 'bool' }, (key) => ({ key, enabled: true })],
+    ['permissions', { id: 'int4!', key: 'text' }, (key, id) => ({ id, key })],
+    ['menu_items', { key: 'text!', label: 'text' }, (key) => ({ key, label: key.toUpperCase() })],
+    ['ozellikler', { anahtar: 'text!', acik: 'bool' }, (anahtar) => ({ anahtar, acik: true })],
+  ]) {
+    const w = checkout(table, columns, words.map(row)), card = await total(w, { page: '/dashboard', label: 'dashboard' });
+    assert.deepEqual([card.page, card.label, card.requests.pay.path, card.writes[0].site], ['/dashboard', 'dashboard', '/api/cart', { file: 'app/checkout/actions.ts', line: 31 }], table);
+    const last = await failed(w).last(['start', 'pay', 'open', 'bad'], '/dashboard');
+    assert.ok(last.prompt.includes('app/checkout/actions.ts:44') && last.line.includes('POST /api/cart'), last.prompt);
+    const name = 'key' in columns ? 'key' : 'anahtar';
+    for (const [i, word] of words.entries()) {
+      const one = await w.card(shownAs(word, { evidence: [inAnswer('start', name, row(word, i))] }), ['start'], word);
+      assert.deepEqual([one.source.kind, one.text, one.now], ['strong', word, { stored: word }], `${table}: ${word}`);
+    }
+    hides([card, last], '•••');
+  }
+  const elsewhere = await checkout('permissions', { id: 'int4!', key: 'text' }, []).card(shownAs('checkout', { evidence: [inReact('key', { key: 'checkout', on: true })] }), ['start']);
+  assert.equal(elsewhere.text, 'checkout', 'it came from no database');
+});
+
+test('everything else in a column called key is hidden', async () => {
+  const flags = { key: 'text!', enabled: 'bool' };
+  for (const key of ['K7P2QX', 'sk_live_51Hq8ZbXyz', 'checkout2', 'Checkout', 'abcd efgh ijkl mnop', 'reset_password', 'abcdefghijklmnopqrstuvwxyz', 'cart-']) {
+    const w = checkout('feature_flags', flags, [{ key, enabled: true }]);
+    const card = await w.card(shownAs(key, { evidence: [inAnswer('start', 'key', { key, enabled: true })] }), ['start'], key, { page: `/features/${encodeURIComponent(key)}` });
+    assert.deepEqual([card.source.kind, card.text, card.now, card.page], ['strong', '•••', { stored: '•••' }, '/features/•••'], key);
+    hides(card, key);
+  }
+  for (const [column, as] of [['api_key', {}], ['key', { key: 'secretKey' }]]) {
+    const w = world({ apps: { id: 'int4!', [column]: 'text' } }).request('list', 'GET /api/apps').sql('list', 'app/api/apps/route.ts:4', `SELECT id, ${column} FROM apps`, [], { table: 'apps', rows: [{ id: 1, [column]: 'checkout' }], as }).response('list');
+    assert.equal((await w.card(shownAs('checkout', { evidence: [inAnswer('list', as.key ?? column, { id: 1 })] }), ['list'], 'checkout')).text, '•••', as.key ?? column);
+  }
+});
+
+test('a file and its line are never hidden, although a password is called like the folder', async () => {
+  const w = checkout('users', { id: 'int4!', password: 'text' }, [{ id: 1, password: 'checkout' }]), card = await total(w, { page: '/checkout', label: 'Your checkout' });
+  assert.deepEqual([card.page, card.label, card.writes[0].site], ['/•••', 'Your •••', { file: 'app/checkout/actions.ts', line: 31 }]);
+  assert.ok(card.prompt.includes('app/checkout/actions.ts:31'), card.prompt);
+  const last = await failed(w).last(['start', 'pay', 'open', 'bad'], '/checkout');
+  assert.match(last.prompt, /\(page \/•••\)[^]*app\/checkout\/actions\.ts:44/);
 });
 
 test('of other rows only numbers and generated ids go to the AI as a key', async () => {
