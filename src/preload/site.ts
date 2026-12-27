@@ -12,7 +12,7 @@ export interface Frame { file: string; line: number; column: number; script?: No
 
 /** What is known of the last text of a file. Its source map is unread until somebody needs it; the sources are relative to `base`, behind `root`. */
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
-  sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if the map holds them. Null: the file itself, if it has no map
+  sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if it holds them. Null: a file without a map
   spots: Map<string, string>;                                // what `spotOf` found
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
 /** A place in the code that the person wrote. `source`: the name of the file in the map. */
@@ -153,10 +153,10 @@ export function mapFrame({ file, line, column }: Frame): Mapped {
   const own = inPackage(file) ? null : keptOf(file);
   const entry = (own?.map ?? (inPackage(file) ? null : findSourceMap(file)))?.findEntry(line - 1, column - 1);
   if (entry && 'originalSource' in entry && entry.originalSource) {
-    const original = originalOf(entry.originalSource, own?.map ? own : { base: urlOf(file) });
+    const { originalSource: source, originalLine, originalColumn, generatedColumn } = entry;
+    const original = originalOf(source, own?.map ? own : { base: urlOf(file) });
     // Some maps only know the start of a line. What comes after it is as far from it in both texts.
-    const behind = column - 1 - entry.generatedColumn;
-    if (isAbsolute(original)) return { file: original, line: entry.originalLine + 1, column: entry.originalColumn + 1 + behind, source: entry.originalSource, own };
+    if (isAbsolute(original)) return { file: original, line: originalLine + 1, column: originalColumn + column - generatedColumn, source, own };
   }
   return { file: pathOf(file), line, column, source: null, own };
 }

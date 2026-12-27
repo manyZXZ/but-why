@@ -95,6 +95,18 @@ test('what the history has already gets its line as soon as another kind of quer
   assert.deepEqual([await linesOf(w, 'open'), await linesOf(w, 'ship'), textOf(write.site)], [[PAGE], [ACTION], ACTION]);
 });
 
+test('every line that wrote in a request is told once, also when nobody knew yet that they share a helper', async () => {
+  const NOTE = 'app/orders/notes.ts:3', w = orders().request('ship', 'POST /ship');
+  for (const [place, id] of [[ACTION, 12], [NOTE, 13], [ACTION, 14]]) w.sql('ship', [HELPER, place], WRITE, ['shipped', id], { rowCount: 1 });
+  const wrote = async () => {
+    await w.arrive();
+    return w.store.request('ship').wrote.map(({ table, site }) => [table.table, textOf(site)]);
+  };
+  assert.deepEqual(await wrote(), [['orders', HELPER]]);
+  w.sql('ship', [HELPER, PAGE], READ, [12], row('shipped'));
+  assert.deepEqual(await wrote(), [['orders', ACTION], ['orders', NOTE]]);
+});
+
 test('one table with other columns, and texts without a table: that makes no line a helper', async () => {
   const w = orders().request('open', 'GET /orders');
   const texts = [READ, 'select status from orders', 'select id from archive.orders order by id limit $1', 'begin', 'set local lock_timeout = 100', 'select 1',
@@ -122,9 +134,19 @@ test('after an edit a helper is still known in its new line, and another query i
   assert.deepEqual(await linesOf(w, 'later'), [PAGE]);
 });
 
+test('a query of which only the line is known keeps it: one object for one line', async () => {
+  const lines = new Lines(), site = { file: 'a.ts', line: 1 };
+  const placed = async (site) => (await lines.place({ t: 'sql', text: READ, site })).site;
+  assert.deepEqual([await placed(site), await placed(null)], [site, null]);
+  assert.equal(await placed({ ...site }), await placed({ ...site }));
+});
+
 test('10,000 stacks are kept, those that were used last, and a helper stays known', async () => {
-  const lines = new Lines(), event = { t: 'sql', site: null, text: READ };
-  const send = async (line, text = READ) => (await lines.place({ ...event, text, stack: [{ file: 'db.ts', line: 6, spot: '1' }, { file: 'app.ts', line, spot: `${line}` }] })).site;
+  const lines = new Lines(), helper = { file: 'db.ts', line: 6, spot: '1' };
+  const send = async (line, text = READ) => {
+    const { site } = await lines.place({ t: 'sql', site: null, text, stack: [helper, { file: 'app.ts', line, spot: `${line}` }] });
+    return site;
+  };
   const [first, second] = [await send(1), await send(2, WRITE)];
   assert.deepEqual([first, second], [{ file: 'app.ts', line: 1 }, { file: 'app.ts', line: 2 }]);
   for (let line = 3; line <= 10_001; line++) await send(line);

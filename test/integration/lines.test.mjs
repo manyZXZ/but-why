@@ -43,20 +43,24 @@ async function start(t, name, commandIn) {
 
 test('Prisma 7: one class for all models, and one function for raw SQL', async (t) => {
   const { store, visit, site } = await start(t, 'prisma/7', () => ['node', 'repository.mjs']);
-  const marks = { find: ['find user', 'find order'], change: ['change user', 'change order'], raw: ['raw user', 'raw order'], batch: ['batch', 'batch'] }, seen = {};
+  const at = (mark) => site('repository.mjs', mark), seen = {};
+  const marks = { find: ['find user', 'find order'], change: ['change user', 'change order'], raw: ['raw user', 'raw order'], batch: ['batch', 'batch'] };
   for (const route of Object.keys(marks)) seen[route] = await visit(`/${route}`);
-  for (const [route, expected] of Object.entries(marks)) assert.deepEqual(seen[route].lines(), expected.map((mark) => site('repository.mjs', mark)), route);
+  for (const [route, expected] of Object.entries(marks)) assert.deepEqual(seen[route].lines(), expected.map(at), route);
   const coins = seen.find.reads.find(({ cell }) => cell.column === 'coin_balance');
-  assert.deepEqual([coins.site, store.writes(coins.cell)[0].site], [site('repository.mjs', 'find user'), site('repository.mjs', 'change user')]);
+  assert.deepEqual([coins.site, store.writes(coins.cell)[0].site], [at('find user'), at('change user')]);
 });
 
 test('Next.js with `pg`: one function for all queries and another on top of it, in chunks that share them', async (t) => {
-  const { folder, store, visit, site, output } = await start(t, 'next/pg', (folder) => [process.execPath, path.join(folder, '../../node_modules/next/dist/bin/next'), 'dev']);
-  const [me, buy, daily, balance, players] = [await visit('/api/me?id=u1'), await visit('/api/buy?id=u1', 'POST'), await visit('/api/daily?id=u1', 'POST'), await visit('/server'), await visit('/players/1')];
-  const route = (name, mark) => site(`app/api/${name}/route.ts`, mark);
-  assert.deepEqual([me, buy, daily, balance, players].map(({ lines }) => lines()), [[route('me', 'READ:me')], [route('buy', 'READ:buy'), route('buy', 'WRITE:buy')],
-    [route('daily', 'WRITE:daily')], [site('app/server/page.tsx', 'READ:me')], [site('app/players/[page]/page.tsx', 'READ:players')]]);
-  const coins = balance.reads.find(({ cell }) => cell.column === 'coins');
+  const next = (folder) => [process.execPath, path.join(folder, '../../node_modules/next/dist/bin/next'), 'dev'];
+  const { folder, store, visit, site, output } = await start(t, 'next/pg', next);
+  const route = (name, mark) => site(`app/api/${name}/route.ts`, mark), seen = [];
+  for (const [address, method] of [['/api/me?id=u1'], ['/api/buy?id=u1', 'POST'], ['/api/daily?id=u1', 'POST'], ['/players/1'], ['/server']]) {
+    seen.push(await visit(address, method));
+  }
+  assert.deepEqual(seen.map(({ lines }) => lines()), [[route('me', 'READ:me')], [route('buy', 'READ:buy'), route('buy', 'WRITE:buy')],
+    [route('daily', 'WRITE:daily')], [site('app/players/[page]/page.tsx', 'READ:players')], [site('app/server/page.tsx', 'READ:me')]]);
+  const coins = seen.at(-1).reads.find(({ cell }) => cell.column === 'coins');
   assert.deepEqual([coins.value, ...store.writes(coins.cell).map(({ site }) => site)], [120, route('daily', 'WRITE:daily'), route('buy', 'WRITE:buy')]);
 
   // Every line of the stack moves while the server runs: a helper is still known.

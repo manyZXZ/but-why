@@ -73,7 +73,7 @@ class Owner {
   readonly reads = new Set<KeptRead>();                      // the oldest first
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
-  readonly wrote: (RequestInfo['wrote'][number] & { line: string; at: number })[] = [];                      // line: names the table and the place. It stays when the cells are forgotten
+  readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
@@ -198,7 +198,7 @@ export class HistoryStore implements History {
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
         ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
-      wrote: wrote.filter(({ line }, i) => wrote.findIndex((one) => one.line === line) === i).map(({ table, site }) => ({ table, site })),
+      wrote: wrote.filter(({ id, site }, i) => wrote.findIndex((one) => one.id === id && isSameLine(one.site, site)) === i).map(({ table, site }) => ({ table, site })),
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
       truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
@@ -540,8 +540,9 @@ export class HistoryStore implements History {
       tables.set(write.table ? `${write.table.schema}.${write.table.table}` : '', write.table);
     }
     for (const table of tables.values()) {
-      const line = JSON.stringify([table && tableIdOf(table), site?.file, site?.line]);
-      if (!owner.wrote.some((one) => one.line === line)) owner.wrote.push({ line, table, site, at });
+      const id = table && tableIdOf(table);
+      // Not by what the line is now: `Lines` may still change it.
+      if (!owner.wrote.some((one) => one.id === id && one.site === site)) owner.wrote.push({ id, table, site, at });
     }
     for (const read of reads) this.keepRead(read, owner, database);
   }

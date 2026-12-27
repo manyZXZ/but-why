@@ -75,8 +75,8 @@ test('a file of Next.js: the place in its map, and none for the code of a module
 });
 
 test('the calls that led to a line: three at most, all in the code of the app', () => {
-  const frames = [[`${packages}\\pg-pool\\index.js`, 45], [`${root}\\lib\\db.ts`, 6, 54], [`${packages}\\p-retry\\index.js`, 9], [`${root}\\app\\buy.ts`, 31, 9],
-    ['node:internal/process/task_queues', 105], [`${root}\\app\\page.tsx`, 12, 3], [`${root}\\server.ts`, 80, 7]];
+  const frames = [[`${packages}\\pg-pool\\index.js`, 45], [`${root}\\lib\\db.ts`, 6, 54], [`${packages}\\p-retry\\index.js`, 9],
+    [`${root}\\app\\buy.ts`, 31, 9], ['node:internal/process/task_queues', 105], [`${root}\\app\\page.tsx`, 12, 3], [`${root}\\server.ts`, 80, 7]];
   const site = siteOf(root, ...frames);
   assert.deepEqual(site, { file: 'lib/db.ts', line: 6 });
   assert.deepEqual(stackOf(site).map(({ file, line }) => [file, line]), [['lib/db.ts', 6], ['app/buy.ts', 31], ['app/page.tsx', 12]]);
@@ -84,9 +84,11 @@ test('the calls that led to a line: three at most, all in the code of the app', 
 });
 
 test('a call is the same one in every chunk with its module and after an edit beside it, not after an edit in its function', async () => {
-  const names = ['db', 'buy', 'page'], source = (name) => path.join(folder, `calls/${name}.ts`), chunk = (name) => path.join(folder, `.next/dev/server/chunks/calls-${name}.js`);
+  const names = ['db', 'buy', 'page'], source = (name) => path.join(folder, `calls/${name}.ts`);
+  const chunk = (name) => path.join(folder, `.next/dev/server/chunks/calls-${name}.js`);
   await mkdir(path.dirname(source('db')), { recursive: true });
-  const load = (into, name, text, line = 6) => keepSource(chunk(into), `module.exports = [];\n${inline(mapTo(pathToFileURL(source(name)).href, 5, line, { sourcesContent: [text] }))}`);
+  const mapOf = (name, text, line) => inline(mapTo(pathToFileURL(source(name)).href, 5, line, { sourcesContent: [text] }));
+  const load = (into, name, text, line = 6) => keepSource(chunk(into), `module.exports = [];\n${mapOf(name, text, line)}`);
   for (const name of names) await writeFile(source(name), queryIn(6));
   for (const name of names) load(name, name, queryIn(6));
   load('other', 'db', queryIn(6));
@@ -95,10 +97,11 @@ test('a call is the same one in every chunk with its module and after an edit be
   assert.deepEqual([here.file, here.line], ['calls/db.ts', 6]);
   assert.deepEqual(there, here);
   assert.notDeepEqual(beside, here);
-  assert.deepEqual(callsOf(['db', 1], ['buy', 1], ['page', 1]).map(({ file }) => file), ['calls/db.ts', 'calls/buy.ts', 'calls/page.ts']);
+  const filesOf = (...frames) => callsOf(...frames).map(({ file }) => file);
+  assert.deepEqual(filesOf(['db', 1], ['buy', 1], ['page', 1]), ['calls/db.ts', 'calls/buy.ts', 'calls/page.ts']);
 
   await writeFile(source('buy'), queryIn(7));
-  assert.deepEqual(callsOf(['db', 1], ['buy', 1], ['page', 1]).map(({ file }) => file), ['calls/db.ts'], 'the caller has moved, and the page did not call the helper');
+  assert.deepEqual(filesOf(['db', 1], ['buy', 1], ['page', 1]), ['calls/db.ts'], 'the caller has moved, and the page did not call the helper');
 
   const edit = async (text, line) => {
     await writeFile(source('db'), text);

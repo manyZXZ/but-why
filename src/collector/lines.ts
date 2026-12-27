@@ -26,8 +26,8 @@ export class Lines {
 
   /** The event with the line it belongs to. */
   async place(event: Query): Promise<Query> {
-    const { stack: places, ...query } = event;
-    if (!places?.length) return query;
+    const { stack: known, ...query } = event, places = known ?? (query.site ? [{ ...query.site, spot: '' }] : []);
+    if (!places.length) return query;
     const stack = this.stackOf(places), kind = await this.kindOf(query);
     if (kind !== null) for (const { kinds, stacks } of stack.calls) {
       if (kinds.has(kind) || kinds.size === MOST_KINDS) continue;
