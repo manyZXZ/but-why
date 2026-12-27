@@ -2,7 +2,7 @@ import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey,
 import { isNotFound } from '../shared/rules.js';
 import { computedFrom, isOtherState, isTriggered, MOST_ROWS, tablesOf } from './cells.js';
 import type { RowEvent, Table, Text } from './cells.js';
-import { amountOf, heldText, isRounded, isText, storedText } from './stored.js';
+import { amountOf, heldText, isExact, isRounded, isText, storedText } from './stored.js';
 
 type Row = Record<string, unknown>;
 type Field = Models[string]['fields'][number];
@@ -305,7 +305,7 @@ class ObjectCells {
     // What a trigger made of it, only the result can tell.
     const stored = !field || value === undefined ? undefined : isScalar(back) ? this.back(back, field, column) : isTriggered(column, ...events) ? undefined : this.held(value, field, column);
     this.changes.writes.push({ ...this.seen, cell: { ...place.table!.name, key, column: column.column }, value, stored, how, ranAt: this.event.at,
-      ...(added !== undefined && stored === undefined && !isTriggered(column, ...events) && { added }) });
+      ...(added !== undefined && stored === undefined && !isTriggered(column, ...events) && isExact(added, column) && { added }) });
   }
 
   /** The key of a row: from the result, else from the values it was given, in `create` or in `data` of an update, else from `where`. */

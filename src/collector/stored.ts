@@ -33,6 +33,9 @@ export function amountOf(value: unknown): number | undefined {
   return isNumber && Number.isFinite(Number(value)) ? Number(value) : undefined;
 }
 
+/** Whether a column holds this amount as it is. If it rounds it, nobody knows the sum. */
+export const isExact = (amount: number, column: Pick<CatalogColumn, 'type' | 'modifier'>): boolean => Number(heldText(amount, column) ?? NaN) === amount;
+
 /** Whether JavaScript has rounded this number, because it is longer than its own can be. */
 export function isRounded(value: Scalar, type: string): boolean {
   return type === 'int8' ? !Number.isSafeInteger(Number(value)) : type === 'numeric' && digitsOf(value) > 15;

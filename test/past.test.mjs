@@ -50,14 +50,34 @@ test('what a sum must have left is known without a look: so is who wrote the val
   assert.deepEqual(await told(w, 'last', 27), { written: BUY, before: `unknown value, ${BUY}`, history: [rows.buy(27), rows.buy('unknown value'), rows.buy('unknown value')] });
   const many = open(Array.from({ length: 400 }).reduce((w, _, i) => buy(w, `buy${i}`), open(shop(), 'first', 1_000)), 'last', 600);
   assert.equal((await told(many, 'last', 600)).written, BUY, 'more than anybody follows');
-  const prices = world({ items: { id: 'int4!', price: 'numeric' } }), site = 'app/api/items/route.ts:7';
-  const price = (id, value) => prices.request(id, 'GET /api/items').sql(id, site, 'SELECT id, price FROM items', [], { table: 'items', rows: [{ id: 1, price: value }] }).response(id);
-  const raise = (id, by) => prices.request(id, 'POST /api/raise', { click: 'Raise' }).sql(id, 'raise.ts:3', 'UPDATE items SET price = price + $1 WHERE id = $2', [by, 1], { rowCount: 1 }).response(id);
-  const writer = async (id, value) => (await prices.card(shownAs(value, { origin: 'state', evidence: [inReact('price', { id: 1, price: value }, { row: 'bound' })] }), [id], value)).writes[0]?.value;
-  price('first', '19.99'); raise('one', '0.01'); price('second', '20.00');
-  assert.equal(await writer('second', '20.00'), '20.00');
-  raise('two', 0.105); price('third', '20.11');
-  assert.equal(await writer('third', '20.11'), '20.11', 'rounded to what the column holds');
+});
+
+test('a sum has to come out exactly, not only to the decimals that are shown', async () => {
+  const site = 'app/api/items/route.ts:7', shopOf = (type) => {
+    const prices = world({ items: { id: 'int4!', price: type } });
+    const price = (id, value) => prices.request(id, 'GET /api/items').sql(id, site, 'SELECT id, price FROM items', [], { table: 'items', rows: [{ id: 1, price: value }] }).response(id);
+    const raise = (id, by) => prices.request(id, 'POST /api/raise', { click: 'Raise' }).sql(id, 'raise.ts:3', 'UPDATE items SET price = price + $1 WHERE id = $2', [by, 1], { rowCount: 1 }).response(id);
+    return { prices, price, raise };
+  };
+  /** The value before, the amounts, and what the page shows then: whether the card names the last of them, and with which value. */
+  const said = async (type, before, amounts, value) => {
+    const { prices, price, raise } = shopOf(type), evidence = [inReact('price', { id: 1, price: value }, { row: 'bound' })];
+    price('first', before);
+    amounts.forEach((by, i) => raise(`raise${i}`, by));
+    price('last', value);
+    const { writerSeen, writes } = await prices.card(shownAs(String(value), { origin: 'state', evidence }), ['last'], value);
+    return [writerSeen, writes[0]?.value];
+  };
+  assert.deepEqual(await said('numeric', '19.99', ['0.01'], '20.00'), [true, '20.00']);
+  assert.deepEqual(await said('numeric', '19.99', ['0.5'], '20.49'), [true, '20.49']);
+  assert.deepEqual(await said('numeric', '19.99', ['0.5'], '20.00'), [false, undefined], 'psql has set it to 20');
+  assert.deepEqual(await said('numeric', '20', [0.105], '20.11'), [false, undefined], 'this column does not round');
+  assert.deepEqual(await said('float8', 4, [0.4], 4.4), [true, 4.4]);
+  assert.deepEqual(await said('float8', 4, [0.4], 5), [false, undefined], 'psql has set it to 5');
+  // JavaScript makes 0.30000000000000004 of these three.
+  assert.deepEqual(await said('numeric', '0.3', ['-0.1', '-0.1', '-0.1'], '0'), [true, '0']);
+  assert.deepEqual(await said('numeric', '0', Array(100).fill('0.1'), '10'), [true, '10']);
+  assert.deepEqual(await said('float8', 1000.3, [-0.1, -0.1, -0.1, -1000], 0), [true, 0]);
 });
 
 test('somebody saw another value while the write was on its way: nobody knows what it added to', async () => {

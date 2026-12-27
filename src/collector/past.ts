@@ -28,13 +28,12 @@ const heldBy = ({ read, since, from }: Look): Held => ({ requestId: read.request
 const valueOf = ({ stored, value, how }: CellWrite): Value | undefined => (stored === undefined || how === 'deleted' ? undefined : { stored, value });
 
 /** Undefined: it is no number. */
-const add = ({ stored, plus = 0 }: Value, added: number): Value | undefined => (stored !== null && Number.isNaN(Number(stored)) ? undefined : { stored, plus: plus + added });
+const add = ({ stored, plus = 0 }: Value, added: number): Value | undefined => (stored !== null && Number.isNaN(Number(stored)) ? undefined : { stored, plus: Number((plus + added).toPrecision(15)) });
 
-/** Whether this comes out, with as many decimals as the column holds. */
+/** Whether this comes out, but for what JavaScript itself rounds. */
 function isSum({ stored, plus = 0 }: Value, { stored: sum }: Value): boolean {
   if (stored === null || sum === null) return stored === sum;
-  const unit = 10 ** -(sum.split('.')[1]?.length ?? 0);
-  return Math.abs(Number(stored) + plus - Number(sum)) <= Math.max(unit * 0.500001, 4 * Number.EPSILON * Math.abs(Number(sum)));
+  return Math.abs(Number(stored) + plus - Number(sum)) <= 4 * Number.EPSILON * Math.max(...[stored, plus, sum].map((one) => Math.abs(Number(one))));
 }
 
 /** Also if one of them took a date without a zone for UTC. */
