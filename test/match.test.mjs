@@ -386,7 +386,7 @@ test('two answers have the number and the page keeps only the number: both cells
   is('strong products.price[9]', show(777, [object('price', { id: 9, price: 777 }), price, balance]), [...lamp, ...wallet], { page });
   const player = row('players', 777, { id: 777 }, { requestId: 'wallet' });
   is('weak products.price[9]', show(777, [price, json('total', { total: 777 }, { requestId: 'wallet' })]), [...lamp, ...player], { page });
-  is('strong products.price[9]', show(777, [price, json('playerId', { playerId: 777, name: 'Ali' }, { requestId: 'wallet' })]), [...lamp, ...player], { page });   // nothing shows an id without naming it
+  is('weak products.price[9]', show(777, [price, json('playerId', { playerId: 777, name: 'Ali' }, { requestId: 'wallet' })]), [...lamp, ...player], { page });     // "Order 40 created" keeps only the id
 });
 
 // A board with ids from 1: task 1 has two comments, and task 2, user 2 and position 2 are there as well.
@@ -407,12 +407,12 @@ test('a number that the object has under the name of no column was computed: it 
 test('a key, a foreign key or a position is offered only if an object around the text names it', () => {
   is('computed page id', show(2, looseIds), board);                                                                            // tasks.length
   is('missing', show(2), board);
-  is('candidates tasks.points[1]', show(3, [task('points', 1, { points: 3 }, { row: 'loose' }), object('id', { id: 3, name: 'User 3' }, { row: 'loose' })]), board);   // and what is left is no claim
-  is('candidates coupons.uses_left[9]', show(2, [...looseIds, json('uses_left', { id: 9, uses_left: 2 }, { row: 'loose' })]), [...board, ...row('coupons', 9, { uses_left: 2 })]);
+  is('candidates tasks.points[1] users.id[3]', show(3, [task('points', 1, { points: 3 }, { row: 'loose' }), object('id', { id: 3, name: 'User 3' }, { row: 'loose' })]), board);   // and what is left is no claim
+  is('candidates coupons.uses_left[9] tasks.id[2] users.id[2]', show(2, [...looseIds, json('uses_left', { id: 9, uses_left: 2 }, { row: 'loose' })]), [...board, ...row('coupons', 9, { uses_left: 2 })]);
   is('strong tasks.id[4]', show(4, [task('id', 4)]), board);
   is('strong tasks.assigneeId[2]', show(1, [task('assigneeId', 2, { assigneeId: 1 })]), board);
   is('strong tasks.position[4]', show(2, [task('position', 4, { position: 2 })]), board);
-  is('candidates tasks.position[4]', show(2, [task('position', 4, { position: 2 }), ...looseIds]), board);
+  is('candidates tasks.position[4] tasks.id[2] users.id[2]', show(2, [task('position', 4, { position: 2 }), ...looseIds]), board);
   is('weak tasks.id[4]', show(4, [task('id', 4, {}, { row: 'bound' }), object('total', { total: 4 })], { rowHints: ['4'] }), board);   // "#4" in row 4 of 4
   const orders = [...row('orders', 7, { id: 7 }), ...row('orders', 'A-7', { id: 'A-7' })];
   is('missing', show(7, [], { origin: 'server' }), orders);
@@ -435,4 +435,54 @@ test('the id of a cart line is not the id of its product, even after a query tha
   is('strong cart_items.quantity[2]', show(2, [object('quantity', { ...line, product_id: 2 }, { row: 'bound' })], { rowHints: ['2'] }), [...cart.slice(0, 2), ...other], { page: ['page', 'buy'] });
   const both = [object('id', line, { row: 'bound' }), object('quantity', line, { row: 'bound' }), object('quantity', { ...line, id: 3 }, { row: 'loose' })];
   is('candidates cart_items.id[2] cart_items.quantity[2]', show(2, both, { rowHints: ['2'] }), [...cart, ...row('cart_items', 3, { id: 3, quantity: 2 })]);
+});
+
+const stock = row('products', 9, { id: 9, name: 'Lamp', stock: 40 }), order = row('orders', 40, { id: 40, total: 3 }, { requestId: 'order' });
+const shop = [...stock, ...order], both = { page: ['page', 'order'] };
+const inStock = json('stock', { id: 9, name: 'Lamp', stock: 40 }), created = (key) => json(key, { [key]: 40 }, { requestId: 'order' });
+
+test('"Order 40 created" beside a product with 40 in stock: the answer that names the order speaks against the stock', () => {
+  for (const key of ['orderId', 'order_id', 'userId', 'position']) is('weak products.stock[9]', show(40, [inStock, created(key)]), shop, both);
+  is('weak products.stock[9]', show(40, [object('orderId', { orderId: 40 }, { passed: true }), inStock, created('orderId')]), shop, both);
+});
+
+test('a list that is shown anyway keeps the key that an answer or an object proves, also under the name of its table', () => {
+  const list = 'candidates products.stock[9] orders.id[40]';
+  is(list, show(40, [inStock, created('id')]), shop, both);
+  for (const key of ['orderId', 'order_id', 'orderID', 'order', 'orders', 'ordersId']) {
+    for (const more of [{}, { row: 'loose' }, { asProp: true }]) is(list, show(40, [object(key, { [key]: 40 }, { distance: 1, ...more }), inStock]), shop, both);
+    is(list, show(40, [object('number', { number: 40 }), inStock, created(key)]), shop, both);                                     // only the answer names it
+  }
+  for (const [table, key] of [['categories', 'categoryId'], ['addresses', 'addressId'], ['boxes', 'box_id'], ['Order', 'orderId'], ['order_items', 'orderItemId']]) {
+    is(`candidates products.stock[9] ${table}.id[40]`, show(40, [object(key, { [key]: 40 }), inStock]), [...stock, ...row(table, 40, { id: 40 })]);
+  }
+  // Nothing says that the number is the id of an order, or it was another request that said so.
+  is('candidates products.stock[9]', show(40, [object('number', { number: 40 }), inStock]), shop, both);
+  is('candidates products.stock[9]', show(40, [object('number', { number: 40 }), inStock, json('orderId', { orderId: 40 }, { requestId: 'other' })]), shop, both);
+  // It is among the eight.
+  const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9], listed = ask(show(40, [...ids.map((id) => json('stock', { id, stock: 40 })), created('orderId')]), [...ids.flatMap((id) => row('products', id, { stock: 40 })), ...order], both);
+  assert.deepEqual([listed.reads.length, name({ cell: listed.reads.at(-1).cell })], [8, 'orders.id[40]']);
+});
+
+test('a number that a key or a position has is not denied: the source names that cell, though it is not offered', () => {
+  const placed = (expected, ...asked) => { const source = ask(...asked); assert.equal(`${say(source)}, ${source.place ? name(source.place) : 'none'}`, expected); };
+  const order = row('orders', 1042, { id: 1042, total: 3 }), id = json('id', { id: 1042, total: 3 });
+  placed('computed page id, orders.id[1042]', show(1042, [id]), order);
+  placed('computed page id, orders.id[1042]', show(1042, [object('number', { number: 1042 }), id]), order);
+  placed('missing, orders.id[1042]', show('1,042'), order.slice(0, 1).map((read) => ({ ...read, value: '1,042' })));
+  placed('missing, orders.id[1042]', show(1042, [object('number', { number: 1042 })]), order);
+  placed('missing, orders.id[1042]', show(1042), order);
+  placed('missing, orders.id[1042]', show(1042), order, { requests: { page: { truncated: true } } });
+  placed('computed page position, tasks.position[7]', show(4, [json('position', { id: 7, position: 4 })]), row('tasks', 7, { id: 7, position: 4 }));
+  placed('missing, orders.id[1042]', show(1042), order.map((read) => ({ ...read, requestId: 'before' })), { page: ['page'] });       // an earlier request read it
+  // The nearest object that proves one decides, then the row's own key, then a foreign key.
+  const same = [...row('comments', 8, { id: 8, position: 5 }), ...row('comments', 6, { id: 6, user_id: 5 }), ...row('users', 5, { id: 5 }), ...row('orders', 5, { id: 5 })];
+  placed('missing, users.id[5]', show(5), same);
+  placed('missing, orders.id[5]', show(5, [object('orderId', { orderId: 5 }, { row: 'loose' })]), same);
+  placed('computed page user_id, comments.user_id[6]', show(5, [json('user_id', { id: 6, user_id: 5 })]), same);
+  // No id is written like this, and a stock is no key.
+  const written = (text) => ask(show(text), order.slice(0, 1).map((read) => ({ ...read, value: text }))).place;
+  for (const text of ['$1,042', '1042.00', '1042%', '1042 TL', '1K', '1042 h ago']) assert.equal(written(text), undefined, text);
+  for (const text of ['#1042', '№ 1042', '1.042', '(1042)']) assert.equal(name(written(text)), 'orders.id[1042]', text);
+  placed('computed page total, none', show(412, [json('total', { total: 412 })]), order);
 });

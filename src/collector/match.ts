@@ -6,8 +6,9 @@ export type Source =
   /** confirmed: the text shows this cell, says a React object that counts and is not `loose`. A JSON answer says only that the page once received the value. */
   | { kind: 'strong' | 'weak' | 'cache'; read: CellRead; confirmed: boolean }
   | { kind: 'candidates'; reads: CellRead[] }                                   // at most 8
-  | { kind: 'computed'; requestId: string; key: string }
-  | { kind: 'missing' };
+  /** place: a key or a position that has this number. It may be a count, but nobody can say that it is no value of the database. */
+  | { kind: 'computed'; requestId: string; key: string; place?: CellRead }
+  | { kind: 'missing'; place?: CellRead };
 /** Pass the whole history: without `reads` a value that was fetched again looks current, and child requests are told apart less exactly. */
 export type Known = Pick<History, 'request' | 'rowsWithKey'> & Partial<Pick<History, 'reads'>>;
 
@@ -70,9 +71,11 @@ class Match {
       if (picked && this.isOffered(picked)) return { kind: 'cache', read: this.best(picked), confirmed: picked.proofs.some(isShown) };
     }
     const found = counted ? this.computed(namesIn(counts)) ?? { kind: 'missing' } : this.unconfirmed(cells) ?? this.notRead(earlier());
+    const place = found.kind === 'missing' || found.kind === 'computed' ? this.place([...cells, ...earlier()]) : undefined;
     // What is not here may hold the value too.
     const truncated = found.kind !== 'missing' && (incomplete || this.pageRequests.some((id) => this.known.request(id)?.truncated));
-    return truncated ? { kind: 'missing' } : found;
+    const source: Source = truncated ? { kind: 'missing' } : found;
+    return place ? { ...source, place } as Source : source;
   }
 
   /** Every cell once, with all its reads. `fed`: the page's own requests made them. */
@@ -158,6 +161,25 @@ class Match {
     return isNamed(fit, this.around);
   }
 
+  /** How far from the text the nearest object is that has the number as this key or position: { id: 40 }, and for a row of `orders` { orderId: 40 } and { order: 40 } too. */
+  private provenAt(fit: Fit): number {
+    const called = isOwnKey(fit.cell) ? namesOfRow(fit.cell.table) : null;
+    const proofs = called ? [...fit.proofs, ...this.holders.filter((h) => called.has(h.name) && (h.from === 'react' || fit.reads.some((read) => this.madeFor(h.requestId, read))))] : fit.proofs;
+    return proofs.reduce((nearest, { distance }) => Math.min(nearest, distance), Infinity);
+  }
+
+  /** The key or position with this number that is proven nearest to the text, first by its own row. Else the key of a row before one that points to another row. */
+  private place(fits: Fit[]): CellRead | undefined {
+    if (/[\p{L}\p{Sc}%٪]|[.,]\d{1,2}$/u.test(this.shown.text.trim())) return undefined;         // nobody writes an id as $20, 20.00, 57.3K or "2 h ago"
+    const certain = this.certain(), places = this.current(fits.filter(isPlace))
+      .map((fit) => {
+        const at = this.provenAt(fit), isExact = fit.proofs.some(({ distance }) => distance === at);
+        return { fit, at, rank: (isExact ? 0 : 3) + (isOwnKey(fit.cell) ? 0 : PLACE.test(fit.cell.column) ? 2 : 1) };
+      }).sort((a, b) => (a.at === b.at ? a.rank - b.rank : a.at - b.at));
+    const first = places.find(({ fit }) => !this.ruledOut(fit, certain));
+    return first && this.best(first.fit);
+  }
+
   /** Counted evidence whose row is known. */
   private certain(): Holder[] {
     return this.holders.filter((holder) => holder.counts && holder.row !== 'loose');
@@ -215,20 +237,20 @@ class Match {
     if (!confirmed.length || (picked && !this.isOffered(picked))) return null;
     if (!picked) {
       const hinted = this.hinted(confirmed);
-      return hinted ? { kind: 'weak', read: this.best(hinted), confirmed: hinted.proofs.some(isShown) } : this.candidates(confirmed);
+      return hinted ? { kind: 'weak', read: this.best(hinted), confirmed: hinted.proofs.some(isShown) } : this.candidates(confirmed, cells);
     }
     const others = cells.filter((fit) => fit !== picked);
     const nearest = this.holders.filter((h) => h.counts && h.distance === near), names = namesIn(nearest);
     // Another answer has the value too, and the page may hold no more than the number: { balance: 777 } beside a product for 777.
-    const answers = new Set(bound ? [] : nearest.filter((h) => h.from === 'json' && !tellsPlace(h.key) && !picked.proofs.includes(h)).map(({ requestId }) => requestId));
+    const answers = new Set(bound ? [] : nearest.filter((h) => h.from === 'json' && !picked.proofs.includes(h)).map(({ requestId }) => requestId));
     const rivals = others.filter((fit) => (!bound && fit.proofs.some((h) => h.passed))
       || (fit.cell.key === null && !sameTable(fit.cell, picked.cell) && isNamed(fit, names))
       || (answers.size > 0 && this.isOffered(fit) && fit.reads.some((read) => [...answers].some((requestId) => this.madeFor(requestId, read)))));
-    if (rivals.length) return this.candidates([picked, ...rivals]);
+    if (rivals.length) return this.candidates([picked, ...rivals], cells);
     // Another object in the same component, or any nearer to the text, holds the value too.
     const second = this.isOfAnother(picked, near)
       || this.holders.some((h) => h.counts && h.from === 'react' && !picked.proofs.includes(h) && (h.distance < near || (h.distance === near && h.row !== 'loose')));
-    if (second && others.length && !this.hinted([picked])) return this.candidates([picked, ...others]);
+    if (second && others.length && !this.hinted([picked])) return this.candidates([picked, ...others], cells);
 
     const read = this.best(picked), sure = picked.proofs.some(isShown), { rival, cut, literal, origin } = this.shown;
     const loose = !picked.proofs.some((h) => h.counts && h.distance === near && h.row !== 'loose');
@@ -257,7 +279,7 @@ class Match {
     if (named.length) left = named;
     // If an object did confirm something here, it was a key that is not offered. That does not make another cell the right one.
     const only = this.choose(cells).confirmed.length ? null : left.length === 1 ? left[0]! : this.hinted(left);
-    return only && this.isOffered(only) ? { kind: 'weak', read: this.best(only), confirmed: false } : this.candidates(left);
+    return only && this.isOffered(only) ? { kind: 'weak', read: this.best(only), confirmed: false } : this.candidates(left, cells);
   }
 
   /** Without the reads that no longer explain the text: the same line of code read the cell again later and got another value. Unless an object still holds theirs. */
@@ -284,7 +306,7 @@ class Match {
     const computed = this.computed(namesIn(counted.filter((h) => h.from === 'react')));
     if (computed) return computed;
     if (left.length === 1 && this.isOffered(left[0]!)) return { kind: 'cache', read: this.best(left[0]!), confirmed: false };
-    return this.candidates(left) ?? { kind: 'missing' };
+    return this.candidates(left, before) ?? { kind: 'missing' };
   }
 
   /** An answer that came with a query has the value, best under one of these names. */
@@ -313,10 +335,15 @@ class Match {
       ?? newest.find((read) => !read.fromWrite && read.requestId !== null && this.known.request(read.requestId)?.method === 'GET') ?? newest[0]!;
   }
 
-  /** What is offered of these. It may be a single one, and is no claim then either. */
-  private candidates(fits: Fit[]): Source | null {
-    const offered = fits.filter((fit) => this.isOffered(fit)).slice(0, MOST_CANDIDATES);
-    return offered.length ? { kind: 'candidates', reads: offered.map((fit) => this.best(fit)) } : null;
+  /**
+   * What is offered of these, and beside it the key of a row in `cells` if something on the page proves it: a list with only the wrong cell is worse than none.
+   * It may be a single one, and is no claim then either.
+   */
+  private candidates(fits: Fit[], cells: Fit[]): Source | null {
+    const offered = fits.filter((fit) => this.isOffered(fit));
+    if (!offered.length) return null;
+    const proven = cells.filter((fit) => isOwnKey(fit.cell) && !this.isOffered(fit) && this.provenAt(fit) < Infinity).slice(0, MOST_CANDIDATES / 2);
+    return { kind: 'candidates', reads: [...offered.slice(0, MOST_CANDIDATES - proven.length), ...proven].map((fit) => this.best(fit)) };
   }
 
   /** This request of the page, or a child of it, made the read. */
@@ -378,6 +405,17 @@ function isNumber({ stored }: CellRead): boolean {
 function isPlace({ cell: { key, column }, names, reads }: Fit): boolean {
   return /^\d+$/.test(reads[0]!.stored ?? '')
     && ((key !== null && column in key) || [column, ...names.map(({ read }) => read.codeName)].some(tellsPlace));
+}
+
+/** The cell is the key of its row. */
+function isOwnKey({ key, column }: Cell): boolean {
+  return key !== null && column in key && Object.keys(key).length === 1;
+}
+
+/** What code calls the id of a row in this table: orderId, order_id or order for `orders`. */
+function namesOfRow(table: string): Set<string> {
+  const name = plain(table), single = [name, name.replace(/s$/, ''), name.replace(/es$/, ''), name.replace(/ies$/, 'y')];
+  return new Set(single.flatMap((one) => [one, `${one}id`]));
 }
 
 function tellsPlace(name: string): boolean {
