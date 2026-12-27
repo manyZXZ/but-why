@@ -67,12 +67,27 @@ export async function isSqlWrite(text: string): Promise<boolean> {
   return query ? query.inWith.length > 0 || query.statements.some(isWrite) : looksLikeWrite(text);
 }
 
+/** Whether the catalog has every table and column that the query brings values from or writes to. If not, it is older than they are. */
+export async function sqlIsKnown(event: SqlEvent, catalog: Catalog): Promise<boolean> {
+  if (event.error) return true;
+  const tables = tablesOf(catalog), query = await readSql(event.text, event.params);
+  const writes = query ? [...query.inWith, ...query.statements.filter(isWrite)] : [];
+  return event.fields.every(({ tableId, columnId }) => tableId < FIRST_OWN_ID || tables.withId(tableId)?.columns.some((one) => one.columnId === columnId))
+    && writes.every(({ target, columns, sets }) => {
+      const table = target && tables.find(target);
+      return !target || [...columns ?? [], ...sets.map((set) => set.column)].every((name) => table?.columns.some((one) => one.column === name)) && table !== null;
+    });
+}
+
+/** Postgres gives its own tables smaller ids; the catalog does not have them. */
+const FIRST_OWN_ID = 16_384;
+
 const looksLikeWrite = (text: string) => /^\s*(insert|update|delete|merge)\b/i.test(text);
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
-const isKept = (value: Stored | undefined): value is Scalar => value !== undefined && (typeof value !== 'object' || value === null);
+const isKept = (value: Stored | undefined): value is Scalar => value === null || value !== undefined && typeof value !== 'object';
 
 interface Field { index: number; table: Table; column: CatalogColumn; codeName: string }
-type Text = string | null | undefined;
+export type Text = string | null | undefined;                  // undefined: it cannot be told
 
 class SqlCells {
   readonly changes: CellChanges = { reads: [], writes: [], tableWrites: [] };
@@ -204,7 +219,7 @@ class SqlCells {
     const back = field ? row[field.index] : undefined;
     const given = isGiven(term) ? term : undefined;
     const value = isKept(back) ? back : given?.value;
-    const stored = isKept(back) ? storedText(back, column.type, this.timeZone) : given && this.certain(given, column);
+    const stored = isKept(back) ? storedText(back, column.type, this.timeZone) : given?.value === null || HAS_ONE_FORM.has(column.type) ? this.held(term, column) : undefined;
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at });
   }
 
@@ -224,9 +239,7 @@ class SqlCells {
     return write.verb === 'other' || write.asked.some(({ column: name, is, given }) => {
       const set = write.sets.find((one) => one.column === name), column = table?.columns.find((one) => one.column === name);
       if (!set || !column) return false;
-      const asked = this.held(given, column), wanted = this.held(set.term, column);
-      if (!is) return asked !== undefined && asked === wanted;
-      return asked === null ? wanted !== null : column.type === 'bool' && typeof wanted === 'string' && asked !== wanted;
+      return isOtherState(is, this.held(given, column), this.held(set.term, column), column.type);
     });
   }
 
@@ -291,11 +304,12 @@ class SqlCells {
     if (term.casts.some((cast) => cast.endsWith('()') || cast !== type && TIMES.has(cast))) return undefined;
     return storedText(term.value, type, this.timeZone);
   }
+}
 
-  /** As `held`, only for the types whose text Postgres does not rewrite in ways of its own. */
-  private certain(given: Given, column: CatalogColumn): Text {
-    return given.value === null || REWRITTEN.has(column.type) ? this.held(given, column) : undefined;
-  }
+/** WHERE asks for the empty or the opposite state of what the column is set to, so 0 rows mean that everything was in that state already. */
+export function isOtherState(is: boolean, asked: Text, wanted: Text, type: string): boolean {
+  if (!is) return asked !== undefined && asked === wanted;
+  return asked === null ? wanted !== null : type === 'bool' && typeof wanted === 'string' && asked !== wanted;
 }
 
 /** The conflict is one of the primary key, so the row of VALUES has the key of the row in the table. */
@@ -307,8 +321,8 @@ function isPrimaryKey(conflict: NonNullable<Write['conflict']>, table: Table): b
 const TIMES = new Set(['timestamptz', 'timestamp', 'date', 'time', 'timetz']);
 const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
 const AS_IS = new Set(['text', 'varchar', 'citext', 'name', 'enum']);
-/** Types that `storedText` brings to one form. */
-const REWRITTEN = new Set([...WHOLE, ...AS_IS, 'numeric', 'float4', 'float8', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date']);
+/** Types that `storedText` brings to one form. Postgres rewrites the others (money, time) in ways of its own, so what was written says nothing about them. */
+export const HAS_ONE_FORM = new Set([...WHOLE, ...AS_IS, 'numeric', 'float4', 'float8', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date']);
 
 /** A value as Postgres holds it, in one form. Undefined: it cannot be told. Never throws. */
 export function storedText(value: Scalar, type: string, timeZone?: string | null): string | null | undefined {
@@ -323,6 +337,9 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
     case 'inet': return text.trim().toLowerCase().replace(text.includes(':') ? /\/128$/ : /\/32$/, '');
     case 'uuid': return uuid(text);
     case 'date': case 'timestamp': case 'timestamptz': return moment(text, type, timeZone ?? null);
+    // To the millisecond as well. Prisma gives it as a moment on 1 January 1970.
+    case 'time': return text.replace(/^1970-01-01T(.*)Z$/, '$1').replace(/(\.\d{3})\d+$/, '$1').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    case 'json': case 'jsonb': return undefined;             // the app sees the parsed value
     default: return text;
   }
 }

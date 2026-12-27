@@ -10,7 +10,7 @@ import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
-  requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: Seen | null;
+  requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; truncated: boolean; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[] }  // the last action, in the corner
@@ -156,20 +156,14 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
   return requests;
 }
 
-/** The reads of one cell, for any number of cells. */
 export function readsByCell(reads: CellRead[]): (cell: Cell) => CellRead[] {
-  let byCell: Map<string, CellRead[]> | null = null;
-  return (cell) => {
-    if (!byCell) {
-      byCell = new Map();
-      for (const read of reads) {
-        const id = cellId(read.cell), same = byCell.get(id);
-        if (same) same.push(read);
-        else byCell.set(id, [read]);
-      }
-    }
-    return byCell.get(cellId(cell)) ?? [];
-  };
+  const byCell = new Map<string, CellRead[]>();
+  for (const read of reads) {
+    const id = cellId(read.cell), same = byCell.get(id);
+    if (same) same.push(read);
+    else byCell.set(id, [read]);
+  }
+  return (cell) => byCell.get(cellId(cell)) ?? [];
 }
 
 export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
