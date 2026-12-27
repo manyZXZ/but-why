@@ -21,6 +21,7 @@ const GUESS_MS = 1_000;
 const REQUESTS = 300;
 const JSON_BYTES = 2_000_000;
 const ALL_JSON_BYTES = 20_000_000;
+const JSON_MS = 1_000;
 const BODY_LENGTH = 100_000;                                 // a longer one is not compared with others
 
 const JSON_TYPE = /^application\/(?:[^\s;]+\+)?json\s*(?:;|$)/i;
@@ -226,12 +227,23 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   const decoder = new TextDecoder();
   let text = '';
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > JSON_BYTES) return void reader.cancel().catch(() => {});      // not awaited: it ends only when the app is done too
-    text += decoder.decode(value, { stream: true });
+  let given = false;
+  const giveUp = (): void => {
+    given = true;
+    void reader.cancel().catch(() => {});                    // not awaited: it ends only when the app is done too
+  };
+  const timer = setTimeout(giveUp, JSON_MS);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (given) return;
+      if (done) break;
+      size += value.length;
+      if (size > JSON_BYTES) return giveUp();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    clearTimeout(timer);
   }
   keepJson(entry, JSON.parse(text + decoder.decode()), size);
 }
