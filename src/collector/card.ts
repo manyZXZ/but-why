@@ -14,13 +14,14 @@ export interface Card { source: Source; page: string; label: string | null; read
   requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
+  older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
   noQuery: boolean }                                                                                           // the app has not used a database yet
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
-export interface Question { requestIds: string[]; incomplete: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
+export interface Question { requestIds: string[]; incomplete: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 const LONG = 8;                                              // letters of a secret that no ordinary text has by chance
@@ -309,11 +310,12 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, shown, label, page, lang }: Question): Promise<Card> {
-  const { store } = sources, isPicked = 'read' in source;
+export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, older, shown, label, page, lang }: Question): Promise<Card> {
+  const { store } = sources, isOpen = !('read' in source) && !older;
   const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
-    truncated: !isPicked && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: !isPicked && incomplete, forgotWrites: store.forgotWrites,
+    truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
+    older: source.kind === 'missing' && older,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
     unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };
 

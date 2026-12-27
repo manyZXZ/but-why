@@ -460,6 +460,18 @@ test('a request was forgotten after it had read something: the history says so, 
   assert.equal(store.forgot(['page', 'again']), true);
 });
 
+test('whether a request ever came here: for the forgotten ones too, until there were too many of them', async () => {
+  store = new HistoryStore({ requests: 20, cells: 100_000 });
+  await store.add([click('named'), request('page'), response('page'), request('outer', { path: '/server' }), ...load('inner', '/api/me', 3), { t: 'child', parent: 'outer', id: 'inner', at: 3 }], 'run1');
+  const heard = () => ['never', 'named', 'page', 'outer', 'inner'].map((id) => store.heardOf(id));
+  assert.deepEqual(heard(), [false, false, true, true, true]);
+  const files = (from, count) => Array.from({ length: count }, (_, i) => [request(`file${from + i}`), response(`file${from + i}`)]).flat();
+  await store.add([...files(0, 400), ...others(10, 40)], 'run1');
+  assert.deepEqual([['page', 'outer', 'inner'].map((id) => store.request(id)), heard()], [[undefined, undefined, undefined], [false, false, true, true, true]]);
+  await store.add(files(400, 200), 'run1');
+  assert.deepEqual(heard(), [true, true, true, true, true], 'nobody can tell any more');
+});
+
 test('a request that led to a forgotten one says that something is missing', async () => {
   store = new HistoryStore({ requests: 20, cells: 100_000 });
   const inner = (i) => [...load(`inner${i}`, '/api/me', 2 + i), { t: 'child', parent: 'outer', id: `inner${i}`, at: 2 + i }];
@@ -492,6 +504,28 @@ const written = [catalogOf(), write(716, { requestId: null, at: 1, line: 7 }), s
 const dashboard = (id, at) => load(id, '/dashboard', at, [{ id: 'u1', coins: 716 }]);
 const orders = (id, at) => load(id, '/api/orders', at, Array.from({ length: 20 }, (_, n) => ({ id: `o${n}`, coins: 700 + n, name: `n${n}` })), { table: 'orders' });
 const saves = (requestId, at) => write(at, { id: 'visit', requestId, at });
+
+test('the tool was started after the page was opened: the card says so, and does not take a later answer for its source', async () => {
+  const shown = { text: '716', locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, origin: null };
+  const ask = async (requestIds, lang = 'en', late = false) => {
+    const card = await answerPage({ store, readNow: async () => ({ stored: '716' }), root: () => null }, 'card', { requestIds, shown, label: 'Coins', page: '/dashboard', lang }, late);
+    return [...cardView(card, lang).lines.map(({ text }) => text), ...cardView(card, lang).notes, ...cardPrompt(card, lang).split('\n').filter((line) => /But Why|everything/.test(line))];
+  };
+  const reload = 'But Why was started after this page was opened. Reload the page.', reloadTr = 'But Why bu sayfa açıldıktan sonra başladı. Sayfayı yenile.';
+  assert.deepEqual(await ask(['page', 'list']), [reload, `Source: ${reload}`]);
+  assert.deepEqual(await ask(['page', 'list'], 'tr'), [reloadTr, `Kaynak: ${reloadTr}`]);
+  await store.add([...written, ...orders('later', 20)], 'run1');
+  assert.deepEqual(await ask(['page', 'list', 'later']), [reload, `Source: ${reload}`]);
+  assert.deepEqual(await about716(['later']), ['weak', [99], []], 'a page that was opened later');
+  const lacking = 'I do not have everything the page read.';
+  assert.deepEqual(await ask(['page', 'later'], 'en', true), ['I did not find this value in what the page read.', lacking, lacking], 'its request may still be on the way');
+
+  // Vite sends hundreds of files after its page, which asks the database for nothing.
+  await store.add([request('vite'), response('vite'), ...Array.from({ length: 400 }, (_, i) => [request(`file${i}`), response(`file${i}`)]).flat()], 'run1');
+  assert.equal(store.request('vite'), undefined);
+  assert.deepEqual(await ask(['vite']), ['I did not find this value in what the page read.']);
+  assert.deepEqual(await about716(['vite', 'later']), ['weak', [99], []]);
+});
 
 test('every request saves something, and two tabs ask for a list again and again: what the page read first stays', async () => {
   store = new HistoryStore({ requests: 60, cells: 100_000 });

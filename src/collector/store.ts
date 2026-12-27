@@ -25,6 +25,7 @@ export interface History {
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
+  heardOf(id: string): boolean;                              // whether this request ever came here. Also true when too many were forgotten to tell
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
@@ -89,7 +90,7 @@ class Owner {
 
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
-const MOST_GONE = 10;                                        // times the limit: ids of forgotten requests. A page sends the one of its first load for as long as it is open
+const MOST_GONE = 10;                                        // times the limit: ids of forgotten requests, of each kind. A page sends the one of its first load for as long as it is open
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
 const NEWEST = 0.25;                                         // of the limits: so many requests and reads stay, or a page after an import would be forgotten at once
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
@@ -111,6 +112,7 @@ export class HistoryStore implements History {
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
   private readonly gone = new Map<string, string>();         // the forgotten ones that had read something, with their kind: a page may still show it
+  private silent: Set<string> | null = new Set();            // the forgotten ones that had read nothing. Null: too many of either were forgotten
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
   private readonly writers = new Set<Owner>();
@@ -212,6 +214,10 @@ export class HistoryStore implements History {
       if (kind !== undefined) last.set(kind, id);
     }
     return [...last.values()].some((id) => this.gone.has(id));
+  }
+
+  heardOf(id: string): boolean {
+    return !this.silent || this.silent.has(id) || this.gone.has(id) || !!this.requests.get(id)?.request;
   }
 
   outermost(id: string): string {
@@ -624,17 +630,18 @@ export class HistoryStore implements History {
       this.missIn([...this.withChildren(old.map(({ id }) => id!))].filter(({ reads }) => reads.size));
       for (const owner of old) this.forgetRequest(owner);
     }
-    const ids = this.gone.size > requests * MOST_GONE ? [...this.gone] : [];
-    for (const [id] of [...new Set([...repeated(ids, ([, kind]) => kind), ...ids])].slice(0, ids.length - Math.floor(requests * MOST_GONE * 0.9))) this.gone.delete(id);
     while (this.idle.size > MOST_IDLE) this.forgetRequest([...this.idle].find(({ status }) => status !== null) ?? first(this.idle)!);
+    const most = requests * MOST_GONE, ids = this.gone.size > most ? [...this.gone] : [];
+    if (ids.length || (this.silent?.size ?? 0) > most) this.silent = null;
+    for (const [id] of [...new Set([...repeated(ids, ([, kind]) => kind), ...ids])].slice(0, ids.length - Math.floor(most * 0.9))) this.gone.delete(id);
   }
 
   private forgetRequest(owner: Owner): void {
     this.changed();
     if (hasRead(owner)) {
+      this.gone.set(owner.id!, kindOf(owner));
       if (owner.parent) owner.parent.incomplete = true;
-      else this.gone.set(owner.id!, kindOf(owner));
-    }
+    } else if (owner.request) this.silent?.add(owner.id!);
     this.requests.delete(owner.id!);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
     this.forgetReads([...owner.reads]);
