@@ -1,7 +1,7 @@
 // Packs the tool and uses the tarball on a fresh Next.js and Drizzle app, as a user would: node scripts/package-smoke.mjs
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,13 +9,16 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { stopTree, until } from '../test/support/app.mjs';
 import { freePort, startPostgres } from '../test/support/postgres.mjs';
-import { makeFixture } from './fixture.mjs';
+import { sets } from './fixture.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const windows = process.platform === 'win32';
+// One command line, so that npm.cmd starts on Windows too.
+const shell = (line, cwd) => promisify(execFile)(line, { cwd, shell: true, maxBuffer: 1 << 26 });
 const run = promisify(execFile);
 
 const work = await mkdtemp(path.join(os.tmpdir(), 'bw-smoke-'));
+const temp = path.join(work, 'temp');
 let app, postgres, browser, child;
 const output = [];
 
@@ -36,14 +39,21 @@ async function start(line, env) {
 const git = (...args) => run('git', ['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.invalid', '-c', 'core.autocrlf=false', ...args], { cwd: app });
 
 try {
-  await run('npm', ['pack', '--pack-destination', `"${work}"`], { cwd: repo, shell: true, maxBuffer: 1 << 26 });
+  await mkdir(temp);
+  await shell(`npm pack --pack-destination "${work}"`, repo);
   const packed = (await readdir(work)).find((name) => name.endsWith('.tgz'));
   assert.ok(packed, 'npm pack made no tarball');
   const tarball = path.join(work, packed);
   const { size } = await stat(tarball);
   assert.ok(size < 3 * 1024 * 1024, `The package is ${size} bytes`);
 
-  app = await makeFixture('next/drizzle', 'next7');
+  // The example app in an empty folder, with packages of its own, as a user's project has them.
+  app = path.join(work, 'app');
+  for (const part of ['base', 'drizzle']) await cp(path.join(repo, 'fixtures/next', part), app, { recursive: true });
+  const manifest = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'));
+  const { prisma, '@prisma/client': client, '@prisma/adapter-pg': adapter, ...dependencies } = sets.next7;
+  await writeFile(path.join(app, 'package.json'), JSON.stringify({ ...manifest, dependencies }, null, 2));
+  await shell('npm install --no-audit --no-fund', app);
   postgres = await startPostgres();
   await postgres.sql(await readFile(path.join(app, 'schema.sql'), 'utf8'));
 
@@ -63,7 +73,7 @@ try {
   // A temp folder and an npm cache of its own: no collector of another run is found, and the install is a first one.
   const began = performance.now();
   const url = await start(`npx -y -p "${tarball}" but-why npm run dev`,
-    { TEMP: work, TMP: work, TMPDIR: work, npm_config_cache: path.join(work, 'npm'), LC_ALL: 'en_US.UTF-8' });
+    { TEMP: temp, TMP: temp, TMPDIR: temp, npm_config_cache: path.join(work, 'npm'), LC_ALL: 'en_US.UTF-8' });
   await page.goto(`${url}/client`);
   const coins = page.getByTestId('coins');
   await coins.waitFor();
@@ -88,5 +98,5 @@ try {
   await browser?.close();
   if (child) await stopTree(child);
   await postgres?.stop();
-  for (const folder of [app, work]) if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  await rm(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 }
