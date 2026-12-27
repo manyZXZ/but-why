@@ -118,6 +118,14 @@ async function deadPid() {
 }
 
 describe('but-why', { concurrency: 4 }, () => {
+  let postgres;
+  before(async () => {
+    postgres = await startPostgres();
+    await postgres.sql('CREATE TABLE users (id text PRIMARY KEY, coins integer)');
+    await postgres.sql("INSERT INTO users VALUES ('u1', 50)");
+  });
+  after(() => postgres.stop());
+
   test('without a command: the usage and exit code 1', async (t) => {
     const app = await project(t);
     for (const args of [[], ['--help']]) {
@@ -330,5 +338,153 @@ describe('but-why', { concurrency: 4 }, () => {
     await until(() => !existsSync(app.entry), 'the end of the collector');
     assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (broken)']);
     assert.equal(terminal.code, null);
+  });
+
+  const get = (port, address = '/', options) => fetch(`http://localhost:${port}${address}`, { headers: { 'sec-fetch-dest': 'document' }, ...options });
+
+  test('NODE_ENV=production: a warning, no script and no event', async (t) => {
+    const app = await project(t, { 'server.mjs': server(page) });
+    const { events } = await otherTerminal(t, app);
+    for (const [language, line] of [['tr_TR.UTF-8', 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum'], ['en_US.UTF-8', 'NODE_ENV is production, so I watch nothing']]) {
+      const terminal = app.run(['node', 'server.mjs'], { env: { NODE_ENV: 'production', LC_ALL: language } });
+      const response = await get(await terminal.said('listening'));
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+      assert.deepEqual(terminal.lines(), [line]);
+      await stopTree(terminal.child);
+    }
+    assert.deepEqual(events, []);
+  });
+
+  test('a process that becomes production: the first request turns the tool off, one line', async (t) => {
+    const app = await project(t, { 'server.mjs': server(page, "process.env.NODE_ENV = 'production';") });
+    const { events } = await otherTerminal(t, app);
+    const terminal = app.run(['node', 'server.mjs']);
+    const port = await terminal.said('listening');
+    for (let n = 0; n < 3; n += 1) {
+      const response = await get(port);
+      assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+      assert.equal(response.headers.get('x-but-why-request'), null);
+    }
+    await until(() => terminal.lines().length, 'the line');
+    assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (NODE_ENV is production)']);
+    assert.deepEqual(events.filter(({ t }) => t !== 'watching'), []);
+  });
+
+  test('a script in package.json that sets NODE_OPTIONS again: the tool says it did not see the server', async (t) => {
+    const set = windows ? 'set NODE_OPTIONS=--no-warnings&& node server.mjs' : 'NODE_OPTIONS=--no-warnings node server.mjs';
+    const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs', set } }, 'server.mjs': server(page) });
+    const [seen, unseen] = [app.run(['npm', 'run', 'dev'], { patience: 3_000 }), app.run(['npm', 'run', 'set'], { patience: 3_000 })];
+    assert.match(await (await get(await seen.said('listening'))).text(), /overlay\.js/);
+    assert.doesNotMatch(await (await get(await unseen.said('listening'))).text(), /overlay\.js/);
+    await until(() => unseen.lines().length, 'the line');
+    assert.deepEqual(unseen.lines(), ['I did not see the server; package.json may be setting NODE_OPTIONS again']);
+    assert.deepEqual(seen.lines(), []);
+  });
+
+  test('a library that only a package further down loads is named too, once', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { mongoose: '8' } },
+      'packages/api/node_modules/mongodb/index.js': 'module.exports = {};', 'packages/api/node_modules/mongoose/index.js': 'module.exports = {};',
+      'packages/api/server.cjs': "require('mongodb'); require('mongoose'); console.log('loaded yes'); setInterval(() => {}, 1000);" });
+    const terminal = app.run(['node', '-e', "for (const _ of [1, 2]) child_process.fork('packages/api/server.cjs')"]);
+    await terminal.said('loaded');
+    await until(() => terminal.lines().length > 1, 'the lines');
+    assert.deepEqual(terminal.lines(), ['mongoose is not watched', 'mongodb is not watched']);
+  });
+
+  test('an HTTP/2 server, imported by name as Vite does: one line, and it counts as seen', async (t) => {
+    const app = await project(t, { 'server.mjs': "import { createSecureServer } from 'node:http2';\nfor (const _ of [1, 2]) createSecureServer({ allowHTTP1: true }).listen(0, '127.0.0.1', () => console.log('listening yes'));" });
+    const terminal = app.run(['node', 'server.mjs'], { patience: 1_000 });
+    await terminal.said('listening');
+    await until(() => terminal.lines().length, 'the line');
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    assert.deepEqual(terminal.lines(), ['the HTTPS (HTTP/2) server is not watched']);
+  });
+
+  /** The API of an app: `users.coins` of u1 is read at /api/me and set at /api/set/<n>. */
+  const api = () => server(`if (request.url === '/api/me') {
+    const { rows } = await pool.query('SELECT id, coins FROM users WHERE id = $1', ['u1']); // read
+    response.setHeader('content-type', 'application/json').end(JSON.stringify(rows[0]));
+  } else {
+    await pool.query('UPDATE users SET coins = $1 WHERE id = $2', [Number(request.url.split('/').pop()), 'u1']); // write
+    response.end();
+  }`, `import pg from ${JSON.stringify(pgModule)};
+const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, max: 2 });`);
+
+  test('a folder with a space and Turkish letters, the tool in its node_modules: right line, right arguments', async (t) => {
+    const app = await project(t, { 'package.json': { scripts: { dev: 'node server.mjs' } } }, 'Çağrı My App');
+    writeFileSync(path.join(app.folder, 'server.mjs'), `console.log('args ' + JSON.stringify(process.argv.slice(2)));\n${api()}`);
+    const home = path.join(app.folder, 'node_modules/but-why');
+    await cp(dist, path.join(home, 'dist'), { recursive: true });
+    writeFileSync(path.join(home, 'package.json'), '{ "type": "module" }');
+    const { events } = await otherTerminal(t, app);
+    const terminal = app.run(['npm', 'run', 'dev', '--', 'two words', 'say "hi"'], { command: path.join(home, 'dist/cli.js') });
+    assert.deepEqual(JSON.parse(await terminal.said('args')), ['two words', 'say "hi"']);
+    assert.equal((await get(await terminal.said('listening'), '/api/me')).status, 200);
+    const sql = await until(() => events.find((event) => event.t === 'sql' && event.text.startsWith('SELECT id')), 'the query');
+    assert.deepEqual(sql.site, { file: 'server.mjs', line: app.line('server.mjs', 'read') });
+  });
+
+  const web = server(`if (request.url === '/') {
+    ${page}
+  } else {
+    request.pipe(http.request(\`http://127.0.0.1:\${process.env.API}\${request.url}\`, { method: request.method, headers: request.headers }, (answer) => {
+      response.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(response);
+    }));
+  }`);
+  const idOf = (response) => response.headers.get('x-but-why-request');
+
+  /** What the page would show for this number, which it got as JSON with the last of these requests. */
+  const cardOf = async ({ url, token }, requestIds, text) => {
+    const shown = { text, locales: ['en-US'], rowHints: [], rival: false, literal: false, cut: false, evidence: [{ from: 'json', requestId: requestIds.at(-1),
+      key: 'coins', siblings: { id: 'u1', coins: Number(text) }, distance: 99, row: 'none', passed: false, asProp: false }] };
+    const response = await fetch(`${url}/api/card`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ requestIds, shown, label: 'Coins', page: '/', lang: 'en' }) });
+    return response.json();
+  };
+
+  test('page and API in two terminals, then the first one closes', async (t) => {
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': api() });
+    const port = await freePort();
+    const pages = app.run(['node', 'web.mjs'], { env: { API: String(port) }, patience: 2_000 });
+    const webPort = await pages.said('listening');
+    const apis = app.run(['node', 'api.mjs'], { env: { PORT: String(port) }, patience: 2_000 });
+    await apis.said('listening');
+    const began = Date.now();
+
+    const opened = await get(webPort);
+    await get(webPort, '/api/set/20', { method: 'POST' });
+    const read = await get(webPort, '/api/me');
+    assert.deepEqual(await read.json(), { id: 'u1', coins: 20 });
+    const collector = app.collector();
+    assert.equal(collector.pid, pages.child.pid);
+    const write = { file: 'api.mjs', line: app.line('api.mjs', 'write') };
+    const card = await until(async () => {
+      const found = await cardOf(collector, [idOf(opened), idOf(read)], '20');
+      return found.writes?.length && found;
+    }, 'the write on the card');
+    assert.equal(card.source.kind, 'strong', JSON.stringify(card));
+    assert.deepEqual([card.writes[0].value, card.writes[0].site], [20, write]);
+    assert.equal(card.requests[card.writes[0].requestId].path, '/api/set/20');
+
+    // Longer than both wait before they say what they did not see.
+    await until(() => Date.now() - began > 2_500, 'that moment');
+    assert.deepEqual(pages.lines(), ['will watch: pg']);
+    assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
+
+    const closed = Date.now();
+    await stopTree(pages.child);
+    const next = await until(() => existsSync(app.entry) && app.collector().pid === apis.child.pid && app.collector(), 'a new collector');
+    assert.ok(Date.now() - closed < 2_000);
+    await get(port, '/api/set/30', { method: 'POST' });
+    const again = await get(port, '/api/me');
+    const later = await until(async () => {
+      const found = await cardOf(next, [idOf(again)], '30');
+      return found.writes?.length && found;
+    }, 'the later write on the card');
+    assert.equal(later.source.kind, 'strong');
+    assert.deepEqual(later.writes.map(({ value, site }) => [value, site]), [[30, write]]);       // the history starts again
+    assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
   });
 });

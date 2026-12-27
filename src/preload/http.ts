@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { subscribe } from 'node:diagnostics_channel';
 import { readFileSync } from 'node:fs';
 import http, { type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import http2 from 'node:http2';
 import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { current, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
@@ -29,6 +31,7 @@ export function watchHttp(): void {
     const emit = prototype.emit as Emit;
     prototype.emit = function (this: http.Server, event: string | symbol, ...args: unknown[]): boolean {
       const [request, response] = args as [IncomingMessage, ServerResponse];
+      if (event === 'listening') quietly(() => announce('http', true));
       // An app may hand a request on from one server object to another.
       if (event !== 'request' || !isOn() || watched.has(request)) return emit.call(this, event, ...args);
       const id = randomUUID();
@@ -42,6 +45,26 @@ export function watchHttp(): void {
     } as typeof prototype.emit;
   }
   watchCalls();
+  noticeHttp2();
+}
+
+const announced = new Set<string>();
+
+/** Tells the command that this process has opened a server. `known` false: one that is not watched. */
+function announce(name: 'http' | 'http2', known: boolean): void {
+  if (announced.has(name)) return;
+  announced.add(name);
+  send({ t: 'watching', name, known });
+}
+
+/** Vite opens such a server for its option `server.https`. */
+function noticeHttp2(): void {
+  const { createSecureServer } = http2;
+  http2.createSecureServer = function (this: unknown, ...args: unknown[]) {
+    quietly(() => announce('http2', false));
+    return Reflect.apply(createSecureServer, this, args);
+  } as typeof createSecureServer;
+  syncBuiltinESMExports();                                   // Vite imports the function by its name
 }
 
 const pathOf = (request: IncomingMessage): string => (request.url ?? '/').split('?')[0]!;
