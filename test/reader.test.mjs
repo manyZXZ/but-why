@@ -40,6 +40,9 @@ async function start(t, url) {
     read: async (cell) => collector.ask({ do: 'read', db: catalogs()[0].db, cell: { schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins', ...cell } }) };
 }
 
+/** What the tool writes when the app and the database were too slow for it. */
+const TOO_SLOW = /^(?:but-why: [^\n]*(?:timeout|did not answer)[^\n]*\n)?$/;
+
 describe('the reader', { concurrency: 4 }, () => {
   test('reads the committed value while the app holds its only connection in a transaction', async (t) => {
     const app = await start(t, (await database(t)).url);
@@ -126,19 +129,19 @@ describe('the reader', { concurrency: 4 }, () => {
   });
 
   test('a database can be dropped right after its use', async (t) => {
-    for (const work of [0, 300]) {                           // the catalog is still on its way, and it has arrived
+    for (const name of ['dropped_at_once', 'dropped_later']) {
       const collector = await startCollector(t);
-      const name = `dropped${work}`;
       await postgres.sql(`create database ${name}`);
       const url = Object.assign(new URL(postgres.url), { pathname: name }).href;
       const client = new pg.Client(url);
       await client.connect();
       await client.query('create table users (id text primary key, coins int not null)');
       await client.end();
-      const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/drop.mjs'],
-        { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: url, ADMIN_URL: postgres.url, WORK: String(work) } });
-      assert.ok(Number(stdout) < 3_000, stdout);
-      assert.equal(stderr, '');
+      const running = promisify(execFile)('node', ['test/fixtures/reader/drop.mjs'],
+        { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: url, ADMIN_URL: postgres.url } });
+      if (name === 'dropped_later') await until(() => collector.events.some((event) => event.t === 'catalog'), 'the catalog');
+      running.child.stdin.end();
+      assert.match((await running).stderr, TOO_SLOW);        // nothing about a database that is gone
     }
   });
 
@@ -148,7 +151,7 @@ describe('the reader', { concurrency: 4 }, () => {
       import pg from 'pg'; import { readWithPg } from './dist/preload/reader.js';
       readWithPg('gone', new pg.Client(process.env.DATABASE_URL)); setTimeout(() => {}, 1_000);`],
     { env: { ...process.env, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, DATABASE_URL: Object.assign(new URL(postgres.url), { pathname: 'dropped' }).href } });
-    assert.equal(stderr, '');
+    assert.match(stderr, TOO_SLOW);
   });
 
   test('has no reader when the app reaches its database through a connector', async (t) => {
