@@ -221,6 +221,32 @@ test('the value came back from the write itself: no "Read" line', async () => {
   assert.equal(lineOf(viewOf(card), 'Written'), '5 s ago, "Save", app/api/items/[id]/route.ts:14');
 });
 
+// ---- Long values
+
+test('a value of 500 characters: at most 60 on the card, more in the text for the AI', async () => {
+  const long = (letter) => letter.repeat(500), cut = (letter) => `${letter.repeat(59)}…`;
+  const write = (store, id, letter) => store.send(id, `POST /api/${id}`).write(id, itemName, long(letter));
+  const check = (card, expected) => {
+    const said = JSON.stringify(viewOf(card));
+    assert.doesNotMatch(said, /(\p{L})\1{60}/u);
+    for (const text of expected) assert.ok(said.includes(text), `${text}\n${said}`);
+  };
+
+  const changed = write(write(write(story(), 'first', 'a'), 'second', 'b').send('open', 'GET /items/1').read('open', itemName, long('b')), 'third', 'c');
+  const stale = await cardOf(changed, long('b'), { ids: ['open'], now: long('c') });
+  check(stale, [`Why ${cut('b')}?`, `"Before","text":"${cut('a')}, `, `"Then","text":"${cut('c')}, `, `this value: ${cut('c')}. The screen`]);
+  assert.ok(stale.prompt.startsWith(`Value on screen: ${'b'.repeat(199)}… (page`));
+  assert.ok(stale.prompt.includes(` then wrote: ${'c'.repeat(199)}….`));
+  check(await cardOf(changed, long('b'), { ids: ['open'], now: long('d') }), [`Current value: ${cut('d')}. I did not`]);
+
+  const lost = write(story().send('save', 'PUT /api/items/1').read('save', itemName, long('b')), 'other', 'a').write('save', itemName, long('b')).send('open', 'GET /items/1').read('open', itemName, long('b'));
+  check(await cardOf(lost, long('b'), { ids: ['open'] }), [` read ${cut('b')}, then POST /api/other wrote ${cut('a')}.`, ` wrote ${cut('b')} without`]);
+
+  const keyed = story().send('open', 'GET /pages').read('open', cellOf('pages', { slug: long('k') }, 'title'), long('t')).read('open', cellOf('pages', { slug: 'x' }, 'title'), long('t'));
+  check(await cardOf(keyed, 'nothing', { ids: ['open'] }), [`pages, slug = ${cut('k')}: title = ${cut('t')}`]);
+  check(await cardOf(keyed, long('t'), { ids: ['open'] }), [`pages table, slug = ${cut('k')}, title column`]);
+});
+
 // ---- Without a single source: no history, no diagnosis
 
 /** Two items have the same price. The names must not leave this computer. */
