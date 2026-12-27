@@ -14,6 +14,7 @@ import { runScript, startApp, stopTree, until, watchedEnv } from './support/app.
 import { startCollector } from './support/collector.mjs';
 import { startGate } from './support/gate.mjs';
 import { shownAs } from './support/history.mjs';
+import { FAST_CLOCK, startPooler, waitsUntil } from './support/pooler.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
 
 watchConnection(pg.Connection);                              // for the clients in this file; in an app the tool does it when `pg` loads
@@ -37,10 +38,10 @@ async function database(t, sql = '') {
   return { name, url, ours, sql: async (text, params) => (await client.query(text, params)).rows };
 }
 
-async function start(t, url) {
+async function start(t, url, env = {}) {
   const collector = await startCollector(t);
   const app = await startApp(['node', 'test/fixtures/reader/app.mjs'],
-    { env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token } });
+    { env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, ...env } });
   t.after(() => app.stop());
   const catalogs = () => collector.events.filter((event) => event.t === 'catalog');
   return { ...app, collector, catalogs, catalog: () => until(() => catalogs()[0], 'the catalog'),
@@ -311,6 +312,17 @@ describe('the reader', { concurrency: 4 }, () => {
     await app.catalog();
     assert.equal(app.output.length, 1);
     assert.ok(app.collector.events.filter((event) => event.t === 'sql').length >= 2);
+  });
+
+  test('after five attempts without an answer there are no more, until the app has a new connection', async (t) => {
+    const app = await start(t, await startPooler(t, (await database(t)).url), { NODE_OPTIONS: `${FAST_CLOCK} ${watchedEnv({}).NODE_OPTIONS}` });
+    await app.get('/coins');
+    const waits = [10_000, 20_000, 40_000];                  // the first one is 5000
+    assert.deepEqual(await waitsUntil(app, 40_000), waits);
+    await app.get('/renew');
+    await app.get('/coins');
+    assert.deepEqual(await waitsUntil(app, 60_000), [...waits, ...waits, 60_000]);
+    assert.equal(app.output.join('').match(/^but-why/gm).length, 1);
   });
 
   test('a short script ends soon, and its catalog arrives', async (t) => {

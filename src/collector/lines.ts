@@ -1,0 +1,96 @@
+import { hash } from 'node:crypto';
+import type { ObjectsEvent, Place, Site, SqlEvent } from '../shared/protocol.js';
+import { isWrite, readSql } from './sql.js';
+
+type Query = SqlEvent | ObjectsEvent;
+
+/** One call in the app's code, wherever its line is after an edit. `kinds`: what it sent. `stacks`: those it stands in. */
+interface Call { id: string; kinds: Set<string>; stacks: Set<Stack> }
+/** The calls that led to some queries, the innermost first, and their lines. `site`: the line these queries belong to, one object for all of them. */
+interface Stack { calls: Call[]; places: Place[]; site: Site }
+
+const MOST_STACKS = 10_000;
+const MOST_KINDS = 100;                                      // of one call: a table for each tenant would never end
+const MOST_TEXTS = 10_000;
+const HEAD = 5_000;                                          // characters: a long text is a list of values, its command and table come first
+
+/**
+ * Which line of the app a query belongs to. In most apps on plain `pg` one function sends every query, as the docs of `pg` recommend.
+ * Its line would stand for all of them. A line that sends queries of different kinds is such a one, and what called it counts.
+ * That shows only after some queries. So everything the history keeps holds the one `site` of its stack, and that changes in place.
+ */
+export class Lines {
+  private readonly calls = new Map<string, Call>();
+  private readonly stacks = new Map<string, Stack>();        // those that were used last come last
+  private readonly kinds = new Map<string, string | null>(); // by the hash of the text
+
+  /** The event with the line it belongs to. */
+  async place(event: Query): Promise<Query> {
+    const { stack: known, ...query } = event, places = known ?? (query.site ? [{ ...query.site, spot: '' }] : []);
+    if (!places.length) return query;
+    const stack = this.stackOf(places), kind = await this.kindOf(query);
+    if (kind !== null) for (const { kinds, stacks } of stack.calls) {
+      if (kinds.has(kind) || kinds.size === MOST_KINDS) continue;
+      kinds.add(kind);
+      if (kinds.size > 1) for (const each of stacks) choose(each);
+    }
+    return { ...query, site: stack.site };
+  }
+
+  private stackOf(places: Place[]): Stack {
+    const id = JSON.stringify(places), known = this.stacks.get(id);
+    const stack = known ?? { calls: places.map((place) => this.callOf(place)), places, site: { file: '', line: 0 } };
+    this.stacks.delete(id);
+    this.stacks.set(id, stack);
+    if (known) return known;
+    for (const { stacks } of stack.calls) stacks.add(stack);
+    choose(stack);
+    if (this.stacks.size > MOST_STACKS) this.forget(this.stacks.entries().next().value!);
+    return stack;
+  }
+
+  private callOf({ file, spot }: Place): Call {
+    const id = JSON.stringify([file, spot]);
+    let call = this.calls.get(id);
+    if (!call) this.calls.set(id, call = { id, kinds: new Set(), stacks: new Set() });
+    return call;
+  }
+
+  private forget([id, stack]: [string, Stack]): void {
+    this.stacks.delete(id);
+    for (const { id, stacks } of stack.calls) {
+      stacks.delete(stack);
+      if (!stacks.size) this.calls.delete(id);
+    }
+  }
+
+  /** The command and its main table. The rest of the text may change where a query is built. Null: it says nothing about the line. */
+  private async kindOf(event: Query): Promise<string | null> {
+    // A relational query of Drizzle comes as SQL too. What raw SQL does in Prisma 5 and 6 is not in the event.
+    if (event.t === 'objects') return event.via === 'prisma' && event.model !== null ? `${event.action} ${event.model}` : null;
+    const id = hash('sha256', event.text.slice(0, HEAD));
+    let kind = this.kinds.get(id);
+    if (kind === undefined) {
+      kind = await kindOfSql(event.text);
+      if (this.kinds.size === MOST_TEXTS) this.kinds.clear();
+      this.kinds.set(id, kind);
+    }
+    return kind;
+  }
+}
+
+/** The call that sent the fewest kinds, of equal ones the innermost: a line that sends the same two queries each time is no helper. */
+function choose({ calls, places, site }: Stack): void {
+  const counts = calls.map(({ kinds }) => Math.max(kinds.size, 1)), { file, line } = places[counts.indexOf(Math.min(...counts))]!;
+  Object.assign(site, { file, line });
+}
+
+/** Null: no table, as in `BEGIN`, `SET` or `select 1`. */
+async function kindOfSql(text: string): Promise<string | null> {
+  const query = await readSql(text, []);
+  const kinds = [...query?.inWith ?? [], ...query?.statements ?? []].flatMap((statement) => {
+    const table = isWrite(statement) ? statement.target?.table ?? '' : statement.sources[0]?.table;
+    return table === undefined ? [] : [`${statement.verb} ${table}`];
+  });
+  return [...new Set(kinds)].join(', ') || null;
+}

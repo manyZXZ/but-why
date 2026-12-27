@@ -88,6 +88,7 @@ export function story() {
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
     forgot: () => false,
+    heardOf: () => true,
     outermost: (id) => id,
     firstSeen: ({ table, key }) => [...reads, ...writes].filter(({ cell }) => cell.table === table && same(cell.key, key)).sort((a, b) => a.at - b.at)[0] ?? null,
     action(tab) {

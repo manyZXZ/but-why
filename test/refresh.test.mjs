@@ -114,6 +114,7 @@ for (const [name, text, old, right, why, { page, said = right, ...act } = {}] of
   ['DeletedBelow', 'gone', 'Old mug', NO, 'the message names what is gone, and the server made the list again', { page: ITEMS }],
   ['DeletedOrder', 'gone', 'Ali', NO, 'the page of the order says that it is gone', { page: ORDER }],
   ['Listed', 'item-1', 'Old mug', GONE, 'the list still has the row'],
+  ['ListedByIndex', 'item-1', 'Old mug', GONE, 'the same, and its keys only count the rows'],
   ['ServerRows', 'item-1', 'Old mug', GONE, 'the list still has the row, and only the server knows of the list', { page: ITEMS }],
   ['ServerList', 'item-1', 'Old mug', GONE, 'the same, and no component on the page knows the row', { page: ITEMS }],
   ['ServerNames', 'item-1', 'Old mug', GONE, 'the same, and the component in the row knows only the name', { page: ITEMS }],

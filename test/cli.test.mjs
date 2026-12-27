@@ -10,9 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { Lines } from '../dist/command/lines.js';
 import { commandLine } from '../dist/command/run.js';
-import { texts } from '../dist/shared/text.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
@@ -23,6 +21,10 @@ const cli = path.join(dist, 'cli.js');
 const pgModule = import.meta.resolve('pg');
 const manifestIn = (folder) => JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8'));
 const repo = path.join(dist, '..'), manifest = manifestIn(repo);
+
+const NO_SERVER = 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself';
+const NOTHING = 'I have not seen your app use pg, Drizzle or Prisma yet; I can only explain values that these read from Postgres';
+const READY = 'ready: hold Alt on the page and click a value';
 
 /** Runs inside the command: the tool's timers of 30 and of 4 seconds wait until the test says that the time has passed. */
 const HOLD = `const held = [], real = setTimeout;
@@ -63,7 +65,7 @@ async function project(t, files = {}, name = 'app') {
       if (!found && terminal.code !== null) throw new Error(`Ended with ${terminal.code}:\n${terminal.out}${terminal.err}`);
       return found?.[1].trim();
     }, word);
-    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things: 1 a server, 2 also a query since the first page, 3 also a library since its answer. */
+    /** Under HOLD: 30 seconds pass, after the command has begun to wait for so many things. The first is a server, the others are what `Lines` does later. */
     terminal.later = (count = 1) => {
       child.send(count);
       return until(() => terminal.err.includes('30 seconds later'), 'the 30 seconds');
@@ -88,6 +90,8 @@ async function project(t, files = {}, name = 'app') {
 import(${JSON.stringify(new URL('../dist/cli.js', import.meta.url).href)}).then(async ({ main }) => process.exit(await main(process.argv.slice(1), process.env)));`, '--'] : [command];
       return follow(spawn(process.execPath, [...start, ...args], { cwd: folder, env: environment(env), detached: !windows, stdio: ['ignore', 'pipe', 'pipe', ...(inside ? ['ipc'] : [])] }));
     },
+    /** Runs a program without the tool. */
+    plain: ([program, ...args], env = {}) => follow(spawn(program, args, { cwd: folder, env: environment(env), detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] })),
     type: (line) => follow(startInTerminal(line, { cwd: folder, env: environment({}) })),
   };
 }
@@ -113,7 +117,8 @@ async function otherTerminal(t, { entry }, prove = (response) => response.end())
   const server = http.createServer((request, response) => {
     const isHealth = request.url === '/health';
     if (!isHealth && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
-    response.setHeader('x-but-why-proof', proofOf(token, request.headers['x-but-why-question']));
+    const question = request.headers['x-but-why-question'];
+    if (question) response.setHeader('x-but-why-proof', proofOf(token, question));
     if (isHealth) return prove(response);
     if (request.url.startsWith('/watching')) streams.push(response);
     if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
@@ -160,40 +165,6 @@ async function deadPid() {
   return child.pid;
 }
 
-test('a project without pg, Drizzle and Prisma: one line soon after the first page, unless another line has said enough', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  /** What stands in the terminal after these steps: a name that the command hears, or seconds that pass. */
-  const after = (steps, { packages = [], lang = 'en' } = {}) => {
-    const said = [], lines = new Lines(texts[lang].command, (line) => said.push(line));
-    lines.start(packages, ['mongodb', 'postgres']);
-    for (const step of steps) {
-      if (typeof step === 'number') t.mock.timers.tick(step * 1_000);
-      else lines.heard({ name: step.replace(' (not watched)', ''), known: !step.endsWith(' (not watched)') });
-    }
-    lines.stop();
-    return said;
-  };
-  const opened = ['http', 'request', 'response'];
-  const nothing = 'I have not seen pg, Drizzle or Prisma in your app yet; I can only show where values from Postgres come from';
-  assert.deepEqual(after([...opened, 5]), [nothing]);
-  assert.deepEqual(after([...opened, 5], { lang: 'tr' }), ["uygulamanda henüz pg, Drizzle ya da Prisma görmedim; yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim"]);
-  assert.deepEqual(after([...opened, 5, ...opened, 40]), [nothing], 'once');
-  assert.deepEqual(after([31, ...opened, 5]), ['I did not see the server; package.json may be setting NODE_OPTIONS again', nothing], 'the app was built first');
-
-  assert.deepEqual(after([...opened, 3]), [], 'the page may be asking for its data');
-  assert.deepEqual(after(['http', 'request', 20]), [], 'Next.js may be compiling the page');
-  assert.deepEqual(after(['library', ...opened, 40]), [], 'another terminal of the project has one');
-  assert.deepEqual(after([...opened, 2, 'pg 8.23.1', 40]), ['pg 8.23.1 is watched']);
-  assert.deepEqual(after([...opened, 40], { packages: ['pg'] }), ['will watch: pg']);
-  for (const name of ['mongodb', 'postgres']) {
-    assert.deepEqual(after([...opened, 40], { packages: [name] }), [`${name} is not watched`]);
-    assert.deepEqual(after([`${name} (not watched)`, ...opened, 40]), [`${name} is not watched`]);
-  }
-  // It may well be in there.
-  assert.deepEqual(after(['http2 (not watched)', ...opened, 40]), ['the HTTPS (HTTP/2) server is not watched']);
-  assert.deepEqual(after(['Node 20.19.4 (not watched)', ...opened, 40]), ['Node 20.19.4 is not watched; I need 22.15 or newer, without --no-experimental-require-module']);
-});
-
 describe('but-why', { concurrency: 4 }, () => {
   let postgres;
   before(async () => {
@@ -211,6 +182,12 @@ describe('but-why', { concurrency: 4 }, () => {
       assert.equal(terminal.err, 'Usage: but-why <command>, for example: but-why npm run dev\n');
       assert.equal(terminal.out, '');
     }
+  });
+
+  test('its version: on its own line in the output, exit code 0', async (t) => {
+    const terminal = (await project(t)).run(['--version']);
+    assert.equal(await terminal.ended, 0);
+    assert.deepEqual([terminal.out, terminal.err], [`${manifest.version}\n`, '']);
   });
 
   test('gives the exit code of the command and leaves no file', async (t) => {
@@ -371,21 +348,24 @@ require('node:module').syncBuiltinESMExports();`;
     assert.deepEqual([...new Set(asked)], ['GET /health without the token']);
   });
 
-  test('the terminal with the collector closes: another one starts its own within 2 seconds', async (t) => {
+  // How long a computer takes for these two says nothing about the tool. What must not happen would last for ever here.
+  /** Runs in the command: its clock stands still, so a time that it gives a collector never runs out. */
+  const STILL = 'Date.now = () => 0;';
+
+  test('the terminal with the collector closes: another one starts its own, and waits for nothing', async (t) => {
     const app = await project(t);
     const first = app.run(stay);
     await first.said('collector');
-    const others = [app.run(stay), app.run(stay)];
+    const others = [app.run(stay, { inside: STILL }), app.run(stay, { inside: STILL })];
     await Promise.all(others.map((terminal) => terminal.said('collector')));
     const before = app.collector();
     assert.equal(before.pid, first.child.pid);
-    const start = Date.now();
     await stopTree(first.child);                             // as when its window is closed: nothing is tidied up
+    // It never comes if they give the one that is gone time to answer.
     const now = await until(() => {
       const found = app.collector();
       return found && found.pid !== before.pid && found;
     }, 'a new collector');
-    assert.ok(Date.now() - start < 2_000, `${Date.now() - start} ms`);
     assert.ok(others.some(({ child }) => child.pid === now.pid));
     const answer = await fetch(`${now.url}/health`, { headers: { 'x-but-why-question': 'who?' } });
     assert.deepEqual([answer.status, answer.headers.get('x-but-why-proof')], [200, proofOf(now.token, 'who?')]);
@@ -395,13 +375,12 @@ require('node:module').syncBuiltinESMExports();`;
     const app = await project(t, { 'until.cjs': "console.log('collector ' + process.env.BUT_WHY_URL); setInterval(() => { if (require('fs').existsSync('stop')) process.exit(5); }, 20);" });
     const first = app.run(['node', 'until.cjs']);
     await first.said('collector');
-    const second = app.run(stay);
+    const second = app.run(stay, { inside: STILL });
     await second.said('collector');
     writeFileSync(path.join(app.folder, 'stop'), '');
-    const asked = Date.now();
-    assert.equal(await first.ended, 5);
-    assert.ok(Date.now() - asked < 1_500, `${Date.now() - asked} ms`);
-    await until(() => app.collector()?.pid === second.child.pid, 'a new collector', 2_000);
+    await until(() => first.code !== null, 'the end of the command');                    // it never comes if it waits until the other one hangs up
+    assert.equal(first.code, 5);
+    await until(() => app.collector()?.pid === second.child.pid, 'a new collector');
     assert.deepEqual([...first.lines(), ...second.lines()], []);
   });
 
@@ -413,8 +392,8 @@ require('node:module').syncBuiltinESMExports();`;
     const pids = (await terminal.said('pids')).split(' ').map(Number);
     assert.equal(await answers(port), true);
     await pressCtrlC(terminal.child);
-    await until(() => terminal.code !== null, 'the end of the command', 10_000);
-    await until(() => !pids.some(isAlive), 'the end of the app', 5_000);
+    await until(() => terminal.code !== null, 'the end of the command');                 // it never comes if the terminal asks something
+    await until(() => !pids.some(isAlive), 'the end of the app');
     assert.equal(await answers(port), false);
     assert.equal(existsSync(app.entry), false);
   });
@@ -445,8 +424,8 @@ require('node:module').syncBuiltinESMExports();`;
   test('says what is watched and what is not, every line once, in the language of the terminal', async (t) => {
     const packages = { dependencies: { pg: '8', '@prisma/client': '7', react: '19' }, devDependencies: { mongodb: '6', 'drizzle-orm': '1' } };
     for (const [language, lines] of [
-      ['tr_TR.UTF-8', ['izlenecek: pg, Drizzle, Prisma', 'mongodb izlenmiyor', 'pg 8.23.1 izleniyor', 'Prisma izlenmiyor', 'HTTPS (HTTP/2) sunucusu izlenmiyor']],
-      ['en_US.UTF-8', ['will watch: pg, Drizzle, Prisma', 'mongodb is not watched', 'pg 8.23.1 is watched', 'Prisma is not watched', 'the HTTPS (HTTP/2) server is not watched']],
+      ['tr_TR.UTF-8', ['izlenecek: pg, Drizzle, Prisma; izlemediğim paketler: mongodb', 'bu Prisma sürümü izlenmiyor', 'HTTPS (HTTP/2) sunucusu izlenmiyor', 'izleniyor: pg 8.23.1']],
+      ['en_US.UTF-8', ['will watch: pg, Drizzle, Prisma; packages I do not watch: mongodb', 'this version of Prisma is not watched', 'the HTTPS (HTTP/2) server is not watched', 'watching: pg 8.23.1']],
     ]) {
       const app = await project(t, { 'package.json': packages });
       const { tell } = await otherTerminal(t, app);
@@ -473,7 +452,7 @@ require('node:module').syncBuiltinESMExports();`;
     await tell(['pg 8.23.1', true]);
     await until(() => unseen.lines().length, 'a line');
     await unseen.later();
-    assert.deepEqual(unseen.lines(), ['pg 8.23.1 izleniyor', "sunucuyu göremedim; package.json NODE_OPTIONS'ı yeniden yazıyor olabilir"]);
+    assert.deepEqual(unseen.lines(), ['izleniyor: pg 8.23.1', "henüz bir Node sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, container dışında ve NODE_OPTIONS'ı kendi yazan bir script olmadan başlat"]);
 
     const other = await project(t);
     const collector = await otherTerminal(t, other);
@@ -484,20 +463,20 @@ require('node:module').syncBuiltinESMExports();`;
     assert.deepEqual(seen.lines(), ['the HTTPS (HTTP/2) server is not watched']);
   });
 
-  test('a library of the project without a query some time after the first page', async (t) => {
+  test('a library of the project whose queries do not show up some time after others did', async (t) => {
     const app = await project(t, { 'package.json': { dependencies: { 'drizzle-orm': '1', '@prisma/client': '7' } } });
     const { tell } = await otherTerminal(t, app);
     const terminal = app.run(wait, { inside: HOLD, env: { LC_ALL: 'tr_TR.UTF-8' } });
-    await tell(['http', true], ['request', true], ['request', true], ['Drizzle query', true], ['pg 8.23.1', true]);
+    await tell(['http', true], ['query', true], ['query', true], ['Drizzle query', true], ['pg 8.23.1', true]);
     await until(() => terminal.lines().length > 1, 'the last of them');
     await terminal.later(2);
-    assert.deepEqual(terminal.lines(), ['izlenecek: Drizzle, Prisma', 'pg 8.23.1 izleniyor', 'Prisma projede var, henüz bir sorgusunu görmedim']);
+    assert.deepEqual(terminal.lines(), ['izlenecek: Drizzle, Prisma', 'izleniyor: pg 8.23.1', 'Prisma projede var, henüz bir sorgusunu görmedim']);
   });
 
   test('a query in another terminal of the project counts, whichever came first; one of another project does not', async (t) => {
     const query = { db: 'p:1', tx: null, truncated: false, error: null, requestId: null, site: null };
-    const events = { http: { t: 'watching', name: 'http', known: true }, request: { t: 'request', id: 'r', method: 'GET', path: '/' },
-      drizzle: { ...query, t: 'sql', via: 'drizzle', text: 'SELECT 1', params: [], fields: [], rows: [], rowCount: 1 },
+    const sql = { ...query, t: 'sql', text: 'SELECT 1', params: [], fields: [], rows: [], rowCount: 1 };
+    const events = { http: { t: 'watching', name: 'http', known: true }, query: { ...sql, via: null, requestId: 'r' }, drizzle: { ...sql, via: 'drizzle' },
       prisma: { ...query, t: 'objects', via: 'prisma', model: 'User', action: 'findMany', args: {}, result: [] } };
     const files = { 'package.json': { dependencies: { 'drizzle-orm': '1', '@prisma/client': '7' } }, 'tell.mjs': `import { existsSync } from 'node:fs';
 const events = ${JSON.stringify(events)};
@@ -516,9 +495,9 @@ setInterval(() => {}, 1000);` };
       return terminal;
     };
     await tell(app, 'http', 'drizzle');
-    const pages = await tell(app, 'http', 'go', 'request');
+    const pages = await tell(app, 'http', 'go', 'query');
     await tell(app, 'http', 'prisma');
-    const other = await tell(elsewhere, 'http', 'request');
+    const other = await tell(elsewhere, 'http', 'query');
     writeFileSync(path.join(app.folder, 'go'), '');
     await pages.later(2);
     await other.later(2);                                    // after everything that the collector told the first project
@@ -555,7 +534,8 @@ setInterval(() => {}, 1000);` };
   test('NODE_ENV=production: a warning, no script and no event', async (t) => {
     const app = await project(t, { 'server.mjs': server(page) });
     const { events } = await otherTerminal(t, app);
-    for (const [language, line] of [['tr_TR.UTF-8', 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum'], ['en_US.UTF-8', 'NODE_ENV is production, so I watch nothing']]) {
+    for (const [language, line] of [['tr_TR.UTF-8', 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum; uygulamanı geliştirme komutuyla başlat, örneğin npm run dev'],
+      ['en_US.UTF-8', 'NODE_ENV is production, so I watch nothing; start your app with its dev command, such as npm run dev']]) {
       const terminal = app.run(['node', 'server.mjs'], { env: { NODE_ENV: 'production', LC_ALL: language } });
       const response = await get(await terminal.said('listening'));
       assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
@@ -566,10 +546,22 @@ setInterval(() => {}, 1000);` };
     assert.deepEqual(events, []);
   });
 
-  test('a process that becomes production: the first request turns the tool off, one line', async (t) => {
+  test('a script that sets NODE_ENV=production itself: the command says so once the server is there, and does not say that it saw none', async (t) => {
+    const set = windows ? 'set NODE_ENV=production&& node server.mjs' : 'NODE_ENV=production node server.mjs';
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8' }, scripts: { start: set } }, 'server.mjs': server(page) });
+    const terminal = app.run(['npm', 'start'], { inside: HOLD });
+    const response = await get(await terminal.said('listening'));
+    assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
+    assert.equal(response.headers.get('x-but-why-request'), null);
+    await until(() => terminal.lines().length > 1, 'the line');
+    await terminal.later();
+    assert.deepEqual(terminal.lines(), ['will watch: pg', 'NODE_ENV is production, so I watch nothing; start your app with its dev command, such as npm run dev']);
+  });
+
+  test('a process that becomes production: the first request turns the tool off, one line, and none that no server was seen', async (t) => {
     const app = await project(t, { 'server.mjs': server(page, "process.env.NODE_ENV = 'production';") });
-    const { events } = await otherTerminal(t, app);
-    const terminal = app.run(['node', 'server.mjs']);
+    const { events, tell } = await otherTerminal(t, app);
+    const terminal = app.run(['node', 'server.mjs'], { inside: HOLD });
     const port = await terminal.said('listening');
     for (let n = 0; n < 3; n += 1) {
       const response = await get(port);
@@ -577,20 +569,24 @@ setInterval(() => {}, 1000);` };
       assert.equal(response.headers.get('x-but-why-request'), null);
     }
     await until(() => terminal.lines().length, 'the line');
-    assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (NODE_ENV is production)']);
+    const { name, known } = await until(() => events[0], 'the report');
+    await tell([name, known], ['Prisma', false]);
+    await until(() => terminal.lines().length > 1, 'the last of them');
+    await terminal.later();
+    assert.deepEqual(terminal.lines(), ['switched off, your app goes on without it (NODE_ENV is production; start it with its dev command, such as npm run dev)', 'this version of Prisma is not watched']);
     assert.deepEqual(events.filter(({ t }) => t !== 'watching'), []);
   });
 
   const OLD = '--no-experimental-require-module';             // with it a Node cannot load the tool, like one before 22.12
   const older = (version) => `Object.defineProperty(process.versions, 'node', { value: '${version}' });`;
 
-  test('the command runs on a Node that is too old: one line, and the app runs as without it', async (t) => {
+  test('the command runs on a Node that is too old or cannot load the tool: one line, and the app runs as without it', async (t) => {
     const app = await project(t, { 'package.json': { dependencies: { pg: '8', mongodb: '6' } }, 'server.mjs': server(page) });
     for (const [version, language, line, options] of [
-      [process.versions.node, 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { env: { NODE_OPTIONS: OLD } }],
-      [process.versions.node, 'tr_TR.UTF-8', 'izlenmiyor; bana 22.15 ya da daha yenisi gerek, --no-experimental-require-module olmadan', { env: { NODE_OPTIONS: OLD } }],
-      ['22.14.0', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { inside: older('22.14.0') }],
-      ['20.19.4', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer, without --no-experimental-require-module', { inside: older('20.19.4') }],
+      [process.versions.node, 'en_US.UTF-8', 'is not watched, because --no-experimental-require-module or --no-require-module is set; leave it out', { env: { NODE_OPTIONS: OLD } }],
+      [process.versions.node, 'tr_TR.UTF-8', 'izlenmiyor, çünkü --no-experimental-require-module ya da --no-require-module verilmiş; onu kaldır', { env: { NODE_OPTIONS: OLD } }],
+      ['22.14.0', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer', { inside: older('22.14.0') }],
+      ['20.19.4', 'en_US.UTF-8', 'is not watched; I need 22.15 or newer', { inside: older('20.19.4') }],
     ]) {
       const terminal = app.run(['node', 'server.mjs'], { ...options, env: { LC_ALL: language, ...options.env } });
       const response = await get(await terminal.said('listening'));
@@ -606,7 +602,7 @@ setInterval(() => {}, 1000);` };
     const app = await project(t, { 'server.mjs': server(page, 'import { fork } from "node:child_process";\nif (!process.argv[2]) fork("server.mjs", ["child"]);'),
       'older.cjs': older('20.19.4'),                         // this one could load the tool, but too much else is missing there
       'start.cjs': "require('child_process').spawn(process.execPath, ['server.mjs'], { stdio: 'inherit', env: { ...process.env, NODE_OPTIONS: process.argv[2] + ' ' + process.env.NODE_OPTIONS } });" });
-    for (const [option, version] of [[OLD, process.versions.node], ['--require=./older.cjs', '20.19.4']]) {
+    for (const [option, version, why] of [[OLD, process.versions.node, ', because --no-experimental-require-module or --no-require-module is set; leave it out'], ['--require=./older.cjs', '20.19.4', '; I need 22.15 or newer']]) {
       const terminal = app.run(['node', 'start.cjs', option], { inside: HOLD });
       const response = await get(await terminal.said('listening'));
       assert.equal(await response.text(), '<!doctype html><head></head><b>Coins</b>');
@@ -614,7 +610,7 @@ setInterval(() => {}, 1000);` };
       await until(() => terminal.lines().length, 'the line');
       await until(() => terminal.out.match(/^listening/gm).length === 2, 'both processes');
       await terminal.later();                                // it does not guess why it saw no server
-      assert.deepEqual(terminal.lines(), [`Node ${version} is not watched; I need 22.15 or newer, without --no-experimental-require-module`]);
+      assert.deepEqual(terminal.lines(), [`Node ${version} is not watched${why}`]);
       await stopTree(terminal.child);
     }
   });
@@ -630,9 +626,8 @@ setInterval(() => {}, 1000);` };
     const [seen, unseen] = [app.run(['npm', 'run', 'dev'], { inside: HOLD }), app.run(['npm', 'run', 'set'], { inside: HOLD })];
     assert.match(await (await get(await seen.said('listening'))).text(), /overlay\.js/);
     assert.doesNotMatch(await (await get(await unseen.said('listening'))).text(), /overlay\.js/);
-    await Promise.all([seen.later(3), unseen.later()]);
-    assert.deepEqual(seen.lines(), ['I have not seen pg, Drizzle or Prisma in your app yet; I can only show where values from Postgres come from']);
-    assert.deepEqual(unseen.lines(), ['I did not see the server; package.json may be setting NODE_OPTIONS again']);
+    await Promise.all([seen.later(2), unseen.later()]);
+    assert.deepEqual([seen.lines(), unseen.lines()], [[NOTHING], [NO_SERVER]]);
   });
 
   test('a library that only a package further down loads is named too, once', async (t) => {
@@ -642,7 +637,7 @@ setInterval(() => {}, 1000);` };
     const terminal = app.run(['node', '-e', "for (const _ of [1, 2]) child_process.fork('packages/api/server.cjs')"]);
     await terminal.said('loaded');
     await until(() => terminal.lines().length > 1, 'the lines');
-    assert.deepEqual(terminal.lines(), ['mongoose is not watched', 'mongodb is not watched']);
+    assert.deepEqual(terminal.lines(), ['packages I do not watch: mongoose', 'packages I do not watch: mongodb']);
   });
 
   test('an HTTP/2 server, imported by name as Vite does: one line, and it counts as seen', async (t) => {
@@ -695,8 +690,10 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     return response.json();
   };
 
-  test('page and API in two terminals, then the first one closes', async (t) => {
-    const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': api() });
+  test('page and API in two terminals, then the first one closes', { timeout: 120_000 }, async (t) => {
+    /** From the moment that there is a file "still", the clock of the API stands still. */
+    const clock = "import { existsSync } from 'node:fs';\nconst { now } = Date;\nlet end;\nDate.now = () => (end ??= existsSync('still') ? now() : undefined) ?? now();\n";
+    const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': clock + api() });
     const port = await freePort();
     const pages = app.run(['node', 'web.mjs'], { env: { API: String(port) }, inside: HOLD });
     const webPort = await pages.said('listening');
@@ -714,23 +711,51 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
       const found = await ask();
       return found.source?.kind === 'strong' && found.writes.length && found;
     }, 'a strong match with a write');
+    const kept = await get(port, '/api/me');                  // a page of the second terminal, which stays open
     const card = await strong(() => cardOf(webPort, [idOf(opened), idOf(read)], '20'));
     assert.deepEqual([card.writes[0].value, card.writes[0].site], [20, write]);
     assert.equal(card.requests[card.writes[0].requestId].path, '/api/set/20');
 
+    await until(() => apis.lines().length > 1, 'the line about `pg`');
     await Promise.all([pages.later(3), apis.later(3)]);
-    assert.deepEqual(pages.lines(), ['will watch: pg']);
-    assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
+    assert.deepEqual(pages.lines(), ['will watch: pg', READY]);
+    assert.deepEqual(apis.lines(), ['will watch: pg', 'watching: pg 8.23.1']);
 
-    const closed = Date.now();
+    writeFileSync(path.join(app.folder, 'still'), '');       // so the 2 seconds that the API looks for the next collector are enough on every computer
     await stopTree(pages.child);
     assert.equal((await cardOf(port, [randomUUID()], '20')).error, undefined);          // a question that comes right then is answered too
     assert.equal(app.collector().pid, apis.child.pid);
-    assert.ok(Date.now() - closed < 2_000);
+    const old = await until(async () => {
+      const found = await cardOf(port, [idOf(kept)], '20');
+      return found.older && found;
+    }, 'a card that says that its page is older than the history');
+    assert.match(old.prompt, /\nSource: But Why was started after this page was opened\. Reload the page\.\n/);
     await get(port, '/api/set/30', { method: 'POST' });
     const again = await get(port, '/api/me');
     const later = await strong(() => cardOf(port, [idOf(again)], '30'));
     assert.deepEqual(later.writes.map(({ value, site }) => [value, site]), [[30, write]]);       // the history starts again
-    assert.deepEqual(apis.lines(), ['will watch: pg', 'pg 8.23.1 is watched']);
+    assert.deepEqual(apis.lines(), ['will watch: pg', 'watching: pg 8.23.1']);
+  });
+
+  test('the tool in front of only one of two terminals: that one says what is missing', async (t) => {
+    const files = { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': api() };
+    const lines = async (watched) => {
+      const app = await project(t, files), port = await freePort();
+      const start = (file, env) => (file === watched ? app.run(['node', file], { env, inside: HOLD }) : app.plain(['node', file], env));
+      const pages = start('web.mjs', { API: String(port) }), apis = start('api.mjs', { PORT: String(port) });
+      const [webPort] = await Promise.all([pages, apis].map((terminal) => terminal.said('listening')));
+      await (await get(webPort)).text();
+      // As the page does it, through the server that brought it.
+      const read = await get(webPort, '/api/me', { headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', referer: `http://localhost:${webPort}/` } });
+      assert.equal((await read.json()).id, 'u1');
+      const [terminal, timers] = watched === 'web.mjs' ? [pages, 3] : [apis, 4];
+      if (terminal === apis) await until(() => terminal.lines().length > 1, 'the line about `pg`');
+      await terminal.later(timers);
+      return terminal.lines();
+    };
+    assert.deepEqual(await Promise.all(['web.mjs', 'api.mjs'].map(lines)), [
+      ['will watch: pg', 'the data comes from a server that runs without But Why; put npx but-why in front of that command too'],
+      ['will watch: pg', 'watching: pg 8.23.1', 'I see requests but no page; put npx but-why in front of the command that opens the page too'],
+    ]);
   });
 });

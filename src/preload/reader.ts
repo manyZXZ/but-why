@@ -21,6 +21,8 @@ const CONNECT = 5_000;                                       // a database far a
 const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
 const MOST = 3;                                              // connections of our own at once in this process: an app's user is often allowed only a few
 const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm
+const LATE = 'late';                                         // of an error that is no answer: the time was up
+const PATIENCE = 5;                                          // attempts without an answer
 const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
@@ -87,10 +89,30 @@ function introduce(db: string, wait = 5_000): void {
       reader.ask = () => Promise.reject(noWay(message));                         // answers, but never tries again
       return sayNothing(message);
     }
+    if (code === LATE && isLastAttempt(db)) return;
     // Silent about a database that is not there: the app has dropped it by now, or finds that out itself.
     if (wait === 5_000 && code !== '3D000' && code !== 'P1003') sayNoReader(message);
     setTimeout(() => { if (readers.get(db) === reader) introduce(db, Math.min(wait * 2, 60_000)); }, wait).unref();
   });
+}
+
+const unanswered = new WeakMap<Reader, number>();
+
+/** Counts an attempt without an answer. At a pooler that lets everybody in and has no connection left, each one of Prisma 5 and 6 leaves its own open. */
+function isLastAttempt(db: string): boolean {
+  const reader = readers.get(db);
+  if (!reader) return true;
+  const attempts = (unanswered.get(reader) ?? 0) + 1;
+  unanswered.set(reader, attempts);
+  return attempts >= PATIENCE;
+}
+
+/** The app has got a new connection to this database, so the tool may get one too. */
+export function tryAgain(db: string): void {
+  const reader = readers.get(db);
+  if (!reader || (unanswered.get(reader) ?? 0) < PATIENCE) return;
+  unanswered.delete(reader);
+  outside(() => introduce(db, 10_000));                      // longer than the first wait: the terminal has its line already
 }
 
 const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
@@ -300,7 +322,7 @@ const wasClosed = ({ code }: { code?: string }): boolean => !code || /^(08|57P|E
 function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: '57014' })), ms).unref();
+    timer = setTimeout(() => reject(Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: LATE })), ms).unref();
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
@@ -398,9 +420,9 @@ function goesElsewhere({ connectionParameters: { host, port, isDomainSocket }, c
 export function askPg(app: object, stream?: Stream): Ask {
   const { connectionParameters: given, password, enableChannelBinding } = app as PgClient;
   const Client = classOf(app, 'connect');
-  // `pg` hides the password from a copy. Text stays text, whatever parsers the app has set.
+  // `pg` hides the password from a copy. Text stays text, whatever parsers the app has set. The time limit of `pg` comes after ours: it closes a socket that never got through.
   const settings = { ...given, password: password ?? given.password, enableChannelBinding, replication: undefined, binary: false,
-    query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT, types: { getTypeParser: () => String }, stream: stream && ownSocketOf(stream).open };
+    query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT + 1_000, types: { getTypeParser: () => String }, stream: stream && ownSocketOf(stream).open };
   return overOneLine(() => {
     const client = new Client(settings);
     let open = true, connected = false;

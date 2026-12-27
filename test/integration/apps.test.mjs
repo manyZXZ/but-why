@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { until } from '../support/app.mjs';
 import { prepareExample } from '../support/example.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 
@@ -46,12 +47,15 @@ describe('an app behaves the same with npx but-why in front of its command', { c
     const example = await prepareExample(name, set, postgres);
     t.after(example.stop);
     const [tables, tests] = await Promise.all(['schema.sql', 'app.test.mjs'].map((file) => readFile(path.join(example.folder, file), 'utf8')));
+    const isNamed = (library, lines) => lines.some((line) => new RegExp(`^but-why: watching: .*\\b${library}\\b`).test(line));
     const run = async (tool) => {
       await example.sql(tables);
       const started = performance.now(), app = await open(example, { tool }), { said, results } = await ownTest(example.folder, app.url);
-      const seconds = ((performance.now() - started) / 1000).toFixed(1), output = app.output.join('');
+      const seconds = ((performance.now() - started) / 1000).toFixed(1), lines = () => app.output.join('').match(/^but-why: .*$/gm) ?? [];
+      // What is loaded in one moment shares a line, so it comes a second later. The checks below say which one is missing.
+      if (tool) await until(() => watched.every((library) => isNamed(library, lines())), 'the lines', 10_000).catch(() => {});
       await app.stop();
-      return { results, seconds, about: `${said}\n${output}`, lines: output.match(/^but-why: .*$/gm) ?? [] };
+      return { results, seconds, about: `${said}\n${app.output.join('')}`, lines: lines() };
     };
     const alone = await run(false), together = await run(true);
     t.diagnostic(`${name}: start and own test ${alone.seconds} s without the tool, ${together.seconds} s with it`);
@@ -61,7 +65,7 @@ describe('an app behaves the same with npx but-why in front of its command', { c
     assert.deepEqual(together.results, alone.results, together.about);
     // The tool was at work the second time, and only then.
     assert.deepEqual(alone.lines, []);
-    assert.ok(together.lines.every((line) => line.endsWith(' is watched')), together.lines.join('\n'));
-    for (const library of watched) assert.ok(together.lines.some((line) => new RegExp(`^but-why: ${library}\\b`).test(line)), `${library}: ${together.lines.join('\n')}`);
+    assert.ok(together.lines.every((line) => /^but-why: (?:watching|ready): /.test(line)), together.lines.join('\n'));
+    for (const library of watched) assert.ok(isNamed(library, together.lines), `${library}: ${together.lines.join('\n')}`);
   });
 });

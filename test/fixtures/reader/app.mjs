@@ -1,4 +1,4 @@
-// An app whose pool has one connection. `/hold` leaves it inside an open transaction.
+// An app whose pool has one connection. `/hold` leaves it inside an open transaction, `/renew` lets go of it.
 import http from 'node:http';
 import pg from 'pg';
 
@@ -16,6 +16,7 @@ const routes = {
     held.release();
     held = null;
   },
+  renew: async () => (await pool.connect()).release(true),
   coins: async () => (await (held ?? pool).query('select coins from users where id = $1', ['u1'])).rows[0].coins,
 };
 

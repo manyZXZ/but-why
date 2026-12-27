@@ -2,6 +2,7 @@ export type Scalar = string | number | boolean | null;     // dates are ISO text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
+export interface Place extends Site { spot: string }        // spot: which call in the file it is. It stays the same when the file is edited somewhere else
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
@@ -33,12 +34,14 @@ export type Models = Record<string, { schema: string | null; table: string;
 export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; text: string; params: Stored[];
   fields: { name: string; codeName: string | null; tableId: number; columnId: number }[]; rows: Stored[][];
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
+  stack?: Place[];                                           // the calls in the app's own code that led to it: `site`, what called that, and what called that one
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
-  ownPath?: true }                                           // as in SqlEvent: a model without a schema tells nothing
+  stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
 export type AppEvent = SqlEvent | ObjectsEvent
-  | { t: 'request'; id: string; method: string; path: string; at: number }         // path: without the query parameters
+  | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
+      asset?: true }                                           // the browser wants a script, a picture or the like, so no page learns the id
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page

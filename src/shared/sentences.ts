@@ -183,7 +183,7 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 
 // ---- The card
 
-const sourceText = ({ source, noQuery, unwatched }: Card, t: Texts): string => (unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : t[source.kind]);
+const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });

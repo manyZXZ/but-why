@@ -136,14 +136,14 @@ test('listens on 127.0.0.1 only and creates no file', async (t) => {
     await rm(folder, { recursive: true, force: true });
   });
   const url = new URL(await new Promise((resolve) => { child.stdout.setEncoding('utf8').once('data', resolve); }));
-  const opens = (host) => new Promise((resolve) => {
-    const socket = net.connect({ host, port: Number(url.port), timeout: 1_000 }).on('connect', () => resolve(true)).on('error', () => resolve(false)).on('timeout', () => resolve(false));
+  const opens = (host, timeout) => new Promise((resolve) => {
+    const socket = net.connect({ host, port: Number(url.port), timeout }).on('connect', () => resolve(true)).on('error', () => resolve(false)).on('timeout', () => resolve(false));
     t.after(() => socket.destroy());
   });
   assert.equal(url.hostname, '127.0.0.1');
-  assert.equal(await opens('127.0.0.1'), true);
+  assert.equal(await opens('127.0.0.1', 20_000), true);
   const others = Object.values(networkInterfaces()).flat().filter(({ internal, family }) => !internal && family === 'IPv4').map(({ address }) => address);
-  for (const host of ['::1', ...others]) assert.equal(await opens(host), false, host);
+  for (const host of ['::1', ...others]) assert.equal(await opens(host, 1_000), false, host);
   assert.deepEqual(await readdir(folder), []);
 });
 
@@ -348,18 +348,71 @@ test('what is watched: what came before, then what comes, each once', async (t) 
 const tellFrom = (collector) => (run, project, ...body) => collector.call('/events', { body, headers: { 'x-but-why-run': run, 'x-but-why-root': project } });
 const opened = (id) => ({ t: 'request', id, method: 'GET', path: '/', at: 1 });
 
-test('what every command hears: its first request and the first answer, and that a library was loaded in its project, whichever terminal was first', async (t) => {
-  const collector = await start(t), tell = tellFrom(collector), heard = { page: [], api: [], late: [], blog: [] };
+/** Four commands that listen to one collector. Gives what each hears from now on, apart from what its own processes say. */
+async function listeners(t) {
+  const collector = await start(t), heard = { page: [], api: [], late: [], blog: [] };
   for (const [run, names] of Object.entries(heard)) collector.onWatching(run, ({ name }) => names.push(name));
-  const watching = (name, known = true) => ({ t: 'watching', name, known });
+  const since = () => Object.fromEntries(Object.entries(heard).map(([run, names]) => [run, names.splice(0)]).filter(([, names]) => names.length));
+  since();
+  return { tell: tellFrom(collector), since };
+}
+const watching = (name, known = true) => ({ t: 'watching', name, known });
+const response = (id) => ({ t: 'response', id, status: 200, at: 2 });
+
+test('what every command hears: its first answer, and that a library was loaded in its project, whichever terminal was first', async (t) => {
+  const { tell, since } = await listeners(t);
   await tell('page', 'shop', watching('http'), opened('p'));
-  await tell('api', 'shop', watching('http2', false), watching('Node 20.19.4', false));
+  await tell('api', 'shop', watching('http2', false), watching('Node 20.19.4', false), watching('page'), watching('Drizzle without pg', false), watching('mongodb', false));
   await tell('blog', 'blog', watching('http'));
-  assert.deepEqual(heard, { page: ['http', 'request'], api: ['http2', 'Node 20.19.4'], late: [], blog: ['http'] });
+  assert.deepEqual(since(), { page: ['http'], api: ['http2', 'Node 20.19.4', 'page', 'Drizzle without pg', 'mongodb'], blog: ['http'] });
   await tell('api', 'shop', watching('pg 8.23.1'));
-  await tell('page', 'shop', { t: 'response', id: 'p', status: 200, at: 2 }, opened('q'), { t: 'response', id: 'q', status: 200, at: 3 });
+  assert.deepEqual(since(), { page: ['library', 'other library'], api: ['pg 8.23.1', 'library', 'other library'], blog: ['other library'] });
+  await tell('page', 'shop', response('p'), opened('q'), response('q'));
   await tell('late', 'shop', watching('http'));
-  assert.deepEqual(heard, { page: ['http', 'request', 'library', 'response'], api: ['http2', 'Node 20.19.4', 'pg 8.23.1', 'library'], late: ['http', 'library'], blog: ['http'] });
+  assert.deepEqual(since(), { page: ['response'], late: ['http', 'library', 'other library'] });
+});
+
+test('a library in the project that the servers of this one ask counts too', async (t) => {
+  const { tell, since } = await listeners(t);
+  await tell('api', 'api', opened('inner'));
+  await tell('page', 'web', opened('p'), { t: 'child', parent: 'p', id: 'inner', at: 2 });
+  assert.deepEqual(since(), {});
+  await tell('api', 'api', watching('pg 8.23.1'));
+  since();
+  await tell('page', 'web', opened('q'), { t: 'child', parent: 'q', id: 'unknown', at: 3 });
+  assert.deepEqual(since(), {});
+  await tell('page', 'web', { t: 'child', parent: 'q', id: 'inner', at: 4 });
+  assert.deepEqual(since(), { page: ['library'] });
+});
+
+test('the first queries of a project: those of Drizzle and Prisma, and one in a request that came from neither', async (t) => {
+  const { tell, since } = await listeners(t);
+  await tell('page', 'shop', watching('http'));
+  since();
+  await tell('api', 'shop', write(1, { requestId: null }));
+  assert.deepEqual(since(), {}, 'a migration at the start');
+  await tell('api', 'shop', write(1, { via: 'drizzle' }));
+  assert.deepEqual(since(), { page: ['Drizzle query'], api: ['Drizzle query'] });
+  await tell('api', 'shop', write(2));
+  assert.deepEqual(since(), { page: ['query'], api: ['query'] });
+});
+
+test('a local server without the tool answered: only the command hears it whose server asked', async (t) => {
+  const { tell, since } = await listeners(t);
+  await tell('page', 'shop', opened('p'), { t: 'child', parent: 'p', id: null, at: 2 });
+  assert.deepEqual(since(), {}, 'the connection broke');
+  await tell('page', 'shop', opened('p'), { t: 'child', parent: 'p', id: null, at: 2, unwatched: true });
+  await tell('api', 'shop', watching('http'));
+  assert.deepEqual(since(), { page: ['elsewhere'], api: ['http'] });
+});
+
+test('a command hears that another one is there, not of one that only has a process left', async (t) => {
+  const collector = await start(t), tell = tellFrom(collector), first = [], second = [];
+  collector.onWatching('first', ({ name }) => first.push(name));
+  await tell('gone', 'shop', watching('http'));
+  assert.deepEqual(first, []);
+  collector.onWatching('second', ({ name }) => second.push(name));
+  assert.deepEqual([first, second], [['other command'], ['other command']]);
 });
 
 test('a value that was not found: the card knows whether this project has used a database, whatever others on this collector did', async (t) => {
@@ -426,11 +479,11 @@ test('an app that stands at a breakpoint while it sends does not hold up the pag
   assert.deepEqual([source.kind, incomplete], ['missing', true]);
 });
 
-test('the app could not send everything before the question: the card says that something is missing, unless all requests of the page are complete', async (t) => {
+test('the app could not send everything before the question, or a request never came here: the card says that something is missing', async (t) => {
   const collector = await start(t), late = { 'x-but-why-late': '1' };
   await collector.call('/events', { body: [catalog, ...bought, { ...bought[0], id: 'running' }] });
   const card = async (requestIds, headers) => (await collector.call('/api/card', { body: { requestIds, shown: { text: 'nowhere' }, lang: 'en' }, headers })).json();
-  for (const [requestIds, headers, expected] of [[['r1', 'unknown'], late, true], [['r1', 'running'], late, true], [['r1'], late, false], [['r1', 'unknown', 'running'], {}, false]]) {
+  for (const [requestIds, headers, expected] of [[['r1', 'unknown'], late, true], [['r1', 'running'], late, true], [['r1'], late, false], [['r1', 'unknown'], {}, true], [['r1', 'running'], {}, false]]) {
     const { source, truncated, incomplete, prompt } = await card(requestIds, headers);
     assert.deepEqual([source.kind, truncated, incomplete, prompt.includes('I do not have everything the page read.')], ['missing', expected, expected, expected], requestIds.join());
   }
@@ -456,7 +509,7 @@ test('a process at a breakpoint owes a newer catalog: the page waits two seconds
   const start_ = performance.now();
   assert.match(await lastLine(collector), /1 write seen$/);
   const time = performance.now() - start_;
-  assert.ok(time > 1_500 && time < 4_000, `${time} ms`);
+  assert.ok(time > 1_500 && time < 7_000, `${time} ms`);     // the question runs out after 7.5 s
 });
 
 test('the page asks before the first catalog has come: the answer knows the query', async (t) => {
@@ -563,13 +616,14 @@ test('the collector goes away: the app keeps answering; a new one gets catalog a
 test('an open connection does not keep a script alive', async (t) => {
   const collector = await start(t);
   const script = run(t, collector, `
+    say('runs');
     process.disconnect();
     send(catalog);
     send(write(20));
     listen({ knows: () => true, read: async () => '20', catalog: async () => {} });`);
-  const start_ = performance.now();
+  await script.says('runs');
+  await until(() => script.child.exitCode !== null, 'the end of the script', 9_000);       // after 10 s without a word a connection closes in any case
   assert.deepEqual(await script.ended, { status: 0, err: '' });
-  assert.ok(performance.now() - start_ < 3_000);
   assert.equal(collector.store.writes(cell()).length, 1);
 });
 
