@@ -28,7 +28,6 @@ const DOUBTS = 3;                                            // answers in a row
 
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
 const { request } = http;                                    // taken before the app or the tool changes it
-const patient = new http.Agent();                            // for the request that stays open. Not Node's own: the app may have put a proxy there
 const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
 
 /** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
@@ -96,12 +95,12 @@ function deliver(): void {
   }));
 }
 
-/** Resolves once everything that was sent so far has arrived. At once when no collector can be reached, and never later than `HASTE`. */
-export async function delivered(): Promise<void> {
-  if (!delivery || lost) return;
-  await new Promise<void>((resolve) => {
-    waiting.push(resolve);
-    setTimeout(resolve, HASTE).unref();
+/** Whether everything that was sent so far has arrived. Waits for it, but not without a collector, and never longer than `HASTE`. */
+export async function delivered(): Promise<boolean> {
+  if (!delivery || lost) return !lost;
+  return new Promise<boolean>((resolve) => {
+    waiting.push(() => resolve(true));
+    setTimeout(() => resolve(false), HASTE).unref();
   });
 }
 
@@ -120,7 +119,7 @@ function judge({ token }: Target, { statusCode }: IncomingMessage): void {
 class Line {
   proven: Socket | undefined;
   private token = '';                                        // of the collector that has proven itself on it
-  private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
+  readonly agent = new http.Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });             // not Node's own: the app may have put a proxy there
 
   /** As long as this connection is open, nobody else can have the collector's port. */
   isOpen({ token }: Target): boolean {
@@ -164,9 +163,26 @@ class Line {
 
 const eventLine = new Line(), answerLine = new Line();       // an answer does not wait for the events
 
-/** Whether the collector itself has this address. It proves that once, and again when the connection on which it did has ended. */
-export async function isCollector(to: Target): Promise<boolean> {
-  return eventLine.isOpen(to) || eventLine.prove(to);
+/**
+ * What the collector answers, asked over a new connection on which it has just proven itself. An older one may look open although the collector is
+ * gone and another program has its port: this process was too busy to notice. Null: it is not there. Rejects when it goes before it answers.
+ */
+export async function askCollector(to: Target, path: string, options: http.RequestOptions, body?: Buffer): Promise<IncomingMessage | null> {
+  const line = new Line();
+  if (!await line.prove(to)) return null;
+  const proof = askForProof(to.token), all = { ...options.headers, ...proof.headers, authorization: `Bearer ${to.token}` };
+  return new Promise((resolve, reject) => {
+    const call = request(to.url + path, { ...options, headers: all, agent: line.agent }, (answer) => {
+      const isIt = proof.isIn(answer);
+      if (!isIt) answer.destroy();
+      resolve(isIt ? answer : null);
+    });
+    call.on('error', reject).on('close', () => line.agent.destroy()).on('socket', (socket) => {
+      socket.unref();
+      if (socket !== line.proven) call.destroy();            // before anything is written
+    });
+    call.end(body);
+  });
 }
 
 /** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
@@ -225,22 +241,18 @@ export function listen(answers: Answers): void {
 }
 
 /** One long answer with a command per line. Resolves when it ends. */
-function commands(to: Target, take: (command: Command) => Promise<void>): Promise<void> {
-  const proof = askForProof(to.token);
-  return new Promise((resolve) => {
-    const call = request(`${to.url}/commands`, { agent: patient, headers: { ...headers, ...proof.headers, authorization: `Bearer ${to.token}` } }, (response) => {
-      if (proof.isIn(response)) deliver();                   // a new collector knows nothing of this process yet
-      else response.destroy();
-      let rest = '';
-      response.setEncoding('utf8').on('data', (part: string) => {
-        const lines = (rest + part).split('\n');
-        rest = lines.pop()!;
-        for (const line of lines) if (line.trim()) quietly(() => take(JSON.parse(line)));
-        if (!isOn()) call.destroy();
-      }).on('error', () => {}).on('close', resolve);
-    });
-    call.on('error', () => resolve()).on('socket', (socket) => socket.unref());
-    call.end();
+async function commands(to: Target, take: (command: Command) => Promise<void>): Promise<void> {
+  const answer = await askCollector(to, '/commands', { headers }).catch(() => null);
+  if (!answer) return;
+  deliver();                                                 // a new collector knows nothing of this process yet
+  let rest = '';
+  await new Promise<void>((resolve) => {
+    answer.setEncoding('utf8').on('data', (part: string) => {
+      const lines = (rest + part).split('\n');
+      rest = lines.pop()!;
+      for (const line of lines) if (line.trim()) quietly(() => take(JSON.parse(line)));
+      if (!isOn()) answer.destroy();
+    }).on('error', () => {}).on('close', resolve);
   });
 }
 

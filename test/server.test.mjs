@@ -380,6 +380,18 @@ test('an app that stands at a breakpoint while it sends does not hold up the pag
   await new Promise((resolve) => { events.write('[', resolve); });
   await collector.call('/health');
   assert.match(await lastLine(collector), /1 write seen$/);
+  const { source, incomplete } = await (await collector.call('/api/card', { body: { requestIds: ['r1', 'r2'], shown: { text: 'nowhere' } } })).json();
+  assert.deepEqual([source.kind, incomplete], ['missing', true]);
+});
+
+test('the app could not send everything before the question: the card says that something is missing, unless all requests of the page are complete', async (t) => {
+  const collector = await start(t), late = { 'x-but-why-late': '1' };
+  await collector.call('/events', { body: [catalog, ...bought, { ...bought[0], id: 'running' }] });
+  const card = async (requestIds, headers) => (await collector.call('/api/card', { body: { requestIds, shown: { text: 'nowhere' }, lang: 'en' }, headers })).json();
+  for (const [requestIds, headers, expected] of [[['r1', 'unknown'], late, true], [['r1', 'running'], late, true], [['r1'], late, false], [['r1', 'unknown', 'running'], {}, false]]) {
+    const { source, truncated, incomplete, prompt } = await card(requestIds, headers);
+    assert.deepEqual([source.kind, truncated, incomplete, prompt.includes('I do not have everything the page read.')], ['missing', expected, expected, expected], requestIds.join());
+  }
 });
 
 test('the page asks while a query waits for a newer catalog: the answer knows the query', async (t) => {

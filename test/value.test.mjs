@@ -22,9 +22,14 @@ test('names of columns and whether their value is hidden, in snake_case and came
     reset_tokens stripe_key password_hash session_token two_factor_backup_codes user_session_id api_key2 APIkey used_token
     pwhash confirmation_code access_code invite_code security_answer bearer csrf nonce signature private_pem pem seed_phrase mnemonic wallet_seed magic_link
     database_url database_uri db_url db_uri redis_url redis_uri mongo_url mongo_uri mongodb_uri amqp_url amqp_uri webhook_url webhook_uri slack_webhook_url DATABASE_URL
+    credit_card credit_card_no card_no card_number cc_number kart_no kart_numarasi kredi_karti kredi_karti_no connection_url
+    sms_code login_code mfa_code 2fa_code two_factor_code activation_code reset_link login_link recovery_phrase
+    password_for_order password_reset_date api_key_hash_type sms_kodu giris_kodu aktivasyon_kodu api_anahtari
     gizli_soru gizli_cevap dogrulama_kodu guvenlik_kodu onay_kodu davet_kodu kurtarma_kodu doğrulama_kodu güvenlik_kodu GÜVENLİK_KODU`;
   const open = `tokens input_tokens output_tokens total_tokens max_tokens token_price sort_key s3_key object_key storage_key file_key image_key cache_key translation_key content_hash
     file_hash commit_hash pin_count secretary anahtar_kelime pass_rate boarding_pass token_name foreign_key country_code zip_code code status_code error_code token_count api_tokens_used passenger_count compass passed_at
+    primary_key salt_per_100g signature_date signature_count token_type pass_count pin_order password_status api_key_type credit_card_type
+    card_note cc_email order_status order_count posting_date login_count activation_date connection_status reset_type
     url image_url website_url db_name database webhook_name announcement designature gizli posta_kodu urun_kodu`;
   const wrong = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/)
     .flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())]).filter((name) => isSecret(name) !== hidden));
