@@ -40,7 +40,7 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number }                  // parent led to another watched request; null: no answer came from the local server
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
-  | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null; at: number }
+  | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
