@@ -198,7 +198,7 @@ function record(method: string, { href, pathname }: URL, body: unknown): PageReq
   const text = typeof body === 'string' && body.length <= BODY_LENGTH ? body : crypto.randomUUID();
   asked.set(entry, `${entry.method} ${href.split('#')[0]} ${body == null ? '' : text}`);
   requests.push(entry);
-  if (requests.length > REQUESTS + 1) requests.splice(1, requests.length - REQUESTS - 1);
+  for (const gone of requests.length > REQUESTS + 1 ? requests.splice(1, requests.length - REQUESTS - 1) : []) sizes.delete(gone);
   return entry;
 }
 
@@ -207,16 +207,18 @@ function answered(entry: PageRequest, id: string | null, status: number): void {
   announce(entry);
 }
 
-let kept: { entry: PageRequest; size: number }[] = [];
+const sizes = new Map<PageRequest, number>();                // of the JSON in the list, the oldest first
 
 function keepJson(entry: PageRequest, json: unknown, size: number): void {
+  if (!window.__BUT_WHY_PAGE__.requests.includes(entry)) return;        // newer ones have pushed it out
   entry.json = json;
-  kept.push({ entry, size });
-  let all = kept.reduce((sum, one) => sum + one.size, 0);
-  while (all > ALL_JSON_BYTES) {
-    const oldest = kept.shift()!;
-    oldest.entry.json = null;
-    all -= oldest.size;
+  sizes.set(entry, size);
+  let all = [...sizes.values()].reduce((sum, one) => sum + one, 0);
+  for (const [oldest, one] of sizes) {
+    if (all <= ALL_JSON_BYTES) break;
+    oldest.json = null;
+    sizes.delete(oldest);
+    all -= one;
   }
 }
 
