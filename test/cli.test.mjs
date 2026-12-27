@@ -105,8 +105,8 @@ async function install(folder, version = manifest.version) {
 /** What only the collector with this token can answer to the question that comes with a request. */
 const proofOf = (token, question) => createHmac('sha256', token).update(question).digest('hex');
 
-/** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. */
-async function otherTerminal(t, { entry }) {
+/** The collector of another terminal: only keeps what it gets. `tell` answers the command that asks what is watched. `prove`: how it says who it is. */
+async function otherTerminal(t, { entry }, prove = (response) => response.end()) {
   const token = randomUUID();
   const events = [];
   const streams = [];
@@ -114,7 +114,7 @@ async function otherTerminal(t, { entry }) {
     const isHealth = request.url === '/health';
     if (!isHealth && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
     response.setHeader('x-but-why-proof', proofOf(token, request.headers['x-but-why-question']));
-    if (isHealth) return response.end();
+    if (isHealth) return prove(response);
     if (request.url.startsWith('/watching')) streams.push(response);
     if (request.url.startsWith('/watching') || request.url === '/commands') return response.writeHead(200).flushHeaders();
     let body = '';
@@ -125,12 +125,13 @@ async function otherTerminal(t, { entry }) {
   }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   t.after(() => { server.close(); server.closeAllConnections(); });
-  writeFileSync(entry, JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, token, pid: process.pid }));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  writeFileSync(entry, JSON.stringify({ url, token, pid: process.pid }));
   const tell = async (...heard) => {
     await until(() => streams.length, 'the command to listen');
     for (const [name, known] of heard) streams[0].write(`${JSON.stringify({ name, known })}\n`);
   };
-  return { events, tell };
+  return { url, events, tell };
 }
 
 const server = (answer, before = '') => `import http from 'node:http';
@@ -309,17 +310,39 @@ describe('but-why', { concurrency: 4 }, () => {
     }
   });
 
-  test('a collector that hangs is asked for 2 seconds, then replaced', async (t) => {
-    const app = await project(t);
-    const hanging = http.createServer(() => {}).listen(0, '127.0.0.1');
-    t.after(() => { hanging.close(); hanging.closeAllConnections(); });
-    await new Promise((resolve) => hanging.once('listening', resolve));
-    const url = `http://127.0.0.1:${hanging.address().port}`;
-    writeFileSync(app.entry, JSON.stringify({ url, token: 'x', pid: process.pid }));
-    const start = Date.now();
-    assert.notEqual(await app.run(stay).said('collector'), url);
-    const waited = Date.now() - start;
-    assert.ok(waited > 2_000 && waited < 6_000, `${waited} ms`);
+  /** Runs in the command: the 10 seconds it waits for an answer last this long. */
+  const tenSeconds = (ms) => `const { timeout } = AbortSignal; AbortSignal.timeout = (wait) => timeout.call(AbortSignal, wait === 10_000 ? ${ms} : wait);`;
+
+  test('a collector that is slow to answer, as on a busy machine, is waited for; one that hangs is replaced after 10 seconds', async (t) => {
+    const [app, other] = [await project(t), await project(t)];
+    const [slow, hanging] = [await otherTerminal(t, app, (response) => setTimeout(() => response.end(), 2_500)), await otherTerminal(t, other, () => {})];
+    const [joined, own] = await Promise.all([app.run(stay, { inside: tenSeconds(60_000) }), other.run(stay, { inside: tenSeconds(100) })].map((terminal) => terminal.said('collector')));
+    assert.equal(joined, slow.url);
+    assert.notEqual(own, hanging.url);
+    assert.deepEqual([app.collector().url, other.collector().url], [slow.url, own]);
+  });
+
+  test('another command was faster while this one started a collector for 6 seconds: it is joined; a file that can never be written switches the tool off', async (t) => {
+    const app = await project(t), { url } = await otherTerminal(t, { entry: path.join(app.folder, 'faster.json') });
+    /** Runs in the command: `step` right before it writes its entry, and the clock goes 6 seconds on. */
+    const writing = (step) => `const fs = require('node:fs'), { writeFileSync } = fs, { now } = Date;
+let later = 0;
+Date.now = () => now() + later;
+fs.writeFileSync = (file, ...rest) => {
+  later += 6_000;
+  ${step}
+  return writeFileSync(file, ...rest);
+};
+require('node:module').syncBuiltinESMExports();`;
+    const joined = app.run(stay, { inside: writing("if (fs.existsSync('faster.json')) fs.renameSync('faster.json', file);") });
+    assert.equal(await joined.said('collector'), url);
+    assert.deepEqual(joined.lines(), []);
+    await stopTree(joined.child);
+
+    await rm(app.entry);
+    const never = app.run(stay, { inside: writing("throw Object.assign(new Error('EPERM: not here'), { code: 'EPERM' });") });
+    assert.equal(await never.said('collector'), 'undefined');
+    assert.deepEqual(never.lines(), ['switched off, your app goes on without it (EPERM: not here)']);
   });
 
   for (const [program, answer] of [

@@ -29,10 +29,10 @@ function run(t, { url, token }, code, env = {}) {
   child.stdout.setEncoding('utf8').on('data', (part) => { it.out += part; });
   child.stderr.setEncoding('utf8').on('data', (part) => { it.err += part; });
   it.ended = new Promise((resolve) => { child.once('close', (status) => resolve({ status, out: it.out, err: it.err })); });
-  it.says = (text) => until(() => {
+  it.says = (text, limit) => until(() => {
     if (child.exitCode && !it.out.includes(text)) throw new Error(`The script ended with ${child.exitCode}: ${it.err}`);
     return it.out.includes(text);
-  }, `"${text}"`);
+  }, `"${text}"`, limit);
   return it;
 }
 
@@ -113,9 +113,9 @@ test('a database that is forgotten: the collector hears it after everything else
   await app.says('sent');
   const second = await startCollector(t), third = await startCollector(t);
   await file.name(second);
-  await until(() => second.events.some((event) => event.t === 'gone'), 'the last word about c');
-  // An event of c was on its way when c was forgotten, so its catalog has to come too.
-  assert.deepEqual(second.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 'models c', 'catalog c', 1, 'gone c']);
+  await until(() => second.events.some((event) => event.n), 'the event');
+  // It was on its way when c was forgotten, so the catalog of c has to come too.
+  assert.deepEqual(second.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 'models c', 'catalog c', 'gone c', 1]);
   await second.stop();
   await file.name(third);
   app.tell('go on');
@@ -125,7 +125,7 @@ test('a database that is forgotten: the collector hears it after everything else
   assert.deepEqual(third.events.map((event) => event.n ?? `${event.t} ${event.name ?? event.db}`), ['models b', 'catalog b once more', 2]);
 });
 
-test('without a collector the newest 5,000 events wait for one', async (t) => {
+test('without a collector everything waits for one', async (t) => {
   const file = await collectorFile(t);
   const app = run(t, await nowhere(), `
     for (let n = 0; n < 100; n++) send(event(n));
@@ -136,7 +136,80 @@ test('without a collector the newest 5,000 events wait for one', async (t) => {
   const collector = await startCollector(t);
   await file.name(collector);
   await until(() => collector.events.at(-1)?.n === 5999, 'the last event');
-  assert.deepEqual(numbers(collector.events), upTo(6000, 1000));
+  assert.deepEqual(numbers(collector.events), upTo(6000));
+  app.tell('end');
+  assert.equal((await app.ended).err, '');
+});
+
+// `list`: a read of 200 rows, 14 KB. `used`: the bytes that this process cannot let go.
+const reading = `
+  const list = (n) => ({ t: 'sql', requestId: null, text: 'select * from items', n, truncated: false, error: null,
+    rows: Array.from({ length: 200 }, (_, i) => [i, 'title of item ' + i, 'an author', 12.5, '2026-12-27T09:30:00.000+03:00']) });
+  const insert = { t: 'sql', requestId: null, text: 'insert into items default values', rows: [], truncated: false, error: null };
+  const turn = (ms = 0) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  (await import('node:v8')).setFlagsFromString('--expose_gc');
+  const gc = (await import('node:vm')).runInNewContext('gc');
+  const used = () => { gc(); const { heapUsed, arrayBuffers } = process.memoryUsage(); return heapUsed + arrayBuffers; };`;
+const isInsert = ({ text }) => /^insert/.test(text);
+
+test('an app with a small heap reads faster than the collector takes in: it runs to its end, and the write and the newest reads arrive', async (t) => {
+  const collector = await startCollector(t, { delay: 100 });
+  const { status, out, err } = await run(t, collector, `${reading}
+    send(insert);
+    for (let n = 0; n < 10_000; n++) { send(list(n)); if (n % 50 === 0) await turn(); }
+    say('done'); process.disconnect();`, { NODE_OPTIONS: '--max-old-space-size=64' }).ended;
+  assert.deepEqual([status, out, err], [0, 'done\n', '']);
+  assert.equal(collector.events.filter(isInsert).length, 1);
+  const reads = collector.events.filter(({ n }) => n !== undefined).map(({ n }) => n);
+  assert.deepEqual(reads, reads.toSorted((a, b) => a - b));
+  assert.equal(reads.at(-1), 9_999);
+  const sizes = collector.batches.map((batch) => JSON.stringify(batch).length);
+  assert.ok(Math.max(...sizes) < 150_000, `batches of up to ${Math.max(...sizes)} characters`);
+});
+
+test('a script that ends stays half a second at most, however much waits, and its writes arrive', async (t) => {
+  const collector = await startCollector(t, { delay: 20 });
+  const { status, out, err } = await run(t, collector, `${reading}
+    let end; process.on('exit', () => say(String(Math.round(performance.now() - end))));
+    const one = list(0);
+    for (let n = 0; n < 30_000; n++) { send({ ...one, n }); if (n % 500 === 0) await turn(); }
+    for (let n = 0; n < 1_000; n++) send(insert);
+    end = performance.now(); process.disconnect();`).ended;
+  assert.deepEqual([status, err], [0, '']);
+  assert.ok(Number(out) < 1_000, `${out} ms`);
+  await until(() => collector.events.filter(isInsert).length === 1_000, 'the writes');
+  assert.deepEqual(collector.events.filter(({ t }) => t === 'dropped'), []);                                     // nobody asks what a script has read
+});
+
+test('turned off, the tool lets go of everything that waits', async (t) => {
+  const app = run(t, await startCollector(t, { delay: 3_000 }), `${reading}
+    const { turnOff } = await import('./dist/preload/guard.js');
+    send(catalog('a')); const before = used();
+    for (let n = 0; n < 1_000; n++) send(list(n));
+    await turn(50); say(used() - before > 8e6 ? 'full' : 'not full'); turnOff('test');
+    while (used() - before > 1e6) await turn(20);
+    say('empty'); process.disconnect();`);
+  await app.says('empty');
+  const { status, out } = await app.ended;
+  assert.deepEqual([status, out], [0, 'full\nempty\n']);
+});
+
+test('without a collector for good nothing is kept. A new one hears that a write is missing, and then what comes', async (t) => {
+  const file = await collectorFile(t);
+  const app = run(t, await nowhere(), `${reading}
+    send(catalog('a')); send(catalog('b')); forget('b'); const before = used();
+    for (let n = 0; n < 1_000; n++) send(list(n));
+    send(insert); say(used() - before > 8e6 ? 'full' : 'not full');
+    while (used() - before > 1e6) await turn(100);
+    say('empty'); await word(); send(event(1)); say('sent'); await word(); process.disconnect();`, { BUT_WHY_FILE: file.file });
+  await app.says('full');
+  await app.says('empty', 30_000);
+  const collector = await startCollector(t);
+  await file.name(collector);
+  await until(() => collector.events.length, 'the first events');
+  app.tell('go on');
+  await until(() => numbers(collector.events).length, 'the event');
+  assert.deepEqual(collector.events, [{ t: 'catalog', db: 'a', name: 'a' }, { t: 'dropped', requestId: null }, { t: 'text', n: 1 }]);
   app.tell('end');
   assert.equal((await app.ended).err, '');
 });

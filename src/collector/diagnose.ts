@@ -33,7 +33,7 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
   const answered = requests.filter(({ status }) => status !== null).length;
   let readsOf: Page['readsOf'] | undefined;
   return { store, requestIds, requests,
-    incomplete: (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
+    incomplete: store.forgot(requestIds) || (late && answered < requestIds.length) || requests.some(({ incomplete }) => incomplete),
     readsOf: (cell) => (readsOf ??= readsByCell(store.reads(requestIds)))(cell),
     asksFor: (requestId) => [requestId, store.outermost(requestId)].some((id) => {
       const request = store.request(id);
@@ -130,8 +130,11 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
     (value === null || stored === null ? value === stored : sameValue(String(value), stored, shown.locales)));
   if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
 
-  // Nothing on the page is this row, so the text may be the name of a filter that the row has left. Of a number that is not likely, unless the list was loaded again.
-  if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && !isNumber(read.value) && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
+  // Nothing on the page is this row, so the text may be the name of a filter that the row has left.
+  if (!shown.evidence.some(isRow) && ((shown.origin === 'state' && shown.evidence.some(({ from }) => from === 'json')) || ranAgain(page, shown, read, writer))) return null;
+
+  // A list should have lost the row. A record by itself may be named on purpose: "Deleted Old mug".
+  if (shown.single && (now === null || 'error' in now ? newest!.how === 'deleted' : 'gone' in now)) return null;
 
   if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
     const digits = shown.text.match(/\p{Nd}/gu)?.length;

@@ -105,9 +105,11 @@ describe('many clients', { concurrency: 3 }, () => {
       for (const n of range(TENANTS)) await app.get(`/end?client=tenant${n}`);
       await until(() => !knows(asked[2]), 'the end of the third name');
       assert.deepEqual(await values(), all.map((value, n) => (n < 3 ? 'not connected' : value)));
-      await coins('tenant0');
+      // The fourth is used again and stays as long as its client. The first is used once more and takes a place that is free now.
+      await coins('tenant3');
+      await coins('tenant0', { to: 0, end: 1 });
       await until(() => knows(asked[0]), 'the first name again');
-      assert.deepEqual((await values()).slice(0, 2), [all[0], 'not connected']);
+      assert.deepEqual(await values(), all.map((value, n) => (n === 1 || n === 2 ? 'not connected' : value)));
       assert.equal(names().length, TENANTS);
     });
 

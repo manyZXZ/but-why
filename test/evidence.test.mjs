@@ -10,7 +10,7 @@ import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.m
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
 const collector = bundle([], { globalName: 'collector',
-  stdin: { contents: 'export * from "./evidence.js"; export { startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
+  stdin: { contents: 'export * from "./evidence.js"; export { isDropped, startNet } from "./net.js";', resolveDir: place('../dist/overlay') } });
 const files = new Map();
 let browser;
 
@@ -31,7 +31,7 @@ function fixture(file, version) {
 
 /**
  * Opens a page and waits until all of it is there: every text that is asked about, and three frames without a change.
- * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them.
+ * `answer`: the page is at a real address, this answers its requests, and the page script keeps the list of them. `slow`: the answer ends once the tool has given it up.
  */
 async function open(version, file, name, { data = {}, texts = [], tab, answer } = {}) {
   const page = tab ?? await browser.newPage();
@@ -42,14 +42,27 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     const request = route.request(), { pathname, search } = new URL(request.url());
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
-    const { id, json } = answer(`${pathname}${search}`, request.postDataJSON());
-    return route.fulfill({ json, headers: id ? { 'x-but-why-request': id } : {} });
+    const { id, json, slow } = answer(`${pathname}${search}`, request.postDataJSON());
+    return route.fulfill({ json, headers: { ...(id && { 'x-but-why-request': id }), ...(slow && { 'x-slow': 'yes' }) } });
   });
   await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
   if (!answer) await page.setContent(html);
   await page.evaluate(([answers, wanted]) => { window.data = answers; window.page = wanted; }, [data, name]);
   await page.addScriptTag({ content: await collector });
-  if (answer) await page.evaluate(() => { collector.startNet(null); });
+  if (answer) await page.evaluate(() => {
+    const { fetch } = window;
+    window.fetch = async (...args) => {
+      const answer = await fetch(...args);
+      if (!answer.headers.has('x-slow')) return answer;
+      const body = new Uint8Array(await answer.arrayBuffer());
+      return new Response(new ReadableStream({ async pull(control) {
+        while (!window.__BUT_WHY_PAGE__.requests.some(collector.isDropped)) await new Promise(requestAnimationFrame);
+        control.enqueue(body);
+        control.close();
+      } }), answer);
+    };
+    collector.startNet(null);
+  });
   await page.addScriptTag({ content: await fixture(file, version) });
   await page.evaluate(() => {
     /** What the page script asks about in this element: its first text that says something. */
@@ -116,6 +129,16 @@ test('a row that got only the number: what it knows from its context is passed',
 test('the number as a child is handed on like a prop', async () => {
   const [badge] = await askBoth('AsChild', ['badge']);
   assert.deepEqual(brief(badge), ['u1.coins at 1: passed none']);
+});
+test('a column called `children` is one like any other, but what React shows in a component or an element is no field', async () => {
+  const rooms = [{ id: 'r1', guest: 'Ada', children: 3 }, { id: 'r2', guest: 'Bo', children: 20 }, { id: 'r3', guest: 'Cem', children: 'none' }], key = { id: 'r2' };
+  const requests = [{ id: 'GET /api/rooms', method: 'GET', path: '/api/rooms', status: 200, clickId: null, label: null, json: rooms }];
+  const [two, three, own, element, mixed] = await askBoth('Rooms', [['r2', '20', requests], ['r3', 'none', requests], ['own', '7', requests], ['element', '8', requests], ['mixed', '9', requests]], undefined, rooms);
+  const said = ({ evidence }) => evidence.map((one) => [one.from, one.key, one.siblings, one.row]), record = (room) => ['react', 'json'].map((from) => [from, 'children', room, 'bound']);
+  assert.deepEqual([two, three, own, element, mixed].map(said), [record(rooms[1]), record(rooms[2]), [['react', 'level', { level: 7 }, 'none']], [], []]);
+  const { ids, store } = await historyOf({ reads: Object.entries(rooms[1]).map(([column, value]) => ({ requestId: 'GET /api/rooms', table: 'bookings', key, column, value })), data: { '/api/rooms': rooms } });
+  const { fed, older } = store.find('20', LOCALES, ids), { kind, read } = findSource(two, fed, older, ids, store);
+  assert.deepEqual([kind, read.cell.table, read.cell.column, read.cell.key], ['strong', 'bookings', 'children', key]);
 });
 test('props with the id of an order and the coins of its user: asProp', async () => {
   const [card] = await askBoth('Orders', ['u1']);
@@ -309,21 +332,32 @@ for (const [what, json, evidence, cut, kind] of [
     await page.close();
   }
 });
-const HUGE = { coins: 500, log: 'x'.repeat(2_000_000) };
-/** User 1 has 500 coins and product 9 costs 500. The page keeps only the numbers, and the answer about the product was read. */
-for (const [what, addresses, balance, cut, kind] of [
+const HUGE = { coins: 500, log: 'x'.repeat(2_000_000) }, POLLS = Array(11).fill('/api/log?part=2');
+const withLogs = (user, sent) => ({ json: user === 2 ? { log: HUGE.log.slice(100_000) } : { coins: sent === 1 ? 500 : 600 } });
+/** User 1 has 500 coins and product 9 costs 500. The page keeps only the numbers, and the answer about the product was read. `newer`: what the page asks for before that. */
+for (const [what, addresses, balance, cut, kind, newer = []] of [
   ['one of 22 big ones to another address', OWN, (user) => ({ json: { coins: user === 1 ? 500 : 600, log: LOG } }), true, 'weak'],
   ['too big', [['/api/balance?user=1']], () => ({ json: HUGE }), true, 'weak'],
   ['too big, with XMLHttpRequest', [['/api/balance?user=1', { xhr: true }]], () => ({ json: HUGE }), true, 'weak'],
+  ['too slow', [['/api/balance?user=1']], () => ({ json: { coins: 500 }, slow: true }), true, 'weak'],
   ['too big, but a newer one to the same question was read', [['/api/balance?user=1'], ['/api/balance?user=1']], (user, sent) => ({ json: sent === 1 ? HUGE : { coins: 600 } }), false, 'strong'],
   ['too big, but from a server without the tool', [['/api/balance?user=1']], () => ({ id: null, json: HUGE }), false, 'strong'],
-]) test(`answers: the one with the shown value was not read, ${what}: ${kind}`, async () => {
+  ['let go for 20 MB of newer ones', [['/api/balance?user=1']], withLogs, true, 'weak', POLLS],
+  ['let go for 20 MB of newer ones, but asked for again', [['/api/balance?user=1']], withLogs, false, 'strong', [...POLLS, '/api/balance?user=1']],
+]) test(`answers: the one with the shown value is not there, ${what}: ${kind}`, async () => {
   let sent = 0;
-  const bag = { id: 9, price: 500, coins: 3 }, key = { id: '9' }, last = `ask ${addresses.length}`;
+  const bag = { id: 9, price: 500, coins: 3 }, key = { id: '9' };
   const { ids, store } = await historyOf({ reads: Object.entries(bag).map(([column, value]) => ({ requestId: 'GET /api/bag', table: 'products', key, column, value })), data: {} });
-  const page = await open('19', 'cases', 'AskedTwice', { data: [...addresses, ['/api/bag']], texts: ['ask 0', last],
+  const page = await open('19', 'cases', 'AskedTwice', { data: addresses, texts: addresses.map((_, i) => `ask ${i}`),
     answer: (address) => (address === '/api/bag' ? { id: 'GET /api/bag', json: bag } : { id: `GET ${address}`, ...balance(Number(address.split('=')[1]), ++sent) }) });
   try {
+    // One after the other, so that their age is certain. The tool gives each a second to come in, here a minute: the machine may be busy.
+    await page.evaluate(async (all) => {
+      const { setTimeout } = window;
+      window.setTimeout = (step, ms) => setTimeout(step, ms * 60);
+      for (const address of all) await (await fetch(address)).text();
+    }, [...newer, '/api/bag']);
+    await page.waitForFunction(() => window.__BUT_WHY_PAGE__.requests.at(-1).json);
     const shown = await page.evaluate(() => window.ask('ask 0')), { fed, older } = store.find(shown.text, LOCALES, ids);
     assert.deepEqual([shown.text, shown.evidence.map(({ requestId, key: field }) => `${requestId} ${field}`), shown.cut], ['500', ['GET /api/bag price'], cut]);
     assert.equal(findSource(shown, fed, older, ids, store).kind, kind);
@@ -386,9 +420,9 @@ async function onUser(shown) {
   return [kind, read.cell.table, read.cell.column, read.cell.key.id].join(' ');
 }
 for (const [asked, pages] of Object.entries({ 'Small pack': [
-  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
+  ['Own', 'small', 'weak'], ['Around', 'small', 'weak'], ['Fragments', 'small', 'weak'], ['KitFragments', 'small', 'weak'], ['Cloned', 'small', 'weak'], ['Wrapped', 'small', 'weak'], ['Listed', 'small', 'weak'], ['One', 'small', 'weak'],
   ['Grouped', 'starter', 'weak'], ['InBoxes', 'small', 'weak'], ['NewKeys', 'small', 'weak'], ['TwoKits', 'small', 'weak'], ['Numbers', '2', 'weak'], ['KitNumbers', '2', 'weak'],
-  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
+  ['Chosen', 'small', 'weak'], ['Dialog', 'small', 'weak'], ['Waiting', 'small', 'weak'], ['LoneFragment', 'small', 'weak'], ['BareFragment', 'small', 'weak'], ['GlobalId', 'gid://shop/Pack/small', 'weak'], ['Encoded', 'UGFjazpzbWFsbA==', 'weak'], ['OneLink', '/small', 'weak'],
   ['Items', 'small', 'weak'], ['ItemNumbers', '4', 'weak'], ['Names', 'small', 'weak'],
   ['Places', null, 'strong'], ['ItemPlaces', null, 'strong'], ['Unnamed', null, 'strong'],
 ], stat: [
@@ -480,7 +514,7 @@ test('a text that React did not make: only the answers know it', async () => {
     document.body.insertAdjacentHTML('beforeend', '<p><b data-t="plain">20</b></p>');
     return [window.ask('plain', '20', [{ id: 'r', method: 'GET', path: '/api/me', status: 200, clickId: null, label: null, json: { id: 'u1', coins: 20 } }])];
   }));
-  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [],
+  assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, cut: false, origin: 'server', held: [], single: false,
     evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false, itemKey: null }] });
 });
 test('a component that ran on the server: its props and those of its owner', async () => {

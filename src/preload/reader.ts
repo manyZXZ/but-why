@@ -429,6 +429,9 @@ export function askPg(app: object, stream?: Stream): Ask {
   });
 }
 
+/** In place of an address: the variable that holds it has another value than when the client was made, so nobody knows where the client goes. */
+export const CHANGED = 'changed';
+
 interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter } }
@@ -473,11 +476,29 @@ function isPrismaDev(address: string): boolean {
   return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(hostname ?? '') && (protocol === 'prisma+postgres:' || pathname === '/template1');
 }
 
+/**
+ * A client that asks Prisma's own service in front of a database, as with Accelerate. It does that over HTTP and without a limit:
+ * a request that nobody answers would keep the app alive for minutes.
+ */
+function overHttp(client: any): Twin {
+  const { _engine: engine } = client, end = new AbortController();
+  const until = (fetch: typeof globalThis.fetch) => (url: string, init: RequestInit) => fetch(url, { ...init, signal: end.signal })
+    .catch((error) => end.signal.aborted ? new Promise<never>(() => {}) : Promise.reject(error));    // the engine would try again after an error
+  for (const method of ['request', 'requestBatch']) {
+    const send = engine[method];
+    engine[method] = (query: unknown, options: object) => send.call(engine, query, { ...options, customDataProxyFetch: until });
+  }
+  // `$connect` does nothing here, and the first answer may take longer than the others.
+  return { client, connect: () => client.$queryRawUnsafe('select 1'), cut: () => end.abort() };
+}
+
 function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
   const { adapter } = app._engineConfig;
   const Client = classOf(app, '_request');
   if (!adapter) {
     if (isPrismaDev(address)) return () => { throw noWay(systemTexts().tool.pglite); };
+    if (address === CHANGED) return () => { throw noWay(systemTexts().tool.changed); };
+    if (/^prisma(\+postgres)?:/.test(address)) return () => overHttp(new Client({ log: [], datasources: { [source]: { url: address } } }));
     const datasources = withLimits(source, address);
     return () => {
       const client = new Client({ log: [], datasources });
@@ -515,5 +536,5 @@ function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
 function withLimits(source: string, address: string): Record<string, { url: string }> | undefined {
   if (!address) return undefined;                            // Prisma says it best
   const ours = `connection_limit=1&connect_timeout=${CONNECT / 1_000}&pool_timeout=${CONNECT / 1_000}&socket_timeout=${LIMIT / 1_000}&application_name=but-why`;
-  return { [source]: { url: /^postgres(ql)?:/.test(address) ? `${address}${address.includes('?') ? '&' : '?'}${ours}` : address } };
+  return { [source]: { url: `${address}${address.includes('?') ? '&' : '?'}${ours}` } };
 }
