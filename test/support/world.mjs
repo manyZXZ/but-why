@@ -14,9 +14,10 @@ export const inReact = (key, siblings, more) => ({ from: 'react', requestId: nul
 /**
  * The real history and the real answers to the page. Only what the app and the page report is written by hand, every event a millisecond after the one before.
  * `tables`: `{ users: { id: 'text!', coins: 'int4' } }`, with `!` at the primary key. `models`: `{ User: ['users', { id: 'String', coins: 'Int' }] }`.
+ * `limits`: how much the history keeps.
  */
-export function world(tables, models = {}) {
-  const store = new HistoryStore(), names = Object.keys(tables);
+export function world(tables, models = {}, limits = undefined) {
+  const store = new HistoryStore(limits), names = Object.keys(tables);
   const tableId = (table) => 20_000 + names.indexOf(table), columnId = (table, column) => Object.keys(tables[table]).indexOf(column) + 1;
   let at = 1_000, clicks = 0, waiting = [
     { t: 'catalog', db: 'local', identity: 'app:1', name: 'app', searchPath: ['public'], timeZone: null, columns: names.flatMap((table) => Object.entries(tables[table]).map(([column, type]) =>
@@ -44,9 +45,9 @@ export function world(tables, models = {}) {
     wait: (ms) => { at += ms; return steps; },
     tx: (tx, state) => tell({ t: 'tx', tx, state, savepoint: null }),
     /** `rows`: what came back, all of it from `table`. `as`: the names in the code of columns that have another one. */
-    sql(requestId, place, text, params = [], { table, rows = [], as = {}, rowCount, tx = null, error = null, at: given } = {}) {
+    sql(requestId, place, text, params = [], { table, rows = [], as = {}, rowCount, tx = null, error = null, truncated = false, at: given } = {}) {
       const columns = Object.keys(rows[0] ?? {});
-      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated: false, rowCount: error ? null : rowCount ?? rows.length, error, requestId, site: siteOf(place),
+      return tell({ t: 'sql', via: null, db: 'local', tx, text, params, truncated, rowCount: error ? null : rowCount ?? rows.length, error, requestId, site: siteOf(place),
         fields: columns.map((column) => ({ name: as[column] ?? column, codeName: null, tableId: tableId(table), columnId: columnId(table, column) })), rows: rows.map((row) => Object.values(row)), ...(given ? { at: given } : {}) });
     },
     prisma: (requestId, place, model, action, args, result, { tx = null, error = null } = {}) =>

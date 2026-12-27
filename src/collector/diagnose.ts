@@ -103,6 +103,11 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
       : newest.how !== 'deleted' && isLater(newest, read) && (newest.stored === undefined || holds(newest.stored, now.stored)))) return null;
   }
 
+  // The page took over a newer value, or the code wrote a list with this item in it. Then the text is a button, a tab or a step of a scale.
+  const isHeld = (stored: string | null | undefined): boolean => stored !== undefined && shown.held.some((value) =>
+    (value === null || stored === null ? value === stored : sameValue(String(value), stored, shown.locales)));
+  if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
+
   if (!source.confirmed) {                                   // the text may stand in the code and only look like the old value
     const digits = shown.text.match(/\p{Nd}/gu)?.length;
     if (shown.origin === null || shown.literal || /^(true|false)$/i.test(shown.text.trim()) || (digits === 1 && isNumber(read.value))) return null;

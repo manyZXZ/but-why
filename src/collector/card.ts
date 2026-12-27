@@ -11,7 +11,8 @@ import type { History, Now, RequestInfo } from './store.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
   requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
-  diagnoses: Diagnosis[]; truncated: boolean; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
+  diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
+  truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[] }  // the last action, in the corner
 
@@ -43,6 +44,9 @@ const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Se
 const lastWord = (column: string): string => column.replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
 const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
 const isWords = (name: Scalar): boolean => typeof name === 'string' && name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
+/** What stands in a column called just `key` often names a feature, a page or a right. A real key has digits, large letters or one very long word. */
+const isPlainName = (columns: string[], value: Scalar): boolean => columns.every((column) => /^(?:key|anahtar)$/i.test(column))
+  && typeof value === 'string' && /^\p{Ll}{1,20}(?:[_.:/-]\p{Ll}{1,20})*$/u.test(value) && !isSecret(value);
 /** Without a value beside it only a name as code writes it counts: "Sea salt" is a product. */
 const namesSecret = (name: Scalar, besideValue: boolean): boolean =>
   typeof name === 'string' && name.length <= 80 && isSecret(name) && (besideValue || /^\S*(?:[\p{L}\d][_.:-]\p{L}|\p{Ll}\p{Lu})\S*$/u.test(name));
@@ -105,7 +109,7 @@ class Mask {
 
   /** `names`: what the database and the code call the column. The name of a setting stands in a column called `key`, and is no key itself. */
   private isSecretValue(table: TableName, names: string[], value: Scalar): boolean {
-    return names.some((name) => this.isSecretColumn(name)) && !(names.every((name) => SETTING.test(name)) && this.settings.has(tableOf(table)) && isWords(value));
+    return names.some((name) => this.isSecretColumn(name)) && !isPlainName(names, value) && !(names.every((name) => SETTING.test(name)) && this.settings.has(tableOf(table)) && isWords(value));
   }
 
   private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
@@ -195,18 +199,19 @@ class Mask {
   /** The value on screen. Without a single source it is a secret if it has the name or the value of one. */
   text({ text, locales, evidence }: Shown, source: Source): string {
     if ('read' in source) return this.isHidden(source.read, source.read.value) ? HIDDEN : text;
-    const isNamed = evidence.some((object) => (isSecret(object.key) && !(SETTING.test(object.key) && isWords(text) && Object.keys(object.siblings).some(isValueColumn))) || this.isBesideSecret(object));
-    return isNamed || ('key' in source && isSecret(source.key)) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
+    const isNamed = (name: string, besideValue: boolean): boolean => isSecret(name) && !isPlainName([name], text) && !(besideValue && SETTING.test(name) && isWords(text));
+    return evidence.some((object) => isNamed(object.key, Object.keys(object.siblings).some(isValueColumn)) || this.isBesideSecret(object)) || ('key' in source && isNamed(source.key, false)) || [...this.secrets].some((secret) => sameValue(text, secret, locales)) ? HIDDEN : text;
   }
 
-  /** A secret may also stand inside an error or another text. Short ones are left: they are parts of ordinary words and numbers. */
+  /** A secret may also stand inside an error or another text. Short ones are left: they are parts of ordinary words and numbers. A file keeps its name, whatever that is. */
   everywhere<T>(value: T): T {
     const whole = JSON.stringify(value);
     const inside = this.long.filter((secret) => whole.includes(JSON.stringify(secret).slice(1, -1)));
     const walk = (part: unknown): unknown => {
       if (typeof part === 'string') return inside.reduce((text, secret) => text.replaceAll(secret, HIDDEN), part);
       if (Array.isArray(part)) return part.map(walk);
-      return part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, walk(inner)])) : part;
+      if (!part || typeof part !== 'object' || ('file' in part && 'line' in part)) return part;
+      return Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, key === 'changedFiles' ? inner : walk(inner)]));
     };
     return inside.length ? walk(value) as T : value;
   }
@@ -227,18 +232,21 @@ async function findChanged(seen: Pick<Seen, 'requestId' | 'site' | 'at'>[], sour
 
 // ---- The card of a value
 
-/** Whether this write may have changed the cell, although its row or what it wrote is not known. */
-const mayChange = ({ key, columns }: TableWrite, cell: Cell): boolean => (columns === null || columns.includes(cell.column))
+/** Whether this write may have touched the cell, although its row or what it wrote is not known. */
+const mayTouch = ({ key, columns }: TableWrite, cell: Cell): boolean => (columns === null || columns.includes(cell.column))
   && (key === null || Object.entries(cell.key!).every(([column, value]) => key[column] === value));
 /** The request that read the value may have written it before: its COMMIT gives the write a later time. */
 const isBefore = ({ at, requestId }: TableWrite, read: CellRead): boolean => at < read.at || (requestId !== null && requestId === read.requestId);
 
-/** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. */
-function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[]): Pick<Card, 'unseen' | 'suspect'> {
+/** Whether the history explains the current value. If not, the change came after the newest thing known that differs from it. `first`: who saw the row first. */
+function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, tableWrites: TableWrite[], first: ReturnType<History['firstSeen']>): Pick<Card, 'unseen' | 'suspect'> {
   if (now === null || 'error' in now) return { unseen: 'no', suspect: null };
   const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read)), readLast = !last || !isLater(last, read);
   const since = readLast && !asRead ? read.at : last?.at ?? -Infinity;
-  const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayChange(write, read.cell)) ?? null;
+  // An INSERT changes no row, but it may have made this one if nobody had seen it before. A DELETE changes none either, and an UPDATE takes none away.
+  const isNew = ({ at, requestId }: TableWrite): boolean => !first || first.at >= at || (requestId !== null && requestId === first.requestId);
+  const mayExplain = (write: TableWrite): boolean => (write.how === 'insert' ? !last && asRead && isNew(write) : gone ? write.columns === null : write.how !== 'delete');
+  const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayExplain(write)) ?? null;
 
   // An atomic write explains any value, but not that it is another one than the page read after it.
   const isResult = last && (last.how === 'deleted') === gone && (gone || (last.stored === undefined ? !suspect && (asRead || !readLast) : holds(last.stored, now.stored)));
@@ -251,7 +259,7 @@ function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, t
 function isWriter(write: CellWrite | undefined, read: CellRead, tableWrites: TableWrite[]): boolean {
   if (!write || write.how === 'deleted') return false;
   if (write.stored !== undefined) return holds(write.stored, read.stored) || isSameMoment(write.stored, read);
-  return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && mayChange(other, read.cell));
+  return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && other.how !== 'insert' && other.how !== 'delete');
 }
 
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
@@ -263,10 +271,10 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
 }
 
 export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
-  const { store } = sources;
+  const { store } = sources, lacking = 'read' in source ? [] : pageOf(store, requestIds).requests;
   const facts = { source, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
-    truncated: !('read' in source) && pageOf(store, requestIds).requests.some(({ truncated }) => truncated), forgotWrites: store.forgotWrites };
+    truncated: lacking.some(({ truncated }) => truncated), incomplete: lacking.some(({ incomplete }) => incomplete), forgotWrites: store.forgotWrites };
 
   if ('read' in source) {
     const { read } = source;
@@ -274,12 +282,12 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
     if (read.cell.key) {
       facts.now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const writes = store.writes(read.cell);                    // only now: a write may have arrived while the database was asked
-      const older = writes.filter((write) => !isLater(write, read)), tableWrites = store.tableWrites(read.cell);
+      const older = writes.filter((write) => !isLater(write, read)), tableWrites = store.tableWrites(read.cell).filter((write) => mayTouch(write, read.cell));
       facts.writes = older.slice(0, MOST_WRITES);
       facts.later = writes.filter((write) => isLater(write, read)).slice(0, MOST_LATER);
       facts.writerSeen = isWriter(older[0], read, tableWrites);
       facts.diagnoses = diagnoseValue(pageOf(store, requestIds), shown, source, facts.now);
-      Object.assign(facts, explain(facts.now, read, writes[0], tableWrites));
+      Object.assign(facts, explain(facts.now, read, writes[0], tableWrites, store.firstSeen(read.cell)));
     }
   } else {
     const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);
