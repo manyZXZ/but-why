@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
@@ -23,6 +23,7 @@ export interface History {
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
+  firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
 }
@@ -43,7 +44,7 @@ export interface Database { run: string; db: string; catalog: Catalog | null; mo
  */
 type Waiting = { asked: boolean; size: number; lines: string[] } & ({ event: Query; database: Database; owner: Owner } | { event: Change; owner: null });
 
-interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place> }
+interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place>; first: Pick<Seen, 'requestId' | 'at'> }
 interface Column { id: string; names: Set<string> }
 interface Place { row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null }
 interface KeptRead { read: CellRead; owner: Owner; place: Place }
@@ -190,6 +191,10 @@ export class HistoryStore implements History {
     let owner = this.requests.get(id);
     while (owner?.parent) owner = owner.parent;
     return owner?.id ?? id;
+  }
+
+  firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null {
+    return this.rows.get(rowIdOf(cell))?.first ?? null;
   }
 
   action(tab: string): RequestInfo[] {
@@ -454,8 +459,8 @@ export class HistoryStore implements History {
     this.writers.add(owner);
     this.cells += writes.length + tableWrites.length;
     for (const write of writes) {
-      const place = this.placeOf(write.cell);
       write.at = at;
+      const place = this.placeOf(write);
       place.uses++;
       insert(place.writes, write);
       owner.writes.push({ write, place });
@@ -476,7 +481,7 @@ export class HistoryStore implements History {
   // ---- What is kept
 
   private keepRead(read: CellRead, owner: Owner, database: Database): void {
-    const place = this.placeOf(read.cell), kept = { read, owner, place };
+    const place = this.placeOf(read), kept = { read, owner, place };
     read.cell = place.cell;                                  // one object for all reads of the cell
     read.no = ++this.no;
     place.uses++;
@@ -489,11 +494,12 @@ export class HistoryStore implements History {
     (owner.saved ? this.writers : this.readers).add(owner);
   }
 
-  private placeOf(cell: Cell): Place {
+  private placeOf({ cell, requestId, at }: CellRead | CellWrite): Place {
     const { db, schema, table, key } = cell, id = rowIdOf(cell);
     let row = this.rows.get(id);
+    if (row && at < row.first.at) row.first = { requestId, at };
     if (!row) {
-      this.rows.set(id, row = { id, table: { db, schema, table }, key, places: new Map() });
+      this.rows.set(id, row = { id, table: { db, schema, table }, key, places: new Map(), first: { requestId, at } });
       for (const value of Object.values(key ?? {})) {
         const same = this.rowsByKey.get(value);
         if (same) same.add(row);

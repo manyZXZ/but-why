@@ -35,8 +35,8 @@ export function story() {
       return steps;
     },
     /** A write whose row is not known, or one that changed nothing. */
-    change(requestId, table, rows, { site, columns = null, zeroIsFine = false, key = null, at: given } = {}) {
-      const write = { requestId, site: siteOf(site), at: when(given), table: table && { db: 'app', schema: 'public', table }, columns, rows, zeroIsFine, key };
+    change(requestId, table, rows, { site, columns = null, zeroIsFine = false, key = null, how, at: given } = {}) {
+      const write = { requestId, site: siteOf(site), at: when(given), table: table && { db: 'app', schema: 'public', table }, columns, rows, zeroIsFine, key, ...(how && { how }) };
       const request = requests.get(requestId);
       request?.tableWrites.push(write);
       if (rows === 0) return steps;
@@ -77,6 +77,7 @@ export function story() {
     tableWrites: (table) => newestFirst(tableWrites.filter((write) => !write.table || write.table.table === table.table)),
     request: (id) => requests.get(id),
     outermost: (id) => id,
+    firstSeen: ({ table, key }) => [...reads, ...writes].filter(({ cell }) => cell.table === table && same(cell.key, key)).sort((a, b) => a.at - b.at)[0] ?? null,
     action(tab) {
       const sent = newestFirst([...requests.values()].filter((request) => request.tab !== null && request.tab === tab));
       const click = sent.find(({ clickId, method }) => clickId && !onlyReads(method))?.clickId;
