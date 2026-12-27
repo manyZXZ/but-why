@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { findSource } from '../dist/collector/match.js';
+
+let clock = 0;
+const LINE = { file: 'app/page.tsx', line: 9 };
+/** What one query gave the app from one row. `id`: null when the query does not tell the row, an object for a key of several columns. */
+function row(table, id, values, more = {}) {
+  const key = id === null || typeof id === 'object' ? id : { id: String(id) };
+  const at = ++clock;
+  return Object.entries(values).map(([column, value]) => ({ cell: { db: 'shop', schema: 'public', table, key, column }, codeName: column,
+    keyNames: Object.fromEntries(Object.keys(key ?? {}).map((name) => [name, name])), value, stored: value === null ? null : String(value),
+    fromWrite: false, requestId: 'page', site: LINE, at, ...more }));
+}
+/** An object in the component that made the text; `key` is the field that holds the value. */
+function object(key, { [key]: _, ...siblings }, more) {
+  return { from: 'react', requestId: null, key, siblings, distance: 1, row: 'none', passed: false, asProp: false, ...more };
+}
+const json = (key, fields, more) => object(key, fields, { from: 'json', requestId: 'page', distance: 99, ...more });
+const show = (text, evidence = [], more) => ({ text: String(text), locales: ['en-US'], evidence, rowHints: [], rival: false, literal: false, cut: false, ...more });
+
+/** Asks as the collector does: `reads` is all the history has seen, `page` the requests of the page. */
+function ask(shown, reads, { page = ['page'], requests = {}, children = {}, without = [] } = {}) {
+  const family = (ids) => ids.flatMap((id) => [id, ...(children[id] ?? [])]);
+  const by = (ids) => reads.filter((r) => family(ids).includes(r.requestId));
+  const rows = new Map();
+  for (const { cell: { db, schema, table, key }, codeName, value } of reads) {
+    if (key === null) continue;
+    const id = JSON.stringify([table, key]);
+    if (!rows.has(id)) rows.set(id, { table: { db, schema, table }, key, values: {} });
+    rows.get(id).values[codeName] = value;
+  }
+  const known = { reads: by, rowsWithKey: (value) => [...rows.values()].filter((r) => Object.values(r.key).includes(value)),
+    request: (id) => ({ id, method: 'GET', truncated: false, queries: by([id]).map((r) => r.site), ...requests[id] }) };
+  for (const name of without) delete known[name];
+  const own = new Set(by(page).map((r) => JSON.stringify(r.cell)));
+  const fits = reads.filter((r) => String(r.value) === shown.text);
+  return findSource(shown, fits.filter((r) => by(page).includes(r)), fits.filter((r) => !own.has(JSON.stringify(r.cell))), page, known);
+}
+const name = ({ cell }) => `${cell.table}.${cell.column}[${cell.key ? Object.values(cell.key) : '?'}]`;
+const say = (s) => [s.kind, ...(s.reads ?? (s.read ? [s.read] : [])).map(name), ...(s.kind === 'computed' ? [s.requestId, s.key] : [])].join(' ');
+const is = (expected, ...asked) => assert.equal(say(ask(...asked)), expected);
+
+const u1 = row('users', 'u1', { name: 'Ali', coins: 20 }), u2 = row('users', 'u2', { name: 'Bora', coins: 20 });
+const two = [...u1, ...u2];
+const coins = (id, more) => object('coins', { id, name: 'x', coins: 20 }, more);
+
+test('two users have 20: the object that carries the id decides', () => {
+  const source = ask(show(20, [object('coins', { id: 'u2', coins: 20 })]), two);
+  assert.equal(source.kind, 'strong');
+  assert.equal(source.read.cell.key.id, 'u2');
+  assert.equal(source.confirmed, true);
+  is('strong users.coins[u2]', show(20, [json('coins', { id: 'u2', coins: 20 })]), two);
+  is('strong users.coins[u1]', show(20, [coins('u2', { distance: 2 }), coins('u1')]), two);
+});
+
+test('evidence bound to a React key wins over an equally near one', () => {
+  is('strong users.coins[u2]', show(20, [coins('u1', { row: 'loose' }), coins('u2', { row: 'bound' })]), two);
+  is('weak users.coins[u2]', show(20, [coins('u1'), coins('u2', { row: 'bound' })], { rowHints: ['u2'] }), two);
+  is('candidates users.coins[u1] users.coins[u2]', show(20, [coins('u1'), coins('u2')]), two);
+  is('weak users.coins[u2]', show(20, [coins('u1'), coins('u2')], { rowHints: ['u2'] }), two);
+});
+
+test('passed evidence never gives strong; if it points to another cell: candidates', () => {
+  const alone = ask(show(20, [coins('u1', { passed: true })]), u1);
+  assert.equal(say(alone), 'weak users.coins[u1]');
+  assert.equal(alone.confirmed, false);
+  const signedIn = coins('u1', { passed: true });
+  is('candidates users.coins[u2] users.coins[u1]', show(20, [signedIn, coins('u2', { distance: 2 })]), two);
+  is('strong users.coins[u2]', show(20, [signedIn, coins('u2', { distance: 2, row: 'bound' })]), two);
+});
+
+test('loose, rival, cut, or a literal number: weak instead of strong', () => {
+  for (const [evidence, more] of [[{ row: 'loose' }, {}], [{}, { rival: true }], [{}, { cut: true }], [{}, { literal: true }]]) {
+    const source = ask(show(20, [coins('u2', evidence)], more), two);
+    assert.equal(say(source), 'weak users.coins[u2]');
+    assert.equal(source.confirmed, true);
+  }
+  const bigint = row('users', 'u2', { coins: '20' });      // the driver gives a bigint as text, so the page has a string too
+  is('strong users.coins[u2]', show(20, [coins('u2')], { literal: true }), bigint);
+});
+
+test('two users have 20, no evidence: candidates; rowHints u2: u2, weak', () => {
+  is('candidates users.coins[u1] users.coins[u2]', show(20), two);
+  is('weak users.coins[u2]', show(20, [], { rowHints: ['list', 'u2'] }), two);
+  is('candidates users.coins[u1] users.coins[u2]', show(20, [], { rowHints: ['u1', 'u2'] }), two);
+});
+
+test('the key of order 2 does not pick user 2', () => {
+  const users = [...row('users', 7, { points: 20 }), ...row('users', 2, { points: 20 })];
+  is('weak users.points[2]', show(20, [], { rowHints: ['2'] }), users);
+  is('candidates users.points[7] users.points[2]', show(20, [], { rowHints: ['2'] }), [...users, ...row('orders', 2, { user_id: 7 })]);
+});
+
+test('{ level: 1, coins: 20 } does not confirm the row with id 1', () => {
+  const source = ask(show(20, [object('coins', { level: 1, coins: 20 })]), row('users', 1, { level: 1, coins: 20 }));
+  assert.equal(say(source), 'weak users.coins[1]');
+  assert.equal(source.confirmed, false);
+});
+
+test('the same id under the name the code gave it confirms, under any other name it says nothing', () => {
+  const aliased = ['u1', 'u2'].flatMap((id) => row('users', id, { coins: 20 }, { keyNames: { id: 'userId' } }));
+  is('strong users.coins[u2]', show(20, [object('coins', { user_id: 'u2', coins: 20 })]), aliased);
+  is('candidates users.coins[u1] users.coins[u2]', show(20, [object('coins', { owner: 'u2', coins: 20 })]), aliased);
+  is('strong users.coins[u2]', show(20, [object('balance', { id: 'u2', balance: 20 })]), [...u1, ...row('users', 'u2', { coins: 20 }, { codeName: 'balance' }), ...u2]);
+});
+
+test('a key of two columns: both have to be there', () => {
+  const members = ['u1', 'u2'].flatMap((user) => row('members', { team_id: 't1', user_id: user }, { role: 'admin' }));
+  is('strong members.role[t1,u2]', show('admin', [object('role', { teamId: 't1', userId: 'u2', role: 'admin' })]), members);
+  is('candidates members.role[t1,u1] members.role[t1,u2]', show('admin', [object('role', { teamId: 't1', role: 'admin' })]), members);
+  is('missing', show('admin', [object('role', { teamId: 't2', role: 'admin' })]), members);
+  is('weak members.role[u9,t9]', show('owner'), [...row('members', { team_id: 't9', user_id: 'u9' }, { role: 'owner' }), ...row('members', { user_id: 'u9', team_id: 't9' }, { role: 'owner' })]);
+});
+
+test('the text is the id itself', () => {
+  const reads = [...row('users', 7, { id: 7, name: 'Ali' }), ...row('posts', 7, { id: 7, title: 'Hello' })];
+  is('strong posts.id[7]', show(7, [object('id', { id: 7, title: 'Hello' })]), reads);
+});
+
+test('{ id: comment id, body, coins } with a user of the same id: the object belongs to the comment, no strong for the user', () => {
+  const comment = row('comments', 1, { body: 'Hi', created_at: '2026-12-27T12:00:00.000+03:00' });
+  const users = (first) => [...comment, ...row('users', 1, { name: 'Ali', coins: first, created_at: '2026-01-02T03:00:00.000+03:00' }), ...row('users', 2, { name: 'Bora', coins: 20 })];
+  is('candidates users.coins[1] users.coins[2]', show(20, [object('coins', { id: 1, body: 'Hi', coins: 20 })]), users(20));
+  is('weak users.coins[2]', show(20, [object('coins', { id: 1, body: 'Hi', coins: 20 })]), users(75));
+  is('candidates users.coins[1] users.coins[2]', show(20, [object('coins', { id: 1, createdAt: '2026-12-27T09:00:00.000Z', coins: 20 })]), users(20));
+  is('strong users.coins[1]', show(20, [object('coins', { id: 1, name: 'Ali', coins: 20 })]), users(20));
+  is('strong users.coins[1]', show(20, [object('coins', { id: 1, coins: 20 })]), users(20));      // a tie changes nothing
+});
+
+test('{ id: comment id, authorId, coins }: the id of the author is there under its own name, so the author is confirmed', () => {
+  const authors = [1, 2].flatMap((id) => row('users', id, { coins: 20 }, { keyNames: { id: 'authorId' } }));
+  is('strong users.coins[2]', show(20, [object('coins', { id: 1, body: 'Hi', authorId: 2, coins: 20 })]), [...row('comments', 1, { body: 'Hi' }), ...authors]);
+});
+
+test('the props { id: order id, coins } count only if no object further up confirms a cell', () => {
+  const props = coins('u1', { asProp: true });
+  is('strong users.coins[u2]', show(20, [props, coins('u2', { distance: 2, row: 'bound' })]), two);
+  is('strong users.coins[u1]', show(20, [props, coins('u2', { distance: 2, row: 'loose' })]), two);
+  is('strong users.coins[u1]', show(20, [props]), two);
+  is('cache users.coins[u2]', show(20, [props, coins('u2', { distance: 2 })]), [...u1, ...row('users', 'u2', { coins: 20 }, { requestId: 'before' })]);
+});
+
+test('a second object in the same component holds the value too: candidates; with a row hint: weak', () => {
+  const evidence = [coins('u2', { row: 'bound' }), object('total', { total: 20 })];
+  is('candidates users.coins[u2] users.coins[u1]', show(20, evidence), two);
+  is('weak users.coins[u2]', show(20, evidence, { rowHints: ['u2'] }), two);
+  is('weak users.coins[u2]', show(20, evidence), u2);
+  is('strong users.coins[u2]', show(20, [evidence[0], object('total', { total: 20 }, { distance: 2 })]), two);
+  for (const more of [{ row: 'loose' }, { passed: true }, { from: 'json', requestId: 'page' }]) is('strong users.coins[u2]', show(20, [evidence[0], object('total', { total: 20 }, more)]), two);
+});
+
+test('a cell of another table with the same name and an unknown row: candidates', () => {
+  const evidence = [coins('u2', { row: 'bound' })];
+  is('candidates users.coins[u2] wallets.coins[?]', show(20, evidence), [...two, ...row('wallets', null, { coins: 20 })]);
+  is('strong users.coins[u2]', show(20, evidence), [...two, ...row('wallets', null, { price: 20 }), ...row('users', null, { coins: 20 }, { site: { file: 'lib/top.ts', line: 3 } })]);
+});
+
+test('one fitting cell, no evidence: weak', () => {
+  const source = ask(show(20), u2);
+  assert.equal(say(source), 'weak users.coins[u2]');
+  assert.equal(source.confirmed, false);
+  is('weak logs.note[?]', show('Hi'), row('logs', null, { note: 'Hi' }));
+});
+
+test('evidence carries another row\'s id: the cell is ruled out', () => {
+  is('missing', show(20, [coins('u7')]), u2);
+  is('missing', show(20, [coins('u7')]), [...u2, ...row('users', 'u7', { coins: 75 }), ...row('teams', 'u7', { size: 3 })]);
+  is('weak users.coins[u2]', show(20, [coins('u7', { row: 'loose' })]), u2);
+  is('weak users.coins[u2]', show(20, [coins('u7', { passed: true })]), u2);
+  is('weak users.coins[u2]', show(20, [coins('o1')]), [...u2, ...row('orders', 'o1', { total: 5 })]);
+  is('missing', show(20, [json('coins', { id: 'u7', coins: 20 })]), row('users', 'u2', { coins: 20 }, { requestId: 'before' }), { requests: { page: { queries: [] } } });
+});
+
+test('a day in a key is written in another form on the page: that is not another row', () => {
+  const visits = row('visits', { day: '2026-12-27' }, { total: 20 });
+  is('weak visits.total[2026-12-27]', show(20, [object('total', { day: '2026-12-26T21:00:00.000Z', total: 20 })]), visits);
+});
+
+test('{ ...user, coins: wallet.coins }: weak, wallets.coins, not products.price', () => {
+  const reads = [...row('users', 'u1', { name: 'Ali' }), ...row('products', 'p3', { price: 20 }), ...row('wallets', 'w1', { coins: 20 })];
+  is('weak wallets.coins[w1]', show(20, [object('coins', { id: 'u1', name: 'Ali', coins: 20 })]), reads);
+  is('candidates products.price[p3] wallets.coins[w1]', show(20, [object('coins', { id: 'u1', name: 'Ali', coins: 20 }, { row: 'loose' })]), reads);
+});
+
+test('a value the page\'s own request wrote or got back: found, fromWrite', () => {
+  const page = ['page', 'buy'], requests = { buy: { method: 'POST' } };
+  const reads = [...row('users', 'u1', { coins: 50 }), ...row('users', 'u1', { coins: 20 }, { requestId: 'buy', fromWrite: true })];
+  const source = ask(show(20), reads, { page, requests });
+  assert.equal(say(source), 'weak users.coins[u1]');
+  assert.equal(source.read.fromWrite, true);
+  is('strong users.coins[u1]', show(20, [json('coins', { id: 'u1', coins: 20 }, { requestId: 'buy' })]), reads, { page, requests });
+});
+
+test('a re-fetched value: the old read no longer explains another text; an object that still holds it does', () => {
+  const page = ['page', 'again'], item = (price, more) => row('items', 1, { price }, more);
+  const refetched = [...item(30), ...item(45, { requestId: 'again' })];
+  is('missing', show(30), refetched, { page });
+  is('weak items.price[1]', show(45), refetched, { page });
+  is('strong items.price[1]', show(30, [object('price', { id: 1, price: 30 })]), refetched, { page });
+  is('weak items.price[1]', show(30, [object('price', { id: 1, price: 30 }, { passed: true })]), refetched, { page });
+  is('weak items.price[1]', show(30), [...item(30), ...item(45, { requestId: 'again', site: { file: 'app/other.ts', line: 4 } })], { page });      // another line: the screen may be stale
+  is('weak items.price[1]', show(30), [...item(30), ...item(45, { requestId: 'elsewhere' })], { page });
+  is('weak items.price[1]', show(30), [...refetched, ...item(30, { requestId: 'again' })], { page });
+  is('missing', show(30), [...refetched, ...item(30, { requestId: 'elsewhere' })], { page });      // seen again, but not by this page
+  is('weak items.price[2]', show(30), [...refetched, ...row('items', 2, { price: 30 }, { requestId: 'again' })], { page });
+});
+
+test('a relational query names users twice: one cell, not two candidates', () => {
+  const keyless = (more) => row('users', null, { coins: 20 }, more);
+  is('weak users.coins[u2]', show(20), [...keyless(), ...u2]);
+  is('candidates users.coins[?] users.coins[u2]', show(20), [...keyless({ site: { file: 'lib/top.ts', line: 3 } }), ...u2]);
+  is('candidates users.coins[?] users.coins[u2]', show(20), [...keyless({ requestId: 'again' }), ...u2], { page: ['page', 'again'] });
+});
+
+test('row 5,000 of 10,000, truncated: not tied to an equal value in the first 200 rows, missing', () => {
+  const truncated = { requests: { page: { truncated: true } } };
+  is('missing', show(20), u2, truncated);
+  is('missing', show(20, [coins('u5000')]), u2, truncated);
+  is('missing', show(70, [json('total', { total: 70 })]), u2, truncated);
+  is('missing', show(20), row('users', 'u2', { coins: 20 }, { requestId: 'before' }), truncated);
+  is('strong users.coins[u2]', show(20, [coins('u2')]), two, truncated);
+  is('cache users.coins[u2]', show(20, [coins('u2')]), row('users', 'u2', { coins: 20 }, { requestId: 'before' }), truncated);
+});
+
+test('an older request read it: cache, also when another path filled the cache', () => {
+  const before = (id, value, path = 'shop') => row('items', id, { price: value }, { requestId: path });
+  const source = ask(show(30, [object('price', { id: 1, price: 30 })]), [...before(1, 30, 'admin'), ...before(2, 30)]);
+  assert.equal(say(source), 'cache items.price[1]');
+  assert.equal(source.confirmed, true);
+  const alone = ask(show(30), before(1, 30, 'admin'));
+  assert.equal(say(alone), 'cache items.price[1]');
+  assert.equal(alone.confirmed, false);
+  is('candidates items.price[1] items.price[2]', show(30), [...before(1, 30), ...before(2, 30)]);
+  // a cached list: only the object of this row is tied to a key above the text
+  const list = [1, 2].map((id) => object('price', { id, price: 30 }, { row: id === 2 ? 'bound' : 'loose' }));
+  is('cache items.price[2]', show(30, list), [...before(1, 30), ...before(2, 30)]);
+});
+
+test('the request read only the session, the value came from a cache: cache, not computed', () => {
+  const session = row('sessions', 's1', { user_id: 'u1' }), before = (table, id, values) => row(table, id, values, { requestId: 'before' });
+  is('cache items.price[1]', show(30, [json('price', { price: 30 })]), [...session, ...before('items', 1, { price: 30 }), ...before('events', 9, { minutes: 30 })]);
+  is('computed page price', show(30, [json('price', { price: 30 })]), [...session, ...before('events', 9, { minutes: 30 })]);
+});
+
+test('in the JSON answer, in no cell: computed, also for sum(coins)', () => {
+  is('computed page total', show(70, [json('total', { total: 70 })]), two);
+  is('computed page total', show(70, [json('total', { total: 70 })]), [], { requests: { page: { queries: [LINE] } } });
+  is('missing', show(70, [json('total', { total: 70 })]), [], { requests: { page: { queries: [] } } });      // the answer did not come from the database
+  is('missing', show(70, [object('total', { total: 70 })]), two);
+  const answers = [json('visits', { visits: 70 }), json('total', { items: 2, total: 70 }, { requestId: 'cart' })], queried = { requests: { page: { queries: [LINE] }, cart: { queries: [LINE] } }, page: ['page', 'cart'] };
+  is('computed page visits', show(70, answers), [], queried);
+  is('computed cart total', show(70, [object('total', { items: 2, total: 70 }), ...answers]), [], queried);      // the component shows `total`
+});
+
+test('nowhere: missing', () => {
+  is('missing', show('Coins'), two);
+  is('missing', show(99, [object('page', { page: 99 })]), two);
+});
+
+test('column created_at, field createdAt: strong', () => {
+  const day = '2026-12-27T09:00:00.000Z';
+  is('strong users.created_at[u2]', show(day, [object('createdAt', { id: 'u2', createdAt: day })]), [...row('users', 'u1', { created_at: day }), ...row('users', 'u2', { created_at: day })]);
+});
+
+test('a JSON answer confirms only what its own request read, or a child of it', () => {
+  const page = ['me', 'teams'], evidence = [json('points', { id: 1, points: 20 }, { requestId: 'teams' })];
+  const read = (requestId) => row('users', 1, { points: 20 }, { requestId });
+  assert.equal(ask(show(20, evidence), read('me'), { page }).confirmed, false);
+  is('strong users.points[1]', show(20, evidence), read('teams'), { page });
+  is('strong users.points[1]', show(20, evidence), read('api'), { page, children: { teams: ['api'] } });
+  assert.equal(ask(show(20, evidence), read('api'), { page, children: { me: ['api'] } }).confirmed, false);
+  // a caller that hands over `request` and `rowsWithKey` only: a read of any child counts, one of another page request does not
+  is('strong users.points[1]', show(20, evidence), read('api'), { page, children: { teams: ['api'] }, without: ['reads'] });
+  is('weak users.points[1]', show(20, evidence), read('me'), { page, without: ['reads'] });
+});
+
+test('of several reads of a cell: the request that answered with the value, then the newest GET, then the newest', () => {
+  const page = ['a', 'b', 'post'], requests = { post: { method: 'POST' } };
+  const reads = page.flatMap((requestId) => row('users', 'u2', { coins: 20 }, { requestId }));
+  assert.equal(ask(show(20), reads, { page, requests }).read.requestId, 'b');
+  assert.equal(ask(show(20, [json('coins', { coins: 20 }, { requestId: 'a' })]), reads, { page, requests }).read.requestId, 'a');
+  assert.equal(ask(show(20, [json('coins', { coins: 20 }, { requestId: 'a' })]), [...reads, ...row('users', 'u2', { coins: 20 }, { requestId: 'api' })], { page, requests, children: { a: ['api'] } }).read.requestId, 'api');
+  assert.equal(ask(show(20), reads.slice(2), { page, requests }).read.requestId, 'post');
+});
+
+test('at most 8 candidates', () => {
+  const many = Array.from({ length: 200 }, (_, i) => row('users', i, { level: 1 })).flat();
+  assert.equal(ask(show(1), many).reads.length, 8);
+  assert.equal(ask(show(1), many.map((r) => ({ ...r, requestId: 'before' }))).reads.length, 8);
+});
