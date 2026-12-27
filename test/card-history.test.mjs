@@ -369,6 +369,7 @@ test('a purchase that read the balance again right before it wrote is no lost wr
   assert.equal(await verdictOn(buy({ again: false, gap: 'daily' }), 170, ['me'], 170), 'lost-update', 'what the other request read does not matter');
   assert.equal(await verdictOn(buy({ again: false }), 170, ['me'], 170), 'lost-update', 'it never read the balance again');
   assert.equal(await verdictOn(buy({ gap: 'buy' }), 170, ['me'], 170), 'nothing', 'no cause was held back');
+  assert.equal(await verdictOn(buy({ again: false, gap: 'buy' }), 170, ['me'], 999), 'stale', 'one cause is held back and another one is named');
 });
 
 test('the page has dropped what it read later: its text is not called stale, on the card and in the X-ray', async () => {
@@ -383,6 +384,21 @@ test('the page has dropped what it read later: its text is not called stale, on 
     assert.deepEqual(await page(gap).xray([walletText(100, 'one')], ids), [{ kind: 'strong', stale: !gap }]);
   }
   assert.equal(await verdictOn(page(true), 100, ['one', 'buy'], 70), 'stale', 'the request that lacks something belongs to another page');
+});
+
+test('a write that does not say what it left: the text for the AI gives the current value too, and not as the result of that write', async () => {
+  const says = async (lang, now, update = 'coins = coins - 1', more = {}) => {
+    const w = readWallet(purse().request('me', 'GET /me'), 'me', 'me.ts:2', 41).response('me').request('buy', 'POST /buy', { click: 'Buy' }).sql('buy', 'buy.ts:6', `UPDATE wallets SET ${update} WHERE id = $1`, [1], { rowCount: 1, ...more }).response('buy');
+    return (await w.card(walletText(41, 'me'), ['me', 'buy'], now, { lang })).prompt.split('\n').filter((line) => /^(Likely cause|Olası sebep|Current value|Şimdiki değer)/.test(line));
+  };
+  assert.deepEqual(await says('en', 40), ['Likely cause: stale screen. The page read this value with GET /me. POST /buy then wrote another value. Current value: 40. The screen still shows the old value.']);
+  assert.deepEqual(await says('tr', 40), ['Olası sebep: ekran eski. Sayfa bu değeri GET /me ile okudu. Sonra POST /buy başka bir değer yazdı. Şimdiki değer: 40. Ekranda hâlâ eskisi duruyor.']);
+  assert.deepEqual(await says('en', 40, 'coins = 40'), ['Likely cause: stale screen. The page read this value with GET /me. POST /buy then wrote: 40. The screen still shows the old value.'], 'the write says it itself');
+  assert.doesNotMatch((await says('en', undefined)).join('\n'), /Current value/, 'the database did not answer');
+  const w = readWallet(purse().request('me', 'GET /me'), 'me', 'me.ts:2', 41).response('me').request('buy', 'POST /buy', { click: 'Buy' }).sql('buy', 'buy.ts:6', 'UPDATE wallets SET coins = coins - 1 WHERE id = $1', [1], { rowCount: 1 }).response('buy')
+    .request('bonus', 'POST /bonus').sql('bonus', 'bonus.ts:3', 'UPDATE wallets SET coins = 500 WHERE coins > $1', [3], { rowCount: 4 }).response('bonus');
+  const { prompt } = await w.card(walletText(41, 'me'), ['me', 'buy', 'bonus'], 500);
+  assert.deepEqual([prompt.match(/Current value: 500\./g).length, prompt.includes('I saw a write to this table but do not know which row: bonus.ts:3')], [1, true], 'said once, with the write that may have been the last one');
 });
 
 test('an open stream, a slow request and a page that asks every two seconds keep their causes', async () => {

@@ -53,7 +53,7 @@ Kart tarayıcının, terminal de kabuğunun dilinde konuşur. İkisinde de Türk
 
 | Teşhis | Ne zaman |
 |---|---|
-| **Kayıt olmadı** | Son tıklaman bir istek gönderdi ama araç onaylanmış bir yazma görmedi: istek hata döndü, yazma hata verdi ya da geri alındı, veya 0 satır değiştirdi. |
+| **Kayıt olmadı** | Son tıklaman bir istek gönderdi ama araç onaylanmış bir yazma görmedi: istek hata döndü, yazma hata verdi ya da geri alındı, veya 0 satır değiştirdi. Aynı tıklamanın başka bir isteği bir şey kaydettiyse kart, tıklamanın yalnız bir kısmının kaydedildiğini söyler. |
 | **Ekran eski** | Sayfa hücreyi okuduktan sonra hücre değişti, ekranda hâlâ eski değer duruyor. |
 | **Kayıp yazma** | Son yazan istek değeri önceden okumuştu, araya başka bir istek girip yazdı, son yazma bunu görmeden üstüne yazdı. |
 
@@ -67,7 +67,7 @@ Kart tarayıcının, terminal de kabuğunun dilinde konuşur. İkisinde de Türk
 | zayıf eşleşme | Değer tek bir hücreyle aynı, başka iz yok. Sunucuda çizilen sayfalarda sık görülür. |
 | önbellekten gelmiş olabilir | Sayfa bu hücreyi okumadı, ama aynı oturumdaki eski bir istek okumuştu. |
 | hücre listesi | Birden çok hücre uyuyor. Doğrusunu sen seçersin. |
-| hesaplanmış ya da bulunamadı | Değer hiçbir hücrede olduğu gibi durmuyor. Kart bunun yerine okunan satırları sıralar. |
+| hesaplanmış ya da bulunamadı | Değer hiçbir hücrede olduğu gibi durmuyor ya da pekâlâ hesaplanmış olabilir, örneğin bir sayım. Kart ne bulduğunu söyler. |
 
 Araç hiçbir zaman "kesin" demez. Güçlü eşleşme de yanılabilir: koda yazdığın bir sabit ya da kodun hesapladığı bir sayı, kayıttaki bir değerle aynı çıkabilir. Sayfaya bakarak bunlar ayırt edilemez.
 

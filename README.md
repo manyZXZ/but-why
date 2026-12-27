@@ -53,7 +53,7 @@ The card follows the language of your browser and the terminal follows the langu
 
 | Diagnosis | When |
 |---|---|
-| **Not saved** | Your last click sent a request and But Why saw no confirmed write: the request failed, a write failed or was rolled back, or a write changed 0 rows. |
+| **Not saved** | Your last click sent a request and But Why saw no confirmed write: the request failed, a write failed or was rolled back, or a write changed 0 rows. If another request of the same click saved something, the card says only part of the click was saved. |
 | **Stale screen** | The cell changed after the page read it, and the screen still shows the old value. |
 | **Lost write** | The request that wrote last had read the value before, another request wrote in between, and the last write did not see it. |
 
@@ -67,7 +67,7 @@ The card follows the language of your browser and the terminal follows the langu
 | weak match | The value equals one cell, with no other trace. Common on server rendered pages. |
 | may have come from a cache | The page did not read the cell, but an older request of the same session did. |
 | a list of cells | Several cells fit. You pick one. |
-| computed, or not found | The value is not in a cell as it is. The card lists what was read instead. |
+| computed, or not found | The value is not in a cell as it is, or it may just as well be computed, such as a count. The card says what it found. |
 
 It never says it is certain. A strong match can still be wrong: a constant in your code, or a number your code computed, can equal a stored value, and the page cannot tell them apart.
 
