@@ -435,11 +435,11 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
   }`);
   const idOf = (response) => response.headers.get('x-but-why-request');
 
-  /** What the page would show for this number, which it got as JSON with the last of these requests. */
-  const cardOf = async ({ url, token }, requestIds, text) => {
+  /** The card a page of this server gets for a number that came as JSON with the last of these requests. */
+  const cardOf = async (port, requestIds, text) => {
     const shown = { text, locales: ['en-US'], rowHints: [], rival: false, literal: false, cut: false, evidence: [{ from: 'json', requestId: requestIds.at(-1),
       key: 'coins', siblings: { id: 'u1', coins: Number(text) }, distance: 99, row: 'none', passed: false, asProp: false }] };
-    const response = await fetch(`${url}/api/card`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    const response = await get(port, '/__but-why/api/card', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ requestIds, shown, label: 'Coins', page: '/', lang: 'en' }) });
     return response.json();
   };
@@ -457,11 +457,10 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     await get(webPort, '/api/set/20', { method: 'POST' });
     const read = await get(webPort, '/api/me');
     assert.deepEqual(await read.json(), { id: 'u1', coins: 20 });
-    const collector = app.collector();
-    assert.equal(collector.pid, pages.child.pid);
+    assert.equal(app.collector().pid, pages.child.pid);
     const write = { file: 'api.mjs', line: app.line('api.mjs', 'write') };
     const card = await until(async () => {
-      const found = await cardOf(collector, [idOf(opened), idOf(read)], '20');
+      const found = await cardOf(webPort, [idOf(opened), idOf(read)], '20');
       return found.writes?.length && found;
     }, 'the write on the card');
     assert.equal(card.source.kind, 'strong', JSON.stringify(card));
@@ -475,12 +474,13 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
 
     const closed = Date.now();
     await stopTree(pages.child);
-    const next = await until(() => existsSync(app.entry) && app.collector().pid === apis.child.pid && app.collector(), 'a new collector');
+    assert.equal((await cardOf(port, [randomUUID()], '20')).error, undefined);          // a question that comes right then is answered too
+    assert.equal(app.collector().pid, apis.child.pid);
     assert.ok(Date.now() - closed < 2_000);
     await get(port, '/api/set/30', { method: 'POST' });
     const again = await get(port, '/api/me');
     const later = await until(async () => {
-      const found = await cardOf(next, [idOf(again)], '30');
+      const found = await cardOf(port, [idOf(again)], '30');
       return found.writes?.length && found;
     }, 'the later write on the card');
     assert.equal(later.source.kind, 'strong');

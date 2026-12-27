@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { current, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { send } from './link.js';
+import { currentCollector, nextCollector, send } from './link.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
@@ -22,7 +22,7 @@ const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127\.0\.0\.1|\[::1\])(?::\d
 const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
 
 const ask = http.request;                                    // taken before the app or the tool changes it
-const collector = (): { url: string; token: string } => ({ url: process.env.BUT_WHY_URL ?? '', token: process.env.BUT_WHY_TOKEN ?? '' });
+const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
 
 /** Gives every request an id, tells the collector about it, connects the requests it leads to and puts the script into a page. */
@@ -224,22 +224,28 @@ function answerOwn(request: IncomingMessage, response: ServerResponse): true {
 
 /** Hands a question of the page on to the collector, with the key that the page never sees. */
 export function relay(request: IncomingMessage, response: ServerResponse): void {
-  const { url, token } = collector();
   const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
-  const question = ask(`${url}/${pathOf(request).slice(OWN.length)}`, {
-    method: 'POST',
-    agent: false,                                            // the app may have limited the shared one, or put a proxy into it
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-  }, (answer) => quietly(() => {
-    response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
-    pipeline(answer, response, () => {});
-  }));
-  // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-  question.on('error', (error) => quietly(() => {
-    if (!response.headersSent) response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
-  }));
-  response.on('close', () => question.destroy());
-  request.pipe(question);
+  const body: Buffer[] = [];
+  const put = (target: { url: string; token: string }, first: boolean): void => {
+    const question = ask(`${target.url}/${pathOf(request).slice(OWN.length)}`, {
+      method: 'POST',
+      agent: false,                                          // the app may have limited the shared one, or put a proxy into it
+      headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
+    }, (answer) => quietly(() => {
+      response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
+      pipeline(answer, response, () => {});
+    }));
+    question.on('error', (error) => quietly(async () => {
+      if (response.headersSent || response.destroyed) return;
+      const next = first ? await nextCollector(target) : null;
+      if (next) put(next, false);
+      // With status 200, as every error the collector tells: the browser writes any other into the app's console.
+      else response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
+    }));
+    response.on('close', () => question.destroy());
+    question.end(Buffer.concat(body));
+  };
+  request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(() => put(collector(), true)));
 }
 
 /** Tells the collector when a request of the app leads to another one, on a server that the tool watches or on this machine. */
