@@ -15,8 +15,9 @@ const register = fileURLToPath(new URL('./preload/register.cjs', import.meta.url
 export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const { command: text, tool } = systemTexts(env);
   const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
-  if (argv[0] === '--version') {
-    await new Promise<void>((resolve) => { process.stdout.write(`${ownVersion()}\n`, () => resolve()); });
+  const asked = ['--version', '-v'].includes(argv[0]!) ? ownVersion() : ['--help', '-h'].includes(argv[0]!) ? text.usage : null;
+  if (asked) {
+    await new Promise<void>((resolve) => { process.stdout.write(`${asked}\n`, () => resolve()); });
     return 0;
   }
   if (!argv[0] || argv[0].startsWith('-')) {
