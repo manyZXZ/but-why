@@ -234,6 +234,15 @@ test('the page asks while a query waits for a newer catalog: the answer knows th
   assert.match(await lastLine(collector), /1 write seen$/);
 });
 
+test('the page asks before the first catalog has come: the answer knows the query', async (t) => {
+  const collector = await start(t);
+  await collector.call('/events', { body: [...bought, write(20)] });          // the app's process still reads the catalog, on a connection of its own
+  const line = lastLine(collector);
+  await collector.call('/health');                           // by now the server has the question
+  await collector.call('/events', { body: [catalog] });
+  assert.match(await line, /1 write seen$/);
+});
+
 test('the process restarts: old writes stay, the new process answers readNow', async (t) => {
   const collector = await start(t);
   const app = (coins) => run(t, collector, `
