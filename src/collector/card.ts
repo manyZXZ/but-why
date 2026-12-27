@@ -18,7 +18,7 @@ export interface Card { source: Source; page: string; label: string | null; read
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
-  hasGaps: boolean;                                                                                            // a cause was left out because the history lacks something
+  hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
@@ -400,7 +400,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       }
       const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
       facts.diagnoses = diagnoseValue(...asked);
-      facts.hasGaps = isHeldBack(...asked);
+      facts.hasGaps = !facts.diagnoses.length && isHeldBack(...asked);
     }
   } else {
     const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);

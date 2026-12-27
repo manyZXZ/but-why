@@ -172,6 +172,8 @@ function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): stri
   if (writer) {
     const by = writer.requestId === null ? t.outsideCode : requestText(card, writer.requestId, t);
     parts.push(writer.how === 'deleted' ? t.thenDeleted(by) : t.thenWrote(by, knownValue(writer, t)));
+    // Not as what this write left: another one may have come after it.
+    if (writer.how !== 'deleted' && writer.value === undefined && now && 'stored' in now && card.unseen === 'no') parts.push(t.current(valueText(now.stored)));
   } else if (now && 'gone' in now) parts.push(card.unseen === 'yes' ? t.goneUnseen : card.unseen === 'maybe' ? `${t.gone} ${suspectText(card, t)}.` : t.gone);
   else if (now && 'stored' in now) {
     const value = valueText(now.stored);
