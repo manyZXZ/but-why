@@ -1,4 +1,5 @@
 // A plain server that writes its answers in all the ways real servers do.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { channel } from 'node:diagnostics_channel';
 import http from 'node:http';
 import { gzipSync } from 'node:zlib';
@@ -6,6 +7,7 @@ import { gzipSync } from 'node:zlib';
 const page = `<!doctype html><html lang="en"><head><title>Shop</title></head><body>${'Coins 20 '.repeat(200)}<p>END</p></body></html>`;
 const length = String(Buffer.byteLength(page));
 const self = `http://127.0.0.1:${process.env.PORT}`;
+const own = new AsyncLocalStorage();
 const later = () => new Promise((resolve) => setTimeout(resolve, Math.random() * 30));
 
 const routes = {
@@ -53,6 +55,10 @@ const routes = {
     response.setHeader('Content-Type', 'text/html');
     response.end(page);
   },
+  '/policy': (request, response, url) => {
+    response.setHeader('Content-Security-Policy', url.searchParams.getAll('is'));
+    response.writeHead(Number(url.searchParams.get('status') ?? 200), { 'Content-Type': 'text/html' }).end(page);
+  },
   '/json': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.end('{"html":"<head>"}'); },
   '/json-head': (request, response) => { response.writeHead(201, 'Made', Object.entries({ 'Content-Type': 'application/json', 'X-Case': '1', 'Set-Cookie': 'a=1' })).end('{}'); },
   '/json-parts': (request, response) => { response.setHeader('Content-Type', 'application/json'); response.write('{"a":'); response.end('1}'); },
@@ -86,6 +92,10 @@ const routes = {
     }
     response.writeHead(500, { 'X-Code': code }).end('no');
   },
+  // Node reports the end of a body in the context of the connection: here an app loses its own context.
+  '/own-context': (request, response) => {
+    own.run('own', () => request.resume().on('end', () => response.end(`${own.getStore()}`)));
+  },
   // Both are built from the raw headers when they are first read.
   '/headers': (request, response) => {
     const names = ['accept-encoding', 'if-none-match', 'if-modified-since'];
@@ -116,7 +126,7 @@ const routes = {
   },
 };
 
-http.createServer(async (request, response) => {
+const answer = async (request, response) => {
   const url = new URL(request.url, self);
   if (routes[url.pathname]) return routes[url.pathname](request, response, url);
   if (url.pathname.startsWith('/both/')) {
@@ -135,4 +145,7 @@ http.createServer(async (request, response) => {
   if (request.headers.origin) response.setHeader('Access-Control-Allow-Origin', '*');
   if (url.pathname === '/api/exposing') response.setHeader('Access-Control-Expose-Headers', 'X-Total');
   response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ got: body }));
-}).listen(Number(process.env.PORT));
+};
+http.createServer(answer).listen(Number(process.env.PORT));
+// To this one everybody seems to be a phone in the same network. A real one needs a network, and its address.
+http.createServer(answer).on('connection', (socket) => Object.defineProperty(socket, 'remoteAddress', { value: '::ffff:192.168.1.20' })).listen(Number(process.env.PHONE_PORT ?? 0));

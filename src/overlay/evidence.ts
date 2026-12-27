@@ -10,6 +10,7 @@ const BIG = 50;                                              // elements or fiel
 const MOST = 40;                                             // objects per text: more of them would be candidates anyway
 const CHECKS = 5_000;                                        // comparisons of rows per text
 const LONG = 2_000;                                          // the history keeps no longer text either
+const ITEMS = 1_000;                                         // single values in one array: a longer one is the data of a chart
 const FROM_JSON = 99;
 
 /** React's own data, as far as it is read here. */
@@ -23,8 +24,8 @@ type Maker = Fiber | ServerComponent;                        // what makes eleme
 const MAKERS = new Set([0, 1, 2, 9, 11, 14, 15]);            // functions, classes, context consumers, forwardRef, memo
 const CLASS = 1, TEXT = 6, FRAGMENT = 7;
 
-/** An array element on the way to an object. */
-interface Step { index: number; object: object; ids: string[] }
+/** An array element on the way to an object. `ids`: the values of its fields that look like an identity; `own`: without those that name something else, like `orderId`. */
+interface Step { index: number; object: object; ids: string[]; own: string[] }
 interface Held { object: Record<string, unknown>; path: Step[];
   root: boolean; deep: boolean;                              // root: the props themselves; deep: too deep to count
   ids: string[];                                             // the values of its fields that look like an identity
@@ -32,19 +33,25 @@ interface Held { object: Record<string, unknown>; path: Step[];
 interface Place { held: Held; key: string }
 /** Everything below one props object, one state, one context value, one JSON answer, or one big list in them. */
 interface Walk { start: object; places: Map<Scalar, Place[]>; children: Set<Scalar>;
+  items: Set<Scalar>;                                        // single values that stand in arrays
   rows: Map<string, Held[]>;                                 // the objects in arrays, by the values of their `ids`
   lacking: Map<string, Held[]>;                              // those of them without a certain field
   lengths: Set<string>; cut: boolean; found: Map<string, Found> }
 /** The places of one value in a walk, sorted once for all texts: a column of zeros has as many as the table has rows. */
 interface Found { direct: Place[]; inRows: Place[];          // direct: reached without an array
-  byId: Map<string, Place[]>;                                // those in rows, by the `ids` of the innermost one
+  byId: Map<string, Map<string, Place[]>>;                   // those in rows, by the `ids` of the innermost one, then by the name of the field
   positions: Set<number>;                                    // of these rows in their arrays
   named: boolean; deep: boolean }                            // named: an object with an identity is among them; deep: one was too deep to count
-/** What a component holds. */
-interface Holding { walks: Walk[]; bare: Set<Scalar> }       // bare: single values that are a state or a context of their own
+interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single values that are a state or a context of their own
+/** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
+interface Holding extends Part { props: Part; kept: Part }   // kept: in a state or a context
 interface Answer { requestId: string; walks: Walk[] }
+/** What one component or one answer has to say about a text. */
+interface Group { from: Evidence['from']; requestId: string | null; distance: number; walks: Walk[]; found: Found[];
+  handed: boolean; isState: boolean; named: boolean }        // handed: the component got the value alone
 
-const looksLikeId = (field: string): boolean => /^(id|key|slug|uuid)$|Id$|_id$/.test(field);
+const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
+const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
 const plainName = (field: string): string => field.replaceAll('_', '').toLowerCase();
 
 /** Only these are entered: touching the `params` of a Next.js page writes errors to the app's console. */
@@ -84,6 +91,7 @@ class Search {
   private left = OBJECTS;
   private readonly fibers = new Map<Fiber, Fiber | null>();
   private readonly holdings = new Map<Maker, Holding>();
+  private readonly given = new Map<unknown, Set<object>>();  // the props in what `root.render` got
   private readonly walks: Map<object, Walk[]>[] = [];          // by the depth they start at
   private readonly values = new ValueIndex<Scalar>();        // every value once: what a text can mean is worked out here
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
@@ -130,28 +138,51 @@ class Search {
     return chain;
   }
 
+  /** Whether `root.render` got this component, alone or inside others. Then no component made its props. */
+  isGiven(maker: Fiber): boolean {
+    let root = maker;
+    while (root.return) root = root.return;
+    const element: any = (root.stateNode?.current ?? root).memoizedState?.element;
+    let given = this.given.get(element);
+    if (!given) {
+      this.given.set(element, given = new Set());
+      const inside = [element];
+      for (const one of inside) {                            // it grows on the way
+        if (Array.isArray(one)) for (const item of one) inside.push(item);
+        else if (one?.props) {
+          given.add(one.props);
+          inside.push(one.props.children);
+        }
+      }
+    }
+    return given.has(maker.memoizedProps);
+  }
+
   holding(maker: Maker): Holding {
     let holding = this.holdings.get(maker);
     if (holding) return holding;
-    holding = { walks: [], bare: new Set() };
+    holding = { walks: [], bare: new Set(), props: { walks: [], bare: new Set() }, kept: { walks: [], bare: new Set() } };
     this.holdings.set(maker, holding);
     this.reads++;
-    const { walks, bare } = holding;
-    const add = (value: unknown, depth = 1): void => {
-      const single = scalar(value);
-      if (single !== undefined) this.keep(single, bare);
-      else if (isPlain(value)) join(walks, this.walk(value, depth));
+    const { props, kept } = holding;
+    const add = (value: unknown, part: Part | null, depth = 1): void => {
+      const single = scalar(value), walks = single === undefined && isPlain(value) ? this.walk(value, depth) : [];
+      for (const each of part ? [holding!, part] : [holding!]) {
+        if (single !== undefined) this.keep(single, each.bare);
+        join(each.walks, walks);
+      }
     };
     if (maker.tag === undefined) {
-      add(maker.props ?? undefined, 0);
+      add(maker.props ?? undefined, props, 0);
       return holding;
     }
-    add(maker.memoizedProps ?? undefined, 0);
-    if (maker.tag === CLASS) add(maker.memoizedState);
+    add(maker.memoizedProps ?? undefined, props, 0);
+    if (maker.tag === CLASS) add(maker.memoizedState, kept);
     else for (let hook = maker.memoizedState; hook && typeof hook === 'object' && 'memoizedState' in hook; hook = hook.next) {
-      if (!hook.memoizedState?.create) add(hook.memoizedState);          // `create`: an effect
+      // `create`: an effect. `queue`: a state, a reducer or a store outside of React; refs and memos have none.
+      if (!hook.memoizedState?.create) add(hook.memoizedState, hook.queue ? kept : null);
     }
-    for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue);
+    for (let context = maker.dependencies?.firstContext; context; context = context.next) add(context.memoizedValue, kept);
     return holding;
   }
 
@@ -166,6 +197,11 @@ class Search {
   meaning(text: string, locales: string[]): Scalar[] {
     if (this.meant?.text !== text || this.meant.reads !== this.reads) this.meant = { text, reads: this.reads, values: this.values.find(text, locales) };
     return this.meant.values;
+  }
+
+  /** Whether the value is anywhere in here, also where it says nothing about a row. */
+  has({ walks, bare }: Part, text: string, locales: string[]): boolean {
+    return this.meaning(text, locales).some((value) => bare.has(value) || walks.some(({ places, children, items }) => places.has(value) || children.has(value) || items.has(value)));
   }
 
   find(walk: Walk, text: string, locales: string[]): Found {
@@ -186,7 +222,11 @@ class Search {
       }
       found.inRows.push(place);
       found.positions.add(row.index);
-      for (const id of new Set(row.ids)) addTo(found.byId, id, place);
+      for (const id of new Set(row.ids)) {
+        let fields = found.byId.get(id);
+        if (!fields) found.byId.set(id, fields = new Map());
+        addTo(fields, plainName(place.key), place);
+      }
     }
     return found;
   }
@@ -198,28 +238,32 @@ class Search {
 
   /** Props start at depth 0. The first walk is that of the object itself, the others are those of the big lists in it. */
   private walk(start: object, depth: number): Walk[] {
-    const known = this.walks[depth] ??= new Map<object, Walk[]>(), before = known.get(start);
-    if (before) return before;
-    const walk: Walk = { start, places: new Map(), children: new Set(), rows: new Map(), lacking: new Map(), lengths: new Set(), cut: false, found: new Map() };
-    const walks = [walk], isProps = depth === 0, seen = new Set<object>();
+    const known = this.walks[depth] ??= new Map<object, Walk[]>(), ready = known.get(start);
+    if (ready) return ready;
+    const walk: Walk = { start, places: new Map(), children: new Set(), items: new Set(), rows: new Map(), lacking: new Map(), lengths: new Set(), cut: false, found: new Map() };
+    const walks = [walk], isProps = depth === 0;
+    // Twice at most: a row often gets its own object and the whole list, and both say something about it.
+    const seen = { direct: new Set<object>(), inRows: new Set<object>() };
     known.set(start, walks);
     this.reads++;
     let level: [object, Step[]][] = [[start, []]];
     for (; level.length; depth++) {
       const next: [object, Step[]][] = [];
       for (const [object, path] of level) {
-        if (seen.has(object)) continue;
+        const before = path.length ? seen.inRows : seen.direct;
+        if (before.has(object)) continue;
         if (this.left === 0) {
           walk.cut = true;
           return walks;
         }
         this.left--;
-        seen.add(object);
+        before.add(object);
         if (Array.isArray(object)) {
           walk.lengths.add(String(object.length));
           for (const index of Object.keys(object)) {         // by its keys: an array can be long and nearly empty
-            const value = read(object, index);
-            if (isPlain(value)) next.push([value, [...path, { index: Number(index), object: value, ids: [] }]]);
+            const value = read(object, index), single = object.length > ITEMS ? undefined : scalar(value);
+            if (single !== undefined) this.keep(single, walk.items);
+            else if (isPlain(value)) next.push([value, [...path, { index: Number(index), object: value, ids: [], own: [] }]]);
           }
           continue;
         }
@@ -242,6 +286,7 @@ class Search {
           } else if (single !== null) {
             if (addTo(walk.places, single, { held, key: field })) this.values.add(single, single);
             if (looksLikeId(field)) held.ids.push(String(single));
+            if (inArray && isOwnId(field)) step.own.push(String(single));
           }
         }
         if (inArray) for (const id of new Set(held.ids)) addTo(walk.rows, id, held);
@@ -270,6 +315,11 @@ function tied(path: Step[], keys: string[]): number[] | null {
     used.push(at++);
   }
   return used;
+}
+
+/** Whether the element that is tied to this key is what the key stands for. Else it only refers to that. */
+function isItself(path: Step[], used: number[], at: number, keys: string[]): boolean {
+  return path[path.length - 1 - used.indexOf(at)]!.own.includes(keys[at]!);
 }
 
 function siblingsOf(held: Held): Record<string, Scalar> {
@@ -319,22 +369,50 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   const keys: string[] = [];                                 // without those that only count the rows
   for (let at = fiber; at; at = search.parent(at)) if (at.key !== null && at.key !== String(at.index)) keys.push(at.key);
 
-  const evidence: Evidence[] = [], loose: Evidence[] = [];
+  const groups: Group[] = [];
   let cut = false, checks = CHECKS;
+  const look = (walks: Walk[]): Found[] => {
+    const found = walks.map((walk) => search.find(walk, shown, locales));
+    cut ||= walks.some((walk) => walk.cut) || found.some(({ deep }) => deep);
+    return found;
+  };
+  const isIn = (values: Set<Scalar>): boolean => search.meaning(shown, locales).some((value) => values.has(value));
+  const makers = fiber ? search.makers(fiber) : [];
+  for (const [i, maker] of makers.entries()) {
+    const { walks, bare } = search.holding(maker), found = look(walks), roots = found.flatMap(({ direct }) => direct.filter(({ held }) => held.root));
+    const handed = roots.length > 0 || walks.some(({ children }) => isIn(children)), isState = isIn(bare);
+    if (!handed && !isState && !found.some(({ direct, inRows }) => direct.length || inRows.length)) break;
+    groups.push({ from: 'react', requestId: null, distance: i + 1, walks, found, handed, isState,
+      named: handed ? roots.some(({ held }) => held.ids.length) : found.some(({ named }) => named) });
+  }
+  const answers = search.answers(requests), all = answers.flatMap(({ walks }) => walks);
+  for (const { requestId, walks } of answers) groups.push({ from: 'json', requestId, distance: FROM_JSON, walks: all, found: look(walks), handed: false, isState: false, named: false });
+
   const isBound = ({ held, key }: Place, walks: Walk[]): boolean => {
+    if (--checks < 0) return false;
     const used = tied(held.path, keys);
     if (!used) return false;
     // Orders and users may carry the same numbers. Then nobody knows which of the two a key means.
-    for (const id of keys.slice(0, used[0]! + 1)) for (const walk of walks) for (const other of rowsLacking(key, id, walk)) {
+    // The lines of an order carry its number too, but as `orderId`: they do not make the order doubtful.
+    const near = used[0]!, itself = isItself(held.path, used, near, keys);
+    for (const id of keys.slice(0, near + 1)) for (const walk of walks) for (const other of rowsLacking(key, id, walk)) {
       if (--checks < 0) return false;
       const its = held.path.some((step) => step.object === other.object) ? null : tied(other.path, keys);
-      if (its && used.every((at) => its.includes(at))) return false;
+      if (its && used.every((at) => its.includes(at)) && (!itself || isItself(other.path, its, near, keys))) return false;
     }
     return true;
   };
-  /** Returns the names under which the value stands in objects that count. */
-  const collect = (found: Found[], walks: Walk[], from: Evidence['from'], requestId: string | null, distance: number, handed: boolean): Set<string> => {
-    const names = new Set<string>();
+  // All lines of an order carry its id, so each of them is tied to the key of the order. The one that is tied to a nearer key stands in this row.
+  const nearest = new Map<string, number>();                 // by the name of the field
+  for (const { walks, found } of groups) for (const { byId } of found) keys.forEach((key, at) => byId.get(key)?.forEach((places, name) => {
+    if ((nearest.get(name) ?? keys.length) > at && places.some((place) => isBound(place, walks))) nearest.set(name, at);
+  }));
+
+  const evidence: Evidence[] = [], loose: Evidence[] = [], main = groups.find(({ named }) => named);
+  const count = String(Number(shown)) === shown ? Number(shown) : null;
+  let rival = keys.includes(shown);
+  for (const group of groups) {
+    const { from, requestId, distance, walks, found, handed } = group, names = new Set<string>();
     const add = (place: Place, row: Evidence['row']): boolean => {
       const list = row === 'loose' ? loose : evidence, passed = handed && !place.held.root;
       if (list.length === MOST) {
@@ -349,42 +427,37 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       direct.every((place) => add(place, 'none'));
       const tried = new Set<Place>();
       // From the inside out: the row of this text comes first.
-      keys.every((key) => (byId.get(key) ?? []).every((place) => {
-        if (tried.has(place)) return true;
-        if (--checks < 0) return false;
-        tried.add(place);
-        return isBound(place, walks) ? add(place, 'bound') : add(place, 'loose') || true;
+      keys.forEach((key, at) => byId.get(key)?.forEach((places, name) => {
+        const isNearest = nearest.get(name) === at;
+        places.every((place) => {
+          if (tried.has(place)) return true;
+          if (checks < 0) return false;
+          tried.add(place);
+          return isNearest && isBound(place, walks) ? add(place, 'bound') : add(place, 'loose') || isNearest;
+        });
       }));
       inRows.every((place) => tried.has(place) || add(place, 'loose'));
     }
-    return names;
-  };
-
-  let rival = keys.includes(shown), nearest = false;
-  const count = String(Number(shown)) === shown ? Number(shown) : null;
-  for (const [i, maker] of (fiber ? search.makers(fiber) : []).entries()) {
-    const { walks, bare } = search.holding(maker);
-    const found = walks.map((walk) => search.find(walk, shown, locales)), roots = found.flatMap(({ direct }) => direct.filter(({ held }) => held.root));
-    const isIn = (values: Set<Scalar>): boolean => search.meaning(shown, locales).some((value) => values.has(value));
-    const handed = roots.length > 0 || walks.some(({ children }) => isIn(children)), isState = isIn(bare);
-    cut ||= walks.some((walk) => walk.cut) || found.some(({ deep }) => deep);
-    if (!handed && !isState && !found.some(({ direct, inRows }) => direct.length || inRows.length)) break;
-    const names = collect(found, walks, 'react', null, i + 1, handed);
-    if (!nearest && (handed ? roots.some(({ held }) => held.ids.length) : found.some(({ named }) => named))) {
-      nearest = true;
-      rival ||= isState || names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
-        || (count !== null && found.some(({ positions }) => positions.has(count) || positions.has(count - 1)));
-    }
-  }
-  const answers = search.answers(requests), all = answers.flatMap(({ walks }) => walks);
-  for (const { requestId, walks } of answers) {
-    const found = walks.map((walk) => search.find(walk, shown, locales));
-    cut ||= walks.some((walk) => walk.cut) || found.some(({ deep }) => deep);
-    collect(found, all, 'json', requestId, FROM_JSON, false);
+    if (group === main) rival ||= group.isState || names.size > 1 || walks.some(({ lengths }) => lengths.has(shown))
+      || (count !== null && found.some(({ positions }) => positions.has(count) || positions.has(count - 1)));
   }
   cut ||= checks < 0;
+  const originOf = (): Shown['origin'] => {
+    if (!start) return 'server';                             // no React around the text
+    let at = 0;
+    for (; at < makers.length; at++) {
+      const { props, kept } = search.holding(makers[at]!);
+      if (search.has(kept, shown, locales)) return 'state';
+      if (!search.has(props, shown, locales)) break;
+    }
+    // The first one without the value made the props of the last one with it, or the text itself.
+    if (makers.slice(0, at + 1).some(({ tag }) => tag === undefined)) return 'server';
+    // The Pages Router of Next.js renders the whole app with the data of the page. An element in a table of routes has no maker either, but its props are written in the code.
+    const last = makers[at - 1];
+    return last?.tag !== undefined && search.isGiven(last) ? 'server' : null;
+  };
   const literal = fiber !== null && /^\d[\d\s]*$/.test(shown) && gotString(node, fiber, search);
-  return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut };
+  return { evidence: [...evidence, ...loose], rowHints: keys, rival, literal, cut, origin: originOf() };
 }
 
 const LABEL = 40;

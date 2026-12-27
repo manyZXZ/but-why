@@ -39,9 +39,10 @@ async function remember({ store }: Sources, events: Initiator[]): Promise<void> 
 }
 
 function shownOf(value: unknown): Shown {
-  const { text, locales, evidence, rowHints, rival, literal, cut } = (value ?? {}) as Record<string, unknown>;
+  const { text, locales, evidence, rowHints, rival, literal, cut, origin } = (value ?? {}) as Record<string, unknown>;
   return { text: orNull(text) ?? '', locales: listOf(locales).filter(isText), evidence: listOf(evidence) as Shown['evidence'],
-    rowHints: listOf(rowHints).filter(isText), rival: rival === true, literal: literal === true, cut: cut === true };
+    rowHints: listOf(rowHints).filter(isText), rival: rival === true, literal: literal === true, cut: cut === true,
+    origin: origin === 'server' || origin === null ? origin : 'state' };   // not told: nothing speaks against a state
 }
 
 /** The page that asks. */

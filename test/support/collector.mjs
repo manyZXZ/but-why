@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { until } from './app.mjs';
 
-/** A collector with everything link.ts talks to. It answers each `/events` after `delay` ms. `ask` sends a command and waits for the answer. */
-export async function startCollector(t, { host = '127.0.0.1', delay = 0 } = {}) {
+/**
+ * A collector with everything link.ts talks to. It answers each `/events` after `delay` ms. `ask` sends a command and waits for the answer.
+ * `silent`: which batches, counted from 1, it takes without an answer: the connection breaks.
+ */
+export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent = [] } = {}) {
   const token = randomUUID();
-  const it = { token, events: [], batches: [], headers: null, atOnce: 0, answers: [], streams: [], done: [] };
+  const it = { token, events: [], batches: [], numbers: [], headers: null, atOnce: 0, answers: [], streams: [], done: [] };
   let open = 0;
   const server = http.createServer((request, response) => {
     let body = '';
@@ -26,9 +29,11 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0 } = {}) 
       setTimeout(() => {
         open--;
         it.batches.push(content);
+        it.numbers.push(request.headers['x-but-why-batch']);
         it.events.push(...content);
         it.done.push(...content.map((event) => event.t));
-        response.end();
+        if (silent.includes(it.batches.length)) request.socket.destroy();
+        else response.end();
       }, delay);
     });
   }).listen(0, host);

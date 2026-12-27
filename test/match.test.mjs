@@ -74,7 +74,7 @@ test('loose, rival, cut, or a literal number: weak instead of strong', () => {
   for (const [evidence, more] of [[{ row: 'loose' }, {}], [{}, { rival: true }], [{}, { cut: true }], [{}, { literal: true }]]) {
     const source = ask(show(20, [coins('u2', evidence)], more), two);
     assert.equal(say(source), 'weak users.coins[u2]');
-    assert.equal(source.confirmed, true);
+    assert.equal(source.confirmed, evidence.row !== 'loose');
   }
   const bigint = row('users', 'u2', { coins: '20' });      // the driver gives a bigint as text, so the page has a string too
   is('strong users.coins[u2]', show(20, [coins('u2')], { literal: true }), bigint);
@@ -148,6 +148,48 @@ test('a second object in the same component holds the value too: candidates; wit
   is('weak users.coins[u2]', show(20, evidence), u2);
   is('strong users.coins[u2]', show(20, [evidence[0], object('total', { total: 20 }, { distance: 2 })]), two);
   for (const more of [{ row: 'loose' }, { passed: true }, { from: 'json', requestId: 'page' }]) is('strong users.coins[u2]', show(20, [evidence[0], object('total', { total: 20 }, more)]), two);
+});
+
+test('a nearer object holds the value and does not confirm the cell: weak, or candidates if another cell fits', () => {
+  // a shop with fixed packs; the signed-in user happens to have as many coins as the small pack costs
+  const pack = (more) => object('price', { id: 'small', title: 'Small pack', price: 20 }, more), answer = json('coins', { id: 'u1', name: 'Ali', coins: 20 });
+  const about = (evidence, reads = u1) => { const source = ask(show(20, evidence, { rowHints: ['small'] }), reads); return [say(source), source.confirmed]; };
+  assert.deepEqual(about([pack(), coins('u1', { distance: 2 }), answer]), ['weak users.coins[u1]', true]);
+  assert.deepEqual(about([pack(), answer]), ['weak users.coins[u1]', false]);
+  assert.deepEqual(about([pack({ row: 'loose' }), answer]), ['weak users.coins[u1]', false]);
+  assert.deepEqual(about([object('price', { title: 'Small pack', price: 20 }, { asProp: true }), answer]), ['weak users.coins[u1]', false]);
+  is('candidates users.coins[u1] users.coins[u2]', show(20, [pack(), coins('u1', { distance: 2 })]), two);
+  is('weak users.coins[u1]', show(20, [pack(), coins('u1', { distance: 2 })], { rowHints: ['small', 'u1'] }), two);
+  // <Stat label="Coins" value={me.coins} /> only hands the value on
+  for (const more of [{ asProp: true }, { passed: true }]) is('strong users.coins[u1]', show(20, [object('value', { label: 'Coins', value: 20 }, more), coins('u1', { distance: 2 })]), two);
+});
+
+test('a JSON answer shows only that the page once received the value: found, but not confirmed', () => {
+  // the order was "pending" and is "shipped" now; "pending" is also the text of a button
+  const order = (status) => ({ id: 12, status, customer: 'Ali' }), answer = (status, requestId, more) => json('status', order(status), { requestId, ...more });
+  const open = row('orders', 12, order('pending'), { requestId: 'open' }), ship = row('orders', 12, order('shipped'), { requestId: 'ship', fromWrite: true, site: { file: 'app/api/route.ts', line: 14 } });
+  const about = (text, evidence, more) => { const source = ask(show(text, evidence, more), [...open, ...ship], { page: ['open', 'ship'], requests: { ship: { method: 'PUT' } } }); return [say(source), source.confirmed]; };
+  assert.deepEqual(about('shipped', [object('status', order('shipped')), answer('shipped', 'ship')]), ['strong orders.status[12]', true]);
+  assert.deepEqual(about('pending', [answer('pending', 'open')]), ['strong orders.status[12]', false]);
+  assert.deepEqual(about('pending', [answer('pending', 'open')], { rowHints: ['pending'], rival: true }), ['weak orders.status[12]', false]);
+  assert.deepEqual(about('pending', [answer('pending', 'open', { row: 'loose' })], { rowHints: ['pending'], rival: true }), ['weak orders.status[12]', false]);
+  assert.deepEqual(about('pending', []), ['weak orders.status[12]', false]);
+  // several answers confirm a cell, the key above the text picks one
+  const picked = (evidence) => ask(show(20, evidence, { rowHints: ['u2'] }), two);
+  assert.deepEqual([picked([json('coins', { id: 'u1', coins: 20 }), json('coins', { id: 'u2', coins: 20 })])].map((source) => [say(source), source.confirmed]), [['weak users.coins[u2]', false]]);
+  assert.deepEqual([picked([coins('u1'), coins('u2')])].map((source) => [say(source), source.confirmed]), [['weak users.coins[u2]', true]]);
+});
+
+test('the value on screen lives nowhere: at most weak, unless a React object confirms the cell', () => {
+  const answer = json('coins', { id: 'u2', name: 'Bora', coins: 20 });
+  is('weak users.coins[u2]', show(20, [answer], { origin: null }), two);
+  for (const origin of ['state', 'server', undefined]) is('strong users.coins[u2]', show(20, [answer], { origin }), two);
+  // const user = use(load('/api/me')) with the promise kept in a module: no state holds the value, the props of <Coins user={user} /> do
+  const source = ask(show(20, [coins('u2'), answer], { origin: null }), two);
+  assert.deepEqual([say(source), source.confirmed], ['strong users.coins[u2]', true]);
+  is('weak users.coins[u2]', show(20, [coins('u2', { row: 'loose' }), answer], { origin: null }), two);
+  is('candidates users.coins[u1] users.coins[u2]', show(20, [], { origin: null }), two);
+  is('cache users.coins[u2]', show(20, [coins('u2')], { origin: null }), row('users', 'u2', { coins: 20 }, { requestId: 'before' }));
 });
 
 test('a cell of another table with the same name and an unknown row: candidates', () => {
@@ -235,6 +277,7 @@ test('an older request read it: cache, also when another path filled the cache',
   // a cached list: only the object of this row is tied to a key above the text
   const list = [1, 2].map((id) => object('price', { id, price: 30 }, { row: id === 2 ? 'bound' : 'loose' }));
   is('cache items.price[2]', show(30, list), [...before(1, 30), ...before(2, 30)]);
+  assert.equal(ask(show(30, [list[0]]), [...before(1, 30), ...before(2, 30)]).confirmed, false);
 });
 
 test('the request read only the session, the value came from a cache: cache, not computed', () => {

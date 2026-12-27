@@ -7,6 +7,7 @@ const en = {
     off: (reason: string) => `switched off, your app goes on without it (${reason})`,
     production: 'NODE_ENV is production',
     noReader: (reason: string) => `could not read your database on a connection of its own, so values have no source until it can (${reason})`,
+    noScript: (path: string) => `cannot work on ${path}, the page's Content-Security-Policy does not let it in`,
   },
   /** The command `but-why`. */
   command: {
@@ -18,7 +19,9 @@ const en = {
     noServer: 'I did not see the server; package.json may be setting NODE_OPTIONS again',
     noQuery: (library: string) => `${library} is in the project, but I have not seen a query of it yet`,
     production: 'NODE_ENV is production, so I watch nothing',
+    oldNode: (version: string) => `Node ${version} is not watched; I need 22.15 or newer, without --no-experimental-require-module`,
     notStarted: (command: string, reason: string) => `could not start ${command} (${reason})`,
+    lineBreak: 'cmd.exe drops everything after a line break in an argument; put that text into a file',
   },
   /** The card, the last action and the text for the AI. */
   card: {
@@ -119,6 +122,7 @@ const tr: typeof en = {
     off: (reason: string) => `kendini kapattı, uygulaman onsuz sürüyor (${reason})`,
     production: 'NODE_ENV production oldu',
     noReader: (reason: string) => `veritabanını kendi bağlantısından okuyamadı, okuyana kadar değerlerin kaynağı görünmez (${reason})`,
+    noScript: (path: string) => `${path} sayfasında çalışamaz, sayfanın Content-Security-Policy başlığı ona izin vermiyor`,
   },
   command: {
     usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev',
@@ -129,7 +133,9 @@ const tr: typeof en = {
     noServer: "sunucuyu göremedim; package.json NODE_OPTIONS'ı yeniden yazıyor olabilir",
     noQuery: (library: string) => `${library} projede var, henüz bir sorgusunu görmedim`,
     production: 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum',
+    oldNode: (version: string) => `Node ${version} izlenmiyor; bana 22.15 ya da daha yenisi gerek, --no-experimental-require-module olmadan`,
     notStarted: (command: string, reason: string) => `${command} açılamadı (${reason})`,
+    lineBreak: 'cmd.exe bir argümandaki satır sonundan sonrasını atıyor; o metni bir dosyaya koy',
   },
   card: {
     title: (value: string) => `Neden ${value}?`,

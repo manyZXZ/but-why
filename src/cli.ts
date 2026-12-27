@@ -19,6 +19,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     process.stderr.write(`${text.usage}\n`);
     return 1;
   }
+  if (process.platform === 'win32' && argv.some((arg) => /[\r\n]/.test(arg))) {
+    say(text.notStarted(argv[0], text.lineBreak));
+    return 1;
+  }
 
   const run = randomUUID();
   const folder = realpathSync(process.cwd());
@@ -37,6 +41,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
   process.on('uncaughtException', fail);
   try {
     if (env.NODE_ENV === 'production') say(text.production);
+    else if (!canWatch()) say(text.oldNode(process.versions.node));
     else {
       lines.start(packagesOf(folder), UNWATCHED);
       shared = await joinCollector(run, (event) => lines.heard(event), fail).catch((error: unknown) => {
@@ -57,6 +62,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     await shared?.leave().catch(() => {});
     process.off('uncaughtException', fail);
   }
+}
+
+/** The same check stands in register.cts: a Node that fails it cannot import this one. */
+function canWatch(): boolean {
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+  return (major > 22 || (major === 22 && minor >= 15)) && process.features.require_module;
 }
 
 /** The names of the packages that the nearest package.json asks for. */
