@@ -1,5 +1,5 @@
 // A server with one path for each thing that `pg.test.mjs` looks at. "// <name>" marks the line of a query.
-// It needs a table: things (id int primary key, name text).
+// It needs an empty table: notes (id int primary key, name text).
 import http from 'node:http';
 import pg from 'pg';
 
@@ -11,12 +11,16 @@ single.on('connect', (client) => { client.query("set application_name = 'listene
 
 async function inTransaction(end, work) {
   const client = await pool.connect();
+  let error;
   try {
     await client.query('BEGIN');
     await work(client);
     return (await client.query(end)).command;
+  } catch (reason) {
+    error = reason;
+    throw reason;
   } finally {
-    client.release();
+    client.release(error);
   }
 }
 
@@ -32,8 +36,8 @@ const nested = (id) => new Promise((resolve, reject) => {
 });
 
 const routes = {
-  '/commit': () => inTransaction('COMMIT', (client) => client.query("insert into things values (1, 'one') on conflict do nothing")),
-  '/rollback': () => inTransaction('ROLLBACK', (client) => client.query("insert into things values (2, 'two')")),
+  '/commit': () => inTransaction('COMMIT', (client) => client.query("insert into notes values (1, 'one') on conflict do nothing")),
+  '/rollback': () => inTransaction('ROLLBACK', (client) => client.query("insert into notes values (2, 'two')")),
   '/failed-commit': () => inTransaction('COMMIT', (client) => client.query('select nope').catch(() => {})),
   '/savepoints': () => inTransaction('end;', async (client) => {
     for (const text of ['SAVEPOINT "My ""Point"', 'savepoint Mixed;', '/* a note */ ROLLBACK WORK TO SAVEPOINT "My ""Point"', 'SAVEPOINT MIXED',
@@ -49,14 +53,14 @@ const routes = {
     client.on('error', () => {});
     await client.connect();
     const { rows: [{ pid }] } = await client.query('select pg_backend_pid() as pid');
-    await client.query("start transaction; insert into things values (3, 'three')");
+    await client.query("start transaction; insert into notes values (3, 'three')");
     const gone = new Promise((resolve) => { client.once('end', resolve); });
     await pool.query('select pg_terminate_backend($1)', [pid]);
     await gone;
   },
   '/several': async () => {
     const client = await pool.connect();
-    await client.query("begin; insert into things values (4, 'a;b') on conflict do nothing; commit; select 1 as a; select 2 as b, 3 as c");
+    await client.query("begin; insert into notes values (4, 'a;b') on conflict do nothing; commit; select 1 as a; select 2 as b, 3 as c");
     client.release();
   },
   '/many': async () => (await pool.query('select n from generate_series(1, 10000) n')).rows.length,
