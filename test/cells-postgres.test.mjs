@@ -48,6 +48,27 @@ async function now({ schema, table, key, column }) {
   return rows[0] && storedText(rows[0].value, type);
 }
 
+/** Every cell of the database with its text. */
+async function everything() {
+  const cells = new Map();
+  for (const name of new Set(catalog.columns.map(({ schema, table }) => `${schema}.${table}`))) {
+    const columns = catalog.columns.filter((one) => `${one.schema}.${one.table}` === name);
+    const { rows } = await database.sql(`select ${columns.map(({ column }) => `"${column}"::text`)} from ${name}`);
+    for (const row of rows) {
+      const key = columns.filter((one) => one.primaryKey).map(({ column }) => row[column]).join('+');
+      for (const { column } of columns) cells.set(`${name}.${key}.${column}`, row[column]);
+    }
+  }
+  return cells;
+}
+
+/** The cells that changed although no write says so. */
+function unseen(before, after, { writes, tableWrites }) {
+  const said = new Set(writes.map(({ cell }) => `${cell.schema}.${cell.table}.${Object.values(cell.key).join('+')}.${cell.column}`));
+  return [...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name) && !said.has(name)
+    && !tableWrites.some(({ table, columns, rows }) => rows !== 0 && name.startsWith(`${table.schema}.${table.table}.`) && (!columns || columns.includes(name.split('.').at(-1)))));
+}
+
 before(async () => {
   database = await startPostgres();
   await database.sql(`create type mood as enum ('happy', 'sad');
@@ -131,10 +152,13 @@ const statements = [
   ['delete from orders using users where users.id = orders.user_id and users.id = $1 returning orders.id', ['u2'], 3, 0],
 ];
 
-test('whatever is said about a row of a real Postgres is true there', async () => {
+test('whatever is said about a row of a real Postgres is true there, and no change goes without a word', async () => {
   for (const [text, params, writes, reads] of statements) {
+    const before = await everything();
     await client.query(text, params);
     const changes = await sqlCells(events.at(-1), catalog), seen = changes.reads.filter((one) => one.cell.key);
+    // With a new key it is another row for us: what stayed the same in it was not written.
+    if (!text.startsWith('update users set id =')) assert.deepEqual(unseen(before, await everything(), changes), [], text);
     for (const { cell, stored, how } of changes.writes) {
       const held = await now(cell);
       if (how === 'deleted') assert.equal(held, undefined, `${text}: ${JSON.stringify(cell)} is still there`);
