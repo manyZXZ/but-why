@@ -111,8 +111,24 @@ test('one table with other columns, and texts without a table: that makes no lin
   const w = orders().request('open', 'GET /orders');
   const texts = [READ, 'select status from orders', 'select id from archive.orders order by id limit $1', 'begin', 'set local lock_timeout = 100', 'select 1',
     "select set_config('app.user', $1, true)", 'commit', 'nonsense'];
-  for (const text of texts) w.sql('open', [HELPER, PAGE], text);
+  // Each from a line of its own: with a second kind the queries would belong to those.
+  for (const [i, text] of texts.entries()) w.sql('open', [HELPER, `app/orders/page.tsx:${i + 1}`], text);
   assert.deepEqual(new Set(await linesOf(w, 'open')), new Set([HELPER]));
+});
+
+test('Prisma: model and action are the kind. Raw SQL that the event does not show, and what Drizzle made of a query, are none', async () => {
+  const lines = new Lines(), helper = { file: 'lib/repository.ts', line: 8, spot: '1' };
+  const send = async (line, via, model, action) => {
+    const { site } = await lines.place({ t: 'objects', via, model, action, site: null, stack: [helper, { file: 'app.ts', line, spot: `${line}` }] });
+    return site;
+  };
+  const first = await send(1, 'prisma', 'User', 'findUnique');
+  await send(2, 'prisma', 'User', 'findUnique');
+  await send(3, 'prisma', null, 'queryRaw');
+  await send(4, 'drizzle', 'orders', 'findMany');
+  assert.deepEqual(first, { file: 'lib/repository.ts', line: 8 });
+  await send(5, 'prisma', 'Order', 'findUnique');
+  assert.deepEqual(first, { file: 'app.ts', line: 1 });
 });
 
 test('every line of the stack sends several kinds: the one with the fewest, of two the inner one', async () => {
@@ -130,7 +146,8 @@ test('after an edit a helper is still known in its new line, and another query i
   const LIST = 'lib/queries.ts:11', SHOP = 'app/shop/page.tsx:3', HOME = 'app/page.tsx:5', w = orders().request('before', 'GET /').request('after', 'GET /');
   w.sql('before', [`${LIST}@1`, SHOP], READ).sql('after', [`${LIST}@2`, HOME], 'select name from users');
   assert.deepEqual([await linesOf(w, 'before'), await linesOf(w, 'after')], [[LIST], [LIST]]);
-  w.sql('before', [HELPER, PAGE], READ).sql('before', [HELPER, ACTION], WRITE).request('later', 'GET /').sql('later', ['lib/db.ts:7', PAGE], READ);
+  w.sql('before', ['lib/db.ts:6@one', PAGE], READ).sql('before', ['lib/db.ts:6@one', ACTION], WRITE);
+  w.request('later', 'GET /').sql('later', ['lib/db.ts:7@one', PAGE], READ);
   assert.deepEqual(await linesOf(w, 'later'), [PAGE]);
 });
 
