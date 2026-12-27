@@ -309,6 +309,13 @@ test('an older request read it: cache, also when another path filled the cache',
   assert.equal(say(alone), 'cache items.price[1]');
   assert.equal(alone.confirmed, false);
   is('candidates items.price[1] items.price[2]', show(30), [...before(1, 30), ...before(2, 30)]);
+  // "Payment due within 30 days": nothing on this page has the number, and an earlier page had one like it.
+  const sentence = { sentence: true, literal: true, origin: null }, silent = ask(show(30, [], sentence), [...before(1, 30), ...row('orders', 30, { id: 30 }, { requestId: 'shop' })]);
+  assert.deepEqual([say(silent), silent.place], ['missing', undefined]);
+  is('missing', show(30, [], sentence), [...before(1, 30), ...before(2, 30)]);
+  is('cache items.price[1]', show(30, [], { ...sentence, sentence: false }), before(1, 30));
+  is('cache items.price[1]', show(30, [object('price', { id: 1, price: 30 })], sentence), [...before(1, 30), ...before(2, 30)]);    // an object on the page has it
+  is('weak items.price[1]', show(30, [], sentence), row('items', 1, { price: 30 }));                                            // the page read it
   // a cached list: only the object of this row is tied to a key above the text
   const list = [1, 2].map((id) => object('price', { id, price: 30 }, { row: id === 2 ? 'bound' : 'loose' }));
   is('cache items.price[2]', show(30, list), [...before(1, 30), ...before(2, 30)]);

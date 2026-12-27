@@ -15,6 +15,7 @@ export interface Evidence { from: 'json' | 'react'; requestId: string | null;
   itemKey: string | null }
 export interface Shown { text: string; locales: string[]; evidence: Evidence[]; rowHints: string[];   // rowHints: the React keys above, from the inside out
   rival: boolean; literal: boolean; cut: boolean;            // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
+  sentence: boolean;                                         // literal, and the number stands in the middle of a sentence: "Payment due within 30 days"
   /**
    * Where the value on screen lives. `state`: a component around the text holds it in a state or a context. `server`: a server
    * component made the text or handed the value over, the whole app was rendered with it (`getServerSideProps`), or the page has no React.

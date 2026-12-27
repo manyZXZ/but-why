@@ -152,6 +152,16 @@ function Buttons() {
   </p>;
 }
 
+function Sentences() {
+  const [days] = useState(30);
+  return <div>
+    <p>Price per seat: <b>€12.50</b></p>
+    <p data-t="due">Payment due within 30 days.</p> <p data-t="turkish">Ödeme 30 gün içinde yapılmalı.</p> <p data-t="made">{`You have ${days} coins`}</p>
+    <p data-t="unit">30 coins</p> <p data-t="alone">30</p> <p data-t="name">Price per seat 30</p> <p data-t="short">Level 30 reached</p> <p data-t="money">Free shipping over €30 for you</p>
+    <p>You have <b data-t="own">{days}</b> coins left</p>
+  </div>;
+}
+
 function Shop() {
   const [user, setUser] = useState({ id: 'u1', coins: 50 });
   const [prices] = useState([{ id: 'p1', coins: 40 }, { id: 'p2', coins: 30 }, { id: 'p3', coins: 20 }]);
@@ -350,6 +360,6 @@ function BigRows() {
   return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
 }
 
-const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Rooms, Shortened, LoneNumber, Unlabelled, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Shop, Stops, Far, Near,
+const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Rooms, Shortened, LoneNumber, Unlabelled, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Sentences, Shop, Stops, Far, Near,
   Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

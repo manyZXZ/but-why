@@ -58,7 +58,9 @@ class Match {
   source(fed: CellRead[], older: CellRead[], incomplete: boolean): Source {
     const cells = this.fits(fed, true);
     let before: Fit[] | undefined;
-    const earlier = () => before ??= this.fits(older, false);
+    // "Payment due within 30 days": if nothing on this page has the number, an earlier page that had one like it says nothing.
+    const isPlainText = this.shown.sentence && !this.holders.length;
+    const earlier = () => before ??= isPlainText ? [] : this.fits(older, false);
     // Props like { id: order.id, coins } may carry the key of something else. An object further up that confirms a cell knows better.
     const props = this.holders.filter((h) => h.asProp);
     if (props.length && [...cells, ...earlier()].some(({ proofs }) => proofs.some((h) => isShown(h) && !h.asProp))) for (const holder of props) holder.counts = false;

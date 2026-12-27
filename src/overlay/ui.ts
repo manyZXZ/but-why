@@ -266,9 +266,9 @@ export function startUi(): void {
         asked = null;
         return show(only(words.formField), plain, field!.getBoundingClientRect());
       }
-      const locales = pageLocales(), clips: Clips = new Map(), label = labelFor(node);
+      const locales = pageLocales(), clips: Clips = new Map();
       beginSearch();
-      answer(piecesAt(node, x, y, locales).map((piece) => ({ piece, label, shown: shownFor(piece, locales),
+      answer(piecesAt(node, x, y, locales).map((piece) => ({ piece, label: labelFor(node, piece.text), shown: shownFor(piece, locales),
         anchor: areasOf(piece, clips).find((area) => y >= area.top && y <= area.bottom) ?? { left: x, right: x, top: y, bottom: y } })));
     });
   }
