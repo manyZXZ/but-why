@@ -332,6 +332,31 @@ describe('but-why', { concurrency: 4 }, () => {
     assert.deepEqual(terminal.lines(), ['izlenecek: Drizzle, Prisma', 'Prisma projede var, henüz bir sorgusunu görmedim']);
   });
 
+  test('a query in another terminal of the project counts, whichever came first; one of another project does not', async (t) => {
+    const query = { db: 'p:1', tx: null, truncated: false, error: null, requestId: null, site: null };
+    const events = { http: { t: 'watching', name: 'http', known: true }, request: { t: 'request', id: 'r', method: 'GET', path: '/' },
+      drizzle: { ...query, t: 'sql', via: 'drizzle', text: 'SELECT 1', params: [], fields: [], rows: [], rowCount: 1 },
+      prisma: { ...query, t: 'objects', via: 'prisma', model: 'User', action: 'findMany', args: {}, result: [] } };
+    const files = { 'package.json': { dependencies: { 'drizzle-orm': '1', '@prisma/client': '7' } }, 'tell.mjs': `const events = ${JSON.stringify(events)};
+const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_RUN, BUT_WHY_ROOT } = process.env;
+const headers = { authorization: 'Bearer ' + BUT_WHY_TOKEN, 'x-but-why-run': BUT_WHY_RUN, 'x-but-why-root': encodeURIComponent(BUT_WHY_ROOT), 'x-but-why-process': 'p' };
+for (const name of process.argv.slice(2)) await fetch(BUT_WHY_URL + '/events', { method: 'POST', headers, body: JSON.stringify([{ at: 1, ...events[name] }]) });
+console.log('told yes');
+setInterval(() => {}, 1000);` };
+    const [app, elsewhere] = [await project(t, files), await project(t, files)];
+    const tell = async ({ run }, ...names) => {
+      const terminal = run(['node', 'tell.mjs', ...names], { patience: 2_500, env: { TEMP: app.temp, TMP: app.temp, TMPDIR: app.temp } });
+      await terminal.said('told');
+      return terminal;
+    };
+    const terminals = [await tell(app, 'http', 'drizzle'), await tell(app, 'http', 'request'), await tell(app, 'http', 'prisma')];
+    const other = await tell(elsewhere, 'http', 'request');
+    await until(() => other.lines().length > 2, 'the lines of the other project');
+    const start = 'will watch: Drizzle, Prisma';
+    assert.deepEqual(other.lines(), [start, ...['Drizzle', 'Prisma'].map((name) => `${name} is in the project, but I have not seen a query of it yet`)]);
+    assert.deepEqual(terminals.map((terminal) => terminal.lines()), [[start], [start], [start]]);
+  });
+
   test('the tool cannot start: one line, and the command runs as without it', async (t) => {
     const app = await project(t);
     await cp(dist, path.join(app.temp, 'dist'), { recursive: true, filter: (file) => path.basename(file) !== 'collector' });
