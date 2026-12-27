@@ -7,7 +7,10 @@ import { nodeBinary } from '../../scripts/with-node.mjs';
 import { startApp, until } from './app.mjs';
 import { startPostgres } from './postgres.mjs';
 
-const SETS = { drizzle: 'next7', prisma7: 'next7', prisma6: 'next6' };
+export const SETS = { drizzle: 'next7', prisma7: 'next7', prisma6: 'next6' };
+
+/** `next dev` for this copy of an app, on this Node version. */
+export const nextDev = async (folder, node) => [await nodeBinary(node), path.join(folder, '../../node_modules/next/dist/bin/next'), 'dev'];
 
 // One server for all apps that run at the same time, with a database for each.
 let postgres = null;
@@ -43,8 +46,7 @@ export async function startNext(orm, node) {
     await client.connect();
     undo.push(() => client.end());
     await client.query(await readFile(path.join(folder, 'schema.sql'), 'utf8'));
-    const next = path.join(folder, '../../node_modules/next/dist/bin/next');
-    const app = await startApp([await nodeBinary(node), next, 'dev'], { cwd: folder, env: { DATABASE_URL: url } });
+    const app = await startApp(await nextDev(folder, node), { cwd: folder, env: { DATABASE_URL: url } });
     undo.push(app.stop);
     return { ...app, folder, stop, getAtOnce: (addresses, connections) => getAtOnce(app, client, addresses, connections) };
   } catch (error) {

@@ -7,6 +7,7 @@ const en = {
     off: (reason: string) => `switched off, your app goes on without it (${reason})`,
     production: 'NODE_ENV is production',
     noReader: (reason: string) => `could not read your database on a connection of its own, so values have no source until it can (${reason})`,
+    noScript: (path: string) => `cannot work on ${path}, the page's Content-Security-Policy does not let it in`,
   },
   /** The command `but-why`. */
   command: {
@@ -121,6 +122,7 @@ const tr: typeof en = {
     off: (reason: string) => `kendini kapattı, uygulaman onsuz sürüyor (${reason})`,
     production: 'NODE_ENV production oldu',
     noReader: (reason: string) => `veritabanını kendi bağlantısından okuyamadı, okuyana kadar değerlerin kaynağı görünmez (${reason})`,
+    noScript: (path: string) => `${path} sayfasında çalışamaz, sayfanın Content-Security-Policy başlığı ona izin vermiyor`,
   },
   command: {
     usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev',

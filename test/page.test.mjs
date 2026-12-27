@@ -345,16 +345,19 @@ test('a request is running until its answer or its failure is known', async () =
   await close();
 });
 
-test('the server sees that an event stream is closed', async () => {
+test('the server sees that a stream is closed, also one of JSON', async () => {
   const { page, close } = await open();
   const closed = () => page.evaluate(async () => (await (await fetch('/api/counts')).json()).closed);
-  const before = await closed();
-  await page.evaluate(async () => {
-    const reader = (await fetch('/api/events')).body.getReader();
-    await reader.read();
-    await reader.cancel();
-  });
-  await until(async () => await closed() === before + 1, 'the end of the stream');
+  for (const address of ['/api/events', '/api/drip']) {
+    const before = await closed();
+    await page.evaluate(async (address) => {
+      const reader = (await fetch(address)).body.getReader();
+      await reader.read();
+      void reader.cancel();
+    }, address);
+    await until(async () => await closed() === before + 1, `the end of ${address}`, 5_000);
+    assert.equal((await answered(page, address)).json, null);
+  }
   await close();
 });
 
@@ -364,6 +367,62 @@ test('after 400 polls the list has 301 entries: the page itself and the newest 3
   const list = await requests(page);
   assert.deepEqual([list.length, list[0].path, list[1].path, list.at(-1).path], [301, '/', '/api/poll/100', '/api/poll/399']);
   await close();
+});
+
+test('the JSON of a request that has left the list is not held any more', async () => {
+  const { page, close } = await open();
+  await page.evaluate(async () => {
+    const late = fetch('/api/late');                         // its answer comes when the others have pushed it out
+    const poll = async () => (await fetch('/api/me')).text();
+    for (let n = 0; n < 400; n += 50) await Promise.all(Array.from({ length: 50 }, poll));
+    await (await late).text();
+    await poll();
+  });
+  const cdp = await page.context().newCDPSession(page);
+  /** How many objects of the page have a property of this name. */
+  const held = async (name) => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    const { result: { objectId } } = await cdp.send('Runtime.evaluate', { expression: 'Object.prototype' });
+    const { objects } = await cdp.send('Runtime.queryObjects', { prototypeObjectId: objectId });
+    const { result: { value } } = await cdp.send('Runtime.callFunctionOn', { objectId: objects.objectId, returnByValue: true, arguments: [{ value: name }],
+      functionDeclaration: 'function (name) { return this.filter((object) => Object.hasOwn(object, name)).length; }' });
+    return value;
+  };
+  assert.deepEqual([await held('coins'), await held('late')], [300, 0]);
+  await close();
+});
+
+test('an error of a request names the line of the app, as without the tool', async () => {
+  const nobody = `http://127.0.0.1:${await freePort()}/`;
+  const stacks = async (address) => {
+    const { page, close } = await open(address);
+    const seen = await page.evaluate(async (nobody) => {
+      const seen = [];
+      const fails = (method, address, async) => {
+        const xhr = new XMLHttpRequest();
+        try {
+          xhr.open(method, address, async);
+          xhr.send();
+        } catch (error) {
+          seen.push(error.stack);
+        }
+      };
+      await fetch(nobody).catch((error) => seen.push(error.stack));
+      await fetch('http://').catch((error) => seen.push(error.stack));
+      fails('GET', nobody, false);
+      fails('GET', 'http://', true);
+      const given = Object.freeze(new Error('enough')), control = new AbortController();
+      control.abort(given);
+      await fetch('/api/me', { signal: control.signal }).catch((error) => seen.push(error === given));
+      return seen;
+    }, nobody);
+    await close();
+    return seen;
+  };
+  const alone = await stacks(`${plain.url}/`);
+  assert.equal(alone.length, 5);
+  assert.match(alone[0], /^TypeError: Failed to fetch\n +at /);
+  assert.deepEqual(await stacks(`${app.url}/`), alone);
 });
 
 test('JSON over 2 MB is not kept, and all of it together stays under 20 MB', async () => {
@@ -504,6 +563,48 @@ test('for the card: `settled` waits for the messages, `ask` never rejects', asyn
     return { before, after: await ask('messages', {}), noJson: Object.keys(await ask('no-json', {})), requests: window.__BUT_WHY_PAGE__.requests.length };
   });
   assert.deepEqual(result, { before: { messages: 0 }, after: { messages: 1 }, noJson: ['error'], requests: 2 });
+  await close();
+});
+
+test('for the card: `askedOf` tells requests apart by method, address, query and body, and the list does not hold it', async () => {
+  const { page, close } = await open(`${plain.url}/own`);
+  const { same, list } = await page.evaluate(async () => {
+    const { requests } = window.__BUT_WHY_PAGE__;
+    const xhr = (method, address, body) => new Promise((resolve) => {
+      const request = new XMLHttpRequest();
+      request.open(method, address);
+      request.onloadend = resolve;
+      request.send(body);
+    });
+    const post = (body, address = '/api/rpc') => fetch(address, { method: 'POST', body });
+    const form = new FormData(), long = 'x'.repeat(100_001), other = new URL('/api/me?id=1', location);
+    other.hostname = '127.0.0.1';
+    const pairs = {
+      'the same address': [() => fetch('/api/me?id=1'), () => fetch(new URL('/api/me?id=1#here', location))],
+      'a Request without a body': [() => fetch('/api/me?id=1'), () => fetch(new Request('/api/me?id=1'))],
+      'the same text': [() => post('{"id":1}'), () => post('{"id":1}')],
+      'fetch and XMLHttpRequest': [() => post('{"id":1}'), () => xhr('post', '/api/rpc', '{"id":1}')],
+      'no body': [() => post(), () => xhr('POST', '/api/rpc', null)],
+      'another query': [() => fetch('/api/me?id=1'), () => fetch('/api/me?id=2')],
+      'another query, XMLHttpRequest': [() => xhr('GET', '/api/me?id=1'), () => xhr('GET', '/api/me?id=2')],
+      'another origin': [() => fetch('/api/me?id=1'), () => fetch(other)],
+      'another method': [() => fetch('/api/rpc'), () => post()],
+      'another text': [() => post('{"id":1}'), () => post('{"id":2}')],
+      'another text, XMLHttpRequest': [() => xhr('POST', '/api/rpc', '{"id":1}'), () => xhr('POST', '/api/rpc', '{"id":2}')],
+      'a body that is no text': [() => post(form), () => post(form)],
+      'a Request with a body': [() => fetch(new Request('/api/rpc', { method: 'POST', body: 'a' })), () => fetch(new Request('/api/rpc', { method: 'POST', body: 'a' }))],
+      'a very long text': [() => post(long), () => post(long)],
+    };
+    const same = [];
+    for (const [name, pair] of Object.entries(pairs)) {
+      for (const send of pair) await send();
+      const [first, second] = requests.slice(-2).map(window.net.askedOf);
+      if (first === second) same.push(name);
+    }
+    return { same, list: JSON.stringify(requests) };
+  });
+  assert.deepEqual(same, ['the same address', 'a Request without a body', 'the same text', 'fetch and XMLHttpRequest', 'no body']);
+  assert.doesNotMatch(list, /id=|"id\\?":1/);
   await close();
 });
 

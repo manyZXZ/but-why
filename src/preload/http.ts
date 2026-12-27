@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { currentCollector, delivered, nextCollector, send } from './link.js';
+import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
@@ -19,8 +20,8 @@ const OWN = '/__but-why/';
 const SCRIPT = new URL('../overlay.js', import.meta.url);
 const START_LIMIT = 100_000;                                 // a page that still has no first tag after this many bytes gets its script there
 
-const LOCAL_HOST = /^(?:localhost|[\w.-]+\.localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
-const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?)$/i;
+// A name or an address of this machine, with or without a port.
+const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
 
 const ask = http.request;                                    // taken before the app or the tool changes it
 const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
@@ -76,9 +77,12 @@ function isForeign({ headers: { host = '', origin } }: IncomingMessage): boolean
   return origin !== undefined && !(URL.canParse(origin) && new URL(origin).host === host.toLowerCase());
 }
 
-/** Whether a request was sent on this machine, by a page of this server. Not so: a phone in the same network, another website. */
-function fromOwnPage(request: IncomingMessage): boolean {
-  return /^(?:::1$|(?:::ffff:)?127\.)/.test(request.socket.remoteAddress ?? '') && LOCAL_HOST.test(request.headers.host ?? '') && !isForeign(request);
+/** Whether a request was sent on this machine, to this machine. Not so: a phone in the same network, a visitor who comes through a tunnel. */
+function isLocal({ headers, socket }: IncomingMessage): boolean {
+  // A tunnel may write this server's own name into `Host` and `Origin`. It says elsewhere who the visitor is and what they asked for.
+  const told = `${headers['x-forwarded-for'] ?? ''},${headers['x-forwarded-host'] ?? ''}`.split(',').map((name) => name.trim()).filter(Boolean);
+  for (const [, name] of (headers.forwarded ?? '').matchAll(/(?:for|host)=("[^"]*"|[^;,]*)/gi)) told.push(name!.replaceAll('"', '').trim());
+  return [socket.remoteAddress ?? '', headers.host ?? '', ...told].every((name) => LOCAL.test(name));
 }
 
 function watch(id: string, request: IncomingMessage, response: ServerResponse): void {
@@ -97,15 +101,17 @@ function watch(id: string, request: IncomingMessage, response: ServerResponse): 
   }));
   for (const part of [request, response]) keepRequest(id, part);
 
-  const foreign = isForeign(request);
-  const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && fromOwnPage(request);
+  // Under `Referrer-Policy: no-referrer` the server's own forms send `Origin: null`, as those of another website do.
+  const ownForm = request.headers.origin === 'null' && request.headers['sec-fetch-site'] === 'same-origin';
+  const foreign = !ownForm && isForeign(request);
+  const page = request.headers['sec-fetch-dest'] === 'document' && request.method !== 'HEAD' && isLocal(request) && !foreign;
   if (page) forget(request, ['accept-encoding', 'if-none-match', 'if-modified-since']);
-  const addScript = page ? scriptFor(id, response) : null;
-  onHead(response, () => {
+  const addScript = page ? scriptFor(id, request, response) : null;
+  onHead(response, (status) => {
     // Always the own id, also over one that a proxy has copied from the server behind it.
     response.setHeader(ID, id);
     if (foreign) response.setHeader(EXPOSE, [response.getHeader(EXPOSE), ID].flat().filter(Boolean).join(', '));
-    addScript?.();
+    addScript?.(status);
   });
 }
 
@@ -132,7 +138,7 @@ function forget(request: IncomingMessage, names: string[]): void {
 }
 
 /** Runs `change` right before the head of the answer is written: only then is it known what the app passes to `writeHead` itself. */
-function onHead(response: ServerResponse, change: () => void): void {
+function onHead(response: ServerResponse, change: (status: number) => void): void {
   const { writeHead } = response;
   response.writeHead = function (this: ServerResponse, ...args: unknown[]): ServerResponse {
     const line = response.headersSent ? undefined : quietly(() => {
@@ -142,7 +148,7 @@ function onHead(response: ServerResponse, change: () => void): void {
       // As Node does it: what `writeHead` gets replaces what was set before, and one name may come twice.
       for (const [name] of pairs) response.removeHeader(name);
       for (const [name, value] of pairs) response.appendHeader(name, value);
-      change();
+      change(Number(status));
       return message === undefined ? [status] : [status, message];
     });
     return (writeHead as (...list: unknown[]) => ServerResponse).apply(this, line ?? args);
@@ -166,7 +172,7 @@ function validPairs(status: unknown, message: unknown, headers: unknown): [name:
 }
 
 /** Puts the page's script into the answer, if it turns out to be a page. What it returns runs when the head is written. */
-function scriptFor(id: string, response: ServerResponse): () => void {
+function scriptFor(id: string, request: IncomingMessage, response: ServerResponse): (status: number) => void {
   const { write, end } = response;
   let tag = '';
   let held: Buffer | null = null;                            // the start of the page, until it is clear where the script goes. Null: nothing to add (any more)
@@ -205,16 +211,42 @@ function scriptFor(id: string, response: ServerResponse): () => void {
     return (end as (...list: unknown[]) => ServerResponse).apply(this, list);
   } as typeof response.end;
 
-  return () => {
+  return (status) => {
     held = null;
     if (begun || !isPage(response)) return;
-    held = Buffer.alloc(0);
     const policy = String(response.getHeader('content-security-policy') ?? '');
+    if (!letsIn(policy, request.headers.host!.toLowerCase())) {
+      if (status < 400) sayStopped(pathOf(request));         // nobody looks for the tool on an error page
+      return;
+    }
+    held = Buffer.alloc(0);
     const nonce = (/script-src(?:-elem)?\s[^;]*?'nonce-([\w+/=-]+)'/i.exec(policy) ?? /'nonce-([\w+/=-]+)'/i.exec(policy))?.[1];
     tag = `<script src="${OWN}overlay.js" data-request="${id}"${nonce ? ` nonce="${nonce}"` : ''}></script>`;
     for (const name of ['content-length', 'etag', 'last-modified']) response.removeHeader(name);
     response.setHeader('cache-control', 'no-store');
   };
+}
+
+/** Whether the policies of a page let the script run and talk to its server `host`. One that they stop only adds errors to the console, and reports. */
+function letsIn(policies: string, host: string): boolean {
+  const [, name, port] = /^(.*?)(?::(\d+))?$/.exec(host)!;
+  const isOwn = (source: string): boolean => {
+    const [, server, itsPort = '*'] = /^(?:https?:\/\/)?(.*?)(?::(\d+|\*))?\/?$/.exec(source)!;
+    return /^(?:'self'|https?:)$/.test(source) || ((server === '*' || server === name) && (itsPort === '*' || itsPort === port));
+  };
+  return policies.toLowerCase().split(',').every((policy) => {
+    const rules = new Map(policy.split(';').map((rule) => rule.trim().split(/\s+/)).map(([rule, ...sources]) => [rule, sources]));
+    const scripts = rules.get('script-src-elem') ?? rules.get('script-src') ?? rules.get('default-src') ?? ['*'];
+    const calls = rules.get('connect-src') ?? rules.get('default-src') ?? ['*'];
+    return (scripts.some((source) => source.startsWith("'nonce-")) || (scripts.some(isOwn) && !scripts.includes("'strict-dynamic'"))) && calls.some(isOwn);
+  });
+}
+
+let saidStopped = false;
+
+function sayStopped(path: string): void {
+  if (!saidStopped) process.stderr.write(`but-why: ${systemTexts().tool.noScript(path)}\n`);
+  saidStopped = true;
 }
 
 function isPage(response: ServerResponse): boolean {
@@ -245,7 +277,7 @@ function placeIn(start: string, complete: boolean): number | null {
 /** Answers what the page asks the tool. Always true: the app never hears of it. */
 function answerOwn(request: IncomingMessage, response: ServerResponse): true {
   const path = pathOf(request);
-  if (!fromOwnPage(request)) response.writeHead(403).end();
+  if (!isLocal(request) || isForeign(request)) response.writeHead(403).end();
   else if (path === `${OWN}overlay.js`) {
     const script = readFileSync(SCRIPT);
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(script);
@@ -290,7 +322,7 @@ function watchCalls(): void {
   const begin = (call: object, server: string, address: string): void => {
     // The parent is what runs now. When the answer comes, a shared connection may belong to another request.
     const parent = current().requestId;
-    if (parent && address !== new URL(collector().url).host) calls.set(call, { parent, local: LOCAL_SERVER.test(server) });
+    if (parent && address !== new URL(collector().url).host) calls.set(call, { parent, local: LOCAL.test(server) });
   };
   // Without an id: nobody knows what the server behind this call has written.
   const finish = (call: object, id: string | null): void => {
