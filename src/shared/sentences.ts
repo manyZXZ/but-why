@@ -1,0 +1,315 @@
+import type { ActionCard, Card } from '../collector/card.js';
+import type { Diagnosis } from '../collector/diagnose.js';
+import type { RequestInfo } from '../collector/store.js';
+import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName, TableWrite } from './protocol.js';
+import { texts, type Lang } from './text.js';
+
+// Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
+
+type Texts = (typeof texts)['en']['card'];
+type StaleScreen = Extract<Diagnosis, { kind: 'stale' }>;
+type LostUpdate = Extract<Diagnosis, { kind: 'lost-update' }>;
+
+/** What the page draws, from top to bottom. */
+export interface CardView {
+  title: string;
+  lines: { name: string; text: string }[];                                              // "Source", "Read", "Written", ...
+  list: { title: string; rows: { text: string; choice: number | null }[] } | null;      // choice: a click on this row sends it back as `choice`
+  notes: string[];                                                                      // what the tool could not see
+  causes: { title: string; text: string[] }[];                                          // the likely causes, a line for each sentence
+}
+
+/** Stands in place of a value that must not be shown. */
+export const HIDDEN = '•••';
+
+export function oneLine(text: string, longest = 200): string {
+  const letters = [...text.replace(/\s+/g, ' ').trim()];
+  return letters.length > longest ? `${letters.slice(0, longest - 1).join('')}…` : letters.join('');
+}
+
+/** How `changedFiles` names a file: one request may have run it before the change, the next one after it. */
+export const fileOfRequest = (requestId: string | null, file: string): string => `${requestId} ${file}`;
+
+const valueText = (value: Scalar, longest?: number): string => (value === '' ? '""' : oneLine(String(value), longest));
+const tableText = ({ schema, table }: TableName): string => (schema === 'public' ? table : `${schema}.${table}`);
+const route = ({ method, path }: RequestInfo): string => `${method} ${path}`;
+
+function writeText({ how, value }: CellWrite, t: Texts, longest?: number): string {
+  if (how === 'deleted') return t.deleted;
+  return value === undefined ? t.unknownValue : valueText(value, longest);
+}
+
+function placeText({ requestId, site }: Pick<Seen, 'requestId' | 'site'>, changedFiles: string[], t: Texts): string | null {
+  if (!site) return null;
+  const place = `${site.file}:${site.line}`;
+  return changedFiles.includes(fileOfRequest(requestId, site.file)) ? `${place} ${t.fileChanged}` : place;
+}
+
+function agoText(at: number, now: number, t: Texts): string {
+  const seconds = Math.round((now - at) / 1000);
+  if (seconds < 1) return t.justNow;
+  if (seconds < 60) return t.secondsAgo(seconds);
+  return seconds < 3600 ? t.minutesAgo(Math.floor(seconds / 60)) : t.hoursAgo(Math.floor(seconds / 3600));
+}
+
+/** The method and path of a request. */
+function requestText({ requests }: Card, requestId: string | null, t: Texts): string {
+  if (requestId === null) return t.outside;
+  const request = requests[requestId];
+  return request ? route(request) : t.unknownRequest;
+}
+
+/** The button that was clicked, else the method and path. */
+function whoText(card: Card, requestId: string | null, t: Texts): string {
+  const label = requestId === null ? null : card.requests[requestId]?.label;
+  return label ? `"${label}"` : requestText(card, requestId, t);
+}
+
+function whoAndWhere(card: Card, seen: Seen, t: Texts): string {
+  const who = whoText(card, seen.requestId, t), request = requestText(card, seen.requestId, t);
+  const place = placeText(seen, card.changedFiles, t) ?? (request === who ? null : request);
+  return place ? `${who}, ${place}` : who;
+}
+
+// ---- The current value
+
+/** The write that may have changed the value, although its row or table is not known. */
+function suspectText(card: Card, t: Texts): string {
+  const suspect = card.suspect!;
+  const place = placeText(suspect, card.changedFiles, t) ?? (suspect.requestId === null ? null : requestText(card, suspect.requestId, t));
+  return (suspect as Partial<TableWrite>).table === null ? t.unknownTable(place) : t.unknownRow(place);
+}
+
+/** What the current value says about changes that the history does not explain. */
+function unseenText(card: Card, t: Texts): string | null {
+  const { now, unseen } = card;
+  if (now === null) return null;
+  if ('error' in now) return t.cannotRead;
+  const state = 'gone' in now ? t.gone : t.current(valueText(now.stored));
+  if (unseen === 'no') return 'gone' in now ? state : null;
+  return `${state} ${unseen === 'yes' ? t.unseen : suspectText(card, t)}`;
+}
+
+// ---- Rows that were read, when there is no single source
+
+const rowId = ({ cell }: CellRead): string => JSON.stringify([cell.db, cell.schema, cell.table, cell.key && Object.entries(cell.key).sort()]);
+
+/** `keyValue` and `value` decide what of another row may be written down. */
+function rowTexts(reads: CellRead[], t: Texts, keyValue: (value: string) => string, value: (value: Scalar) => string): string[] {
+  const rows = new Map<string, CellRead[]>();
+  for (const read of reads) {
+    const id = read.cell.key ? rowId(read) : `${rowId(read)} ${read.requestId} ${read.at}`;
+    rows.set(id, [...(rows.get(id) ?? []), read]);
+  }
+  return [...rows.values()].map((cells) => {
+    const { cell } = cells[0]!;
+    return `${tableText(cell)}, ${keyText(cell.key, t, keyValue)}: ${cells.map((read) => `${read.cell.column} = ${value(read.value)}`).join(', ')}`;
+  });
+}
+
+const keyText = (key: RowKey | null, t: Texts, value: (value: string) => string = valueText): string =>
+  key ? Object.entries(key).map(([column, part]) => `${column} = ${value(part)}`).join(', ') : t.rowUnknown;
+
+// Nothing tells a text column of digits from a number, so long ones (phone and card numbers) stay out too.
+const NUMBER_OR_DATE = /^(-?(0|[1-9]\d{0,8})(\.\d+)?|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?)?)$/;
+const ID = /^(?=.*\d)[\w-]{1,64}$/;
+
+/** Of other rows only numbers, dates and true or false leave this computer. */
+const withoutTexts = (value: Scalar): string => (typeof value !== 'string' || value === HIDDEN || NUMBER_OR_DATE.test(value) ? valueText(value) : '…');
+const onlyIds = (value: string): string => (value === HIDDEN || ID.test(value) ? value : '…');
+
+// ---- The causes
+
+/** The names of the two requests of a lost write. If they are the same, the other one is called "another". */
+function twoNames(card: Card, { winner, overwritten }: LostUpdate, forms: ((id: string) => string)[], another: (name: string) => string): [string, string] {
+  for (const form of forms) {
+    const names = [form(winner.requestId!), form(overwritten.requestId!)] as [string, string];
+    if (names[0] !== names[1]) return names;
+  }
+  const name = forms[0]!(winner.requestId!);
+  return [name, another(name)];
+}
+
+const knownValue = (write: CellWrite, t: Texts): string | null => (write.value === undefined ? null : writeText(write, t));
+
+function staleOnCard({ now, writer }: StaleScreen, t: Texts): string[] {
+  const gone = now && 'gone' in now, known = now && 'stored' in now;
+  if (gone || (!known && writer?.how === 'deleted')) return [`${t.deletedAfter} ${t.stillOld}`];
+  return [`${t.changedAfter(known ? valueText(now.stored) : writer && knownValue(writer, t))} ${t.stillOld}`];
+}
+
+function lostOnCard(card: Card, lost: LostUpdate, t: Texts): string[] {
+  const [winner, other] = twoNames(card, lost, [(id) => whoText(card, id, t), (id) => requestText(card, id, t)], t.another);
+  return [t.readThenOther(winner, valueText(lost.readBefore.value), other, knownValue(lost.overwritten, t)),
+    t.wroteUnseen(winner, writeText(lost.winner, t))];
+}
+
+function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): string {
+  const read = (card.source as { read: CellRead }).read, from = requestText(card, read.requestId, t);
+  const parts = [read.fromWrite ? t.pageGot(from) : t.pageRead(from)];
+  if (writer) {
+    const by = requestText(card, writer.requestId, t);
+    parts.push(writer.how === 'deleted' ? t.thenDeleted(by) : t.thenWrote(by, knownValue(writer, t)));
+  } else if (now && 'gone' in now) parts.push(card.unseen === 'yes' ? t.goneUnseen : card.unseen === 'maybe' ? `${t.gone} ${suspectText(card, t)}.` : t.gone);
+  else if (now && 'stored' in now) {
+    const value = valueText(now.stored);
+    parts.push(card.unseen === 'yes' ? t.currentUnseen(value) : card.unseen === 'maybe' ? `${t.current(value)} ${suspectText(card, t)}.` : t.current(value));
+  }
+  return `${t.cause(t.stale)}. ${[...parts, t.stillOld].join(' ')}`;
+}
+
+function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
+  const path = (id: string): string => card.requests[id]?.path ?? t.unknownRequest;
+  const [winner, other] = twoNames(card, lost, [path, (id) => requestText(card, id, t)], t.anotherRequest);
+  return `${t.cause(t.lostUpdate)}. ${t.overwrote(winner, other, knownValue(lost.overwritten, t))}`;
+}
+
+// ---- The card
+
+/** The newest line of code that queried the database in this request. */
+export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
+
+export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
+  const t = texts[lang].card;
+  const { source } = card;
+  const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [];
+  let list: CardView['list'] = null;
+  const line = (name: string, ...parts: (string | null)[]): void => { lines.push({ name, text: parts.filter((part) => part !== null).join(', ') }); };
+
+  if ('read' in source) {
+    const { cell } = source.read;
+    line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t), cell.column)} (${t[source.kind]})`);
+    if (card.read) line(t.read, agoText(card.read.at, now, t), requestText(card, card.read.requestId, t));
+    if (cell.key) {
+      const writer = card.writerSeen ? card.writes[0] : undefined, before = card.writes[writer ? 1 : 0];
+      if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
+      else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
+      if (before) line(t.before, writeText(before, t), whoAndWhere(card, before, t));
+      for (const write of card.later) line(t.then, writeText(write, t), agoText(write.at, now, t), whoAndWhere(card, write, t));
+    }
+    const unseen = unseenText(card, t);
+    const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
+    if (unseen && !said) notes.push(unseen);
+  } else {
+    line(t.source, t[source.kind]);
+    if (source.kind === 'computed') {
+      const request = card.requests[source.requestId];
+      line(t.request, requestText(card, source.requestId, t), request ? placeText(newestQuery(request), card.changedFiles, t) : null);
+    }
+    if (source.kind === 'candidates') {
+      list = { title: t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t), cell.column), choice: no ?? null })) };
+    } else if (card.readRows.length) {
+      list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, valueText, valueText).map((text) => ({ text, choice: null })) };
+    }
+    if (card.truncated) notes.push(t.truncated);
+  }
+  for (const diagnosis of card.diagnoses) {
+    if (diagnosis.kind === 'stale') causes.push({ title: t.cause(t.stale), text: staleOnCard(diagnosis, t) });
+    if (diagnosis.kind === 'lost-update') causes.push({ title: t.cause(t.lostUpdate), text: lostOnCard(card, diagnosis, t) });
+  }
+  return { title: t.title(oneLine(card.text, 40)), lines, list, notes, causes };
+}
+
+/** The history as a table: value, request, line of code. */
+function historyText(card: Card, read: CellRead, t: Texts): string[] {
+  const { later, writes, writerSeen, diagnoses } = card;
+  const lost = diagnoses.find((diagnosis) => diagnosis.kind === 'lost-update');
+  const row = (write: CellWrite): string[] => {
+    const place = placeText(write, card.changedFiles, t) ?? '';
+    if (write !== writes[0] || !lost) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
+    const { site, value } = lost.readBefore;
+    const readAt = site && site.file === write.site?.file ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
+    return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
+  };
+  const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), card.forgotWrites ? t.forgotWrites : t.writerUnseen]]), ...writes.map(row)];
+  const widths = [0, 1, 2].map((column) => Math.max(...rows.map((cells) => (cells.length > 2 || column === 0 ? cells[column]!.length : 0))));
+  return rows.map((cells) => `  ${cells.map((cell, column) => cell.padEnd((widths[column] ?? 0) + 2)).join('')}`.trimEnd());
+}
+
+/** The text that is copied for an AI. */
+export function cardPrompt(card: Card, lang: Lang): string {
+  const t = texts[lang].card;
+  const { source, diagnoses } = card;
+  const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, 40))];
+
+  if ('read' in source) {
+    const { cell } = source.read;
+    lines.push(`${t.source}: ${tableText(cell)}.${cell.column}, ${keyText(cell.key, t)} (${t[source.kind]})`);
+    if (cell.key) {
+      if (card.writes.length || card.later.length) lines.push(t.history, ...historyText(card, source.read, t));
+      else lines.push(card.forgotWrites ? t.forgotWrites : t.noHistory);
+    }
+    const unseen = unseenText(card, t);
+    const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
+    if (unseen && !said) lines.push(unseen);
+  } else {
+    lines.push(`${t.source}: ${t[source.kind]}`);
+    if (source.kind === 'computed') {
+      const request = card.requests[source.requestId], place = request && placeText(newestQuery(request), card.changedFiles, t);
+      lines.push(`${t.request}: ${requestText(card, source.requestId, t)}${place ? `, ${place}` : ''}`);
+    }
+    const rows = source.kind === 'candidates' ? source.reads.map(({ cell }) => `${tableText(cell)}.${cell.column}, ${keyText(cell.key, t, onlyIds)}`)
+      : rowTexts(card.readRows, t, onlyIds, withoutTexts);
+    if (rows.length) lines.push(`${t.rowsRead}:`, ...rows.map((row) => `  ${row}`));
+    if (card.truncated) lines.push(t.truncated);
+  }
+  for (const diagnosis of diagnoses) {
+    if (diagnosis.kind === 'stale') lines.push(staleInPrompt(card, diagnosis, t));
+    if (diagnosis.kind === 'lost-update') lines.push(lostInPrompt(card, diagnosis, t));
+  }
+  return [...lines, diagnoses.length ? t.confirmCause : t.findCause].join('\n');
+}
+
+// ---- The last action
+
+type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles'>;
+
+function actionName(request: RequestInfo): string {
+  return request.label ? `"${request.label}", ${route(request)}` : route(request);
+}
+
+function endingText({ status, writes, rolledBack, errors, tableWrites }: RequestInfo, t: Texts): string {
+  if (status === null) return t.running;
+  if (writes > 0) return t.writesSeen(writes);
+  if (rolledBack) return t.rolledBack;
+  if (status < 400 && errors.some(({ write, code }) => write && code !== 'P2025')) return t.writeFailed;
+  return tableWrites.some(({ rows }) => rows === 0) ? t.noRows : t.writesSeen(0);
+}
+
+/** `"Save", POST /api/items, 500, no write seen` */
+export function actionLine(request: RequestInfo, lang: Lang): string {
+  return [actionName(request), request.status, endingText(request, texts[lang].card)].filter((part) => part !== null).join(', ');
+}
+
+function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): string {
+  const place = (site: Seen['site']): string | null => placeText({ requestId: request.id, site }, changedFiles, t);
+  const { reason } = diagnosis as Extract<Diagnosis, { kind: 'not-saved' }>;
+  const status = request.status!, unchanged = request.tableWrites.find(({ rows, zeroIsFine }) => rows === 0 && !zeroIsFine);
+  if (reason === 'rejected') return t.notSavedFailed(status);
+  if (reason === 'error' && request.rolledBack) return t.notSavedRolledBack(status, place(request.rolledBack)!);
+  return unchanged ? t.notSavedNoRows(place(unchanged.site)) : t.notSaved(status);
+}
+
+/** The first failed write explains the others: they only say that the transaction is over. */
+function errorText({ request, changedFiles }: Action, t: Texts): string | null {
+  const error = request.errors.find(({ write }) => write) ?? request.errors[0];
+  return error ? t.databaseError(error.message, placeText({ requestId: request.id, site: error.site }, changedFiles, t)) : null;
+}
+
+/** The last action in the form of the card. */
+export function actionView(action: ActionCard, lang: Lang): CardView {
+  const t = texts[lang].card, error = errorText(action, t);
+  const view: CardView = { title: action.line, lines: [], list: null, notes: [], causes: [] };
+  if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: error ? [error] : [] });
+  else if (error) view.notes.push(error);
+  return view;
+}
+
+export function actionPrompt(action: Action, page: string, lang: Lang): string {
+  const t = texts[lang].card, { request, diagnosis } = action;
+  const error = errorText(action, t);
+  return [t.lastAction(`${actionName(request)}, ${request.status ?? t.running}`, page),
+    diagnosis ? notSavedText(action, t) : t.result(endingText(request, t)),
+    ...(error ? [error] : []),
+    diagnosis ? t.confirmCause : t.findCause].join('\n');
+}
