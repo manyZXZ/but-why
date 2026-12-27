@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { txWord } from '../dist/preload/pg.js';
 import { runScript, startApp, until } from './support/app.mjs';
@@ -17,7 +16,7 @@ let app;
 before(async () => {
   db = await startPostgres();
   env = { DATABASE_URL: db.url };
-  await db.sql('create table things (id int primary key, name text)');
+  for (const table of ['things', 'notes']) await db.sql(`create table ${table} (id int primary key, name text)`);
   app = await startApp([process.execPath, fixture], { env });
 });
 after(async () => {
@@ -51,7 +50,6 @@ test('the app sees the same with and without the tool', async () => {
   assert.match(plain['the same key again'].stack, /pg-behaviour\.mjs/);
   assert.deepEqual(events.filter(({ text }) => /^insert into "?things/.test(text)).map(({ rowCount, error }) => rowCount ?? error?.code ?? 'several').join(' '),
     `${'1 '.repeat(11)}several 23505 23505 23505 08P01 1 1 1 1`, 'each insert once; the query object is left alone');
-  await db.sql('truncate things');
 });
 
 test('the end of a transaction is reported correctly', async () => {
@@ -169,32 +167,27 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
 });
 
-test('a compiled ES module: the line of its source, also when its map changes after it was loaded', async () => {
-  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bw-pg-compiled-')));
-  try {
-    const source = `import { writeFile } from 'node:fs/promises';
-import http from 'node:http';
+for (const [HOW, sourcemap] of [['import', true], ['require', 'inline']]) test(`a compiled ES module, by ${HOW}: the line of its source, also when its files changed after it was loaded`, async () => {
+  // It runs in the moment it is loaded. After a `require` on older Node versions its text is then still on its way from
+  // the other thread. A map in a file of its own is read when the text arrives, so there only the inline one is exact.
+  const source = `interface Answer { n: number }
 
-interface Answer { n: number }
-const pg = (await import(process.env.PG!)).default;
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-await writeFile(process.env.MAP!, '{"version":3,"sources":[],"names":[],"mappings":""}');
-http.createServer(async (_request, response) => {
-  const { rows }: { rows: Answer[] } = await pool.query('select 1 as n'); // query
-  response.end(String(rows[0]!.n));
-}).listen(Number(process.env.PORT), 'localhost');
+declare const app: { change(): void; pool: { query(text: string): Promise<{ rows: Answer[] }> } };
+app.change();
+export const asked = app.pool.query('select 1 as n'); // query
 `;
-    await mkdir(path.join(folder, 'src'));
-    await writeFile(path.join(folder, 'src/server.ts'), source);
-    await build({ entryPoints: [path.join(folder, 'src/server.ts')], outfile: path.join(folder, 'dist/server.mjs'), format: 'esm', target: 'node22', sourcemap: true, logLevel: 'error' });
-    const PG = pathToFileURL(fileURLToPath(import.meta.resolve('pg'))).href;
-    const compiled = await startApp([process.execPath, 'dist/server.mjs'], { cwd: folder, env: { ...env, PG, MAP: path.join(folder, 'dist/server.mjs.map') } });
-    try {
-      const { sql } = await visit('/', compiled);
-      assert.deepEqual(sql.map(({ site }) => site), [compiled.site('src/server.ts', 'query')]);
-    } finally {
-      await compiled.stop();
-    }
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bw-compiled-')));
+  try {
+    const [src, DIST] = ['src', 'dist'].map((name) => path.join(folder, name));
+    await mkdir(src);
+    await writeFile(path.join(src, 'leaf.ts'), source);
+    await writeFile(path.join(src, 'entry.ts'), "export { asked } from './leaf.mjs';");
+    await build({ entryPoints: ['leaf', 'entry'].map((name) => path.join(src, `${name}.ts`)), outdir: DIST, outExtension: { '.js': '.mjs' },
+      format: 'esm', target: 'node22', sourcemap, logLevel: 'error' });
+    const events = [];
+    assert.deepEqual(await runScript('compiled.cjs', { watch: true, events, env: { ...env, HOW, DIST, BUT_WHY_ROOT: folder } }), [{ n: 1 }]);
+    const line = source.split('\n').findIndex((text) => text.endsWith('// query')) + 1;
+    assert.deepEqual(events.filter(({ t }) => t === 'sql').map(({ site }) => site), [{ file: 'src/leaf.ts', line }]);
   } finally {
     await rm(folder, { recursive: true, maxRetries: 10 });
   }
