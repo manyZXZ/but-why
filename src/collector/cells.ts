@@ -1,7 +1,7 @@
 import type { Catalog, CatalogColumn, Cell, CellChanges, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
 import type { Given, Named, Query, Statement, TableRef, Term, Write } from './sql.js';
-import { heldText, isPlainCast, isRounded, storedText } from './stored.js';
+import { heldText, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
@@ -132,8 +132,12 @@ class SqlCells {
     this.read(statement);
     if (!isWrite(statement)) return this.changes;
     const table = this.target(statement), count = this.event.rowCount;
-    if (!table || !count || statement.verb === 'other') this.toTable(statement, table, count);
-    else if (statement.verb === 'insert') this.insert(statement, table, count);
+    if (!table || !count || statement.verb === 'other') {
+      this.toTable(statement, table, count);
+      // A trigger can keep the row that should go, and change it.
+      const kept = statement.verb === 'delete' && count === 0 && table?.triggered ? this.keyInWhere(statement, table, 0) : null;
+      if (table && kept) this.toTable(statement, table, null, table.columns.map(({ column }) => column), kept, 'change');
+    } else if (statement.verb === 'insert') this.insert(statement, table, count);
     else if (statement.verb === 'update') this.update(statement, table, count);
     else this.remove(statement, table, count);
     return this.changes;
@@ -159,20 +163,22 @@ class SqlCells {
   }
 
   private read(statement: Statement | null): void {
+    const write = statement !== null && isWrite(statement) ? statement : null;
     for (const table of new Set(this.fields.map((field) => field.table))) {
-      // What a DELETE returns as `new.column` is null and no value of the row.
-      const fields = this.fields.filter((field) => field.table === table && !(statement?.verb === 'delete' && this.isOther(statement, field)));
-      const keyOf = this.keyOf(table, statement);
-      const source = statement?.sources.find((ref) => this.find(ref) === table);
-      const fromWrite = statement !== null && isWrite(statement) || source?.written === true;
+      const fields = this.fields.filter((field) => field.table === table), keyOf = this.keyOf(table, statement);
+      const fromWrite = write !== null || statement?.sources.find((ref) => this.find(ref) === table)?.written === true;
       const names = Object.fromEntries(table.key.map((column) => [column.column, fields.find((field) => field.column === column)?.codeName ?? column.column]));
+      const isMoved = write !== null && this.target(write) === table && this.isMoved(write, table);
       for (const [index, row] of this.event.rows.entries()) {
-        const key = keyOf(row, index), keyNames = key ? names : {};
-        for (const { index: place, column, codeName } of fields) {
-          const value = row[place], stored = this.back(value, column);
+        const rowKey = keyOf(row, index);
+        for (const field of fields) {
+          const { column, codeName } = field, value = row[field.index], stored = this.back(value, column), isOther = this.isOther(statement, field);
           // Without the form Postgres holds, every comparison with this value would be wrong.
           if (!isKept(value) || stored === undefined) continue;
-          this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames, value, stored, fromWrite });
+          // There is no `new.column` of a row that is gone, and no `old.column` of a new one.
+          if (isOther && value === null && write?.verb !== 'update') continue;
+          const key = isOther && isMoved ? null : rowKey;                                        // the old values had the old key
+          this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames: key ? names : {}, value, stored, fromWrite });
         }
       }
     }
@@ -263,8 +269,8 @@ class SqlCells {
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at });
   }
 
-  private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table, rows), key = this.keyInWhere(write, table, rows)): void {
-    this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns, rows, zeroIsFine: this.zeroIsFine(write, table), key, how: this.howOf(write) });
+  private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table, rows), key = this.keyInWhere(write, table, rows), how = this.howOf(write)): void {
+    this.changes.tableWrites.push({ ...this.seen, table: table?.name ?? null, columns, rows, zeroIsFine: this.zeroIsFine(write, table), key, how });
   }
 
   /** Only a DELETE, and an INSERT that leaves alone the rows it meets, change no row that stays. Instead of a write to a view a trigger can do anything. */
@@ -275,8 +281,12 @@ class SqlCells {
 
   /** The key of the row that WHERE names, unless the write has given it another one. */
   private keyInWhere(write: Write, table: Table | null, rows: number | null): RowKey | null {
-    const isMoved = rows !== 0 && write.sets.some((set) => table?.key.some((column) => column.column === set.column));
-    return table && !isMoved && this.once(table, write) ? this.rowKey(table, (column) => this.equal(write, table, column)) : null;
+    if (!table || rows !== 0 && this.isMoved(write, table) || !this.once(table, write)) return null;
+    return this.rowKey(table, (column) => this.equal(write, table, column));
+  }
+
+  private isMoved(write: Write, table: Table): boolean {
+    return write.sets.some(({ column: name, term }) => term !== 'kept' && table.key.some(({ column }) => column === name));
   }
 
   /** What an UPDATE sets, and the columns that Postgres computes from these. Those can only be set to DEFAULT, which changes nothing. */
@@ -296,7 +306,7 @@ class SqlCells {
 
   private zeroIsFine(write: Write, table: Table | null): boolean {
     if (write.verb === 'insert') return write.conflict !== null || write.ifMissing;
-    if (write.verb === 'delete') return !table?.key.length || !table.key.every((column) => this.equality(write, table, column));
+    if (write.verb === 'delete') return !table?.key.length || table.triggered || !table.key.every((column) => this.equality(write, table, column));
     return write.verb === 'other' || write.asked.some(({ column: name, is, given }) => {
       const set = write.sets.find((one) => one.column === name), column = table?.columns.find((one) => one.column === name);
       if (!set || !column) return false;
@@ -339,6 +349,9 @@ class SqlCells {
   /** What the query says about a column of its row `index`, as it is afterwards. */
   private said(statement: Statement, table: Table, column: CatalogColumn, index: number): Text {
     const write = isWrite(statement) && this.target(statement) === table ? statement : null;
+    const set = write?.sets.find((one) => one.column === column.column && one.term !== 'kept');
+    // A trigger may have written another text.
+    if ((set || write?.verb === 'insert') && column.triggered && isText(column.type)) return undefined;
     if (write?.verb === 'insert') {
       const inserted = this.inserted(write, table, column.column, index);
       if (!write.conflict?.update) return this.held(inserted, column);
@@ -347,7 +360,6 @@ class SqlCells {
       const term = this.eitherWay(write, table, column, inserted, index);
       return this.held(term === 'kept' ? inserted : term, column);
     }
-    const set = write?.sets.find((one) => one.column === column.column && one.term !== 'kept');
     return set ? this.held(set.term, column) : this.equal(statement, table, column);
   }
 

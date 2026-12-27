@@ -470,6 +470,38 @@ test('a trigger can change what is written: only the result tells', () => {
   assert.deepEqual(toRows(run('Price.update', { where, data }, null, { ...from, ...missing })), [['prices', ['name'], 0, { id: '1' }]]);
   assert.deepEqual(cellsOf(run('Price.create', { data: { id: 1, ...data } }, { id: 1 }, from)).at(-1), ['name', undefined, 'literal']);
 });
+test('a trigger can change a key that is a text: only where and the result name the row', () => {
+  const Account = { schema: null, table: 'accounts', fields: fieldsOf('email String, coins Int') }, from = marked(catalogOf({ accounts: { email: 'text*', coins: 'int4' } }), 'accounts', 'triggered');
+  const change = (action, args, result) => {
+    const changes = run(`Account.${action}`, args, result, { catalog: from, models: { Account } });
+    return [[...new Set(changes.writes.map(({ cell }) => cell.key.email))], changes.tableWrites.map(({ columns, rows, key }) => [columns, rows, key && key.email]), [...new Set(changes.reads.map(({ cell }) => cell.key && cell.key.email))]];
+  };
+  const where = { email: 'Cem@X.Y' }, data = { ...where, coins: 22 }, all = ['email', 'coins'], back = { email: 'cem@x.y', coins: 22 };
+  assert.deepEqual([change('create', { data }, { coins: 22 }), change('create', { data }, back)], [[[], [[all, 1, null]], [null]], [['cem@x.y'], [], ['cem@x.y']]]);
+  const upsert = { where, create: data, update: { coins: 22 } };
+  assert.deepEqual([change('upsert', upsert, { coins: 22 }), change('upsert', upsert, back)], [[[], [[all, 1, null], [['email'], null, null]], [null]], [['cem@x.y'], [[['email'], null, 'cem@x.y']], ['cem@x.y']]]);
+  assert.deepEqual(change('update', { where, data }, { coins: 22 }), [[], [[all, 1, null]], [null]]);
+  assert.deepEqual(change('update', { where, data: { coins: 22 } }, { coins: 22 }), [['Cem@X.Y'], [[['email'], null, 'Cem@X.Y']], ['Cem@X.Y']]);
+  assert.deepEqual(change('delete', { where }, { coins: 22 }), [['Cem@X.Y'], [], ['Cem@X.Y']]);
+});
+test('an update that gives the row another key: the one in where is no longer its key', () => {
+  const Mail = { schema: null, table: 'mails', fields: fieldsOf('mail String, n Int') }, User = { ...models.User, fields: [...models.User.fields, ...fieldsOf('mails [Mail]')] };
+  const more = { models: { ...models, User, Mail }, catalog: catalogOf({ ...TABLES, mails: { mail: 'int4*', n: 'int4' } }) }, where = { mail: 5 }, data = { mail: { increment: 1 } };
+  const rows = (action, args, result, event) => toRows(run(`Mail.${action}`, args, result, { ...more, ...event }));
+  assert.deepEqual([rows('update', { where, data }, {}), rows('updateMany', { where, data }, { count: 1 })], Array(2).fill([['mails', ['mail'], 1, null]]));
+  assert.deepEqual([rows('update', { where, data }, null, missing), rows('updateMany', { where, data }, { count: 0 })], Array(2).fill([['mails', ['mail'], 0, { mail: '5' }]]));
+  const nested = (changes) => toRows(run('User.update', { where: { id: 'u1' }, data: { mails: { update: { where, data: changes } } } }, { id: 'u1' }, more));
+  assert.deepEqual([nested(data), nested({ n: 5 })], [[['mails', ['mail'], null, null]], [['mails', ['n'], null, { mail: '5' }]]]);
+});
+test('a trigger can keep a row that a delete wants to remove, and change it: 0 rows are normal', () => {
+  const change = (where, more) => [run('User.delete', { where }, null, { ...missing, ...more }), run('User.deleteMany', { where }, { count: 0 }, more)]
+    .map(({ tableWrites }) => tableWrites.map(({ columns, rows, zeroIsFine, key, how }) => [columns, rows, zeroIsFine, key, how]));
+  const key = { id: 'u1' }, triggered = { catalog: marked(catalog, 'users', 'triggered') };
+  assert.deepEqual([change(key, {}), change(key, triggered)], [Array(2).fill([[null, 0, false, key, 'delete']]), [[[null, 0, true, key, 'delete'], [USER, null, true, key, 'change']], [[null, 0, true, key, 'delete'], [USER, null, true, key, 'change']]]]);
+  assert.deepEqual(change({ email: 'a@b.c' }, triggered), Array(2).fill([[null, 0, true, null, 'delete']]));
+  // An update of that table still has to find its row.
+  assert.deepEqual(run('User.update', { where: { id: 'u1' }, data: { coins: 5 } }, null, { ...missing, catalog: marked(catalog, 'users', 'triggered') }).tableWrites.map((write) => write.zeroIsFine), [false]);
+});
 test('a key that where writes in another form than the table', () => {
   const from = catalogOf({ mails: { mail: 'citext*', n: 'int4' }, macs: { mail: 'macaddr*', n: 'int4' }, slots: { mail: 'time*', n: 'int4' } });
   const keyOf = (table, mail, operation = 'update') => {
