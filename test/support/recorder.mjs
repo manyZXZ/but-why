@@ -1,30 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { giveProof } from '../../dist/shared/proof.js';
+import { knowsToken } from './app.mjs';
 
-/** A collector that keeps the events of the app and the calls of the page. `env` leads an app to it, `hold` makes it slow to take events, `looks`: how often it had to prove itself, `strange`: it does so for `/health` only. */
+/** A collector that keeps the events of the app and the calls of the page. `env` leads an app to it, `hold` makes it slow to take events, `strange`: it proves itself for `/health` only. */
 export async function startRecorder() {
   const token = randomUUID();
   const events = [];
   const calls = [];
-  const recorder = { events, calls, looks: 0, strange: false, answer: () => ({}), hold: () => {} };
+  const recorder = { events, calls, strange: false, answer: () => ({}), hold: () => {} };
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', async () => {
-      const { method, url, headers } = request;
+      const { method, url, headers } = request, isRight = knowsToken(token, request);
       if (!recorder.strange || url === '/health') giveProof(token, request, response);
-      if (url === '/health') {
-        recorder.looks++;
-        return response.end();
-      }
+      if (url === '/health') return response.end();
       if (url === '/events') {
         await recorder.hold();
         events.push(...JSON.parse(body));
         return response.end();
       }
-      const call = { method, url, authorization: headers.authorization, type: headers['content-type'], body };
+      const call = { method, url, authorization: headers.authorization, type: headers['content-type'], body, ...('x-but-why-late' in headers && { late: true }) };
       calls.push(call);
-      response.writeHead(headers.authorization === `Bearer ${token}` ? 200 : 401, { 'content-type': 'application/json' });
+      response.writeHead(isRight ? 200 : 401, { 'content-type': 'application/json' });
       response.end(JSON.stringify(await recorder.answer(call)));
     });
   }).listen(0, '127.0.0.1');

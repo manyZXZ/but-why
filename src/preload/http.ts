@@ -9,9 +9,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { currentCollector, delivered, isCollector, nextCollector, send, type Target } from './link.js';
+import { askCollector, currentCollector, delivered, nextCollector, send, type Target } from './link.js';
 import { mayAsk, mayRun } from '../shared/policy.js';
-import { askForProof } from '../shared/proof.js';
 import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
@@ -28,7 +27,6 @@ const NAME_LENGTH = 60;
 // A name or an address of this machine, with or without a port.
 const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
 
-const ask = http.request;                                    // taken before the app or the tool changes it
 const collector = (): Target => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
 const waiting = new WeakMap<object, Set<string>>();          // by connection: its requests without an answer
@@ -316,38 +314,32 @@ function answerOwn(request: IncomingMessage, response: ServerResponse): true {
 /** Hands a question of the page on to the collector, with the key that the page never sees. Another program that has its port gets neither. */
 export function relay(request: IncomingMessage, response: ServerResponse): void {
   const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
-  const body: Buffer[] = [];
-  const put = async (target: Target, first: boolean): Promise<void> => {
-    const failed = async (error: unknown): Promise<void> => {
-      if (response.headersSent || response.destroyed) return;
-      const next = first ? await nextCollector(target) : null;
-      if (next) return put(next, false);
-      // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-      response.writeHead(200, head()).end(JSON.stringify({ error: String(error), why: 'gone' }));
-    };
+  const body: Buffer[] = [], left = new AbortController();
+  response.on('close', () => left.abort());
+  /** `late`: something that was sent before the question is not there. `first`: one more collector may take the place of this one. */
+  const put = async (target: Target, late: boolean, first: boolean): Promise<void> => {
+    const headers = { 'content-type': 'application/json', ...(late && { 'x-but-why-late': '1' }) };
     // What the page hears of a dead collector, also when another program has its port.
-    const nobody = `Error: connect ECONNREFUSED ${target.url.slice('http://'.length)}`;
-    if (!await isCollector(target)) return failed(nobody);
-    const proof = askForProof(target.token);
-    const question = ask(`${target.url}/${pathOf(request).slice(OWN.length)}`, {
-      method: 'POST',
-      agent: false,                                          // the app may have limited the shared one, or put a proxy into it
-      headers: { ...proof.headers, authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
-    }, (answer) => quietly(() => {
-      if (!proof.isIn(answer)) {
-        answer.destroy();
-        return failed(nobody);
-      }
+    let answer: IncomingMessage | null = null, error: unknown = `Error: connect ECONNREFUSED ${target.url.slice('http://'.length)}`;
+    try {
+      answer = await askCollector(target, `/${pathOf(request).slice(OWN.length)}`, { method: 'POST', headers, signal: left.signal }, Buffer.concat(body));
+    } catch (reason) {
+      error = reason;
+    }
+    if (response.destroyed) return;
+    if (answer) {
       response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
       pipeline(answer, response, () => {});
-    }));
-    question.on('error', (error) => quietly(() => failed(error)));
-    response.on('close', () => question.destroy());
-    question.end(Buffer.concat(body));
+      return;
+    }
+    const next = first ? await nextCollector(target) : null;
+    if (next) return put(next, true, false);                 // it has heard nothing of what came before
+    // With status 200, as every error the collector tells: the browser writes any other into the app's console.
+    response.writeHead(200, head()).end(JSON.stringify({ error: String(error), why: 'gone' }));
   };
   request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(async () => {
-    await delivered();                                       // the page asks about an answer it has just got: what led to it comes first
-    await put(collector(), true);
+    const all = await delivered();                           // the page asks about an answer it has just got: what led to it comes first
+    await put(collector(), !all, true);
   }));
 }
 

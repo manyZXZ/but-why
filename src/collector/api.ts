@@ -52,7 +52,7 @@ type Found = ReturnType<History['find']>;
 const lookUp = (shown: Shown, { store, requestIds }: Page): Found => store.find(shown.text, shown.locales, requestIds);
 
 function sourceOf(shown: Shown, page: Page, { fed, older }: Found): Source {
-  const source = findSource(shown, fed, older, page.requestIds, page.store);
+  const source = findSource(shown, fed, older, page.requestIds, page.store, page.incomplete);
   if (source.kind !== 'cache' || source.confirmed) return source;
 
   // Any old request may have read this value. The one that filled the cache went to an address the page asks for too.
@@ -86,7 +86,7 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
   return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
-    { requestIds: page.requestIds, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
+    { requestIds: page.requestIds, incomplete: page.incomplete, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
 function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string, lang: Lang): ReturnType<typeof actionCardFor> {
@@ -98,12 +98,12 @@ function last(sources: Sources, { store, requestIds }: Page, tab: string, addres
   return actionCardFor(sources, sameClick, later, requestIds, address, lang);
 }
 
-/** Answers `POST /api/<name>` from the page. An error in here becomes `{ error }` with status 200. */
-export async function answerPage(collector: Sources, name: string, body: unknown): Promise<unknown> {
+/** Answers `POST /api/<name>` from the page. An error in here becomes `{ error }` with status 200. `late`: events that were sent before the question are still on their way. */
+export async function answerPage(collector: Sources, name: string, body: unknown, late = false): Promise<unknown> {
   if (name === 'page') return remember(collector, initiators(body));
 
   const asked = (body ?? {}) as Record<string, unknown>, lang: Lang = asked.lang === 'tr' ? 'tr' : 'en';
-  const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText));
+  const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText), late);
   if (name === 'xray') return xray(page, listOf(asked.items).map(shownOf));
   if (name === 'card') return card(collector, page, asked, lang);
   if (name === 'last') return last(collector, page, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);

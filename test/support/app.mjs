@@ -13,13 +13,21 @@ const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import
 const fixtures = fileURLToPath(new URL('../fixtures', import.meta.url));
 const windows = process.platform === 'win32';
 
+const proven = new WeakSet();                                // connections
+/** What every stand-in of the collector demands: its token, and only on a connection on which it has proven itself before. On another one it may reach another program. */
+export function knowsToken(token, { url, headers, socket }) {
+  if (url === '/health') proven.add(socket);
+  else if (headers.authorization && !proven.has(socket)) throw new Error(`The token came with ${url} on a connection on which nobody had proven anything`);
+  return url === '/health' || headers.authorization === `Bearer ${token}`;
+}
+
 /** A small collector that only keeps what it gets. */
 export async function startReceiver(events = []) {
   const token = randomUUID();
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
-      if (request.url !== '/health' && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      if (!knowsToken(token, request)) return response.writeHead(401).end();
       giveProof(token, request, response);
       // Left open, as the real collector does: when it ends, the tool asks again twice a second.
       if (request.url === '/commands') return response.writeHead(200).flushHeaders();

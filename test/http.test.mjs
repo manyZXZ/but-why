@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -391,7 +392,6 @@ test('relay: another program has the port of the collector. It gets neither the 
   t.after(() => lonely.stop());
   const ask = async () => JSON.parse((await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{"tab":"t1"}' })).body);
   for (const _ of range(3)) assert.deepEqual(await ask(), { line: 'first' });
-  assert.equal(first.looks, 1);
 
   first.strange = true;                                      // an answer that is not from the collector does not reach the page
   const nobody = { error: `Error: connect ECONNREFUSED ${new URL(first.env.BUT_WHY_URL).host}`, why: 'gone' };
@@ -400,11 +400,59 @@ test('relay: another program has the port of the collector. It gets neither the 
   assert.deepEqual(await ask(), nobody);
   const { asked } = await startStranger(t, { port: new URL(first.env.BUT_WHY_URL).port });
   assert.deepEqual(await Promise.all([ask(), ask()]), [nobody, nobody]);
-  assert.deepEqual(asked, ['GET /health x-but-why-question']);
+  const { length } = asked;
+  assert.deepEqual([await ask(), [...new Set(asked)]], [nobody, ['GET /health x-but-why-question']]);
+  assert.ok(length <= 2 && asked.length === length, 'one that is known to be there is not asked again');
 
   await writeFile(file, JSON.stringify({ url: next.env.BUT_WHY_URL, token: next.env.BUT_WHY_TOKEN }));
   assert.deepEqual([await ask(), await ask()], [{ line: 'next' }, { line: 'next' }]);
-  assert.deepEqual([asked.length, next.looks, lonely.output], [1, 1, []]);
+  assert.deepEqual([asked.length, lonely.output], [length, []]);
+});
+
+test('relay: the page asks while the app is busy, then the collector goes and another program gets its port: it hears nothing', async (t) => {
+  const first = await startRecorder(), folder = await mkdtemp(path.join(tmpdir(), 'but-why-busy-'));
+  t.after(() => Promise.all([first.stop(), rm(folder, { recursive: true, force: true, maxRetries: 10 })]));
+  const busy = await startApp(command, { env: first.env }), page = new http.Agent({ keepAlive: true, maxSockets: 1 });          // a browser keeps its connection
+  t.after(() => { page.destroy(); return busy.stop(); });
+  const ask = (heard) => new Promise((resolve, reject) => {
+    http.request(`${busy.url}/__but-why/api/card`, { method: 'POST', agent: page }, async (answer) => resolve(JSON.parse(Buffer.concat(await answer.toArray()))))
+      .on('finish', heard).on('error', reject).end('{"text":"20"}');
+  });
+  assert.deepEqual(await ask(() => {}), {});
+  const { headers } = await send(`${busy.url}/busy?${new URLSearchParams({ in: folder })}`);
+  await until(() => first.events.some((event) => event.t === 'response' && event.id === headers['x-but-why-request']), 'its last event');
+  await writeFile(path.join(folder, 'begin'), '');
+  await until(() => existsSync(path.join(folder, 'begun')), 'the work');
+
+  let answer;
+  await new Promise((sent) => { answer = ask(sent); });
+  await first.stop();
+  const { asked } = await startStranger(t, { port: new URL(first.env.BUT_WHY_URL).port });
+  await writeFile(path.join(folder, 'end'), '');
+  assert.match((await answer).error, /ECONNREFUSED/);
+  await send(`${busy.url}/json`);                             // what comes after it
+  assert.deepEqual([...new Set(asked)], ['GET /health x-but-why-question']);
+  assert.deepEqual(busy.output, []);
+});
+
+test('relay: what the app has sent before has not arrived after half a second: the question goes on, and says so', async () => {
+  const isLate = async () => {
+    await send(`${app.url}/__but-why/api/card`, { method: 'POST', content: '{}' });
+    return recorder.calls.at(-1).late === true;
+  };
+  await allEvents();
+  assert.equal(await isLate(), false);
+  let release;
+  recorder.hold = () => new Promise((resolve) => { release = resolve; });
+  try {
+    await send(`${app.url}/json`);
+    assert.equal(await isLate(), true);
+  } finally {
+    recorder.hold = () => {};
+    release?.();
+  }
+  await allEvents();
+  assert.equal(await isLate(), false);
 });
 
 test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {

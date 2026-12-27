@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { giveProof } from '../../dist/shared/proof.js';
-import { until } from './app.mjs';
+import { knowsToken, until } from './app.mjs';
 
 /**
  * A collector with everything link.ts talks to. It answers each `/events` after `delay` ms. `ask` sends a command and waits for the answer.
@@ -15,14 +15,13 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (part) => { body += part; }).on('end', () => {
-      const isHealth = request.url === '/health';
       if (late.includes(request.url)) {
         late.splice(late.indexOf(request.url), 1);
         return request.socket.end('HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n');
       }
-      if (!isHealth && request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+      if (!knowsToken(token, request)) return response.writeHead(401).end();
       giveProof(token, request, response);
-      if (isHealth) return response.end();
+      if (request.url === '/health') return response.end();
       if (request.url === '/commands') {
         response.writeHead(200).flushHeaders();
         return it.streams.push(response);
@@ -59,15 +58,15 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
   return Object.assign(it, { url: `http://${host}:${server.address().port}` });
 }
 
-/** Another program on this port. It has an answer for everything, even one that looks like a command. `proof`: what it has heard from the collector before. */
+/** Another program on this port. It has an answer for everything, even one that looks like a command. `proof`: what it has heard from the collector before. `open`: its connections. */
 export async function startStranger(t, { port = 0, proof = '', status = 200 } = {}) {
-  const asked = [];
+  const asked = [], open = new Set();
   const server = http.createServer(({ method, url, headers }, response) => {
     asked.push([method, url, ...Object.keys(headers).filter((name) => !/^(?:host|connection)$/.test(name))].join(' '));
     response.writeHead(status, { 'x-but-why-proof': proof });
     response.end(`${JSON.stringify({ id: '1', do: 'read', db: 'a', cell: { column: 'coins' } })}\n`);
-  }).listen(port, '127.0.0.1');
+  }).on('connection', (socket) => { open.add(socket.on('close', () => open.delete(socket))); }).listen(port, '127.0.0.1');
   t.after(() => { server.close(); server.closeAllConnections(); });
   await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
-  return { asked, url: `http://127.0.0.1:${server.address().port}` };
+  return { asked, open, url: `http://127.0.0.1:${server.address().port}` };
 }
