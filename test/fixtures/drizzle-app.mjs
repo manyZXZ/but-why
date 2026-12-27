@@ -28,9 +28,20 @@ const usersRelations = relations(users, ({ many }) => ({ orders: many(orders) })
 const ordersRelations = relations(orders, ({ one }) => ({ customer: one(users, { fields: [orders.userId], references: [users.id] }) }));
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
-const db = drizzle(pool, { schema: { users, orders, notes, usersRelations, ordersRelations }, casing: 'snake_case' });
+const schema = { users, orders, notes, usersRelations, ordersRelations };
+let logged;
+const db = drizzle(pool, { schema, casing: 'snake_case', logger: { logQuery: () => { logged = new Error('logged'); } } });
 const other = drizzle(pool, { schema: { people: pgTable('users', { key: text('user_id').primaryKey() }) } });
-const around = drizzle({ client: { query: (...args) => pool.query(...args) }, schema: { users }, casing: 'snake_case' });
+// An app can bring its own kind of client and count what it makes.
+class OwnClient extends pg.Client {
+  static made = 0;
+  constructor(...args) {
+    super(...args);
+    OwnClient.made++;
+  }
+}
+const own = drizzle(new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, Client: OwnClient }), { schema, casing: 'snake_case' });
+const around = drizzle({ client: { query: (...args) => pool.query(...args) }, schema, casing: 'snake_case' });
 const proxy = drizzleProxy(async (text, values, method) => pool.query({ text, values, rowMode: method === 'all' ? 'array' : undefined }));
 
 const everyone = db.select({ id: users.id }).from(users).limit(3); // shared
@@ -48,6 +59,8 @@ let wake;
     }
   }
 })();
+
+let left;
 
 const routes = {
   async awaited(id) {
@@ -94,6 +107,18 @@ const routes = {
       jobs.push({ query, done });
       wake();
     });
+  },
+  leave(id) {
+    left = db.update(users).set({ bio: 'from a job' }).where(eq(users.id, id)); // left
+    return 'nothing has run yet';
+  },
+  work: () => new Promise((done) => {
+    jobs.push({ query: left, done });
+    wake();
+  }),
+  async owned(id) {
+    const user = await own.query.users.findFirst({ where: eq(users.id, id) });
+    return { id: user.id, made: OwnClient.made };
   },
   nested: (id) => db.select({ customer: users.name, order: { number: orders.id, total: orders.total }, twice: sql`${orders.total} * 2` })
     .from(orders).innerJoin(users, eq(orders.userId, users.id)).where(eq(users.id, id)),
@@ -147,6 +172,16 @@ async function behaviour() {
   await step('finally', () => db.select({ key: notes.id }).from(notes).where(eq(notes.id, 'a')).finally(() => {}));
   await step('all at once', () => Promise.all(['a', 'b', 'c'].map((id) => db.select().from(notes).where(eq(notes.id, id)))));
   await step('raw', async () => (await db.execute(sql`select body from notes where id = ${'a'}`)).rows);
+  await step('what a logger sees', async () => {
+    await db.select().from(notes);
+    throw logged;
+  });
+  await step('what a logger sees of raw SQL', async () => {
+    await db.execute(sql`select 1`);
+    throw logged;
+  });
+  await step('raw SQL without a value', () => db.execute(sql`select ${sql.placeholder('id')}::text`));
+  await step('raw SQL that fails', () => db.execute(sql`select nope`));
   await step('count', () => db.$count(notes));
   await step('toSQL', async () => [db.select().from(notes).toSQL(), db.query.notes.findMany().toSQL()]);
   await step('a method of its own', () => {
@@ -167,6 +202,7 @@ async function behaviour() {
   await step('duplicate key, catch', () => db.insert(notes).values({ id: 'a' }).catch(({ cause }) => cause.code));
   await step('a relational query fails', () => db.query.users.findMany({ where: sql`nope = 1` }));
   await step('a query that cannot be built', () => db.select({ id: users.id }).from(notes));
+  await step('a query of another driver that cannot be built', () => proxy.select({ id: users.id }).from(notes));
 
   await step('transaction', () => db.transaction(async (tx) => {
     await tx.insert(notes).values({ id: 't1' });
