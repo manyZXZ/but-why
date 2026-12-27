@@ -43,7 +43,7 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (/^\/(?:__but-why|favicon)/.test(pathname)) return route.fulfill({ status: 204 });
     const { id, json } = answer(`${pathname}${search}`, request.postDataJSON());
-    return route.fulfill({ json, headers: { 'x-but-why-request': id } });
+    return route.fulfill({ json, headers: id ? { 'x-but-why-request': id } : {} });
   });
   await page.goto(answer ? 'http://shop.localhost/' : 'about:blank');
   if (!answer) await page.setContent(html);
@@ -302,6 +302,29 @@ for (const [what, json, evidence, cut, kind] of [
       assert.equal(findSource(shown, fed, older, ids, store).kind, kind, name);
     }
     assert.equal((await page.evaluate(() => window.ask('ask 1'))).cut, false, 'no other answer has the coins of user 2');
+  } finally {
+    await page.close();
+  }
+});
+const HUGE = { coins: 500, log: 'x'.repeat(2_000_000) };
+/** User 1 has 500 coins and product 9 costs 500. The page keeps only the numbers, and the answer about the product was read. */
+for (const [what, addresses, balance, cut, kind] of [
+  ['one of 22 big ones to another address', OWN, (user) => ({ json: { coins: user === 1 ? 500 : 600, log: LOG } }), true, 'weak'],
+  ['too big', [['/api/balance?user=1']], () => ({ json: HUGE }), true, 'weak'],
+  ['too big, with XMLHttpRequest', [['/api/balance?user=1', { xhr: true }]], () => ({ json: HUGE }), true, 'weak'],
+  ['too big, but a newer one to the same question was read', [['/api/balance?user=1'], ['/api/balance?user=1']], (user, sent) => ({ json: sent === 1 ? HUGE : { coins: 600 } }), false, 'strong'],
+  ['too big, but from a server without the tool', [['/api/balance?user=1']], () => ({ id: null, json: HUGE }), false, 'strong'],
+]) test(`answers: the one with the shown value was not read, ${what}: ${kind}`, async () => {
+  let sent = 0;
+  const bag = { id: 9, price: 500, coins: 3 }, key = { id: '9' }, last = `ask ${addresses.length}`;
+  const { ids, store } = await historyOf({ reads: Object.entries(bag).map(([column, value]) => ({ requestId: 'GET /api/bag', table: 'products', key, column, value })), data: {} });
+  const page = await open('19', 'cases', 'AskedTwice', { data: [...addresses, ['/api/bag']], texts: ['ask 0', last],
+    answer: (address) => (address === '/api/bag' ? { id: 'GET /api/bag', json: bag } : { id: `GET ${address}`, ...balance(Number(address.split('=')[1]), ++sent) }) });
+  try {
+    const shown = await page.evaluate(() => window.ask('ask 0')), { fed, older } = store.find(shown.text, LOCALES, ids);
+    assert.deepEqual([shown.text, shown.evidence.map(({ requestId, key: field }) => `${requestId} ${field}`), shown.cut], ['500', ['GET /api/bag price'], cut]);
+    assert.equal(findSource(shown, fed, older, ids, store).kind, kind);
+    assert.deepEqual(page.errors, []);
   } finally {
     await page.close();
   }

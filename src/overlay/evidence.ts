@@ -1,7 +1,7 @@
 import type { Scalar } from '../shared/protocol.js';
 import { ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
-import { askedOf, type PageRequest } from './net.js';
+import { askedOf, isDropped, type PageRequest } from './net.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
 const DEPTH = 6;                                             // objects in objects
@@ -52,7 +52,7 @@ interface Part { walks: Walk[]; bare: Set<Scalar> }          // bare: single val
 /** What a component holds. Beside `props` and `kept` there is what it worked out: refs and memos. */
 interface Holding extends Part { props: Part; kept: Part;    // kept: in a state or a context
   lone: Set<Scalar> }                                        // single values that are a state of their own
-interface Answer { requestId: string; walks: Walk[]; path: string;
+interface Answer { requestId: string; walks: Walk[];
   like: string }                                             // the question without its long numbers: every poll with the time in it asks alike
 /** A React key above a text. `place`: it may only be the number of this place in the list. Then it stands for nothing but the row with this id at the same place. */
 interface Key { id: string; place: number | null; element: Element | null }   // element: what it is the key of, as far as it is around the text
@@ -133,7 +133,7 @@ class Search {
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
   private reads = 0;
   private newest: Answer[] | null = null;
-  readonly leftOut = new Set<string>();                      // the paths of which not all answers are read
+  leftOut = false;                                           // not all answers are read
 
   /**
    * The copy of this fiber that is on screen. React keeps two, and the one a DOM node points to is often one update old:
@@ -360,14 +360,16 @@ class Search {
     const asked = new Set<string>(), perPath = new Map<string, { count: number; objects: number }>(), answers: Answer[] = this.newest = [];
     for (let i = requests.length - 1; i >= 0; i--) {
       const request = requests[i]!, { id, json } = request, path = `${request.method} ${request.path}`, question = askedOf(request);
-      if (id === null || !isPlain(json) || asked.has(question)) continue;
+      if (id === null || asked.has(question)) continue;
+      if (isDropped(request)) this.leftOut = true;
+      if (!isPlain(json)) continue;
       asked.add(question);
       const { count, objects } = perPath.get(path) ?? { count: 0, objects: 0 }, left = this.left;
       if (count >= ANSWERS && objects >= SMALL) {
-        this.leftOut.add(path);
+        this.leftOut = true;
         continue;
       }
-      answers.push({ requestId: id, walks: this.walk(json, 1), path, like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
+      answers.push({ requestId: id, walks: this.walk(json, 1), like: question.length > LONG ? question : question.replace(/\d{8,}/g, '') });
       perPath.set(path, { count: count + 1, objects: objects + left - this.left });
     }
     return answers;
@@ -615,7 +617,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       const list = row === 'loose' ? loose : evidence, passed = handed && !place.held.root;
       if (answer) {
         // An answer that was not read could name another row, unless React has the record itself.
-        if (row !== 'loose' && main < 0 && search.leftOut.has(answer.path)) cut = true;
+        if (row !== 'loose' && main < 0 && search.leftOut) cut = true;
         const id = idOf(place.held.object), name = `${answer.like} ${place.key} ${id}`;
         if (id !== null && !newest.has(name)) newest.set(name, answer);
         if (id !== null && newest.get(name) !== answer) return true;     // a page that polls gets the same record again and again
