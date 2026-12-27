@@ -14,7 +14,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 /** Runs code with `send` and `listen`. `tell` hands a word to the code, which gets it from `await word()`. */
 function run(t, { url, token }, code, env = {}) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    const { send, listen, beforeEnd } = await import('./dist/preload/link.js');
+    const { send, listen, beforeEnd, delivered } = await import('./dist/preload/link.js');
     const word = () => new Promise((resolve) => { process.once('message', resolve); });
     const say = (text) => process.stdout.write(text + '\\n');
     const event = (n) => ({ t: 'text', n });
@@ -126,6 +126,28 @@ test('the collector reads values and asks for the catalog', async (t) => {
   assert.equal(collector.events.length, 2);                                         // the collector is the same, it knows the catalog
   app.tell('end');
   assert.equal((await app.ended).err, '');
+});
+
+test('delivered: what was sent before it has arrived, also what was on its way', async (t) => {
+  const collector = await startCollector(t, { delay: 100 });
+  const app = run(t, collector, `send(event(0)); await new Promise((resolve) => { setTimeout(resolve, 50); });
+    send(event(1)); await delivered(); say('delivered'); await word(); process.disconnect();`);
+  await app.says('delivered');
+  assert.deepEqual(numbers(collector.events), [0, 1]);
+  app.tell('end');
+  await app.ended;
+});
+
+test('delivered: at once with nothing to wait for or without a collector, after half a second in any case', async (t) => {
+  const timed = 'const wait = async () => { const start = performance.now(); await delivered(); return performance.now() - start; };';
+  const slow = await startCollector(t, { delay: 3_000 });
+  const patient = run(t, slow, `${timed} const idle = await wait(); send(event(0)); say(JSON.stringify([idle, await wait()])); process.disconnect();`);
+  const [idle, late] = JSON.parse((await patient.ended).out);
+  assert.ok(idle < 250 && late > 450 && late < 2_000, `${idle} ms, ${late} ms`);
+  // The first wait lasts until it is known that nobody is there.
+  const alone = run(t, await nowhere(), `${timed} send(event(0)); await wait(); send(event(1)); say(String(await wait())); process.disconnect();`);
+  const { out } = await alone.ended;
+  assert.ok(Number(out) < 250, `${out} ms`);
 });
 
 test('a script ends at once, its last events arrive and it does not notice the wait', async (t) => {

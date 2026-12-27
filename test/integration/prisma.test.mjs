@@ -38,7 +38,7 @@ async function example(name, set) {
 }
 
 async function start(folder, url) {
-  const app = await startApp(['node', 'app.mjs'], { cwd: folder, env: { DATABASE_URL: url } });
+  const app = await startApp(['node', 'app.mjs'], { cwd: folder, env: { DATABASE_URL: url, FORCE_COLOR: '1' } });
   cleanUp.push(() => app.stop());
   return app;
 }
@@ -91,12 +91,14 @@ const states = {
   'commit': ['commit'],
   'the app throws': ['rollback'],
   'P2002 swallowed': ['rollback'],
+  'a CHECK of the table fails, swallowed': ['rollback'],
   'raw SQL that fails, swallowed': ['rollback'],
   'P2025 swallowed': ['commit'],
   'P2018 swallowed': ['commit'],
   'a wrong field, swallowed': ['commit'],
   'too slow, then more work': ['rollback'],
   'too slow': ['rollback'],
+  'a write after the end': ['commit'],
   'savepoint by hand': ['savepoint My "point', 'rollback-to My "point', 'commit'],
   'savepoint by hand, never used': ['savepoint later', 'rollback'],
   'array': ['commit'],
@@ -110,6 +112,10 @@ const states = {
 const statesIn7 = {
   'inner one ends, outer one throws': ['savepoint sp1', 'rollback'],
   'inner one throws, outer one goes on': ['savepoint sp1', 'rollback-to sp1', 'commit'],
+  // Prisma cannot commit the inner one. It has left it by then, so its rollback goes to the one around it.
+  'inner one swallows P2002, outer one goes on': ['savepoint sp1', 'rollback'],
+  'innermost one swallows P2002, the others go on': ['savepoint sp1', 'savepoint sp2', 'rollback-to sp1', 'commit'],
+  'inner one too slow': ['savepoint sp1', 'rollback'],
   'three levels, the middle one throws': ['savepoint sp1', 'savepoint sp2', 'rollback-to sp1', 'commit'],
   'inner one next to other work': ['savepoint sp1', 'commit'],
 };
@@ -142,7 +148,7 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     for (const { id, objects } of hits) assert.deepEqual(objects.map((e) => e.args.where.id), [id]);
   });
 
-  for (const name of ['returned', 'rawReturned', 'rawBatch', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'])
+  for (const name of ['returned', 'rawReturned', 'rawBatch', 'typed', 'unsafe', 'minimal', 'method', 'stored', 'extended', 'inTransaction', 'queued', 'early'])
     test(`${name}: right line`, async () => {
       const { events, status, body } = await ask(app, `/${name}?id=u1`);
       assert.equal(status, 200, body);
@@ -193,9 +199,19 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
       meta: omitted, tags: omitted, photo: omitted, bio: omitted, coins: { decrement: 30 } });
   });
 
+  test('a field that is named like an argument of Prisma', async () => {
+    const { objects: [order, user] } = await ask(app, '/fieldNamedData?id=u15');
+    const omitted = { omitted: true };
+    assert.deepEqual(order.args.data, { data: omitted, total: 3 });
+    assert.deepEqual(user.args.data.orders, { createMany: { data: [{ id: 901, total: 1, data: omitted }] },
+      update: { where: { id: 901 }, data: { data: omitted, total: 2 } } });
+    assert.deepEqual(user.result, { orders: [{ data: omitted, total: '2' }] });
+  });
+
   test('200 objects are kept, also when they are nested', async () => {
     const { objects: [many] } = await ask(app, '/many');
     assert.deepEqual([many.result.length, many.result.at(-1).id, many.truncated], [200, 200, true]);
+    assert.deepEqual((await ask(app, '/noArguments')).objects.map((e) => e.args), [{}]);
     const { objects: [nested] } = await ask(app, '/nested');
     assert.deepEqual([nested.result.length, nested.result[0].orders.length, nested.result[1].orders.length, nested.truncated], [2, 150, 48, true]);
     const { objects: [ids] } = await ask(app, '/manyIds');
@@ -214,10 +230,13 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     assert.match(error.message.split('\n').at(-1), /^Unique constraint failed/);
     assert.equal(result, null);
     assert.equal(site.file, 'app.mjs');
+    const { objects: [wrong] } = await ask(app, '/wrongField');
+    assert.match(wrong.error.message.split('\n').at(-1), /^Unknown argument `nofield`/);          // without the colours of the terminal
   });
 
-  test('a date that is none does not turn the tool off', async () => {
+  test('odd values do not turn the tool off', async () => {
     assert.equal((await ask(app, '/invalidDate')).body, '"fine"');
+    assert.match((await ask(app, '/rawObject?id=u1')).body, /"big":"5"/);
     assert.equal((await ask(app, '/find?id=u1')).objects.length, 1);
     assert.deepEqual(app.output.filter((text) => text.includes('but-why')), []);
   });
@@ -243,4 +262,112 @@ for (const v of [5, 6, 7]) describe(`Prisma ${v}`, () => {
     assert.deepEqual(JSON.parse(watched.stdout), plain);
     assert.ok(watched.events.filter((e) => e.t === 'objects').length > 50);
   });
+});
+
+describe('Prisma 7, raw SQL and the same database', () => {
+  let folder;
+  let db;
+  let app;
+  const model = (answer) => answer.objects.map((e) => e.args.where?.id);
+  const params = (answer) => answer.sql.map((e) => e.params);
+
+  before(async () => {
+    folder = await example(7, 'next7');
+    db = await database('p7_raw', folder);
+    app = await start(folder, db.url);
+  });
+
+  test('the first operation is in an inner transaction, and the outer one throws', async () => {
+    const { kept, seen, states: told } = await runCase(app, db, 'inner one ends, outer one throws');
+    assert.deepEqual([kept, seen, told], [[], [], ['savepoint sp1', 'rollback']]);
+  });
+
+  for (const name of rawIn7) test(`$transaction, ${name}`, async () => {
+    const { kept, seen, body } = await runCase(app, db, name);
+    assert.deepEqual(seen, kept, body);
+  });
+
+  test('a model query sends no sql, a raw query sends one', async () => {
+    const find = await ask(app, '/find?id=u1');
+    assert.deepEqual([model(find), find.sql], [['u1'], []]);
+    const raw = await ask(app, '/raw?id=u1');
+    assert.deepEqual([raw.objects, params(raw)], [[], [['u1']]]);
+    assert.deepEqual([raw.sql[0].via, raw.sql[0].rows, raw.sql[0].db], [null, [['u1', 50]], find.objects[0].db]);
+    assert.ok(raw.sql[0].fields.every((field) => field.tableId > 0));
+  });
+
+  test('a model write and a raw write in one tick are each seen once, with their own request', async () => {
+    const [raw, write] = await Promise.all([ask(app, '/oneTick?id=u1'), ask(app, '/oneTick?id=u2')]);
+    assert.deepEqual([model(raw), params(raw)], [[], [['one tick', 'u1']]]);
+    assert.deepEqual([model(write), params(write)], [['u2'], []]);
+  });
+
+  test('a pg query of the app inside an extension is seen, with its own line', async () => {
+    const { sql, objects } = await ask(app, '/audited?id=u20');
+    assert.deepEqual(sql.map((e) => [e.params, e.site]), [[['u20'], { file: 'app.mjs', line: app.lineOf('own') }]]);
+    assert.notEqual(sql[0].db, objects[0].db);
+    assert.equal(objects.length, 1);
+  });
+
+  test('the same raw SQL in six requests at once, three of them in $transaction', async () => {
+    const hits = await Promise.all(range(6).map((n) => ask(app, `/same?id=u${n}&how=${n % 2 ? 'inside' : 'outside'}`)));
+    hits.forEach((hit, n) => assert.deepEqual(params(hit), Array(n % 2 ? 2 : 1).fill([`u${n}`])));
+  });
+
+  test('the same raw SQL with the same parameter at once, alone and in an array', async () => {
+    const hits = await Promise.all(range(6).map((n) => ask(app, `/same?id=u1&how=${n % 2 ? 'array' : 'outside'}`)));
+    hits.forEach((hit, n) => assert.deepEqual(hit.sql.map((e) => e.tx !== null), [n % 2 === 1]));
+  });
+
+  for (const what of ['id', 'date']) test(`12 parallel arrays with the same raw SQL and a different ${what}`, async () => {
+    const hits = await Promise.all(range(12).map((n) => ask(app, `/batches?id=${what === 'id' ? `u${n}` : n}&what=${what}`)));
+    hits.forEach((hit, n) => {
+      assert.equal(hit.objects.length, n % 2 ? 3 : 0);
+      assert.equal(hit.sql.length, 1);
+      const expected = what === 'id' ? `u${n}` : `2026-01-${String(n + 1).padStart(2, '0')} 04:05:06.789`;
+      assert.deepEqual(hit.sql[0].params, [expected]);
+    });
+  });
+});
+
+test('Prisma 7 in Next.js, which packs the adapter into files of its own', async () => {
+  const folder = await example('7-next', 'next7');
+  const { url } = await database('p7_next', folder);
+  const next = path.join(folder, '../../node_modules/next/dist/bin/next');
+  const app = await startApp([process.execPath, next, 'dev'], { cwd: folder, env: { DATABASE_URL: url } });
+  cleanUp.push(() => app.stop());
+  const { sql, objects } = await ask(app, '/api/raw?id=u1');
+  const route = 'app/api/raw/route.js';
+  assert.deepEqual(sql.map((e) => [e.params, e.rows, e.site]), [[['u1'], [[50]], app.site(route, 'raw')]]);
+  assert.deepEqual(objects.map((e) => [e.result, e.db, e.site]), [[{ id: 'u1', coins: 50 }, sql[0].db, app.site(route, 'model')]]);
+});
+
+// Prisma's own answer is the proof: the row it finds is in the schema that the tool names.
+for (const v of [5, 6, 7]) test(`Prisma ${v}: the schema of the tables`, async () => {
+  const folder = await example(v, `next${v}`);
+  const db = await database(`p${v}_schemas`, folder);
+  await db.sql('CREATE SCHEMA shop');
+  await db.sql(`CREATE TABLE shop.orders AS SELECT 777 AS id, 1.5::numeric(10,2) AS total, NULL::jsonb AS data, 'u1' AS user_id`);
+  await db.sql(`ALTER DATABASE p${v}_schemas SET search_path = shop`);
+  const look = async (env) => {
+    const { events } = await run(folder, 'one.mjs', { DATABASE_URL: db.url, ...env });
+    return [events.find((e) => e.t === 'models').models.Order.schema, events.find((e) => e.t === 'objects').result.id === 777 ? 'shop' : 'public'];
+  };
+  assert.deepEqual(await look({}), ['public', 'public']);
+  assert.deepEqual(await look(v === 7 ? { ADAPTER_SCHEMA: 'shop' } : { DATABASE_URL: `${db.url}?schema=shop` }), ['shop', 'shop']);
+});
+
+test('models that name their schema themselves', async () => {
+  const folder = await example('5-schemas', 'next5');
+  const { events } = await run(folder, 'one.mjs', { DATABASE_URL: postgres.url });
+  const { models } = events.find((e) => e.t === 'models');
+  assert.deepEqual([models.Order.schema, models.Item.schema], ['shop', 'public']);
+});
+
+test('SQLite and an adapter that is not known: said once, not watched, and the app goes on', async () => {
+  for (const [name, set, env] of [['6-sqlite', 'next6', {}], [7, 'next7', { ADAPTER_NAME: '@prisma/adapter-neon', DATABASE_URL: postgres.url }]]) {
+    const { events } = await run(await example(name, set), 'one.mjs', env);
+    assert.deepEqual(events.filter((e) => e.t === 'watching' && e.name.startsWith('Prisma')).map((e) => e.known), [false]);
+    assert.deepEqual(events.filter((e) => e.t === 'objects' || e.t === 'models'), []);
+  }
 });

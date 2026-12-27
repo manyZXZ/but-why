@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { access, rm } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +26,7 @@ let plain;                                                   // without the tool
 let proxy;                                                   // under the tool, hands requests on
 
 before(async () => {
+  await access(path.join(root, 'dist/overlay.js'));          // made by `npm run build`, not by `tsc` alone
   recorder = await startRecorder();
   const bundle = (name, contents, options) => build({ stdin: { contents, resolveDir: root, loader: 'ts' }, outfile: path.join(files, name), bundle: true, format: 'iife', logLevel: 'error', ...options });
   const env = { FILES: files };
@@ -80,14 +81,14 @@ test('a click that saves at once: the request carries the button\'s name, and th
   await page.click('#save');
   const entry = await answered(page, '/api/at-once');
   const { id } = await requestOf('/api/at-once');
-  assert.deepEqual({ ...entry, clickId: null }, { id, method: 'POST', path: '/api/at-once', status: 200, clickId: null, label: 'Save now', json: { ok: true, length: 0 } });
+  assert.deepEqual({ ...entry, clickId: null }, { id, method: 'POST', path: '/api/at-once', status: 200, running: false, clickId: null, label: 'Save now', json: { ok: true, length: 0 } });
   const tab = await page.evaluate(() => window.__BUT_WHY_PAGE__.tab);
   assert.deepEqual(await messageAbout(id), { t: 'initiator', tab, requestId: id, clickId: entry.clickId, label: 'Save now' });
   assert.match(entry.clickId, /^[0-9a-f-]{36}$/);
   assert.match(tab, /^[0-9a-f-]{36}$/);
 
   // The first request of the list is the page itself.
-  assert.deepEqual((await requests(page))[0], { id: recorder.events.findLast((event) => event.t === 'request' && event.path === '/').id, method: 'GET', path: '/', status: null, clickId: null, label: null, json: null });
+  assert.deepEqual((await requests(page))[0], { id: recorder.events.findLast((event) => event.t === 'request' && event.path === '/').id, method: 'GET', path: '/', status: null, running: false, clickId: null, label: null, json: null });
   assert.equal(await page.evaluate(() => document.querySelectorAll('script').length), 0);
   assert.deepEqual(said, []);
   await close();
@@ -289,6 +290,58 @@ test('requests that are given up, broken answers and streams of lines: no error 
   await page.evaluate(() => fetch('/api/me').then((response) => response.text()));
   assert.equal(said.length, 1);
   assert.match(said[0], /^pageerror: AbortError/);
+  await close();
+});
+
+test('a request is running until its answer or its failure is known', async () => {
+  const { page, close } = await open();
+  const nobody = `http://127.0.0.1:${await freePort()}/`;
+  const seen = await page.evaluate(async (nobody) => {
+    const last = (from = -1) => { const { status, running } = window.__BUT_WHY_PAGE__.requests.at(from); return [status, running]; };
+    const seen = {};
+    const byFetch = async (name, address, giveUp) => {
+      const control = new AbortController();
+      const answer = fetch(address, { method: 'POST', signal: control.signal }).catch(() => {});
+      const start = last();
+      if (giveUp) control.abort();
+      await answer;
+      seen[name] = [start, last()];
+    };
+    const byXhr = async (name, address, change) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', address);
+      const end = new Promise((resolve) => { xhr.onloadend = resolve; });
+      if (change === 'timeout') xhr.timeout = 30;
+      xhr.send();
+      const start = last();
+      if (change === 'abort') xhr.abort();
+      await end;
+      seen[name] = [start, last()];
+    };
+    await byFetch('fetch, answered', '/api/late');
+    await byFetch('fetch, given up', '/api/late', true);
+    await byFetch('fetch, nobody there', nobody);
+    await byXhr('xhr, answered', '/api/late');
+    await byXhr('xhr, given up', '/api/late', 'abort');
+    await byXhr('xhr, too late', '/api/late', 'timeout');
+    await byXhr('xhr, nobody there', nobody);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/late');
+    xhr.send();
+    try { xhr.send(); } catch { seen['xhr, sent twice'] = [last(-2), last()]; }        // the one before it, and still the same one
+    xhr.open('POST', '/api/late');
+    seen['xhr, opened again'] = last();
+    xhr.open('POST', nobody, false);
+    try { xhr.send(); } catch { seen['xhr, waited for'] = last(); }
+    return seen;
+  }, nobody);
+  const answered = [[null, true], [200, false]], failed = [[null, true], [null, false]];
+  assert.deepEqual(seen, {
+    'fetch, answered': answered, 'fetch, given up': failed, 'fetch, nobody there': failed,
+    'xhr, answered': answered, 'xhr, given up': failed, 'xhr, too late': failed, 'xhr, nobody there': failed,
+    'xhr, sent twice': [[null, false], [null, true]], 'xhr, opened again': [null, false], 'xhr, waited for': [null, false],
+  });
   await close();
 });
 

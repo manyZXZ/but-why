@@ -153,12 +153,41 @@ test('the last action in the corner opens the error text and the code line', asy
   assert.deepEqual([await clicks(page), server.bodies('last')[0].page], [[], '/']);
 });
 
-test('a click whose request got no answer stands in the corner, with nothing to open', async (t) => {
-  const { page, server, corner } = await open(t, '<button id="save" onclick="fetch(\'/api/never\', { method: \'POST\' })">Save</button>');
+for (const [locale, running, failed] of [['en-US', 'still running', 'no answer'], ['tr-TR', 'sürüyor', 'cevap gelmedi']]) {
+  test(`a click whose request has no answer stands in the corner, with nothing to open: ${running}, then ${failed}`, async (t) => {
+    const { page, server, corner } = await open(t, `<script>const control = new AbortController();</script>
+      <button id="save" onclick="fetch('/api/never', { method: 'POST', signal: control.signal }).catch(() => {})">Save</button>`, { locale });
+    await page.click('#save');
+    await page.keyboard.down('Alt');
+    await corner.getByText(`"Save", POST /api/never, ${running}`).waitFor();
+    await page.evaluate(() => control.abort());              // nothing on the page changes
+    await corner.getByText(`"Save", POST /api/never, ${failed}`).waitFor();
+    assert.deepEqual([await corner.getByRole('button').count(), await corner.locator('.dot').count(), server.bodies('last').length], [0, 0, 0]);
+  });
+}
+
+test('the corner asks for the last action once its request is answered, also when nothing on the page changes', async (t) => {
+  const { page, server, corner } = await open(t, '<button id="save" onclick="fetch(\'/api/items\', { method: \'POST\' })">Save</button>');
+  let answer;
+  const wanted = new Promise((resolve) => { answer = resolve; });
+  await page.route('**/api/items', async (route) => {
+    await wanted;
+    await route.continue();
+  });
   await page.click('#save');
   await page.keyboard.down('Alt');
-  await corner.getByText('"Save", POST /api/never, no answer').waitFor();
-  assert.deepEqual([await corner.getByRole('button').count(), await corner.locator('.dot').count(), server.bodies('last').length], [0, 0, 0]);
+  await corner.getByText('"Save", POST /api/items, still running').waitFor();
+  assert.equal(server.bodies('last').length, 0);
+  answer();
+  await corner.getByText('"Save", POST /api/items, 500, no write seen').waitFor();
+});
+
+test('an answer from a server without the tool is an answer', async (t) => {
+  const { page, corner } = await open(t, '<button id="save" onclick="fetch(\'/api/elsewhere\', { method: \'POST\' })">Save</button>');
+  await page.route('**/api/elsewhere', (route) => route.fulfill({ body: '{}' }));
+  await Promise.all([page.waitForResponse('**/api/elsewhere'), page.click('#save')]);
+  await page.keyboard.down('Alt');
+  await corner.getByText('"Save", POST /api/items, 500, no write seen').waitFor();        // what the collector knows
 });
 
 test('the copied text is the text that the card shows', async (t) => {

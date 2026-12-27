@@ -374,7 +374,8 @@ setInterval(() => {}, 1000);` };
     await tell(app, 'http', 'prisma');
     const other = await tell(elsewhere, 'http', 'request');
     writeFileSync(path.join(app.folder, 'go'), '');
-    await Promise.all([pages.later(2), other.later(2)]);
+    await pages.later(2);
+    await other.later(2);                                    // after everything that the collector told the first project
     const start = 'will watch: Drizzle, Prisma';
     assert.deepEqual(pages.lines(), [start]);
     assert.deepEqual(other.lines(), [start, ...['Drizzle', 'Prisma'].map((name) => `${name} is in the project, but I have not seen a query of it yet`)]);

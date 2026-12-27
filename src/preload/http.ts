@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { current, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { currentCollector, nextCollector, send } from './link.js';
+import { currentCollector, delivered, nextCollector, send } from './link.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
 
@@ -254,7 +254,10 @@ export function relay(request: IncomingMessage, response: ServerResponse): void 
     response.on('close', () => question.destroy());
     question.end(Buffer.concat(body));
   };
-  request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(() => put(collector(), true)));
+  request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(async () => {
+    await delivered();                                       // the page asks about an answer it has just got: what led to it comes first
+    put(collector(), true);
+  }));
 }
 
 /** Tells the collector when a request of the app leads to another one, on a server that the tool watches or on this machine. */
