@@ -172,13 +172,27 @@ function Deep() {
   return <p title={far.inner && ''}><b data-t="coins">{near.inner.inner.inner.inner.inner.coins}</b><b data-t="gems">{near.inner.inner.inner.inner.inner.gems}</b></p>;
 }
 
+/** A list long enough to be walked on its own. Every row gets it twice. */
+function Handed() {
+  const [rows] = useState(() => Array.from({ length: 60 }, (_, i) => ({ id: `u${i}`, coins: i ? 100 + i % 30 : 60 })));
+  return <div><i data-t="length">{rows.length}</i><ul>{rows.map((row) => <BigRow key={row.id} at={row.id} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul></div>;
+}
+
 // For test/speed. The page shows 300 of 10,000 rows, as a virtual list does, and the answer holds them all.
 function Big() {
   const [rows] = useState(window.data.rows);
   return <table><tbody>{rows.slice(-300).map((row, i) => <tr key={window.data.keys === 'index' ? i : row.id}><td>{row.name}</td><td data-t={i}>{row.coins}</td></tr>)}</tbody></table>;
 }
 const BigGroup = () => <section key="1"><Big /></section>;
+function BigRow({ row, at }) {
+  return <li>{row.name} <b data-t={at}>{row.coins}</b></li>;
+}
+/** Every row also gets the whole list, as in <Todo todo={todo} todos={todos} />, once as it is and once inside an object. */
+function BigRows() {
+  const [rows] = useState(window.data.rows);
+  return <ul>{rows.slice(-300).map((row, i) => <BigRow key={row.id} at={i} row={row} rows={rows} store={{ ready: true, data: { rows } }} />)}</ul>;
+}
 
 const Pages = { Inline, Rows, InLayout, WithContext, AsChild, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, OwnBalance, Buttons, Shop, Stops, Far, Near,
-  Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep, Big, BigGroup };
+  Wallet, Hooks, Untouched, Kinds, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

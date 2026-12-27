@@ -48,15 +48,17 @@ async function measure(name, { keys = 'id', coins }) {
   }
 }
 
-for (const [what, name, options, row] of [
-  ['100 rows with each number', 'Big', { coins: 100 }, 'bound'],
-  ['the same number in every row', 'Big', { coins: 1 }, 'bound'],
-  ['the same number and no keys', 'Big', { coins: 1, keys: 'index' }, 'loose'],
-  ['every row in the group whose key is above the text', 'BigGroup', { coins: 100 }, 'bound'],
-  ['the same number in every row of that group', 'BigGroup', { coins: 1 }, 'bound'],
+// isCut: so many rows fit the key of the group that no match could be a strong one.
+for (const [what, name, options, row, isCut] of [
+  ['100 rows with each number', 'Big', { coins: 100 }, 'bound', false],
+  ['the same number in every row', 'Big', { coins: 1 }, 'bound', false],
+  ['the same number and no keys', 'Big', { coins: 1, keys: 'index' }, 'loose', false],
+  ['every row in the group whose key is above the text', 'BigGroup', { coins: 100 }, 'bound', true],
+  ['the same number in every row of that group', 'BigGroup', { coins: 1 }, 'bound', true],
+  ['the whole list handed to every row', 'BigRows', { coins: 100 }, 'none', false],
 ]) test(`300 texts, 10,000 rows on the page and in the answer, ${what}: less than ${LIMIT_MS} ms`, async (t) => {
   const { ms, first, cut, most } = await measure(name, options);
-  t.diagnostic(`${Math.round(ms)} ms, at most ${most} objects per text, cut: ${cut}`);
-  assert.equal(first.row, row);
+  t.diagnostic(`${Math.round(ms)} ms, at most ${most} objects per text`);
+  assert.deepEqual([first.row, cut], [row, isCut]);
   assert.ok(ms < LIMIT_MS, `${Math.round(ms)} ms`);
 });

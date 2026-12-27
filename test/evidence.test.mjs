@@ -193,6 +193,12 @@ test('deeper than six objects counts as cut only if the value is down there', as
   assert.deepEqual([coins, gems].map((shown) => [shown.evidence.map(({ siblings }) => siblings.id), shown.cut]), [[['near'], true], [['near'], false]]);
 });
 
+test('a long list that every row gets: found once per component, with its row, its length and no cut', async () => {
+  const [row, length] = await askBoth('Handed', ['u35', 'length']);
+  assert.deepEqual(brief(row), ['u35.coins at 1: none', 'u35.coins at 1: bound', 'u35.coins at 2: bound', 'u5.coins at 1: loose', 'u5.coins at 2: loose']);
+  assert.deepEqual([row.rival, row.cut, brief(length), length.rival], [false, false, ['u0.coins at 1: loose'], true]);
+});
+
 test('answers: the same rule for the row, only the newest one per method and path', async () => {
   const answer = (id, method, path, json) => ({ id, method, path, status: 200, clickId: null, label: null, json });
   const list = [{ id: 'u1', coins: 20 }, { id: 'u2', coins: 20 }];
@@ -236,6 +242,7 @@ test('labelFor: what a person would call the value', async () => {
     ['<p>Coins <b data-t="x">20</b></p>', 'Coins'], ['<p>Coins:\n  <b data-t="x">20</b></p>', 'Coins'], ['<p data-t="x">Coins: 20</p>', 'Coins'], ['<li>Ada Lovelace - <b data-t="x">20</b></li>', 'Ada Lovelace'],
     ['<p>Coins <b data-t="x" aria-label="Balance">20</b></p>', 'Balance'], ['<p>Coins <b aria-label="Balance"><i data-t="x">20</i></b></p>', 'Balance'],
     ['<label for="out">Total</label><p>Coins <output id="out" data-t="x">20</output></p>', 'Total'], ['<label>Total <output data-t="x">20</output></label>', 'Total'], ['<label><b data-t="x">20</b> points left</label>', 'points left'],
+    ['<label for="out">*</label><p>Coins <output id="out" data-t="x">20</output></p>', 'Coins'],
     ['<table><thead><tr><th>Name</th><th>Coins</th></tr></thead><tbody><tr><td>Ada</td><td data-t="x">20</td></tr></tbody></table>', 'Coins'],
     ['<table><thead><tr><th colspan="2">Player</th><th>Coins</th></tr></thead><tbody><tr><td>1</td><td>Ada</td><td><b data-t="x">20</b></td></tr></tbody></table>', 'Coins'],
     ['<table><tr><th>Name</th><th>Coins</th></tr><tr><td>Ada</td><td data-t="x">20</td></tr></table>', 'Coins'], ['<table><tr><th>Coins</th><td data-t="x">20</td></tr></table>', 'Coins'],
