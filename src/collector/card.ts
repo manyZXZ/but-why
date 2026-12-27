@@ -11,7 +11,8 @@ import type { History, Now, RequestInfo } from './store.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
   requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
-  diagnoses: Diagnosis[]; truncated: boolean; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
+  diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
+  truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[] }  // the last action, in the corner
 
@@ -270,10 +271,10 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'r
 }
 
 export async function cardFor(sources: Sources, source: Source, { requestIds, shown, label, page, lang }: Question): Promise<Card> {
-  const { store } = sources;
+  const { store } = sources, lacking = 'read' in source ? [] : pageOf(store, requestIds).requests;
   const facts = { source, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
-    truncated: !('read' in source) && pageOf(store, requestIds).requests.some(({ truncated }) => truncated), forgotWrites: store.forgotWrites };
+    truncated: lacking.some(({ truncated }) => truncated), incomplete: lacking.some(({ incomplete }) => incomplete), forgotWrites: store.forgotWrites };
 
   if ('read' in source) {
     const { read } = source;

@@ -388,6 +388,21 @@ test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UP
   for (const text of ["INSERT INTO cart_items (product, qty) VALUES ('Cup', 1), ('Jug', 1)", "UPDATE cart_items SET qty = 1 WHERE product = 'Cup'"]) assert.deepEqual(await gone(text), ['yes', 'This row no longer exists. I did not see this change.'], text);
 });
 
+test('the history had no room for all that the page read: the card says so, and not that the list was too long', async () => {
+  const rows = (from) => Array.from({ length: 20 }, (_, i) => ({ id: from + i, name: `Player ${from + i}` }));
+  const read = (w, id, from, options) => w.request(id, `GET /api/${id}`).sql(id, 'app/api/players/route.ts:4', 'SELECT id, name FROM players', [], { table: 'players', rows: rows(from), ...options }).response(id);
+  const ask = async (cells, lang, name = 'Player 1', options) => {
+    const w = read(read(world({ players: { id: 'int4!', name: 'text' } }, {}, { requests: 100, cells }), 'old', 1), 'new', 101, options);
+    const card = await w.card(shownAs(name, { evidence: [inAnswer('old', 'name', { id: 1, name })] }), ['old', 'new'], undefined, { lang }), { notes } = cardView(card, lang);
+    for (const note of notes) assert.ok(card.prompt.split('\n').includes(note), card.prompt);
+    return [card.source.kind, card.truncated, card.incomplete, notes];
+  };
+  assert.deepEqual(await ask(60, 'en'), ['missing', true, true, ['I do not have everything the page read.']]);
+  assert.deepEqual(await ask(60, 'tr'), ['missing', true, true, ['Sayfanın okuduklarının hepsi bende yok.']]);
+  assert.deepEqual(await ask(1_000, 'en', 'Player 999', { truncated: true }), ['missing', true, false, ['I could only look at the first 200 rows of the list.']], 'a list with more rows than came');
+  assert.deepEqual((await ask(1_000, 'en')).slice(0, 3), ['strong', false, false], 'room for all of it');
+});
+
 // ---- Not saved: the write that failed is named, not one that had nothing to change
 
 const ADDRESSES = 'app/api/addresses/route.ts';
