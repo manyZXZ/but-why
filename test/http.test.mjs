@@ -313,7 +313,7 @@ test('an answer over HTTP/2: the child has its id, and the tool stays on', async
   assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), ['inner-1']);
 });
 
-test('a server behind the app that dies before it answers, or runs without the tool: the child is null', async () => {
+test('a server behind the app that dies before it answers, or runs without the tool: the child is null, and of the second one it says so', async () => {
   const dies = http.createServer((request) => { request.resume().on('end', () => request.socket.destroy()); }).listen(0);
   await new Promise((resolve) => dies.once('listening', resolve));
   try {
@@ -321,7 +321,8 @@ test('a server behind the app that dies before it answers, or runs without the t
       for (const way of ['proxy', 'fetch']) {
         const answer = await send(`${app.url}/${way}?to=${encodeURIComponent(inner)}`, { method: 'POST', content: '{}' });
         await allEvents();
-        assert.deepEqual(events('child').filter(({ parent }) => parent === id(answer)).map((child) => child.id), [null], `${way} ${inner}`);
+        const [child, ...more] = events('child').filter(({ parent }) => parent === id(answer));
+        assert.deepEqual([child.id, child.unwatched, more], [null, inner.startsWith(plain.url) ? true : undefined, []], `${way} ${inner}`);
       }
     }
   } finally {

@@ -524,6 +524,88 @@ test('no write failed: the last one that changed 0 rows made the request fail', 
   assert.deepEqual([line, title], ['"Save", POST /api/addresses, 500, 0 rows changed', `Not saved: the write at ${ADDRESSES}:19 changed 0 rows.`]);
 });
 
+// ---- What the tool cannot see: a database that it does not watch, a server that runs without it
+
+const CANNOT_SEE = { en: "I cannot see this app's database", tr: 'bu uygulamanın veritabanını göremiyorum' };
+const FIND = { en: 'Task: Find the cause in the code, then fix it. Do not touch unrelated code.', tr: 'Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.' };
+const stockShop = (tables = null) => world(tables).request('open', 'GET /').response('open'), WATCHED = { products: { id: 'int4!', stock: 'int4' } };
+const queries = (w, id, line) => w.request(id, line).sql(id, 'api/server.ts:7', 'SELECT id, stock FROM products', [], { table: 'products', rows: [{ id: 1, stock: 87 }] });
+const seesQuery = (w) => queries(w, 'list', 'GET /api/products').response('list');
+const buys = (w, status, { answered } = {}) => {
+  w.request('buy', 'POST /api/buy', { click: 'Buy' });
+  if (answered !== undefined) w.beyond('buy', { answered });
+  return status === null ? w : w.response('buy', status);
+};
+/** All that the last action says: the line, the card without its title, the text for the AI. */
+async function lastSaid(w, lang) {
+  const last = await w.last(['open', 'list', 'buy'], '/', lang), { title, ...view } = actionView(last, lang);
+  assert.equal(title, last.line);
+  return { line: last.line, view, prompt: last.prompt };
+}
+const nothingElse = { lines: [], list: null, notes: [], causes: [] };
+
+test('a database that is not watched: the order was stored and the mail failed. Nobody says "not saved", and a good save is not "no write seen"', async () => {
+  for (const status of [500, 404, 200]) {
+    assert.deepEqual(await lastSaid(buys(stockShop(), status), 'en'), { line: `"Buy", POST /api/buy, ${status}, ${CANNOT_SEE.en}`, view: nothingElse,
+      prompt: `Last action: "Buy", POST /api/buy, ${status} (page /)\nResult: ${CANNOT_SEE.en}.\n${FIND.en}` });
+    assert.deepEqual(await lastSaid(buys(stockShop(), status), 'tr'), { line: `"Buy", POST /api/buy, ${status}, ${CANNOT_SEE.tr}`, view: nothingElse,
+      prompt: `Son işlem: "Buy", POST /api/buy, ${status} (sayfa /)\nSonuç: ${CANNOT_SEE.tr}.\n${FIND.tr}` });
+  }
+  assert.equal((await lastSaid(buys(stockShop(), null), 'en')).line, '"Buy", POST /api/buy, still running');
+  assert.equal((await lastSaid(buys(seesQuery(stockShop(WATCHED)), 500), 'en')).view.causes[0].title, 'Not saved: the request returned 500, I saw no write.', 'a query of the app was seen');
+  assert.equal((await lastSaid(buys(seesQuery(stockShop(WATCHED)), 200), 'en')).line, '"Buy", POST /api/buy, 200, no write seen');
+});
+
+const WITHOUT = {
+  en: { data: 'The data comes from a server that runs without But Why. Put npx but-why in front of that command too.', request: 'This request went on to a server that runs without But Why. Put npx but-why in front of that command too.' },
+  tr: { data: 'Veri, But Why olmadan çalışan bir sunucudan geliyor. O komutun başına da npx but-why ekle.', request: 'Bu istek, But Why olmadan çalışan bir sunucuya gitti. O komutun başına da npx but-why ekle.' },
+};
+
+test('the tool stands in front of only one of two terminals: the last action says so, and what to do', async () => {
+  for (const known of [stockShop, () => seesQuery(stockShop(WATCHED))]) for (const status of [200, 500]) {
+    assert.deepEqual(await lastSaid(buys(known(), status, { answered: true }), 'en'), { line: `"Buy", POST /api/buy, ${status}, went on to a server without But Why`,
+      view: { ...nothingElse, notes: [WITHOUT.en.request] }, prompt: `Last action: "Buy", POST /api/buy, ${status} (page /)\n${WITHOUT.en.request}\n${FIND.en}` });
+    assert.deepEqual(await lastSaid(buys(known(), status, { answered: true }), 'tr'), { line: `"Buy", POST /api/buy, ${status}, But Why olmadan çalışan bir sunucuya gitti`,
+      view: { ...nothingElse, notes: [WITHOUT.tr.request] }, prompt: `Son işlem: "Buy", POST /api/buy, ${status} (sayfa /)\n${WITHOUT.tr.request}\n${FIND.tr}` });
+  }
+  assert.equal((await lastSaid(buys(stockShop(), null, { answered: true }), 'en')).line, '"Buy", POST /api/buy, still running');
+});
+
+test('the last action went on to such a server, but what it did itself was seen: that is what it says', async () => {
+  const w = stockShop(WATCHED).request('buy', 'POST /api/buy', { click: 'Buy' }).beyond('buy')
+    .sql('buy', 'api/server.ts:12', 'UPDATE products SET stock = $1 WHERE id = $2', [86, 1], { rowCount: 1 }).response('buy');
+  const { line, view, prompt } = await lastSaid(w, 'en');
+  assert.deepEqual([line, view.notes], ['"Buy", POST /api/buy, 200, 1 write seen', []]);
+  assert.doesNotMatch(prompt, /without But Why/);
+});
+
+test('a connection that broke says nothing about the server behind it: it may have the tool and only start again', async () => {
+  assert.equal((await lastSaid(buys(stockShop(), 500, { answered: false }), 'en')).line, `"Buy", POST /api/buy, 500, ${CANNOT_SEE.en}`);
+  const { line, view, prompt } = await lastSaid(buys(seesQuery(stockShop(WATCHED)), 500, { answered: false }), 'en');
+  assert.deepEqual([line, view], ['"Buy", POST /api/buy, 500, no write seen', nothingElse], 'and nobody knows whether it was saved');
+  assert.doesNotMatch(prompt, /without But Why/);
+});
+
+test('a value from a server without the tool: the card and the text for the AI say so, and what to do', async () => {
+  const ask = (w, lang, evidence = [inAnswer('stock', 'stock', { id: 1, stock: 41 })]) => w.card(shownAs('41', { evidence }), ['open', 'list', 'stock'], undefined, { label: 'Azul', lang });
+  const fromBeyond = (w, options) => w.request('stock', 'GET /api/stock').beyond('stock', options).response('stock');
+  const source = (card, lang = 'en') => cardView(card, lang).lines[0].text;
+  for (const known of [stockShop, () => seesQuery(stockShop(WATCHED))]) {
+    const en = await ask(fromBeyond(known()), 'en'), tr = await ask(fromBeyond(known()), 'tr');
+    assert.deepEqual([en.source.kind, cardView(en, 'en').lines, cardView(tr, 'tr').lines], ['missing', [{ name: 'Source', text: WITHOUT.en.data }], [{ name: 'Kaynak', text: WITHOUT.tr.data }]]);
+    assert.ok(en.prompt.startsWith(`Value on screen: 41 (page /, next to "Azul")\nSource: ${WITHOUT.en.data}\n`), en.prompt);
+    assert.ok(tr.prompt.startsWith(`Ekrandaki değer: 41 (sayfa /, "Azul" yazısının yanında)\nKaynak: ${WITHOUT.tr.data}\n`), tr.prompt);
+  }
+
+  const noQuery = 'I have not seen this app use a database yet. I can only show where values from Postgres come from.', missing = 'I did not find this value in what the page read.';
+  assert.equal(source(await ask(fromBeyond(stockShop()), 'en', [])), WITHOUT.en.data, 'nobody knows which answer had it, and nothing else on the page could');
+  assert.equal(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [])), missing, 'it may have come from the other answer');
+  assert.match(source(await ask(fromBeyond(seesQuery(stockShop(WATCHED))), 'en', [inAnswer('list', 'total', { total: 41 })])), /^This did not come from the database as it is/, 'it did');
+  assert.equal(source(await ask(fromBeyond(stockShop(), { answered: false }), 'en')), noQuery, 'the connection broke');
+  const both = queries(stockShop(WATCHED), 'stock', 'GET /api/stock').beyond('stock').response('stock');
+  assert.doesNotMatch((await ask(both, 'en')).prompt, /without But Why/, 'the request asked the database too');
+});
+
 // ---- Secrets: what the page or a request on the card has met does not leave the collector, wherever it stands
 
 const hides = (answer, secret) => assert.ok(!JSON.stringify(answer).includes(secret.slice(0, 12)), `${secret} in ${JSON.stringify(answer)}`);

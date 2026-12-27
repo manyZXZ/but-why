@@ -179,7 +179,7 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
 
 // ---- The card
 
-const sourceText = ({ source, noQuery }: Card, t: Texts): string => (noQuery ? t.noQuery : t[source.kind]);
+const sourceText = ({ source, noQuery, unwatched }: Card, t: Texts): string => (unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
@@ -278,7 +278,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
 
 // ---- The last action
 
-type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles'>;
+type Action = Pick<ActionCard, 'request' | 'diagnosis' | 'changedFiles' | 'noQuery'>;
 
 function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): string {
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
@@ -287,18 +287,24 @@ function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): st
 /** P2025 says that a row was not there: that write is among those that changed 0 rows. */
 const hasFailedWrite = ({ errors }: RequestInfo): boolean => errors.some(({ write, code }) => write && code !== 'P2025');
 
-function endingText(request: RequestInfo, t: Texts): string {
+/** Its own work shows no write, and it went on to a server that runs without the tool. */
+const isElsewhere = (request: RequestInfo): boolean =>
+  request.unwatched && request.status !== null && !request.writes && !request.rolledBack && !request.tableWrites.length && !hasFailedWrite(request);
+
+function endingText(request: RequestInfo, noQuery: boolean, t: Texts): string {
   const { status, writes, rolledBack, tableWrites } = request;
   if (status === null) return t.running;
+  if (isElsewhere(request)) return t.elsewhere;
   if (writes > 0) return t.writesSeen(writes);
   if (rolledBack) return t.rolledBack;
   if (hasFailedWrite(request)) return status < 400 ? t.writeFailed : t.writesSeen(0);
-  return tableWrites.some(({ rows }) => rows === 0) ? t.noRows : t.writesSeen(0);
+  if (tableWrites.some(({ rows }) => rows === 0)) return t.noRows;
+  return noQuery ? t.cannotSee : t.writesSeen(0);
 }
 
 /** `"Save", POST /api/items, 500, no write seen` */
-export function actionLine(request: RequestInfo, lang: Lang): string {
-  return [actionName(request), request.status, endingText(request, texts[lang].card)].filter((part) => part !== null).join(', ');
+export function actionLine(request: RequestInfo, lang: Lang, noQuery = false): string {
+  return [actionName(request), request.status, endingText(request, noQuery, texts[lang].card)].filter((part) => part !== null).join(', ');
 }
 
 /** The same for a request without an answer. Only the page knows that its click led to it: `"Save", POST /api/items, still running` */
@@ -329,6 +335,7 @@ export function actionView(action: ActionCard, lang: Lang): CardView {
   const view: CardView = { title: action.line, lines: [], list: null, notes: [], causes: [] };
   if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: error ? [error] : [] });
   else if (error) view.notes.push(error);
+  if (isElsewhere(action.request)) view.notes.push(`${t.wentOn} ${t.startToo}`);
   return view;
 }
 
@@ -336,7 +343,7 @@ export function actionPrompt(action: Action, page: string, lang: Lang): string {
   const t = texts[lang].card, { request, diagnosis } = action;
   const error = errorText(action, t);
   return [t.lastAction(`${actionName(request)}, ${request.status ?? t.running}`, page),
-    diagnosis ? notSavedText(action, t) : t.result(endingText(request, t)),
+    diagnosis ? notSavedText(action, t) : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),
     ...(error ? [error] : []),
     diagnosis ? t.confirmCause : t.findCause].join('\n');
 }

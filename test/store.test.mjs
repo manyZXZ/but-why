@@ -309,6 +309,13 @@ test('nobody can be asked for a catalog: the query is processed at once', async 
   assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);
 });
 
+test('a server without the tool answered a child request, or the connection broke: the request tells the two apart, and so does the one that led to it', async () => {
+  await store.add([request('page'), request('api'), request('other'), { t: 'child', parent: 'page', id: 'api', at: 2 }, { t: 'child', parent: 'api', id: null, unwatched: true, at: 3 },
+    { t: 'child', parent: 'other', id: null, at: 4 }], 'run1');
+  const said = ['page', 'api', 'other'].map((id) => { const { unanswered, unwatched } = store.request(id); return [unanswered, unwatched]; });
+  assert.deepEqual(said, [[true, true], [true, true], [true, false]]);
+});
+
 test('a request includes the reads and writes of its child requests; the label comes from the outermost one', async () => {
   await store.add([
     request('page', { at: 1, method: 'POST', path: '/buy' }), request('api', { at: 2, method: 'POST', path: '/api/buy' }), request('deep', { at: 3, method: 'POST', path: '/api/pay' }),
@@ -320,7 +327,7 @@ test('a request includes the reads and writes of its child requests; the label c
   ], 'run1');
   const { tableWrites, ...page } = store.request('page');
   assert.deepEqual(page, { id: 'page', run: 'run1', method: 'POST', path: '/buy', status: null, at: 1, tab: 'tab1', clickId: 'c1', label: 'Buy', writes: 1, rolledBack: null,
-    queries: [site(4), site(5), site(6), site(7)], errors: [{ code: '23514', message: 'no', site: site(6), write: true }], truncated: false, incomplete: false, unanswered: true });
+    queries: [site(4), site(5), site(6), site(7)], errors: [{ code: '23514', message: 'no', site: site(6), write: true }], truncated: false, incomplete: false, unanswered: true, unwatched: false });
   assert.deepEqual(tableWrites.map(({ rows, key, requestId }) => ({ rows, key, requestId })), [{ rows: 0, key: { id: 'u1' }, requestId: 'deep' }]);
   assert.deepEqual(values(store.reads(['page'])), ['users.u1.coins=20', 'users.u1.coins=50', 'users.u1.id=u1']);
   const { label, status, unanswered, writes } = store.request('deep');

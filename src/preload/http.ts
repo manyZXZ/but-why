@@ -360,15 +360,15 @@ function watchCalls(): void {
     const parent = current().requestId;
     if (parent && address !== new URL(collector().url).host) calls.set(call, { parent, local: LOCAL.test(server) });
   };
-  // Without an id: nobody knows what the server behind this call has written.
-  const finish = (call: object, id: string | null): void => {
+  // Without an id: nobody knows what the server behind this call has written. If it did answer, it runs without the tool.
+  const finish = (call: object, id: string | null, answered = true): void => {
     const { parent, local } = calls.get(call) ?? {};
     calls.delete(call);
-    if (parent && (id || local)) send({ t: 'child', parent, id, at: tick() });
+    if (parent && (id || local)) send({ t: 'child', parent, id, at: tick(), ...(!id && answered && { unwatched: true }) });
   };
   const failed = ({ request, error }: { request: object; error: NodeJS.ErrnoException }): void => {
     if (error?.code === 'ECONNREFUSED') calls.delete(request);      // it never got there
-    else finish(request, null);
+    else finish(request, null, false);
   };
 
   on<{ request: { origin: string | URL } }>('undici:request:create', ({ request }) => {

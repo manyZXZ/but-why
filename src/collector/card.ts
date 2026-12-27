@@ -13,9 +13,10 @@ export interface Card { source: Source; page: string; label: string | null; read
   requests: Record<string, RequestInfo>; readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
   truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
-  noQuery: boolean;                                                                                            // nothing was found, and the app has not used a database yet
+  noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
-export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[] }  // the last action, in the corner
+export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
+  noQuery: boolean }                                                                                           // the app has not used a database yet
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
 export interface Question { requestIds: string[]; shown: Shown; label: string | null; page: string; lang: Lang }
@@ -281,6 +282,13 @@ function isWriter(write: CellWrite | undefined, read: CellRead, tableWrites: Tab
   return !tableWrites.some((other) => other.at > write.at && isBefore(other, read) && other.how !== 'insert' && other.how !== 'delete');
 }
 
+/** Whether the data comes from a server that runs without the tool: the answers that hold the value do, or nothing the page asked for led to the database. */
+function isFromUnwatched(requests: RequestInfo[], evidence: Shown['evidence']): boolean {
+  const named = requests.filter(({ id }) => evidence.some(({ requestId }) => requestId === id));
+  return (named.length ? named : requests).every(({ queries }) => !queries.length)
+    && (named.length ? named.every(({ unwatched }) => unwatched) : requests.some(({ unwatched }) => unwatched));
+}
+
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
   const { source } = card;
   const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.suspect, ...card.writes, ...card.later, ...card.readRows,
@@ -294,7 +302,8 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
   const facts = { source, read: null as CellRead | null, writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false,
     truncated: lacking.some(({ truncated }) => truncated), incomplete: lacking.some(({ incomplete }) => incomplete), forgotWrites: store.forgotWrites,
-    noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root) };
+    noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
+    unwatched: source.kind === 'missing' && isFromUnwatched(pageOf(store, requestIds).requests, shown.evidence) };
 
   if ('read' in source) {
     const { read } = source;
@@ -341,13 +350,14 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, sh
 /** `sameClick` and `later` as in `diagnoseAction`, `requestIds`: what the page has asked for. */
 export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], requestIds: string[], page: string, lang: Lang): Promise<ActionCard | null> {
   const sent = sameClick.filter(({ method }) => !onlyReads(method)).sort((a, b) => a.at - b.at);
-  const found = diagnoseAction(sent, later);
+  const noQuery = !sources.store.queried([...requestIds, ...sameClick.map(({ id }) => id)], sources.root);
+  const found = noQuery ? null : diagnoseAction(sent, later);                   // nobody saw what became of it
   const shown = found?.kind === 'not-saved' ? found.request : sent.filter(({ writes }) => writes > 0).at(-1) ?? sent.at(-1);
   if (!shown) return null;
   const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: shown.tableWrites, addresses: [withoutQuery(page), withoutQuery(shown.path)] });
   const request = mask.request(shown);
   const sites = [shown.rolledBack, ...shown.errors.map(({ site }) => site), ...shown.tableWrites.map(({ site }) => site)];
   const changedFiles = await findChanged(sites.map((site) => ({ requestId: shown.id, site, at: shown.at })), sources);
-  const action = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles });
-  return { ...action, line: actionLine(action.request, lang), prompt: actionPrompt(action, mask.address(page), lang) };
+  const action = mask.everywhere({ request, diagnosis: found && { ...found, request } as Diagnosis, changedFiles, noQuery });
+  return { ...action, line: actionLine(action.request, lang, noQuery), prompt: actionPrompt(action, mask.address(page), lang) };
 }

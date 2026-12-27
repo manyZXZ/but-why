@@ -11,7 +11,7 @@ export interface RequestInfo { id: string; run: string; method: string; path: st
   queries: (Site | null)[];                                  // the line of every database query, also of those without cells
   errors: (Failure & { site: Site | null; write: boolean })[];
   truncated: boolean; incomplete: boolean;                   // truncated: not everything it read is here. incomplete: because it was forgotten or its catalog is missing, not because of its many rows
-  unanswered: boolean }                                      // no answer came from a child request
+  unanswered: boolean; unwatched: boolean }                  // unanswered: nobody knows what a child request did; unwatched: because the local server that answered it runs without the tool
 export type Now = { stored: string | null } | { gone: true } | { error: string };
 export interface KnownRow { table: TableName; key: RowKey; values: Record<string, Scalar> }     // values: last seen, by the names the code uses
 
@@ -79,6 +79,7 @@ class Owner {
   incomplete = false;
   repeated = false;                                          // some of its reads are kept only as those of later requests to its address
   unanswered = false;
+  unwatched = false;
 
   constructor(readonly id: string | null, public run: string) {}
 }
@@ -192,7 +193,7 @@ export class HistoryStore implements History {
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
-      truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered),
+      truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
     };
     this.infos.set(id, info);
     return info;
@@ -272,9 +273,12 @@ export class HistoryStore implements History {
       case 'response':
         this.ownerOf(event.id, run).status = event.status;
         return;
-      case 'child':
-        this.connect(this.ownerOf(event.parent, run), event.id === null ? null : this.ownerOf(event.id, ''));
+      case 'child': {
+        const parent = this.ownerOf(event.parent, run);
+        if (event.unwatched) parent.unwatched = true;
+        this.connect(parent, event.id === null ? null : this.ownerOf(event.id, ''));
         return;
+      }
       case 'initiator': {
         const { tab, clickId, label } = event, owner = this.ownerOf(event.requestId, run);
         owner.click = { tab, clickId, label };
