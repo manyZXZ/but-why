@@ -197,8 +197,8 @@ test('an operation of an ORM waits for its models too, and what the same request
   assert.deepEqual(store.reads(['r1']).map(({ codeName }) => codeName), ['id', 'balance', 'balance']);
 });
 
-test('a database whose catalog never comes holds up nothing of the others, and the request says that something is missing', async () => {
-  const elsewhere = (more) => sql('insert into events (kind) values ($1)', ['x'], { db: 'analytics', ...more });
+test('a database whose catalog never comes holds up nothing of the others, and the request that read from it says that something is missing', async () => {
+  const elsewhere = (more) => sql('insert into events (kind) values ($1) returning id', ['x'], { db: 'analytics', fields: [{ name: 'id', codeName: null, tableId: 1, columnId: 1 }], rows: [['7']], ...more });
   await store.add([request('r1', { method: 'POST' }), elsewhere({ at: 1 }), write(7, { at: 2 }), elsewhere({ requestId: null, at: 3 }), write(8, { requestId: null, at: 4 }),
     request('page'), { t: 'child', parent: 'page', id: 'r1', at: 5 }, request('r2'), select([{ id: 'u1' }], { requestId: 'r2', at: 6 })], 'run1');
   assert.deepEqual(stored(), ['8', '7']);
@@ -206,6 +206,15 @@ test('a database whose catalog never comes holds up nothing of the others, and t
   assert.deepEqual([known('r1'), known('page'), known('r2')], [[1, true], [1, true], [0, false]]);
   await store.add([catalogOf({ db: 'analytics', identity: 'other:6:1' })], 'run1');
   assert.deepEqual([known('r1'), known('page')], [[2, false], [2, false]]);
+
+  // What brings nothing back is missing in no page: a line that every request writes into a log.
+  store = new HistoryStore({ requests: 2_000, cells: 100 });
+  const log = (requestId) => sql('insert into events (kind) values ($1)', ['x'], { db: 'analytics', requestId });
+  const many = { t: 'objects', via: 'prisma', db: 'analytics', tx: null, model: 'Event', action: 'createMany', args: { data: [{ kind: 'x' }] }, result: { count: 1 }, truncated: false, error: null, requestId: 'r2', site: site(2), at: 1 };
+  await store.add([catalogOf(), request('r1'), log('r1'), request('r2'), many, request('r3'), { ...many, action: 'create', result: { id: 7, kind: 'x' }, requestId: 'r3' }], 'run1');
+  assert.deepEqual([known('r1'), known('r2'), known('r3')], [[0, false], [0, false], [0, true]]);
+  await store.add(Array.from({ length: 50 }, () => log(null)), 'run1');                                            // more than may wait
+  assert.deepEqual([known('r1'), known('r2'), known('r3'), store.forgotWrites], [[0, false], [0, false], [0, true], true]);
 });
 
 test('a relational query of Drizzle comes twice: it is one query, and every read is listed once', async () => {

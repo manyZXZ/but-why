@@ -112,7 +112,7 @@ export class HistoryStore implements History {
   private readonly index = new ValueIndex<KeptRead>();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
-  private held = new Set<Owner | null>();                    // whose events wait
+  private held = new Set<Owner>();                           // who has read something that still waits
   private queue: Promise<unknown> = Promise.resolve();
   private cells = 0;
   private no = 0;
@@ -369,12 +369,12 @@ export class HistoryStore implements History {
     let size = 0;
     for (const item of left) size += item.size ||= sizeOf(item.event);
     while (size > this.limits.cells) {
-      const { size: gone, owner } = left.shift()!;
-      size -= gone;
+      const item = left.shift()!;
+      size -= item.size;
       this.forgotWrites = true;                              // it may have been one
-      if (owner) owner.incomplete = true;
+      for (const owner of readerOf(item)) owner.incomplete = true;
     }
-    this.held = new Set(left.map(({ owner }) => owner));
+    this.held = new Set(left.flatMap(readerOf));
     this.changed();
   }
 
@@ -692,6 +692,12 @@ function repeated<T>(all: T[], nameOf: (one: T) => string): T[] {
     if (times) found.push({ one, times });
   }
   return found.sort((a, b) => b.times - a.times).map(({ one }) => one);
+}
+
+/** Whose reads this event has. Nobody's, if it is a write that gave nothing back but a number. */
+function readerOf({ event, owner }: Waiting): Owner[] {
+  const reads = event.t === 'sql' ? event.fields.length : event.t === 'objects' && !/^(?:create|update|delete)Many$|^executeRaw$/.test(event.action);
+  return owner && reads ? [owner] : [];
 }
 
 /** Counts the values in an event. */
