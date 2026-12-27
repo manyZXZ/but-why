@@ -339,6 +339,22 @@ Okunan satırlar:
 Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.`);
 });
 
+test('missing, and the app has not used a database yet: that is what the card says', async () => {
+  const store = Object.assign(story().send('page', 'GET /'), { queried: () => false });
+  for (const [lang, name, sentence, text] of [
+    ['en', 'Source', 'I have not seen this app use a database yet. I can only show where values from Postgres come from.', `Value on screen: 90 (page /profile, next to "Coins")
+Source: I have not seen this app use a database yet. I can only show where values from Postgres come from.
+Task: Find the cause in the code, then fix it. Do not touch unrelated code.`],
+    ['tr', 'Kaynak', "Bu uygulamanın bir veritabanı kullandığını henüz görmedim. Yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
+Kaynak: Bu uygulamanın bir veritabanı kullandığını henüz görmedim. Yalnız Postgres'ten gelen değerlerin kaynağını gösterebilirim.
+Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.`],
+  ]) {
+    const card = await cardOf(store, '90', { ids: ['page'], evidence: [inAnswer('page', 'coins')], label: 'Coins', lang });
+    assert.deepEqual(viewOf(card, lang), { title: texts[lang].card.title('90'), lines: [{ name, text: sentence }], list: null, notes: [], causes: [] });
+    assert.equal(card.prompt, text);
+  }
+});
+
 test('missing: a list that was cut, at most 20 rows', async () => {
   const store = story().send('list', 'GET /api/items', { truncated: true });
   for (let id = 1; id <= 60; id++) store.read('list', item('price', String(id)), 1000 + id, { at: 10 });

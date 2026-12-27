@@ -17,8 +17,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-/** Milliseconds for the evidence of all 300 texts, the median of five presses of Alt. `polls`: so many answers with 1,000 rows, and a time in each address. */
-async function measure(name, { keys = 'id', coins, polls = 0, numbers = false }) {
+/** Milliseconds for the evidence of all 300 texts, the median of five presses of Alt. `polls`: so many answers with 1,000 rows, and a time in each address. `own`: with 3 rows each, one for every text. */
+async function measure(name, { keys = 'id', coins, polls = 0, own = 0, numbers = false }) {
   const page = await browser.newPage();
   try {
     await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
@@ -31,14 +31,14 @@ async function measure(name, { keys = 'id', coins, polls = 0, numbers = false })
     }, [name, keys, coins, numbers]);
     for (const content of scripts) await page.addScriptTag({ content });
     await page.waitForFunction(() => document.querySelector('[data-t="299"]')?.firstChild);
-    await page.evaluate(async (count) => {
+    await page.evaluate(async ([count, own]) => {
       let sent = 0;
-      const json = JSON.stringify(window.data.rows.slice(0, 1_000));
-      window.fetch = async () => new Response(json, { headers: { 'content-type': 'application/json', 'x-but-why-request': `poll ${++sent}` } });
+      const jsonOf = (from, size) => JSON.stringify(window.data.rows.slice(from, from + size)), all = jsonOf(0, 1_000);
+      window.fetch = async () => new Response(own ? jsonOf(sent, 3) : all, { headers: { 'content-type': 'application/json', 'x-but-why-request': `poll ${++sent}` } });
       collector.startNet(null);
-      while (sent < count) await (await fetch(`/api/rows?t=${sent}`)).text();
-    }, polls);
-    await page.waitForFunction((count) => window.__BUT_WHY_PAGE__.requests.filter(({ json }) => json).length === count, polls);
+      while (sent < count) await (await fetch(own ? `/api/own?row=${sent}` : `/api/rows?t=${sent}`)).text();
+    }, [polls || own, own]);
+    await page.waitForFunction((count) => window.__BUT_WHY_PAGE__.requests.filter(({ json }) => json).length === count, polls || own);
     return await page.evaluate(() => {
       const texts = Array.from({ length: 300 }, (_, i) => document.querySelector(`[data-t="${i}"]`).firstChild), times = [];
       let shown;
@@ -68,6 +68,7 @@ for (const [what, name, options, row, isCut] of [
   ['ids that are numbers', 'Big', { coins: 100, numbers: true }, 'bound', false],
   ['ids that are numbers and the same number in every row', 'Big', { coins: 1, numbers: true }, 'bound', false],
   ['and 100 polls with the time in the address', 'Big', { coins: 100, polls: 100 }, 'bound', false],
+  ['and 299 rows that each asked for their own', 'Big', { coins: 100, own: 299, numbers: true }, 'bound', false],
 ]) test(`300 texts, 10,000 rows on the page and in the answer, ${what}: less than ${LIMIT_MS} ms`, async (t) => {
   const { ms, first, cut, most } = await measure(name, options);
   t.diagnostic(`${Math.round(ms)} ms, at most ${most} objects per text`);

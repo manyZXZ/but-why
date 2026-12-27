@@ -24,4 +24,14 @@ const second = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 await second.query('select 2 as own');
 pools.push(dbOfPool(second));
 await second.end();
+/** A query of the pool that this client changes is still the same one, and nobody is asked again. */
+class Signed extends pg.Client {
+  query(text, ...rest) {
+    return super.query(`${text} /* signed */`, ...rest);
+  }
+}
+const signed = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, Client: Signed });
+await signed.query('select $1::int as claimed', [6]);
+await signed.query('select 3 as hidden');
+await signed.end();
 process.stdout.write(JSON.stringify({ asked, pools }));

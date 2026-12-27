@@ -63,6 +63,15 @@ async function everything() {
   return cells;
 }
 
+/** The cells that are said to be written, although they are as before and SET names neither them nor a column they are computed from. */
+function untouched(before, after, { writes }, text) {
+  const set = /\bset\b(.*?)(?:\b(?:where|from|returning)\b|$)/.exec(text)?.[1] ?? '';
+  return writes.filter(({ cell }) => {
+    const { column, generated } = catalog.columns.find((one) => one.schema === cell.schema && one.table === cell.table && one.column === cell.column);
+    return before.get(nameOf(cell)) === after.get(nameOf(cell)) && !(generated ?? [column]).some((name) => new RegExp(`\\b${name}\\b`).test(set));
+  }).map(({ cell }) => nameOf(cell));
+}
+
 /** The cells that changed although no write says so. */
 function unseen(before, after, { writes, tableWrites }) {
   const said = new Set(writes.map(({ cell }) => nameOf(cell)));
@@ -95,6 +104,11 @@ before(async () => {
     create table accounts (id text primary key, email text unique, coins int, touched timestamptz);
     create function tidy() returns trigger language plpgsql as $$ begin new.email = lower(new.email); new.touched = clock_timestamp(); return new; end $$;
     create trigger tidy before insert or update on accounts for each row execute function tidy();
+    create table logins (email text primary key, n int, gone bool);
+    create function keep() returns trigger language plpgsql as $$ begin
+      if tg_op = 'DELETE' then update logins set gone = true where email = old.email; return null; end if;
+      new.email = lower(new.email); return new; end $$;
+    create trigger keep before insert or update or delete on logins for each row execute function keep();
     create table lines (id int primary key, qty int, price numeric(10, 2), total numeric(10, 2) generated always as (qty * price) stored, note text);
     create view active_users as select id as user_id, name as title, coins as balance, active from users where active;
     create extension citext; create table mails (mail citext primary key, n int); insert into mails values ('ada@x.y', 1);
@@ -102,7 +116,8 @@ before(async () => {
     create table nets (net cidr primary key, n int); insert into nets values ('10.0.0.0/8', 1);
     create table bookings (room text, day date, start time, guest text, primary key (room, day, start));
     create table rounds (id int primary key, n0 numeric(20, 0), n1 numeric(20, 1), n3 numeric(20, 3), hundreds numeric(20, -2), plain numeric, made0 timestamp(0), made1 timestamp(1),
-      made3 timestamp(3), made4 timestamp(4), made timestamp, seen0 timestamptz(0), seen2 timestamptz(2), seen timestamptz, clock0 time(0), clock2 time(2), clock time, short varchar(3), code char(3));
+      made3 timestamp(3), made4 timestamp(4), made timestamp, seen0 timestamptz(0), seen2 timestamptz(2), seen timestamptz,
+      clock0 time(0), clock2 time(2), clock time, short varchar(3), code char(3));
     create table big (id int8 primary key, name text); insert into big values (9007199254740993, 'a'), (9007199254740992, 'b');`);
   // The session's time zone is neither that of this machine nor that of the reader.
   client = watch(new pg.Client({ connectionString: database.url, options: '-c timezone=America/St_Johns' }));
@@ -195,19 +210,36 @@ const statements = [
   ["update users set name = 1e3, email = 12.50 where id = 'u1'", [], 2, 0, 1],
   ['update measures set plain = 12.7::int, one = $1::float4, whole = $2::numeric(10, 1) where id = 1', ['0.1234567', '2.449'], 3, 0, 0],
   // A trigger changes what is written, and other columns.
-  ['insert into accounts (id, email, coins) values ($1, $2, $3)', ['a1', 'Ada@X.Y', 5], 4, 0, 0],
+  ['insert into accounts (id, email, coins) values ($1, $2, $3)', ['a1', 'Ada@X.Y', 5], 0, 0],
+  ['insert into accounts (id, email, coins) values ($1, $2, $3) returning id', ['a2', 'Bob@X.Y', 5], 4, 1, 1],
   ['update accounts set email = $1 where id = $2', ['Ada@New.Y', 'a1'], 1, 0, 0],
   ['update accounts set email = $1 where id = $2 returning email', ['Ada@Newer.Y', 'a1'], 1, 1, 1],
-  ['insert into accounts (id, email) values ($1, $2) on conflict (id) do update set email = excluded.email', ['a1', 'Eve@X.Y'], 1, 0, 0],
+  ['insert into accounts (id, email) values ($1, $2) on conflict (id) do update set email = excluded.email', ['a1', 'Eve@X.Y'], 0, 0],
+  ['insert into accounts (id, email) values ($1, $2) on conflict (id) do update set email = excluded.email returning id', ['a1', 'Eva@X.Y'], 1, 1, 0],
   ['update accounts set coins = coalesce($1, coins) where id = $2', [null, 'a1'], 0, 0],
   ['update accounts set coins = 7 where coins > 0', [], 0, 0],
   ['with x as (update accounts set coins = 8 returning id) select 1', [], 0, 0],
-  // Generated columns change with the row.
+  // Here it changes the key, and keeps the row that a DELETE wants to remove.
+  ['insert into logins values ($1, 1)', ['Ada@X.Y'], 0, 0],
+  ['insert into logins values ($1, 1) returning n', ['Bob@X.Y'], 0, 0],
+  ['insert into logins values ($1, 1) returning *', ['Cem@X.Y'], 3, 3, 3],
+  ['insert into logins values ($1, 2) on conflict (email) do update set n = excluded.n', ['Ada@X.Y'], 0, 0],
+  ['update logins set email = $1 where email = $2', ['Eve@X.Y', 'bob@x.y'], 0, 0],
+  ['update logins set n = 5 where email = $1', ['eve@x.y'], 1, 0, 0],
+  ['delete from logins where email = $1', ['ada@x.y'], 0, 0],
+  // Generated columns change with the columns they are computed from.
   ['insert into lines (id, qty, price) values (1, 2, 3.505)', [], 5, 0, 3],
   ['update lines set qty = $1 where id = 1', [5], 2, 0, 1],
   ['update lines set qty = $1 where id = 1 returning *', [6], 2, 5, 2],
   ['insert into lines (id, qty) values (1, 9) on conflict (id) do update set qty = excluded.qty', [], 2, 0, 1],
   ['update lines set qty = qty + 1', [], 0, 0],
+  ['update lines set note = $1 where id = 1', ['x'], 1, 0, 1],
+  ['update lines set note = $1 where id = 1 returning *', ['x'], 1, 5, 1],
+  ['update lines set total = default, note = $1 where id = 1', ['y'], 1, 0, 1],
+  ['insert into lines (id, note) values (1, $1) on conflict (id) do update set note = excluded.note', ['z'], 1, 0, 1],
+  ['insert into lines (id, qty, note) values (1, $1, $2) on conflict (id) do update set qty = coalesce(excluded.qty, lines.qty), note = excluded.note', [null, 'z'], 1, 0, 1],
+  ['insert into lines (id, qty, note) values (1, $1, $2) on conflict (id) do update set qty = coalesce(excluded.qty, lines.qty), note = excluded.note', [3, 'z'], 3, 0, 2],
+  ['insert into lines (id, note) values (2, $1) on conflict (id) do update set note = excluded.note', ['new'], 1, 0, 1],
   // Behind a view is another table, with other names.
   ['update active_users set balance = 62 where user_id = $1', ['u2'], 0, 0],
   ["insert into active_users (user_id, title, active) values ('v1', 'View', true) returning user_id", [], 0, 0],
@@ -234,6 +266,7 @@ const statements = [
   // Old values beside new ones, and a name that stands twice.
   ["update users u set coins = coins + 5 from orders o where o.user_id = u.id and u.id = 'u1' and o.id = 1 returning o.id, u.id, old.coins as before, new.coins as after", [], 1, null, 0],
   ["update users set id = 'u8' where id = 'u2' returning old.id, coins", [], 1, null, 1],
+  ["insert into users (id, coins) values ('u8', 4) on conflict (id) do update set coins = 4 returning old.coins as before, new.coins as after", [], 1, null, 1],
   ['delete from big where name = $1 returning new.id, old.id as gone, name', ['b'], 2, null],
 ];
 
@@ -247,6 +280,7 @@ test('whatever is said about a row of a real Postgres is true there, and no chan
     const equal = (is, should, what) => { if (is !== should) problems.push(`${text}\n    ${what}: ${JSON.stringify(is)}, not ${JSON.stringify(should)}`); };
     // With a new key it is another row for us: what stayed the same in it was not written.
     if (!text.startsWith('update users set id =')) equal(unseen(before, after, changes).join(), '', 'changed, and nothing says so');
+    equal(untouched(before, after, changes, text).join(), '', 'said to be written, and it was not');
     before = after;
     for (const { cell, stored, how } of changes.writes) {
       if (how === 'deleted') equal(holds(cell), undefined, `${nameOf(cell)}, which is said to be deleted`);
@@ -295,7 +329,8 @@ test('written and read by pg and Drizzle: the stored form equals what the table 
     assert.deepEqual([write.writes.filter((one) => one.stored !== undefined).length, read.reads.length], [written, count]);
     for (const { cell, stored } of [...write.writes.filter((one) => one.stored !== undefined), ...read.reads]) assert.equal(stored, await now(cell), JSON.stringify(cell));
   };
-  for (const iso of ['2026-12-27T09:00:00.000Z', '2026-12-27T22:30:00.123Z', '2026-07-01T00:00:00.000Z', '2026-03-29T01:30:00.570Z']) for (const [price, f8, done] of [['12.5', 1e-7, true], ['30', 0.1, false], ['100.00', 1e21, true]]) {
+  for (const iso of ['2026-12-27T09:00:00.000Z', '2026-12-27T22:30:00.123Z', '2026-07-01T00:00:00.000Z', '2026-03-29T01:30:00.570Z'])
+    for (const [price, f8, done] of [['12.5', 1e-7, true], ['30', 0.1, false], ['100.00', 1e21, true]]) {
     const when = new Date(iso);
     await client.query('insert into kinds values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)',
       [++id, price, f8 === 0.1 ? 1e-7 : price, '9007199254740993', f8, 13 / 3, done, 'TR', '192.168.1.1', 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', when, when, when, 'sad', 'Ali']);

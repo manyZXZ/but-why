@@ -1,4 +1,25 @@
-import { createHash } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 
-/** What every answer of the collector with this token has in its header `x-but-why-proof`. A program that got the port of a dead collector does not know it. */
-export const proofOf = (token: string): string => createHash('sha256').update(token).digest('hex');
+// The port of a collector that is gone may belong to another program by now. Only the collector knows the answer to a question, and
+// every request brings a new one: nobody can have heard the answer before.
+
+const proofOf = (token: string, question: string): string => createHmac('sha256', token).update(question).digest('hex');
+
+/** For a request to the collector with this token: the header with the question, and whether an answer comes from that collector. */
+export function askForProof(token: string): { headers: Record<string, string>; isIn(answer: IncomingMessage): boolean } {
+  const question = randomUUID(), proof = Buffer.from(proofOf(token, question));
+  return {
+    headers: { 'x-but-why-question': question },
+    isIn({ headers }) {
+      const given = Buffer.from(String(headers['x-but-why-proof'] ?? ''));
+      return given.length === proof.length && timingSafeEqual(given, proof);
+    },
+  };
+}
+
+/** The collector's side. Without a question there is no proof: a fixed one could be used again. */
+export function giveProof(token: string, { headers }: IncomingMessage, answer: ServerResponse): void {
+  const question = headers['x-but-why-question'];
+  if (question) answer.setHeader('x-but-why-proof', proofOf(token, String(question)));
+}

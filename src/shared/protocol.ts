@@ -22,8 +22,8 @@ export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrit
 
 export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum
   modifier: number;                                          // atttypmod: the length or the precision of the type; -1: none
-  generated: boolean;                                        // GENERATED ALWAYS AS (…)
-  view: boolean; triggered: boolean }                        // of the table: it is a view; a BEFORE trigger for rows can change what is written
+  generated: string[] | null;                                // GENERATED ALWAYS AS (…): the columns it is computed from
+  view: boolean; triggered: boolean }                        // of the table: it is a view; a BEFORE trigger for rows can change or stop what is written
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
 export type Models = Record<string, { schema: string | null; table: string;
@@ -41,7 +41,7 @@ export type AppEvent = SqlEvent | ObjectsEvent
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number }                  // parent led to another watched request; null: no answer came from the local server
   | { t: 'initiator'; tab: string; requestId: string; clickId: string | null; label: string | null }                       // from the page
-  | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to'; savepoint: string | null; at: number }
+  | { t: 'tx'; tx: string; state: 'commit' | 'rollback' | 'savepoint' | 'rollback-to' | 'release'; savepoint: string | null; at: number }
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched

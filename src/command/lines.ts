@@ -4,6 +4,7 @@ import type { Watching } from './shared-collector.js';
 /** Libraries the tool watches: package name, shown name. */
 const LIBRARIES = [['pg', 'pg'], ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
 const PATIENCE = 30_000;                                     // ms until it says what it did not see
+const SOON = 4_000;                                          // ms after the first answer: by then the app has loaded what this page needs
 
 /** Says in the terminal what is watched and what is not, every line once. */
 export class Lines {
@@ -13,6 +14,7 @@ export class Lines {
   private libraries: string[] = [];
   private serverSeen = false;
   private pageSeen = false;
+  private librarySeen = false;                               // also in another terminal of the project
 
   constructor(private readonly text: (typeof texts)['en']['command'], private readonly write: (line: string) => void) {}
 
@@ -39,7 +41,9 @@ export class Lines {
     } else if (name === 'request') {
       if (!this.pageSeen) this.later(() => this.missing());
       this.pageSeen = true;
-    } else if (name.endsWith(' query')) this.settled.add(name.slice(0, -6));
+    } else if (name === 'response') this.later(() => this.nothing(), SOON);
+    else if (name === 'library') this.librarySeen = true;
+    else if (name.endsWith(' query')) this.settled.add(name.slice(0, -6));
     else {
       this.say(known ? this.text.watched(name) : this.text.notWatched(name));
       if (!known && library) this.settled.add(library);
@@ -56,8 +60,14 @@ export class Lines {
     }
   }
 
-  private later(step: () => void): void {
-    this.timers.add(setTimeout(step, PATIENCE));
+  /** Nothing in this app is for the tool so far. Not after another line: that one names a library, or what may hide it. */
+  private nothing(): void {
+    const others = [...this.said].filter((line) => line !== this.text.noServer);
+    if (!this.librarySeen && !others.length) this.say(this.text.noLibrary);
+  }
+
+  private later(step: () => void, wait = PATIENCE): void {
+    this.timers.add(setTimeout(step, wait));
   }
 
   private say(line: string): void {

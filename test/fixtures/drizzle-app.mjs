@@ -32,12 +32,15 @@ const schema = { users, orders, notes, usersRelations, ordersRelations };
 let logged;
 const db = drizzle(pool, { schema, casing: 'snake_case', logger: { logQuery: () => { logged = new Error('logged'); } } });
 const other = drizzle(pool, { schema: { people: pgTable('users', { key: text('user_id').primaryKey() }) } });
-// An app can bring its own kind of client and count what it makes.
+// An app can bring its own kind of client. This one counts what it makes and signs what it sends.
 class OwnClient extends pg.Client {
   static made = 0;
   constructor(...args) {
     super(...args);
     OwnClient.made++;
+  }
+  query(config, ...rest) {
+    return super.query(typeof config === 'string' ? `${config} /* own */` : { ...config, text: `${config.text} /* own */` }, ...rest);
   }
 }
 const own = drizzle(new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1, Client: OwnClient }), { schema, casing: 'snake_case' });
@@ -120,6 +123,7 @@ const routes = {
     const user = await own.query.users.findFirst({ where: eq(users.id, id) });
     return { id: user.id, made: OwnClient.made };
   },
+  signed: (id) => own.select({ who: users.id, balance: users.coins }).from(users).where(eq(users.id, id)), // signed
   nested: (id) => db.select({ customer: users.name, order: { number: orders.id, total: orders.total }, twice: sql`${orders.total} * 2` })
     .from(orders).innerJoin(users, eq(orders.userId, users.id)).where(eq(users.id, id)),
   joined: (id) => db.select().from(orders).innerJoin(users, eq(orders.userId, users.id)).where(eq(users.id, id)),
@@ -136,6 +140,23 @@ const routes = {
     where: eq(users.id, id),
   }).execute(),
   nobody: () => db.query.users.findFirst({ where: eq(users.id, 'nobody') }),
+  tenant: () => db.transaction(async (tx) => {
+    await tx.execute(sql`set local search_path to tenant_b`);
+    return tx.query.notes.findMany();
+  }),
+  // One prepared query runs on two connections at once, and only one of them has another path.
+  tenants: async () => {
+    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+    try {
+      const clients = await Promise.all([pool.connect(), pool.connect()]);
+      await clients[0].query('set search_path to tenant_b');
+      for (const client of clients) client.release();
+      const prepared = drizzle(pool, { schema, casing: 'snake_case' }).query.notes.findMany().prepare('notes');
+      return await Promise.all([prepared.execute(), prepared.execute()]);
+    } finally {
+      await pool.end();
+    }
+  },
   inTransaction: (id) => db.transaction((tx) => tx.query.orders.findFirst({ where: eq(orders.userId, id) })),
   everything: () => db.query.users.findMany({ with: { orders: true } }),
   other: () => other.query.people.findFirst(),
