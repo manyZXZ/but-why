@@ -189,26 +189,26 @@ interface PrismaError extends Error { meta?: { code?: string; message?: string; 
 interface PrismaAdapter { constructor: Function; config?: { password?: unknown }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter; overrideDatasources?: object } }
 
-/** Asks the database of this Prisma client, through a second client: Prisma counts them, so there is only this one. */
+/** Asks the database of this Prisma client, through a second client. A new one each time: the last one may still be closing. */
 export function askPrisma(app: object): Ask {
-  let client: any;
   return overOneLine(async () => {
-    client ??= secondClient((app as PrismaClient)._originalClient);
+    const client = secondClient((app as PrismaClient)._originalClient);
+    const close = (): Promise<unknown> => client.$disconnect();
     const ask: Ask = async (sql, params) => (await client.$queryRawUnsafe(sql, ...params).catch((error: PrismaError) => {
       // What Postgres said: Prisma 5 and 6 keep it in one place, 7 in another.
       const cause = error.meta?.driverAdapterError?.cause;
       throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? error.message), { code: cause?.originalCode ?? error.meta?.code });
     })).map((row: object) => Object.values(row));
-    await ask('select 1', []);                               // Prisma connects with the first query, and connecting may take longer
-    return {
-      ask,
-      isOpen: () => true,
-      close: () => client.$disconnect(),
-    };
+    // Prisma connects with the first query, and connecting may take longer than the limit of a query.
+    await ask('select 1', []).catch((error) => {
+      close().catch(() => {});
+      throw error;
+    });
+    return { ask, isOpen: () => true, close };
   });
 }
 
-function secondClient(app: PrismaClient): object {
+function secondClient(app: PrismaClient): any {
   const { adapter, overrideDatasources } = app._engineConfig;
   const Client = classOf(app, '_request');
   if (!adapter) return new Client({ log: [], datasources: overrideDatasources });
