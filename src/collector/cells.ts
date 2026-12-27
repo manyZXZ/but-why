@@ -6,7 +6,12 @@ import { heldText, isPlainCast, isRounded, isText, storedText } from './stored.j
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
 
-export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: boolean }
+export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: number }
+
+export type RowEvent = 'insert' | 'delete' | 'update';
+const BITS: Record<RowEvent, number> = { insert: 4, delete: 8, update: 16 };
+/** Whether a trigger can change or stop a row before one of these things happens to it. */
+export const isTriggered = (of: { triggered: number } | null | undefined, ...events: RowEvent[]): boolean => events.some((event) => ((of?.triggered ?? 0) & BITS[event]) !== 0);
 
 /** The tables of a catalog, by name and by id. */
 export class Tables {
@@ -16,7 +21,7 @@ export class Tables {
   constructor(private readonly catalog: Catalog) {
     for (const column of catalog.columns) {
       const name = JSON.stringify([column.schema, column.table]);
-      const { view = false, triggered = false } = column;
+      const { view = false, triggered = 0 } = column;
       const table = this.byName.get(name) ?? { name: { db: catalog.identity, schema: column.schema, table: column.table }, columns: [], key: [], view, triggered };
       table.columns.push(column);
       if (column.primaryKey) table.key.push(column);
@@ -135,7 +140,7 @@ class SqlCells {
     if (!table || !count || statement.verb === 'other') {
       this.toTable(statement, table, count);
       // A trigger can keep the row that should go, and change it.
-      const kept = statement.verb === 'delete' && count === 0 && table?.triggered ? this.keyInWhere(statement, table, 0) : null;
+      const kept = statement.verb === 'delete' && count === 0 && isTriggered(table, 'delete') ? this.keyInWhere(statement, table, 0) : null;
       if (table && kept) this.toTable(statement, table, null, table.columns.map(({ column }) => column), kept, 'change');
     } else if (statement.verb === 'insert') this.insert(statement, table, count);
     else if (statement.verb === 'update') this.update(statement, table, count);
@@ -186,8 +191,8 @@ class SqlCells {
   }
 
   private insert(write: Write, table: Table, count: number): void {
-    const updates = write.conflict?.update === true, sets = this.sets(write, table).map((set) => set.column), left = new Set<string>();
-    this.eachRow(write, table, count, write.lists?.length === count, updates ? sets : this.columnsOf(write, table), (key, row, index) => {
+    const updates = write.conflict?.update === true, sets = this.sets(write, table).map((set) => set.column), left = new Set<string>(), isMoved = this.isMoved(write, table);
+    const keys = this.eachRow(write, table, count, write.lists?.length === count, updates && !isMoved ? sets : this.columnsOf(write, table), (key, row, index) => {
       for (const column of table.columns) {
         const inserted = this.inserted(write, table, column.column, index);
         const term = updates ? this.eitherWay(write, table, column, inserted, index) : inserted;
@@ -197,8 +202,8 @@ class SqlCells {
     });
     if (!updates) return;
     for (const { column } of table.columns) if (!sets.includes(column)) left.add(column);
-    // The row may be new, then these columns were written too.
-    if (left.size) this.toTable(write, table, null, [...left]);
+    // The row may be new, then these columns were written too. If not, it can have lost its key.
+    if (isMoved ? keys.length : left.size) this.toTable(write, table, null, isMoved ? null : [...left]);
   }
 
   /** What VALUES gives a column of its row `index`. When a conflict left rows out, it is not known which. */
@@ -225,16 +230,19 @@ class SqlCells {
   }
 
   private update(write: Write, table: Table, count: number): void {
-    const sets = this.sets(write, table);
-    if (!sets.length && !table.triggered) return;
+    const sets = this.sets(write, table), hasTrigger = isTriggered(table, 'update');
+    if (!sets.length && !hasTrigger) return;
     const keys = this.eachRow(write, table, count, count === 1, this.columnsOf(write, table), (key, row) => {
       for (const { column: name, term } of sets) {
         const column = table.columns.find((one) => one.column === name);
         if (column) this.write({ ...table.name, key, column: name }, column, term, row, write);
       }
     });
-    const others = table.columns.map(({ column }) => column).filter((name) => !sets.some((set) => set.column === name));
-    if (table.triggered && keys.length && others.length) this.toTable(write, table, null, others, count === 1 ? keys[0] : null);
+    if (!keys.length) return;
+    // The rows that nobody named are gone under the key they had.
+    const isLost = this.isMoved(write, table) && !this.rowKey(table, (column) => this.equal(write, table, column));
+    const others = hasTrigger ? table.columns.map(({ column }) => column).filter((name) => !sets.some((set) => set.column === name)) : [];
+    if (isLost || others.length) this.toTable(write, table, null, isLost ? null : others, !isLost && count === 1 ? keys[0] : null);
   }
 
   private remove(write: Write, table: Table, count: number): void {
@@ -266,7 +274,8 @@ class SqlCells {
     const given = isGiven(term) ? term : undefined;
     const value = isKept(back) ? back : given?.value;
     // What a trigger made of it, only the result can tell.
-    const stored = isKept(back) ? this.back(back, column) : given && !column.triggered ? this.held(given, column) : undefined;
+    const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
+    const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at });
   }
 
@@ -286,8 +295,23 @@ class SqlCells {
     return this.rowKey(table, (column) => this.equal(write, table, column));
   }
 
+  /** Whether SET can give a row another key than the one it had. */
   private isMoved(write: Write, table: Table): boolean {
-    return this.sets(write, table).some((set) => table.key.some(({ column }) => column === set.column));
+    const sets = this.sets(write, table);
+    return table.key.some((column) => {
+      const term = sets.find((one) => one.column === column.column)?.term;
+      if (term === undefined) return false;
+      if (!write.conflict) return !this.isAsked(write, table, column, term);
+      // The row that a new one met on its primary key had the key of the new one, unless that is a text in other letters.
+      const isSame = typeof term === 'object' && 'excluded' in term ? term.excluded === column.column : write.lists?.length === 1 && this.said(write, table, column, 0) !== undefined;
+      return !isSame || column.type === 'citext' || !isPrimaryKey(write.conflict, table);
+    });
+  }
+
+  /** SET gives the column what WHERE says it is, so it stays as it was. */
+  private isAsked(write: Write, table: Table, column: CatalogColumn, term: Term): boolean {
+    const asked = this.equal(write, table, column);
+    return asked !== undefined && asked === this.held(term, column);
   }
 
   /** What an UPDATE sets, and the columns that Postgres computes from these. Those can only be set to DEFAULT, which changes nothing. */
@@ -297,17 +321,20 @@ class SqlCells {
     return [...sets, ...computedFrom(table, sets.map(({ column }) => column)).map((column) => ({ column, term: 'computed' as const }))];
   }
 
-  /** The columns a write may have changed, or would have if it had found a row. Null: not known, or a DELETE. A trigger can change any of them, and a view has names of its own for them. */
+  /**
+   * The columns a write may have changed, or would have if it had found a row. A trigger can change any of them.
+   * Null: not known, as behind a view with names of its own, or the row can be gone: after a DELETE, or because it has another key now.
+   */
   private columnsOf(write: Write, table: Table | null, rows: number | null = null): string[] | null {
-    if (table && (write.verb === 'insert' || write.verb === 'update' && table.triggered && rows !== 0)) return table.columns.map(({ column }) => column);
-    if (write.target && this.find(write.target)?.view) return null;
+    if (table && rows !== 0 && this.isMoved(write, table) || write.target && this.find(write.target)?.view) return null;
+    if (table && (write.verb === 'insert' || write.verb === 'update' && isTriggered(table, 'update') && rows !== 0)) return table.columns.map(({ column }) => column);
     if (write.verb === 'update') return this.sets(write, table).map(({ column }) => column);
     return write.verb === 'insert' ? write.columns : null;
   }
 
   private zeroIsFine(write: Write, table: Table | null): boolean {
     if (write.verb === 'insert') return write.conflict !== null || write.ifMissing;
-    if (write.verb === 'delete') return !table?.key.length || table.triggered || !table.key.every((column) => this.equality(write, table, column));
+    if (write.verb === 'delete') return !table?.key.length || isTriggered(table, 'delete') || !table.key.every((column) => this.equality(write, table, column));
     return write.verb === 'other' || write.asked.some(({ column: name, is, given }) => {
       const set = write.sets.find((one) => one.column === name), column = table?.columns.find((one) => one.column === name);
       if (!set || !column) return false;
@@ -350,10 +377,9 @@ class SqlCells {
   /** What the query says about a column of its row `index`, as it is afterwards. */
   private said(statement: Statement, table: Table, column: CatalogColumn, index: number): Text {
     const write = isWrite(statement) && this.target(statement) === table ? statement : null;
-    const set = write && this.sets(write, table).find((one) => one.column === column.column);
-    // A trigger may have written another text.
-    if ((set || write?.verb === 'insert') && column.triggered && isText(column.type)) return undefined;
     if (write?.verb === 'insert') {
+      // A trigger may have written another text.
+      if (isTriggered(table, 'insert') && isText(column.type)) return undefined;
       const inserted = this.inserted(write, table, column.column, index);
       if (!write.conflict?.update) return this.held(inserted, column);
       // After a conflict on something else the row in the table may have another key than the one in VALUES, or the same one in other letters.
@@ -361,7 +387,9 @@ class SqlCells {
       const term = this.eitherWay(write, table, column, inserted, index);
       return this.held(term === 'kept' ? inserted : term, column);
     }
-    return set ? this.held(set.term, column) : this.equal(statement, table, column);
+    const set = write && this.sets(write, table).find((one) => one.column === column.column);
+    if (!write || !set || this.isAsked(write, table, column, set.term)) return this.equal(statement, table, column);
+    return isTriggered(table, 'update') && isText(column.type) ? undefined : this.held(set.term, column);
   }
 
   /** What WHERE says a column of this table is equal to. To `citext` other letters are equal too. */

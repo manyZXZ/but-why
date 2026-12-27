@@ -12,7 +12,7 @@ import { startRecorder } from './support/recorder.mjs';
 
 const command = [process.execPath, 'test/fixtures/http-app.mjs'];
 const PAGE = { 'sec-fetch-dest': 'document' };
-const TAG = /<script src="\/__but-why\/overlay\.js" data-request="([0-9a-f-]{36})"( nonce="[^"]*")?><\/script>/g;
+const TAG = /<script src="\/__but-why\/overlay\.js" data-request="([0-9a-f-]{36})" data-host="([^"]*)"( nonce="[^"]*")?><\/script>/g;
 const range = (count) => Array.from({ length: count }, (_, i) => i);
 const body = `<title>Shop</title></head><body>${'Coins 20 '.repeat(200)}<p>END</p></body></html>`;
 
@@ -70,9 +70,9 @@ test('the script stands right behind <head>, or before the first tag of a page w
   }
 });
 
-test('the script carries the id of the request that brought the page', async () => {
-  const answer = await send(`${app.url}/one-end`, { headers: PAGE });
-  assert.equal([...answer.body.toString().matchAll(TAG)][0][1], id(answer));
+test('the script carries the id of the request that brought the page, and the name that the request called the server by', async () => {
+  const answer = await send(`${app.url}/one-end`, { headers: { ...PAGE, Host: 'Shop.localhost:3000' } });
+  assert.deepEqual([...answer.body.toString().matchAll(TAG)][0].slice(1, 3), [id(answer), 'shop.localhost:3000']);
   await until(() => events('request').some((event) => event.id === id(answer) && event.path === '/one-end'), 'the request');
 });
 
@@ -117,7 +117,7 @@ test('a browser that accepts gzip can read the page, and it has the script', asy
 });
 
 test('the script carries the nonce of the page', async () => {
-  assert.match((await send(`${app.url}/csp`, { headers: PAGE })).body.toString(), /<head><script src="\/__but-why\/overlay\.js" data-request="[^"]+" nonce="abc"><\/script>/);
+  assert.match((await send(`${app.url}/csp`, { headers: PAGE })).body.toString(), /<head><script src="\/__but-why\/overlay\.js" data-request="[^"]+" data-host="[^"]+" nonce="abc"><\/script>/);
 });
 
 test('a page whose policy stops the script stays as it is, and the terminal says so once', async () => {
@@ -125,9 +125,12 @@ test('a page whose policy stops the script stays as it is, and the terminal says
   const seen = async (policies, status = 200) => html(await send(`${app.url}/policy?${new URLSearchParams([['status', status], ...policies.map((is) => ['is', is])])}`, { headers: PAGE }));
   const said = () => app.output.join('').split('\n').filter((line) => line.includes('Content-Security-Policy'));
   const lets = ["script-src 'self'", "SCRIPT-SRC 'Self'", "default-src 'none'; script-src 'nonce-abc' 'strict-dynamic'; connect-src 'self'", `script-src ${host}; connect-src http://localhost:*`,
-    'default-src *', 'default-src http:', `script-src https://cdn.example.com http://*:${port}`, "img-src 'none'", "script-src-elem 'self'; script-src 'none'"];
+    'default-src *', 'default-src http:', `script-src https://cdn.example.com http://*:${port}`, "img-src 'none'", "script-src-elem 'self'; script-src 'none'",
+    "script-src 'self'; script-src 'none'", 'sandbox allow-forms allow-scripts allow-same-origin'];
   const stops = ["default-src 'none'", "script-src 'sha256-abc='", "script-src 'self' 'strict-dynamic'", "script-src 'unsafe-inline' https://cdn.example.com", "script-src-elem 'none'; script-src 'self'",
-    "default-src 'self'; connect-src https://api.example.com", `connect-src http://localhost:${Number(port) + 1}`];
+    "default-src 'self'; connect-src https://api.example.com", `connect-src http://localhost:${Number(port) + 1}`, 'default-src https:', 'script-src localhost',
+    // Such a page has an origin of its own, and with it no server that it may ask.
+    'sandbox allow-scripts', 'sandbox'];
   assert.equal(await seen(["default-src 'none'"], 404), `<!doctype html><html lang="en"><head>${body}`);
   assert.deepEqual(said(), [], 'nobody looks for the tool on an error page, as Express sends it');
   for (const policy of lets) assert.equal(await seen([policy]), `<!doctype html><html lang="en"><head>[script]${body}`, policy);
@@ -289,12 +292,13 @@ test('relay: the collector gets the body and the key, the page gets the answer',
   recorder.answer = ({ url, body }) => ({ url, line: `heard ${body}` });
   const headers = { Origin: app.url, 'Content-Type': 'application/json' };
   const answer = await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[{"label":"Kaydet, ş"}]' });
-  assert.equal(answer.status, 200);
+  assert.deepEqual([answer.status, answer.headers['x-but-why']], [200, '1']);
   assert.deepEqual(JSON.parse(answer.body), { url: '/api/page', line: 'heard [{"label":"Kaydet, ş"}]' });
   assert.deepEqual(recorder.calls.at(-1), { method: 'POST', url: '/api/page', authorization: `Bearer ${recorder.env.BUT_WHY_TOKEN}`, type: 'application/json', body: '[{"label":"Kaydet, ş"}]' });
   await allEvents();
   assert.equal(events('request').some((event) => event.path.startsWith('/__but-why')), false);
 
+  assert.equal((await send(`${app.url}/json`)).headers['x-but-why'], undefined, 'an answer of the app is none of the tool');
   const calls = recorder.calls.length;
   for (const [method, path] of [['GET', '/__but-why/api/page'], ['POST', '/__but-why/events'], ['POST', '/__but-why/api/../events'], ['POST', '/__but-why/api/'], ['GET', '/__but-why/x']]) {
     assert.equal((await send(app.url + path, { method, content: '[]' })).status, 404, `${method} ${path}`);
@@ -331,7 +335,7 @@ test('relay: another program has the port of the collector. It gets neither the 
   assert.equal(first.looks, 1);
 
   first.strange = true;                                      // an answer that is not from the collector does not reach the page
-  const nobody = { error: `Error: connect ECONNREFUSED ${new URL(first.env.BUT_WHY_URL).host}` };
+  const nobody = { error: `Error: connect ECONNREFUSED ${new URL(first.env.BUT_WHY_URL).host}`, why: 'gone' };
   assert.deepEqual(await ask(), nobody);
   await first.stop();
   assert.deepEqual(await ask(), nobody);
@@ -349,7 +353,9 @@ test('relay: without a collector the page gets an error with status 200, and the
   try {
     const answer = await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{}' });
     assert.equal(answer.status, 200);
-    assert.match(JSON.parse(answer.body).error, /ECONNREFUSED/);
+    const { error, why } = JSON.parse(answer.body);
+    assert.match(error, /ECONNREFUSED/);
+    assert.equal(why, 'gone', 'the page can tell this from an error of the collector itself');
     assert.equal(html(await send(`${lonely.url}/one-end`, { headers: PAGE })), `<!doctype html><html lang="en"><head>[script]${body}`);
     assert.deepEqual(lonely.output, []);
   } finally {

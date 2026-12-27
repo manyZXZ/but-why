@@ -5,5 +5,9 @@ export function typed(text) {
   return { type, primaryKey: key === '*', ...(length ? { modifier } : {}), ...(sources === undefined ? {} : { generated: sources.split(',').filter(Boolean) }) };
 }
 
-/** The same catalog with a mark at one table: `view` or `triggered`. */
-export const marked = (catalog, table, mark) => ({ ...catalog, columns: catalog.columns.map((column) => (column.table === table ? { ...column, [mark]: true } : column)) });
+/** The same catalog with a mark at one table, for example `view`. */
+export const marked = (catalog, table, mark, value = true) => ({ ...catalog, columns: catalog.columns.map((column) => (column.table === table ? { ...column, [mark]: value } : column)) });
+
+const EVENTS = { insert: 4, delete: 8, update: 16 };
+/** The same catalog with a trigger on one table that runs before each of these events. */
+export const triggered = (catalog, table, ...events) => marked(catalog, table, 'triggered', events.reduce((bits, event) => bits | EVENTS[event], 0));

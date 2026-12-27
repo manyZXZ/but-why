@@ -109,6 +109,9 @@ before(async () => {
       if tg_op = 'DELETE' then update logins set gone = true where email = old.email; return null; end if;
       new.email = lower(new.email); return new; end $$;
     create trigger keep before insert or update or delete on logins for each row execute function keep();
+    create table posts (id text primary key, title text, body text, updated_at timestamptz);
+    create function touch() returns trigger language plpgsql as $$ begin new.updated_at = now(); return new; end $$;
+    create trigger touch before update on posts for each row execute function touch();
     create table lines (id int primary key, qty int, price numeric(10, 2), total numeric(10, 2) generated always as (qty * price) stored, note text);
     create view active_users as select id as user_id, name as title, coins as balance, active from users where active;
     create extension citext; create table mails (mail citext primary key, n int); insert into mails values ('ada@x.y', 1);
@@ -270,7 +273,8 @@ const statements = [
   ['delete from big where name = $1 returning new.id, old.id as gone, name', ['b'], 2, null],
 ];
 
-test('whatever is said about a row of a real Postgres is true there, and no change goes without a word', async () => {
+/** Runs the statements one after the other, and compares what is said about each one with the whole database before and after it. */
+async function check(statements) {
   const problems = [];
   let before = await everything();
   for (const [text, params, writes, reads, stored] of statements) {
@@ -294,6 +298,31 @@ test('whatever is said about a row of a real Postgres is true there, and no chan
     if (stored !== undefined) equal(changes.writes.filter((one) => one.stored !== undefined).length, stored, 'the number of writes that say what the table holds');
   }
   assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
+}
+
+test('whatever is said about a row of a real Postgres is true there, and no change goes without a word', () => check(statements));
+
+test('the everyday trigger that sets `updated_at` before each update: nothing else is less sure', async () => {
+  const first = events.length, upsert = 'insert into posts (id, title) values ($1, $2) on conflict (id) do update set title = excluded.title';
+  await check([
+    ['insert into posts (id, title) values ($1, $2)', ['Post-1', 'Hello'], 4, 0, 2],
+    ['insert into posts (id, title) values ($1, $2), ($3, $2)', ['Post-2', 'Draft', 'Post-3'], 8, 0, 4],
+    ['delete from posts where id = $1', ['post-1'], 0, 0],
+    ['update posts set title = $1 where id = $2', ['Hi', 'Post-1'], 1, 0, 0],
+    ['update posts set id = $1, title = $2, body = $3 where id = $4', ['Post-1', 'Hi', 'Text', 'Post-1'], 3, 0, 0],
+    [upsert, ['Post-1', 'Again'], 1, 0, 0],
+    [upsert, ['Post-4', 'New'], 1, 0, 0],
+    ['update posts set id = lower(id) where title = $1', ['Draft'], 0, 0],
+    ['update posts set id = upper(id) where title = $1 returning id', ['Draft'], 2, 2, 2],
+    ['update posts set id = $1 where title = $2', ['Post-5', 'New'], 0, 0],
+    ['delete from posts where id = $1', ['Post-5'], 4, 0],
+  ]);
+  const said = await Promise.all(events.slice(first).map((event) => sqlCells(event, catalog)));
+  const rest = ['updated_at'], more = ['body', 'updated_at'];
+  assert.deepEqual(said.map(({ tableWrites }) => tableWrites.map(({ columns, rows, zeroIsFine, key }) => [columns, rows, zeroIsFine, key?.id ?? null])), [
+    [], [], [[null, 0, false, 'post-1']], [[['id', ...more], null, false, 'Post-1']], [[rest, null, false, 'Post-1']], [[['id', ...more], null, true, null]], [[['id', ...more], null, true, null]],
+    [[null, 2, false, null]], [[null, null, false, null]], [[null, 1, false, null]], [],
+  ]);
 });
 
 test('what a column makes of a value: every form is the one Postgres holds', async () => {

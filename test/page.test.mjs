@@ -9,6 +9,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { mayAsk } from '../dist/shared/policy.js';
 import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { freePort } from './support/postgres.mjs';
 import { startRecorder } from './support/recorder.mjs';
@@ -55,7 +56,7 @@ after(async () => {
 
 /** Opens a page in a browser profile of its own. `said`: everything in its console, and every error that nobody handled. */
 async function open(address = `${app.url}/`, context) {
-  const own = context ?? await browser.newContext();
+  const own = context ?? await browser.newContext({ locale: 'en-US' });
   const page = await own.newPage();
   const said = [];
   page.on('console', (message) => said.push(`${message.type()}: ${message.text()}`));
@@ -77,6 +78,40 @@ const saves = (page, id, address, wait) => page.evaluate(([id, address, wait]) =
   document.getElementById(id).onclick = () => { if (wait === undefined) save(); else setTimeout(save, wait); };
 }, [id, address, wait]);
 const requestOf = (address) => until(() => recorder.events.find((event) => event.t === 'request' && event.path === address), `the request ${address}`);
+/** Holds Alt, clicks the number and waits for this card. Returns what the corner said before the click. */
+async function askFor(page, title, note = '') {
+  await page.keyboard.down('Alt');
+  const corner = await page.locator('but-why .corner').innerText({ timeout: 5_000 });
+  const { x, y, width, height } = await page.locator('#coins').boundingBox();
+  await page.mouse.click(x + width / 2, y + height / 2);
+  await page.keyboard.up('Alt');
+  const heading = page.locator('but-why .card').getByRole('heading', { name: title, exact: true });
+  await heading.waitFor({ timeout: 5_000 });
+  assert.ok(await heading.evaluate((element) => element.scrollHeight <= element.clientHeight), 'the end of the title is cut off');
+  assert.equal((await page.locator('but-why .card .body').allInnerTexts()).join(), note);
+  return corner;
+}
+/** What a listener of the app hears of requests that a policy has stopped. */
+async function violations(page) {
+  await page.evaluate(() => {
+    window.violations = [];
+    window.addEventListener('securitypolicyviolation', ({ blockedURI }) => window.violations.push(blockedURI), true);
+  });
+  return () => page.evaluate(() => window.violations);
+}
+/** A server in front of the app, without the tool. `host`: the name it calls the app by, else the one it is called by itself. `policy`: what it adds to every page. */
+async function startFront(t, { host, policy }) {
+  const server = http.createServer((request, response) => {
+    const { method, url, headers } = request;
+    request.pipe(http.request(app.url + url, { method, headers: { ...headers, host: host ?? headers.host } }, (answer) => {
+      response.writeHead(answer.statusCode, { ...answer.headers, ...(policy && { 'content-security-policy': policy }) });
+      answer.pipe(response);
+    }));
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  return `http://localhost:${server.address().port}`;
+}
 const messageAbout = (requestId) => until(() => recorder.initiators().find((event) => event.requestId === requestId), 'the message of the page');
 
 test('a click that saves at once: the request carries the button\'s name, and the collector learns it', async () => {
@@ -545,6 +580,114 @@ test('a strict policy lets the script run, and a page without <head> keeps its l
   assert.deepEqual(await page.evaluate(() => [!!window.__BUT_WHY_PAGE__.requests[0].id, document.documentElement.lang, document.documentElement.className, document.compatMode, document.body.innerText]),
     [true, 'tr', 'dark', 'CSS1Compat', '20']);
   assert.deepEqual(said, []);
+  await close();
+});
+
+const STOPPED = ['But Why cannot ask anything on this page.', 'Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server.'];
+const under = (header, ...metas) => `${app.url}/policy?${new URLSearchParams([...(header ? [['header', header]] : []), ...metas.map((policy) => ['meta', policy])])}`;
+
+for (const [name, header, ...metas] of [
+  ["connect-src 'none', as on the page of the first person who tried the tool", null, "default-src 'self'; connect-src 'none'; script-src 'self'"],
+  ["default-src 'none' without connect-src", null, "default-src 'none'"],
+  ['connect-src with other addresses only', null, 'connect-src https://api.example.com'],
+  ['one of three', null, "img-src 'self'", "connect-src 'none'", "connect-src 'self'"],
+  ['beside a header that lets the tool in', "connect-src 'self'", "connect-src 'none'"],
+]) {
+  test(`a policy in <meta> that stops the tool, ${name}: a click says so, and nothing leaves the page`, async () => {
+    const { page, said, close } = await open(under(header, ...metas));
+    const heard = await violations(page), calls = recorder.calls.length;
+    assert.equal(await askFor(page, ...STOPPED), STOPPED.join(' '), 'the corner invites nobody to click');
+    assert.deepEqual([said, await heard(), recorder.calls.length], [[], [], calls]);
+    await close();
+  });
+}
+
+test('the same in Turkish', async () => {
+  const { page, close } = await open(under(null, "connect-src 'none'"), await browser.newContext({ locale: 'tr-TR' }));
+  await askFor(page, 'But Why bu sayfada bir şey soramıyor.', 'Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor.');
+  await close();
+});
+
+test('a policy that lets only the addresses of the app through: a save works as ever, and the tool sends no message about it', async () => {
+  const { page, said, close } = await open(under(null, `connect-src ${app.url}/api/`));
+  const heard = await violations(page);
+  await saves(page, 'save', '/api/under-a-policy');
+  await page.click('#save');
+  const { id, label } = await answered(page, '/api/under-a-policy');
+  assert.equal(label, 'Save now');
+  await askFor(page, ...STOPPED);                            // that comes after every message
+  assert.deepEqual([said, await heard(), recorder.initiators().filter(({ requestId }) => requestId === id)], [[], [], []]);
+  await close();
+});
+
+test('a policy that only the browser knows, from a server in front of the app: the tool asks once, and the app hears of its own requests only', async (t) => {
+  const front = await startFront(t, { policy: "connect-src 'none'" });
+  const { page, said, close } = await open(front);
+  const heard = await violations(page);
+  await askFor(page, ...STOPPED);
+  const lines = said.length;                                 // the browser writes them, nobody can hold them back
+  await page.keyboard.press('Escape');
+  assert.equal(await askFor(page, ...STOPPED), STOPPED.join(' '));
+  assert.equal(said.length, lines);
+  await page.evaluate(() => fetch('/api/me').catch(() => {}));
+  await until(async () => (await heard()).length > 0, 'the event');
+  assert.deepEqual(await heard(), [`${front}/api/me`]);
+  await close();
+});
+
+test('a policy means to the tool what it means to the browser', async () => {
+  const { port } = new URL(plain.url), context = await browser.newContext(), page = await context.newPage();
+  const sources = ["'self'", "'SELF'", "'none'", '*', 'http:', 'https:', 'ws:', '', 'localhost', 'http://localhost', `localhost:${port}`, `LocalHost:${port}/`, `http://localhost:${port}`, `https://localhost:${port}`,
+    `ws://localhost:${port}`, 'localhost:*', 'http://localhost:*', `http://localhost:${port}/api/`, `localhost:${Number(port) + 1}`, `*:${port}`, 'http://*', 'http://*:*', `*.localhost:${port}`, `127.0.0.1:${port}`,
+    "https://api.example.com 'self'", 'https://api.example.com'].map((source) => `connect-src ${source}`);
+  const others = ["img-src 'none'", "default-src 'none'", "default-src 'none'; connect-src 'self'", "default-src 'self'; connect-src 'none'", "connect-src 'self'; connect-src 'none'", "connect-src 'none'; connect-src 'self'",
+    "connect-src 'self', img-src 'none'", "connect-src 'self', default-src 'none'", ";; connect-src\n  'self' ;"];
+  const wrong = [];
+  for (const host of ['localhost', 'app.localhost']) for (const policy of [...sources, ...others]) {
+    const origin = `http://${host}:${port}`;
+    await page.goto(`${origin}/policy?${new URLSearchParams({ meta: policy })}`);
+    const lets = await page.evaluate(() => fetch('/__but-why/api/messages', { method: 'POST' }).then(() => true, () => false));
+    if (mayAsk(policy, origin) !== lets) wrong.push(`${host}: ${policy}: the browser ${lets ? 'lets it through' : 'stops it'}`);
+  }
+  assert.deepEqual(wrong, []);
+  await context.close();
+});
+
+test('a page that is open at another address than its server knows, through a server in front: the tool does not ask, and says where it answers', async (t) => {
+  const { host } = new URL(app.url), front = await startFront(t, { host });
+  const { page, said, close } = await open(front);
+  const calls = recorder.calls.length, sentences = [`This page is open at ${new URL(front).host}.`, `But Why only answers at your app's own address, ${host}.`];
+  await saves(page, 'save', '/api/through-a-front');
+  await page.click('#save');
+  await answered(page, '/api/through-a-front');
+  assert.equal(await askFor(page, ...sentences), sentences.join(' '));
+  assert.deepEqual([said, recorder.calls.length], [[], calls]);
+  await close();
+});
+
+test('without an answer the card says what is so: the collector failed, the command is gone, the app runs without the tool, nobody is there', async (t) => {
+  const own = await startRecorder(), its = await startApp(command, { env: { FILES: files, ...own.env } });
+  t.after(() => Promise.all([own.stop(), its.stop()]));
+  const { page, close } = await open(`${its.url}/policy?${new URLSearchParams({ meta: "default-src 'self'; script-src 'none'" })}`);
+  const next = async (...sentences) => {
+    const corner = await askFor(page, ...sentences);
+    await page.keyboard.press('Escape');
+    return corner;
+  };
+  // An error of the collector may sound like one of the way to it.
+  own.answer = ({ url }) => ({ '/api/xray': [], '/api/card': { error: 'fetch failed: connect ECONNREFUSED 127.0.0.1:5432' } })[url] ?? null;
+  assert.equal(await next('But Why could not answer: fetch failed: connect ECONNREFUSED 127.0.0.1:5432'), 'Click a value to see where it came from.');
+  await own.stop();
+  const gone = ['Your app cannot reach the but-why command that started it.', 'Start your app with but-why again.'];
+  assert.equal(await next(...gone), gone.join(' '));
+  await its.stop();
+  const silent = 'But Why does not answer. Is your app still running with it?';
+  const other = http.createServer((request, response) => response.writeHead(404, { 'content-type': 'application/json' }).end('{"message":"Cannot POST"}')).listen(new URL(its.url).port, '127.0.0.1');
+  t.after(() => other.close());
+  await new Promise((resolve) => other.once('listening', resolve));
+  assert.equal(await next(silent), silent);
+  await new Promise((resolve) => { other.close(resolve); other.closeAllConnections(); });
+  assert.equal(await next(silent), silent);
   await close();
 });
 

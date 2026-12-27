@@ -7,6 +7,7 @@ import { send } from './link.js';
 import { installLoader, type Loaded } from './loader.js';
 import { watchClient, watchPool } from './pg.js';
 import { prismaBorn, watchPrisma } from './prisma.js';
+import { watchConnection } from './reader.js';
 import { hot, keepSource } from './site.js';
 
 declare global {
@@ -41,7 +42,10 @@ function withVersion(library: string, file: string): string {
 
 if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(() => {
   globalThis.__BUT_WHY__ = {
-    pgClient: (Client, defaults) => { quietly(() => watchClient(Client, defaults)); },
+    pgClient: (Client, defaults, Connection) => {
+      quietly(() => watchClient(Client, defaults));
+      if (Connection) quietly(() => watchConnection(Connection));
+    },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
     born, run, prismaBorn, prisma: watchPrisma,
     hot: (code) => quietly(() => hot(code)) ?? code,

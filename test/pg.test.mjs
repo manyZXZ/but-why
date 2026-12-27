@@ -65,7 +65,7 @@ test('the end of a transaction is reported correctly', async () => {
 test('savepoints keep the transaction open, their names are as Postgres sees them', async () => {
   const { tx } = await visit('/savepoints');
   assert.deepEqual(tx.map(({ state, savepoint }) => [state, savepoint]), [['savepoint', 'My "Point'], ['savepoint', 'mixed'], ['rollback-to', 'My "Point'],
-    ['savepoint', 'mixed'], ['rollback-to', 'mixed'], ['commit', null]]);
+    ['savepoint', 'mixed'], ['rollback-to', 'mixed'], ['release', 'mixed'], ['commit', null]]);
   assert.equal(new Set(tx.map((event) => event.tx)).size, 1);
 });
 
@@ -220,13 +220,14 @@ test('a claimed query goes to its owner, a hidden one only shows in the transact
   const events = [];
   const { asked, pools } = await runScript('pg-claims.mjs', { watch: true, env, events });
   assert.deepEqual(asked.map(([text, values]) => [text, values]), [['begin', []], ['select 1 as hidden', []], ['select $1::int as claimed', [5]], ['commit', []], ['select 2 as own', []],
-    ['select $1::int as claimed', [6]], ['select 3 as hidden', []]]);
+    ['select $1::int as claimed', [6]], ['select 3 as hidden', []], ['select $1::int as plain', [7]]]);
   assert.ok(asked.every(([, , line]) => typeof line === 'number'), 'the frames begin where the app calls `pg`');
-  const [claimed, commit, own, signed, ...more] = events.filter(({ t }) => t === 'sql' || t === 'tx');
+  const [claimed, commit, own, signed, plain, ...more] = events.filter(({ t }) => t === 'sql' || t === 'tx');
   assert.deepEqual([claimed.requestId, claimed.site, claimed.db, claimed.params], ['theirs', { file: 'their.ts', line: 7 }, 'their database', [5]]);
   assert.deepEqual([commit.t, commit.state, commit.tx], ['tx', 'commit', claimed.tx]);
   assert.deepEqual([own.text, own.requestId, own.tx, own.site.file, more], ['select 2 as own', null, null, 'test/fixtures/pg-claims.mjs', []]);
-  assert.deepEqual([signed.text, signed.requestId, signed.site, signed.params], ['select $1::int as claimed /* signed */', 'theirs', { file: 'their.ts', line: 7 }, [6]]);
+  assert.deepEqual([signed.text, signed.requestId, signed.site, signed.params], ['select $1::int as claimed /* signed */', 'theirs', { file: 'their.ts', line: 7 }, [60]]);
+  assert.deepEqual([plain.text, plain.params, plain.rows], ['select $1::int as plain', [70], [[70]]]);
   assert.match(own.db, /^postgres@127\.0\.0\.1:\d+\/postgres$/);
   assert.deepEqual(pools, [null, own.db, own.db], 'the database of a pool is known after its first connection');
 });

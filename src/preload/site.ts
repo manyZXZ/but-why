@@ -1,8 +1,9 @@
 import { hash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { findSourceMap, SourceMap, type SourceMapPayload } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import type { Site } from '../shared/protocol.js';
 import { receiveTexts } from './loader.js';
 import { transformSource } from './transform.js';
@@ -11,8 +12,7 @@ export interface Frame { file: string; line: number; column: number; script?: No
 
 /** What is known of the last text of a file. Its source map is unread until somebody needs it; the sources are relative to `base`, behind `root`. */
 interface Kept { base: string; bytes: Buffer | null; root?: string; map?: SourceMap | null;
-  sources?: Map<string, string | null>;                      // the files it was made from, with their text at that time if the map holds it
-  no: number;                                                // of this load; the next one has a higher number
+  sources?: Map<string | null, string | null>;               // by their names in the map: the texts they had, if the map holds them
   hash: string; older: Set<string> }                         // of the text that runs, as V8 makes it, and of those before it
 
 export const projectRoot = realPath(process.env.BUT_WHY_ROOT ?? process.cwd());
@@ -21,9 +21,6 @@ const ownPath = fileURLToPath(ownFolder);
 
 // By path with "/", and by address for a module that Next.js replaced while it ran. Null: cannot be read.
 const kept = new Map<string, Kept | null>();
-/** The files of the app that Next.js replaced while it ran, with the last text for each. */
-const replaced = new Map<string, Kept>();
-let loads = 0;
 
 // All of this handles paths as text, so that it does the same on every system.
 const slashes = (file: string): string => file.replaceAll('\\', '/');
@@ -92,7 +89,7 @@ export function keepSource(file: string, source: string, text = source): void {
   const now = hash('sha256', text);
   const older = new Set(before && [...before.older, before.hash]);
   older.delete(now);                                         // the same text again, perhaps after an edit was taken back
-  kept.set(name, { base, bytes, no: ++loads, hash: now, older });
+  kept.set(name, { base, bytes, hash: now, older });
 }
 
 /** The content of a `data:` address. */
@@ -106,11 +103,7 @@ function bytesIn(address: string): Buffer {
 export function hot(code: string): string {
   const file = lastAddress('sourceURL', code);
   const text = transformSource(file ?? '', code);
-  if (file && !inPackage(file)) {
-    keepSource(file, code, `(require) => ${text}`);          // this is what Next.js gives to `eval`
-    const own = kept.get(file)!;
-    for (const source of sourcesOf(own).keys()) replaced.set(source, own);
-  }
+  if (file) keepSource(file, code, `(require) => ${text}`);  // this is what Next.js gives to `eval`
   return text;
 }
 
@@ -145,15 +138,15 @@ function read(own: Kept): void {
   own.bytes = null;
 }
 
-/** The place in the code that the person wrote; the place as it stands when no source map tells it. */
-export function mapFrame({ file, line, column }: Frame): { file: string; line: number; mapped: boolean } {
+/** The place in the code that the person wrote; the place as it stands when no source map tells it. `source`: the name of the file in the map. */
+export function mapFrame({ file, line, column }: Frame): { file: string; line: number; source: string | null } {
   const own = inPackage(file) ? null : keptOf(file);
   const entry = (own?.map ?? (inPackage(file) ? null : findSourceMap(file)))?.findEntry(line - 1, column - 1);
   if (entry && 'originalSource' in entry && entry.originalSource) {
     const original = originalOf(entry.originalSource, own?.map ? own : { base: urlOf(file) });
-    if (isAbsolute(original)) return { file: original, line: entry.originalLine + 1, mapped: true };
+    if (isAbsolute(original)) return { file: original, line: entry.originalLine + 1, source: entry.originalSource };
   }
-  return { file: pathOf(file), line, mapped: false };
+  return { file: pathOf(file), line, source: null };
 }
 
 function originalOf(source: string, { base, root = '' }: Pick<Kept, 'base' | 'root'>): string {
@@ -161,33 +154,52 @@ function originalOf(source: string, { base, root = '' }: Pick<Kept, 'base' | 'ro
 }
 
 /** Next.js writes maps in sections. */
-function sourcesOf(own: Kept): Map<string, string | null> {
-  if (own.map === undefined) read(own);
+function sourcesOf(own: Kept): Map<string | null, string | null> {
   if (own.sources) return own.sources;
-  const { sections = [], ...whole } = (own.map?.payload ?? { sources: [] }) as SourceMapPayload & { sections?: { map: SourceMapPayload }[] };
-  return own.sources = new Map([whole, ...sections.map(({ map }) => map)].flatMap(({ sources, sourcesContent }) =>
-    sources.flatMap((source, i) => (source ? [[originalOf(source, own), sourcesContent?.[i] ?? null] as const] : []))));
+  const { sections = [], ...whole } = (own.map?.payload ?? {}) as Partial<SourceMapPayload> & { sections?: { map: SourceMapPayload }[] };
+  return own.sources = new Map([whole, ...sections.map(({ map }) => map)].flatMap(({ sources = [], sourcesContent }) =>
+    sources.map((source, i) => [source, sourcesContent?.[i] ?? null] as const)));
 }
 
+const onDisk = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+/** Every query asks for this. Opening a file can take a millisecond on Windows, so it is read again only after a change. */
 function textOnDisk(file: string): string | null {
   try {
-    return readFileSync(file, 'utf8');
+    const { mtimeMs, size } = statSync(file);
+    let last = onDisk.get(file);
+    if (last?.mtimeMs !== mtimeMs || last.size !== size) onDisk.set(file, last = { mtimeMs, size, text: readFileSync(file, 'utf8') });
+    return last.text;
   } catch {
     return null;
   }
 }
 
-/** Whether this is code of an older version of its file that still runs: after the edit, its lines are others. */
-function isOutdated({ file, script }: Frame, original: string): boolean {
-  const own = keptOf(file);
+/**
+ * Whether this line is not the same any more in the file on the disk: code keeps running after its file was edited. Which text
+ * was loaded last does not tell this, a dev server also reads older ones again.
+ */
+function hasMoved({ file: loaded, script }: Frame, { file, line, source }: ReturnType<typeof mapFrame>): boolean {
+  const own = keptOf(loaded);
   if (!own) return false;
-  if (own.older.size && script && own.older.has(script.getScriptHash())) return true;
-  // A later text is not always a newer version: after an update Next.js reads the whole chunk, with the same code in it or, for a
-  // moment, the code before.
-  const later = [replaced.get(original), kept.get(chunkOf(file))].flatMap((text) => (text && text.no > own.no ? [text] : []));
-  const version = later.length ? sourcesOf(own).get(original) : null;
-  if (typeof version !== 'string' || version === textOnDisk(original)) return false;
-  return later.some((text) => (sourcesOf(text).get(original) ?? version) !== version);
+  if (own.older.size && script && own.older.has(script.getScriptHash())) return true;       // the map belongs to a later text
+  const then = (source && sourcesOf(own).get(source)) ?? null;
+  const now = then === null ? null : textOnDisk(file);
+  if (then === null || now === null || then === now) return false;
+  const [before, after] = [then, now].map((text) => text.split('\n').map((each) => each.trim())) as [string[], string[]];
+  const isSame = (from: number, to?: number): boolean => isDeepStrictEqual(before.slice(from, to), after.slice(from, to));
+  // One line alone can be the same by chance. So this asks for all lines up to it, or for all after it in a file of the same length.
+  if (isSame(0, line)) return false;
+  if (before.length !== after.length || !isSame(line - 1, line)) return true;
+  // The text of a loader that gives no map differs without any edit. Those that mark the elements of a page only add to the lines.
+  return !isSame(line) && !before.every((text, i) => holds(text, after[i]!));
+}
+
+/** Whether `text` is `part` with something added, at any places. */
+function holds(text: string, part: string): boolean {
+  let found = 0;
+  for (let i = 0; i < text.length; i++) if (text[i] === part[found]) found++;
+  return found === part.length;
 }
 
 function addressOf(source: string, base: string): string {
@@ -204,9 +216,10 @@ export function siteFromFrames(frames: Frame[], root: string, libraryFirst = fal
   for (const raw of frames) {
     // By the raw name first: the maps of Next.js's own files make them look like the app's.
     if (inPackage(raw.file)) continue;
-    const { file, line, mapped } = mapFrame(raw);
-    if (file === library || inPackage(file) || !isAbsolute(file) || (!mapped && file.includes('/.next/'))) continue;
-    return isOutdated(raw, file) ? null : { file: relative(root, file), line };
+    const place = mapFrame(raw);
+    const { file, line, source } = place;
+    if (file === library || inPackage(file) || !isAbsolute(file) || (!source && file.includes('/.next/'))) continue;
+    return hasMoved(raw, place) ? null : { file: relative(root, file), line };
   }
   return null;
 }

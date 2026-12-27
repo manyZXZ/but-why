@@ -10,7 +10,7 @@ interface Column { name: string; enum?: unknown; getSQLType(): string }
 interface Table { schema: string | undefined; dbName: string; columns: Record<string, Column>;
   relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
 type Send = (...args: unknown[]) => unknown;
-type Client = Send | { query: Send; connectionParameters?: Parameters<typeof dbOf>[0] };          // a function: for `pg-proxy`
+type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]);           // a function: for `pg-proxy`
 interface Session { client: Client; prepareQuery(...args: unknown[]): Prepared }
 interface Prepared { client: Client; fields?: { path: string[] }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
@@ -128,7 +128,7 @@ const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ?
 function sendObjects(query: RelationalQuery, rows: unknown, ownPath: boolean): void {
   const { requestId, site } = callOf(query)!;
   const { client } = query.session;
-  const db = 'connectionParameters' in client ? dbOf(client.connectionParameters!) : dbOfPool(client);
+  const db = 'connectionParameters' in client ? dbOf(client) : dbOfPool(client);
   if (!db) return;                                           // not of `pg`, but an object of the app that only has `query`
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };

@@ -23,7 +23,8 @@ export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrit
 export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum
   modifier: number;                                          // atttypmod: the length or the precision of the type; -1: none
   generated: string[] | null;                                // GENERATED ALWAYS AS (…): the columns it is computed from
-  view: boolean; triggered: boolean }                        // of the table: it is a view; a BEFORE trigger for rows can change or stop what is written
+  view: boolean;                                             // of the table: it is a view
+  triggered: number }                                        // of the table: what a trigger can change or stop before it happens to a row, added up: 4 insert, 8 delete, 16 update
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
 export type Models = Record<string, { schema: string | null; table: string;
@@ -52,7 +53,7 @@ export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id:
 export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
 
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
-  pgClient(Client: Function, defaults: object): void;       // defaults: the settings of `pg` for the whole process
+  pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called

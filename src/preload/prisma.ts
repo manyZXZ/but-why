@@ -118,7 +118,7 @@ function introduce(client: Client): string | null {
   }
   watchTransactions(client._engine);
   send({ t: 'models', db, models: modelsOf(client) });
-  readWithPrisma(db, client, reasonOf);
+  readWithPrisma(db, client, addressOf(client._engineConfig), reasonOf);
   return db;
 }
 
@@ -147,10 +147,15 @@ function blocksOf(schema: string): Map<string, string> {
   return new Map([...blocks].map(([, name, body]) => [name!, body!]));
 }
 
-/** Prisma 5 and 6 do not follow the `search_path` of the database, only this parameter of the address. */
-function schemaOfConnection({ inlineDatasources = {}, overrideDatasources = {}, env }: EngineConfig): string {
+/** Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one. */
+function addressOf({ inlineDatasources = {}, overrideDatasources = {}, env }: EngineConfig): [source: string, address: string] {
   const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
-  const address = overrideDatasources[name]?.url ?? source?.url.value ?? { ...env, ...process.env }[source?.url.fromEnvVar ?? ''] ?? '';
+  return [name, overrideDatasources[name]?.url ?? source?.url.value ?? { ...env, ...process.env }[source?.url.fromEnvVar ?? ''] ?? ''];
+}
+
+/** Prisma 5 and 6 do not follow the `search_path` of the database, only this parameter of the address. */
+function schemaOfConnection(config: EngineConfig): string {
+  const [, address] = addressOf(config);
   return (URL.canParse(address) && new URL(address).searchParams.get('schema')) || 'public';
 }
 

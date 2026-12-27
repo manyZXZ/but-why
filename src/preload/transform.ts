@@ -28,7 +28,7 @@ const anywhere: [library: string, patch: Patch][] = [
 ];
 
 const atEnd: [path: string, code: string][] = [
-  ['/pg/lib/client.js', ';globalThis.__BUT_WHY__?.pgClient(module.exports,typeof defaults==="object"?defaults:{});'],
+  ['/pg/lib/client.js', ';globalThis.__BUT_WHY__?.pgClient(module.exports,typeof defaults==="object"?defaults:{},typeof Connection==="function"?Connection:null);'],
   ['/pg-pool/index.js', ';globalThis.__BUT_WHY__?.pgPool(module.exports);'],
 ];
 

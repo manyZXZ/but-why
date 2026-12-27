@@ -7,7 +7,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - macOS and Linux have not been tried. Neither have Firefox and Safari, or pnpm, Yarn and Bun.
 - Node 22.15 or later, without `--no-experimental-require-module`. On an older Node your app runs unwatched.
 - Pages opened on your own machine only. Not from a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser.
-- No script on a page whose Content-Security-Policy blocks it. The terminal says so.
+- No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.
+- No answers on a page with such a policy in a `<meta>` tag. The card says so.
+- No answers on a page opened through another server that changes the `Host` header. The card names the address that works.
 - Not supported: `next dev --webpack`, the Edge runtime, HTTPS and HTTP/2 servers, servers that are not Node, production.
 - Next.js 16.5.3 is the version tested.
 
@@ -86,6 +88,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Terminal and lines of code
 
+- Terminals share one history only if they run the same version of But Why.
 - On Windows, after Ctrl+C, `cmd.exe` can still ask to terminate the batch job of `npx`.
 - On Windows, an app that needs long to shut down can outlive the command.
 - On Windows, a command with a line break in an argument is refused.

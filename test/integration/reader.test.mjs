@@ -8,18 +8,23 @@ import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import pg from 'pg';
 import { makeFixture } from '../../scripts/fixture.mjs';
+import { systemTexts } from '../../dist/shared/text.js';
 import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
 import { startCollector } from '../support/collector.mjs';
+import { startGate } from '../support/gate.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 
 let postgres;
 before(async () => { postgres = await startPostgres(); });
 after(() => postgres?.stop());
 
-// A pool of one connection in every version.
+// A pool of one connection in every version. `WAY`: its sockets come from a function, as with a connector, and all lead to the port `INSTANCE`.
 const open = (version) => (version === 7
-  ? `import { PrismaPg } from '@prisma/adapter-pg'; import { PrismaClient } from './generated/prisma/index.js';
-    const open = () => new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 }) });`
+  ? `import net from 'node:net'; import { PrismaPg } from '@prisma/adapter-pg'; import { PrismaClient } from './generated/prisma/index.js';
+    let one;
+    const connected = () => { const socket = net.connect(Number(process.env.INSTANCE), '127.0.0.1'); socket.connect = () => socket; return socket; };
+    const stream = { connector: connected, shared: () => one ??= connected() }[process.env.WAY];
+    const open = () => new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1, stream }) });`
   : `import { PrismaClient } from './generated/prisma/index.js';
     const open = () => new PrismaClient();`);
 
@@ -265,6 +270,23 @@ describe('the reader', { concurrency: 3 }, () => {
       await until(async () => !await db.others(), 'the end of all connections', 3_000);                    // how long Postgres would wait
       await db.close();
       await postgres.sql(`drop database ${db.name}`);
+    });
+
+    if (version === 7) for (const way of ['connector', 'shared']) test(`the sockets of the app come from a function (${way})`, async (t) => {
+      const [db, wrong] = [await database(t), await database(t)];
+      await wrong.sql('update users set coin_balance = 999');
+      const usual = await startGate(t, db.url, wrong.name), instance = await startGate(t, db.url);
+      const app = await start(t, Object.assign(new URL(db.url), { port: String(usual.port) }).href, { WAY: way, INSTANCE: String(instance.port) });
+      assert.equal((await app.get('/coins')).body, '50');
+      if (way === 'connector') assert.deepEqual(await app.read(), { value: '50' });
+      else {
+        // There is only one, and the app gets it first.
+        await until(() => app.output.length, 'the line in the terminal');
+        const { nothing, oneSocket } = systemTexts().tool;
+        assert.deepEqual([app.output, app.collector.events.some((event) => event.t === 'catalog'), instance.opened], [[`but-why: ${nothing(oneSocket)}\n`], false, 1]);
+      }
+      assert.equal((await app.get('/coins')).body, '50');
+      assert.equal(usual.opened, 0);
     });
 
     // A Prisma 7 client is handed its address, and the pool of `pg` lets go of its connections by itself.
