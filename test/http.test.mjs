@@ -260,6 +260,23 @@ test('relay: the collector gets the body and the key, the page gets the answer',
   assert.equal(recorder.calls.length, calls);
 });
 
+test('relay: a question comes after everything that the app has sent before it, and arrives whole', async () => {
+  const content = JSON.stringify({ items: Array.from({ length: 300 }, (_, n) => ({ text: `${n} `.padEnd(1_000, 'ş') })) });
+  recorder.hold = () => new Promise((resolve) => { setTimeout(resolve, 60); });          // the events take longer than the question
+  recorder.answer = () => events('response').map((event) => event.id);
+  try {
+    for (const n of range(5)) {
+      const answers = await Promise.all(range(4).map((i) => send(`${app.url}/api/before/${n}/${i}`)));
+      const known = JSON.parse((await send(`${app.url}/__but-why/api/xray`, { method: 'POST', content })).body);
+      assert.deepEqual(answers.map(id).filter((one) => !known.includes(one)), []);
+      assert.ok(recorder.calls.at(-1).body === content, 'another body');
+    }
+  } finally {
+    recorder.hold = () => {};
+    recorder.answer = () => ({});
+  }
+});
+
 test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {
   const lonely = await startApp(command, { env: { BUT_WHY_URL: `http://127.0.0.1:${await freePort()}` } });
   try {
