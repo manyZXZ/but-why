@@ -10,6 +10,8 @@ export async function load(url) {
   return json;
 }
 
+/** A page is a component, or an element that is rendered as it is. */
 export function show(pages) {
-  createRoot(document.getElementById('root')).render(React.createElement(pages[window.page]));
+  const page = pages[window.page];
+  createRoot(document.getElementById('root')).render(React.isValidElement(page) ? page : React.createElement(page));
 }

@@ -262,6 +262,25 @@ const lastPages = [
     { left: 'variants.stock[2]', vprice: 'variants.price[2]', qty: 'no cell', 'vs-1': 'variants.stock[1]', 'vs-2': 'variants.stock[2]' }),
 ];
 
+// ---- grouped.jsx, not among the 348
+const inGroups = pages('grouped');
+const sold = [{ id: 'o1', customer: 'Ada', total: 3 }, { id: 'o2', customer: 'Bo', total: 46 }];
+const soldLines = [{ id: 'l1', orderId: 'o1', name: 'Pen', quantity: 5 }, { id: 'l2', orderId: 'o1', name: 'Mug', quantity: 3 }, { id: 'l3', orderId: 'o2', name: 'Cup', quantity: 1 }, { id: 'l4', orderId: 'o2', name: 'Hat', quantity: 1 }];
+const loaded = [5, 2, 1, 1].map((quantity, i) => ({ id: `l${i + 1}`, orderId: 'o1', name: `Item ${i}`, quantity }));
+const talk = [{ id: 'p1', title: 'A', likes: 14 }, { id: 'p2', title: 'B', likes: 6 }], said = [{ id: 'm1', postId: 'p1', text: 'x', likes: 14 }, { id: 'm2', postId: 'p1', text: 'y', likes: 14 }, { id: 'm3', postId: 'p2', text: 'z', likes: 8 }];
+const replies = [{ id: 'c1', parentId: null, text: 'Hi', likes: 14 }, { id: 'c2', parentId: 'c1', text: 'Yo', likes: 14 }, { id: 'c3', parentId: null, text: 'So', likes: 30 },
+  { id: 'c4', parentId: 'c3', text: 'No', likes: 7 }, { id: 'c5', parentId: 'c4', text: 'Ok', likes: 30 }];
+const soldPage = (page) => inGroups(page, { '/api/orders': sold, '/api/lines': soldLines }, [...rows('orders', sold, '/api/orders'), ...rows('order_lines', soldLines, '/api/lines')], 
+  Object.fromEntries(soldLines.flatMap(({ id, orderId }) => [[`quantity-${id}`, `order_lines.quantity[${id}]`], [`total-${id}`, `orders.total[${orderId}]`]])));
+const replyPage = (page) => inGroups(page, { '/api/comments': replies }, rows('comments', replies, '/api/comments'),
+  Object.fromEntries(replies.map(({ id }) => [id, `comments.likes[${id}]`])));
+export const grouped = [soldPage('OrderGroups'), soldPage('OrderLines'),
+  inGroups('LoadedLines', { '/api/orders': [sold[0]], '/api/lines?order=o1': loaded }, [...rows('orders', [sold[0]], '/api/orders'), ...rows('order_lines', loaded, '/api/lines?order=o1')],
+    Object.fromEntries(loaded.map(({ id }) => [`quantity-${id}`, `order_lines.quantity[${id}]`]))),
+  inGroups('Posts', { '/api/posts': talk, '/api/comments': said }, [...rows('posts', talk, '/api/posts'), ...rows('comments', said, '/api/comments')],
+    Object.fromEntries([...talk.map(({ id }) => [id, `posts.likes[${id}]`]), ...said.map(({ id }) => [id, `comments.likes[${id}]`])])),
+  replyPage('Comments'), replyPage('CommentTree')];
+
 /** The first 117 texts: the pages the rule was made with. */
 export const first = [...shapes, ...plainPages, ...ordinaryPages];
 /** The other 231. */

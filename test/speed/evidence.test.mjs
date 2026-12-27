@@ -48,7 +48,7 @@ async function measure(name, { keys = 'id', coins }) {
   }
 }
 
-// isCut: so many rows fit the key of the group that no match could be a strong one.
+// isCut: in a group a small number also stands in the `level` of a thousand rows.
 for (const [what, name, options, row, isCut] of [
   ['100 rows with each number', 'Big', { coins: 100 }, 'bound', false],
   ['the same number in every row', 'Big', { coins: 1 }, 'bound', false],
