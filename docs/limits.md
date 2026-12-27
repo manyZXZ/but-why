@@ -38,7 +38,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - What a trigger or a cascade writes into other rows or tables is not seen.
 - A script that calls `process.exit()` right after its first write never shows that write.
 - With Prisma 5 and 6 a finished script can stay up to 2 s (first query unanswered) or 5 s (server silent at login).
-- An app that changes `DATABASE_URL` between `new PrismaClient()` and its first query is read at the new address.
+- With many databases, an app that has finished can end up to a second later.
+- Prisma 5 and 6: if `DATABASE_URL` points elsewhere right after `new PrismaClient()` and is back before the first query, values can be shown from the wrong database.
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - A row whose primary key changes counts as a new row.

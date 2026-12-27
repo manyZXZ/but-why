@@ -1,12 +1,16 @@
 // Apps that make many clients of Prisma: one for each request, one after every edit in a development server, one for each tenant.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { cp, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import tls from 'node:tls';
 import pg from 'pg';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { startCollector } from '../../dist/collector/server.js';
-import { startApp, until } from '../support/app.mjs';
+import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
+import { cert, key } from '../support/certificate.mjs';
 import { startGate } from '../support/gate.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 
@@ -19,16 +23,33 @@ before(async () => {
   postgres = await startPostgres();
   const schema = await readFile(new URL('../../fixtures/prisma/base/schema.sql', import.meta.url), 'utf8');
   for (const n of range(TENANTS)) {
-    await postgres.sql(`create database tenant${n}`);
+    // All from one template, so their tables have the same ids.
+    await postgres.sql(`create database tenant${n}${n ? ' template tenant0' : ''}`);
     const client = new pg.Client(urlOf(n));
     await client.connect();
-    await client.query(`${schema}; update users set coin_balance = ${100 + n}; alter table users add column bonus int not null default 7`);
+    if (!n) await client.query(`${schema}; alter table users add column bonus int not null default 7`);
+    await client.query(`update users set coin_balance = ${100 + n}`);
     await client.end();
   }
 });
 after(() => postgres?.stop());
 
 const urlOf = (n, url = postgres.url) => Object.assign(new URL(url), { pathname: `tenant${n}` }).href;
+
+/** Another way to this Postgres, open only to those who ask for TLS. */
+async function startTls(t) {
+  const { hostname, port } = new URL(postgres.url), WANTS_TLS = 80877103;
+  const server = net.createServer((client) => client.on('error', () => {}).once('data', (first) => {
+    if (first.readInt32BE(4) !== WANTS_TLS) return client.destroy();
+    client.write('S');
+    const inside = new tls.TLSSocket(client, { isServer: true, key, cert }), behind = net.connect(Number(port), hostname);
+    inside.pipe(behind).pipe(inside);
+    for (const [one, other] of [[inside, behind], [behind, inside]]) one.on('error', () => {}).on('close', () => other.destroy());
+  })).listen(0, '127.0.0.1');
+  await new Promise((resolve) => { server.once('listening', resolve); });
+  t.after(() => server.close());
+  return Object.assign(new URL(postgres.url), { port: String(server.address().port) }).href;
+}
 
 describe('many clients', { concurrency: 3 }, () => {
   for (const version of [5, 6, 7]) describe(`of Prisma ${version}`, { concurrency: 1 }, () => {
@@ -47,21 +68,34 @@ describe('many clients', { concurrency: 3 }, () => {
     after(() => rm(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
 
     /** The app with the real collector. All its connections go through a gate that counts those of the tool. */
-    async function start(t, addresses = (gate) => [urlOf(0, gate.url)]) {
+    async function start(t, addresses = (gate) => [urlOf(0, gate.url)], env = {}) {
       const collector = await startCollector();
       t.after(() => collector.close());
       const gate = await startGate(t, postgres.url);
       const app = await startApp(['node', '--expose-gc', 'clients.mjs'],
-        { cwd: folder, env: { ADDRESSES: addresses(gate).join(' '), BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token } });
+        { cwd: folder, env: { ADDRESSES: addresses(gate).join(' '), BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, PGPORT: '1', ...env } });  // never the user's own Postgres
       t.after(() => app.stop());
       const { store } = collector;
-      const coins = async (client, asked) => {
+      const coins = async (client, asked, ms) => {
         const { requestId, status, body } = await app.get(`/coins?${new URLSearchParams({ client, to: 0, ...asked })}`);
         assert.equal(status, 200, body);
-        const read = await until(() => store.reads([requestId]).find(({ value }) => value === Number(body)), `where ${client} has ${body} from`);
+        const read = await until(() => store.reads([requestId]).find(({ value }) => value === Number(body)), `where ${client} has ${body} from`, ms);
         return { shown: Number(body), cell: read.cell, now: () => collector.readNow(read.cell) };
       };
-      return { app, gate, coins, names: () => [...store.databases.values()].map(({ db }) => db), knows: ({ cell }) => store.known(cell.db).length };
+      const call = async (route, asked) => assert.equal((await app.get(`/${route}?${new URLSearchParams(asked)}`)).status, 200);
+      /** What the tool says about a value: for each source the tenant and the current value, or why there is none. `silent`: it may say nothing, but then the terminal has told why. */
+      const said = async (client, asked, silent = false) => {
+        const { requestId, status, body } = await app.get(`/coins?${new URLSearchParams({ client, to: 0, ...asked })}`);
+        assert.equal(status, 200, body);
+        const sources = () => store.reads([requestId]).filter(({ cell }) => cell.column === 'coin_balance');
+        await until(() => sources().length || (silent && app.output.length), `where ${client} has ${body} from`);
+        if (silent) await coins('to be sure that all has arrived', { to: 0 });
+        return { shown: Number(body), said: await Promise.all(sources().map(async ({ cell }) => {
+          const { stored, error } = await collector.readNow(cell);
+          return [cell.db.split(':')[0], stored ?? error];
+        })) };
+      };
+      return { app, gate, coins, call, said, store, names: () => [...store.databases.values()].map(({ db }) => db), knows: ({ cell }) => store.known(cell.db).length };
     }
 
     test('one address and the same models: one name, and a card opens one connection', async (t) => {
@@ -87,8 +121,11 @@ describe('many clients', { concurrency: 3 }, () => {
     });
 
     if (version < 7) test('a variable that has another address by the time of the first query: nobody knows where these clients go, so none share a name', async (t) => {
-      const { app, names } = await start(t, () => [1, 2, 3].map((n) => urlOf(n)));
-      for (const to of range(3)) assert.equal((await app.get(`/make?client=tenant${to}&to=${to}`)).status, 200);
+      const { app, call, names } = await start(t, () => [1, 2, 3].map((n) => urlOf(n)));
+      for (const to of range(3)) {
+        await call('point', { way: 'variable', to });
+        await call('make', { client: `tenant${to}`, way: 'variable', connect: 1 });
+      }
       const shown = [];
       for (const to of range(3)) shown.push((await app.get(`/coins?client=tenant${to}`)).body);
       assert.deepEqual(shown, ['101', '102', '103']);
@@ -128,6 +165,121 @@ describe('many clients', { concurrency: 3 }, () => {
       for (const to of range(TENANTS)) asked.push(await coins(`tenant${to}`, { to }));
       await app.get('/forget');
       await until(() => asked.filter(knows).length === 5, 'the end of three names');
+    });
+
+    for (const mute of [true, 'questions']) test(`databases that let the tool in and never answer${mute === true ? '' : ' its questions'}: a program that is done ends, however many it has used`, async (t) => {
+      const gate = await startGate(t, postgres.url), collector = await startCollector();
+      t.after(() => collector.close());
+      gate.mute = mute;
+      const child = spawn('node', ['finished.mjs'], { cwd: folder, stdio: ['ignore', 'pipe', 'inherit'],
+        env: { ...process.env, ...watchedEnv(collector, folder), ADDRESSES: range(TENANTS).map((n) => urlOf(n, gate.url)).join(' ') } });
+      t.after(() => stopTree(child));
+      let output = '';
+      child.stdout.setEncoding('utf8').on('data', (part) => { output += part; });
+      await until(() => output, 'its last line');
+      await until(() => child.exitCode !== null, 'its end', 9_000);
+      assert.match(output, /^done\n\d/);
+      assert.ok(Number(output.slice(5)) < 7_000, output);
+      assert.ok(gate.most <= 3, `${gate.most} at once`);
+    });
+
+    // The engine of 5 and 6 cannot let go of a connection that owes an answer, also when it says that it has disconnected.
+    test('databases that let the tool in and never answer its questions: never more than three connections, and all are explained when they answer', async (t) => {
+      const { gate, coins } = await start(t, (gate) => range(TENANTS).map((n) => urlOf(n, gate.url)));
+      const read = (to) => coins(`tenant${to}`, { to }, 60_000);
+      const known = await read(0);
+      assert.deepEqual(await known.now(), { stored: '100' });
+      await until(() => !gate.open, 'the end of our connections');
+      gate.mute = 'questions';
+      const others = range(TENANTS - 1).map((n) => read(n + 1).catch((error) => error));
+      for (const _ of range(4)) assert.match((await known.now()).error, /did not answer/);
+      assert.ok(gate.most <= 3, `${gate.most} at once`);
+      gate.answer();
+      const all = await Promise.all(others);
+      assert.deepEqual(all.map((one) => one.cell?.db.split(':')[0] ?? one), range(TENANTS - 1).map((n) => `tenant${n + 1}`));
+      await until(() => !gate.open, 'the end of our connections, also where nobody has asked again');
+      assert.deepEqual(await Promise.all([known, ...all].map(({ now }) => now())), range(TENANTS).map((n) => ({ stored: String(100 + n) })));
+      assert.ok(gate.most <= 3, `${gate.most} at once`);
+      await until(() => !gate.open, 'the end of our connections');
+    });
+
+    test('databases that let the tool in and never answer: another one is explained when they had their time, and they are too when they answer again', async (t) => {
+      const { gate, coins } = await start(t, (gate) => [0, 1, 2, 3].map((n) => urlOf(n, gate.url)).concat(urlOf(4)));
+      const tenant = async (to) => (await coins(`tenant${to}`, { to })).cell.db.split(':')[0];
+      gate.mute = true;
+      const asked = [tenant(0), tenant(1)];
+      await until(() => gate.ours === 2, 'both connections for catalogs');
+      const begin = performance.now(), healthy = tenant(4);
+      asked.push(tenant(2), tenant(3));
+      assert.equal(await healthy, 'tenant4');
+      assert.ok(performance.now() - begin < 8_000, `${performance.now() - begin} ms`);
+      gate.mute = false;
+      assert.deepEqual(await Promise.all(asked), range(4).map((n) => `tenant${n}`));
+    });
+
+    for (const way of version === 7 ? ['settings', 'variables'] : ['variable']) {
+      test(`the address of all clients changes (${way}): one that is connected is read where it is, one that comes back where it goes then`, async (t) => {
+        const { call, said, gate } = await start(t, (gate) => [urlOf(1, gate.url), urlOf(2, gate.url)]);
+        await call('point', { way, to: 0 });
+        await call('make', { client: 'one', way });
+        assert.deepEqual(await said('one'), { shown: 101, said: [['tenant1', '101']] });
+        await call('point', { way, to: 1 });
+        await until(() => !gate.open, 'the end of our connection');
+        assert.deepEqual(await said('one'), { shown: 101, said: [['tenant1', '101']] });
+        await call('end', { client: 'one' });
+        // The engine of 5 stays, and with it the address.
+        assert.deepEqual(await said('one'), version === 5 ? { shown: 101, said: [['tenant1', '101']] } : { shown: 102, said: [['tenant2', '102']] });
+      });
+
+      if (version === 7) for (const [order, asked] of [[['one', 'two'], {}], [['two', 'one'], { raw: 1 }]]) test(`connected before the address changes (${way}), ${order[0]} is used first: no value of the other tenant`, async (t) => {
+        const { call, said } = await start(t, () => [urlOf(1), urlOf(2)]);
+        for (const [to, client] of ['one', 'two'].entries()) {
+          await call('point', { way, to });
+          await call('make', { client, way, connect: 1 });
+        }
+        for (const client of [...order, ...order]) {
+          const { shown, said: sources } = await said(client, asked, true);
+          for (const [tenant, now] of sources) assert.deepEqual([tenant, now], [`tenant${shown - 100}`, String(shown)]);
+        }
+      });
+    }
+
+    if (version === 7) test('the variables of `pg` change where `pg` is not watched: a client is read where it is', async (t) => {
+      const { NODE_OPTIONS } = watchedEnv({}, folder);
+      const { call, said, gate } = await start(t, (gate) => [urlOf(1, gate.url), urlOf(2, gate.url)],
+        { NODE_OPTIONS: `${NODE_OPTIONS} --import "data:text/javascript,__BUT_WHY__.pgClient=__BUT_WHY__.pgPool=()=>{};"` });
+      await call('point', { way: 'variables', to: 0 });
+      await call('make', { client: 'one', way: 'variables' });
+      assert.deepEqual(await said('one'), { shown: 101, said: [['tenant1', '101']] });
+      await call('point', { way: 'variables', to: 1 });
+      await until(() => !gate.open, 'the end of our connection');
+      assert.deepEqual(await said('one'), { shown: 101, said: [['tenant1', '101']] });
+    });
+
+    if (version === 7) test('what stands only in the address, as the wish for TLS, holds for our connection too', async (t) => {
+      const url = await startTls(t);
+      const { said } = await start(t, () => [`${urlOf(1, url)}?sslmode=no-verify`]);
+      assert.deepEqual(await said('one'), { shown: 101, said: [['tenant1', '101']] });
+    });
+
+    if (version === 7) test('the same SQL of several tenants in batches of one moment: every row belongs to its request and its database', async (t) => {
+      const { app, coins, store } = await start(t, () => range(TENANTS).map((n) => urlOf(n)));
+      await Promise.all(range(TENANTS).map((to) => coins(`tenant${to}`, { to })));
+      for (const round of range(5)) {
+        const asked = await Promise.all(range(TENANTS * 2).map(async (i) => ({ n: i % TENANTS, ...await app.get(`/coins?client=tenant${i % TENANTS}&raw=1`) })));
+        const sources = ({ requestId }) => store.reads([requestId]).filter(({ cell }) => cell.column === 'coin_balance').map(({ cell, value }) => [cell.db.split(':')[0], value]);
+        await until(() => asked.flatMap(sources).length === asked.length, `the rows of round ${round}`);
+        for (const one of asked) for (const source of sources(one)) assert.deepEqual(source, [`tenant${one.n}`, 100 + one.n]);
+      }
+    });
+
+    if (version === 7) test('a class of the app around the adapter: silent if it connects in its own way, read at its settings if not', async (t) => {
+      const { app, said, names } = await start(t, () => [urlOf(1), urlOf(2)]);
+      assert.deepEqual(await said('plain'), { shown: 101, said: [['tenant1', '101']] });
+      assert.deepEqual(await said('with the same settings', { really: 1 }, true), { shown: 102, said: [] });
+      assert.match(app.output.join(''), /^but-why: [^\n]+ connects\)\n$/);
+      assert.deepEqual(await said('by its number', { numbered: 1 }), { shown: 102, said: [['tenant2', '102']] });
+      assert.equal(names().length, 3);
     });
 
     if (version === 7) test('sockets from a function: its settings do not tell where a client goes', async (t) => {

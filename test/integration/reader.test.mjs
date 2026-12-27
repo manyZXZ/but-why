@@ -227,7 +227,6 @@ describe('the reader', { concurrency: 3 }, () => {
       assert.equal((await app.get('/coins')).body, '51');
     });
 
-    // Each attempt of Prisma 5 and 6 leaves its connection open at such a pooler.
     test('after five attempts without an answer there are no more, until the app has a new connection', async (t) => {
       const { NODE_OPTIONS } = watchedEnv({}, folder);
       const app = await start(t, await startPooler(t, (await database(t)).url), { NODE_OPTIONS: `${FAST_CLOCK} ${NODE_OPTIONS}` });
@@ -367,12 +366,13 @@ describe('the reader', { concurrency: 3 }, () => {
       assert.equal(asked.length, 1, asked.join('\n'));
     });
 
+    const viaService = (service) => ({ SERVICE: service.url, NODE_OPTIONS: `${watchedEnv({}, folder).NODE_OPTIONS} --import "data:text/javascript,${
+      'const{fetch}=globalThis;globalThis.fetch=(url,init)=>fetch(String(url).replace(/^https:..[^/]+/,process.env.SERVICE),init)'}"` });
+
     if (version !== 7) test('reads through the service of Prisma, and an unanswered question does not keep the app alive', async (t) => {
       const { client } = await database(t);
       const service = await startService(t, client, 2_500);
-      const { NODE_OPTIONS } = watchedEnv({}, folder);
-      const toService = 'const{fetch}=globalThis;globalThis.fetch=(url,init)=>fetch(String(url).replace(/^https:..[^/]+/,process.env.SERVICE),init)';
-      const app = await start(t, 'prisma+postgres://service.test/?api_key=key', { SERVICE: service.url, NODE_OPTIONS: `${NODE_OPTIONS} --import "data:text/javascript,${toService}"` });
+      const app = await start(t, 'prisma+postgres://service.test/?api_key=key', viaService(service));
       assert.equal((await app.get('/coins')).body, '50');
       assert.deepEqual(await app.read(), { value: '50' });
       assert.equal(service.asked[0], 'select 1');
@@ -386,6 +386,19 @@ describe('the reader', { concurrency: 3 }, () => {
       await until(() => service.unanswered, 'the next question');
       assert.equal((await app.get('/end')).status, 200);
       await until(() => app.output.includes('ended\n'), 'the end of the app', 15_000);              // Node itself would wait five minutes for the answer
+    });
+
+    if (version !== 7) test('a service of Prisma and a database that did not answer do not stop the catalogs of others', async (t) => {
+      const db = await database(t), service = await startService(t, db.client, 0), collector = await startCollector(t), gate = await startGate(t, db.url);
+      service.silent = gate.mute = true;
+      const app = await startApp(['node', 'clients.mjs'], { cwd: folder, env: { ...viaService(service), BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token,
+        ADDRESSES: `prisma+postgres://service.test/?api_key=key ${gate.url} ${db.url}` } });
+      t.after(() => app.stop());
+      for (const to of [0, 1]) assert.equal((await app.get(`/coins?client=${to}&to=${to}`)).status, 200);
+      await until(() => service.unanswered && gate.open, 'both questions of the tool');
+      await until(() => !service.unanswered && !gate.open, 'their end');
+      assert.equal((await app.get('/coins?client=2&to=2')).status, 200);
+      await asked(collector).catalog(db.name);
     });
 
     // A Prisma 7 client is handed its address, and the pool of `pg` lets go of its connections by itself.

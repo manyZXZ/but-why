@@ -13,8 +13,8 @@ export type Ask = (sql: string, params: Scalar[], keep?: number) => Promise<Scal
 interface Reader { ask: Ask; shifted: boolean;
   keyTypes: Map<string, string>;                             // only columns of primary keys, as SQL writes the type
   told: Promise<void> }                                      // the last catalog that was asked for
-/** A connection of our own. `close(true)`: at once, also in the middle of a question. */
-interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; close(now: boolean): Promise<unknown> }
+/** A connection of our own. `close(true)`: at once, also in the middle of a question. `isOwed`: the last question has no answer yet, and until then nobody can close it. */
+interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
 
 const LIMIT = 2_000;                                         // ms for one query
 const CONNECT = 5_000;                                       // a database far away needs about ten round trips
@@ -23,6 +23,8 @@ const MOST = 3;                                              // connections of o
 const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm
 const LATE = 'late';                                         // of an error that is no answer: the time was up
 const PATIENCE = 5;                                          // attempts without an answer
+const AGAIN = 7_000;                                         // ms until a connection that owes an answer is asked again. Longer than all of them together, two seconds each, can hold an app
+const ALIVE = 1_000;                                         // ms after which an app without our connections has ended. Longer than `stay` in link.ts holds it
 const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
@@ -98,7 +100,7 @@ function introduce(db: string, wait = 5_000): void {
 
 const unanswered = new WeakMap<Reader, number>();
 
-/** Counts an attempt without an answer. At a pooler that lets everybody in and has no connection left, each one of Prisma 5 and 6 leaves its own open. */
+/** Counts an attempt without an answer. At a pooler that lets everybody in and has no connection left, the tool would only be one more that waits. */
 function isLastAttempt(db: string): boolean {
   const reader = readers.get(db);
   if (!reader) return true;
@@ -201,7 +203,12 @@ export function readWithPg(db: string, client: object): void {
   else addReader(db, askPg(client, stream));
 }
 
-const waiting = new Map<string, () => void>();               // the readers of Prisma clients with an adapter that had no answer yet
+const waiting = new Map<string, (client?: object) => void>();                                  // the readers of Prisma clients with an adapter that had no answer yet
+const goals = new Map<string, string>();                     // by their names: where the app's first connection went
+const mixed = new Set<string>();
+
+/** Whether clients of this name go to different databases. Then nobody can tell whose a value is, and nothing is said about it. */
+export const isMixed = (db: string): boolean => mixed.has(db);
 
 /**
  * The same for a Prisma client, at its first operation. `address`: of a client without an adapter. `reasonOf` makes one line of an
@@ -209,44 +216,78 @@ const waiting = new Map<string, () => void>();               // the readers of P
  */
 export function readWithPrisma(db: string, client: object, address: Address, reasonOf: (error: Error) => string): void {
   const app = (client as PrismaClient)._originalClient;
-  const ask = askPrisma(app, address, reasonOf);
-  if (app._engineConfig.adapter) waiting.set(db, () => addReader(db, ask, true));
-  else addReader(db, ask);
+  const askWith = askPrisma(app, address, reasonOf);
+  if (app._engineConfig.adapter) waiting.set(db, (own) => addReader(db, askWith(own), true));
+  else addReader(db, askWith());
 }
 
 /**
- * A Prisma client has an answer from its database. `client`: the one of `pg` that got it, unless this `pg` is not watched. The app
+ * A Prisma client has an answer from its database. `client`: the one of `pg` that got it, unless this `pg` is not watched, and `goal`
+ * where it goes. That is not always what the settings of the Prisma client say by now: a pool keeps those of the moment it was made in. The app
  * goes first for another reason too: from a function that has one socket for all, the tool would get it before the app.
  */
-export function prismaReached(db: string | undefined, client?: object): void {
-  const start = db && waiting.get(db);
+export function prismaReached(db: string | undefined, client?: object, goal?: string): void {
+  if (!db || mixed.has(db)) return;
+  if (goal && (goals.get(db) ?? goal) !== goal) {
+    mixed.add(db);
+    forgetReader(db);
+    return sayNothing('Prisma clients with the same settings go to different databases');
+  }
+  if (goal) goals.set(db, goal);
+  const start = waiting.get(db);
   if (!start) return;
   waiting.delete(db);
   if (client && onPGlite.has(client)) sayNothing(systemTexts().tool.pglite);
-  else start();
+  else start(client);
 }
 
-/** Who waits until there is room for one more connection. `urgent`: a card does. Nobody waits for the first catalog of a database. */
-interface Turn { urgent: boolean; begin(): void }
+/** Who waits until there is room for one more connection. `urgent`: a card does. Nobody waits for the first catalog of a database. `holds`: it keeps the app alive. */
+interface Turn { urgent: boolean; holds: boolean; begin(): void }
 const turns = new Set<Turn>();
 const kept = new Set<() => void>();                          // each gives up a connection that is only kept for a next question
 let lines = 0;                                               // of our own that are open, or not closed yet
+let holding = 0;                                             // what the engine of Prisma 5 and 6 does for us right now. Until it is done, the app stays alive
+let hung = false;                                            // whether it ever was in vain and took its time
+let look: NodeJS.Timeout | undefined;
 
-/** What is urgent goes first, and the last place is only for that. While somebody waits, no connection is only kept. */
-function letIn(): void {
+/**
+ * What is urgent goes first, and the last place is only for that. While somebody waits, no connection is only kept.
+ * Connections that hold the app and hang, one after the other, would keep a finished app for minutes. So once one did, those for catalogs begin
+ * only while the app is `alive` without them: when a timer that does not hold it runs out and the engine does nothing for us.
+ */
+function letIn(alive = !hung): void {
   for (const urgent of [true, false]) for (const turn of turns) {
-    if (turn.urgent !== urgent || lines >= (urgent ? MOST : MOST - 1)) continue;
+    if (turn.urgent !== urgent || lines >= (urgent ? MOST : MOST - 1) || (turn.holds && !urgent && !alive)) continue;
     turns.delete(turn);
     lines++;
     turn.begin();
   }
   if (turns.size) for (const giveUp of kept) giveUp();
+  if (!alive && !holding && turns.size) look ??= setTimeout(() => {
+    look = undefined;
+    letIn(!holding);
+  }, ALIVE).unref();
+}
+
+/** Work of the engine for us. `cut`: fails when we end it, and then the work itself never does. */
+function held<T>(work: Promise<T>, cut?: Promise<never>): Promise<T> {
+  const begin = performance.now();
+  const done = (): void => {
+    holding--;
+    letIn();
+  };
+  holding++;
+  (cut ? Promise.race([work, cut]) : work).then(done, () => {
+    hung ||= performance.now() - begin > LIMIT;
+    done();
+  });
+  return work;
 }
 
 /** The same connection, opened once there is room for it. `turn` is that moment. */
-function inTurn(open: () => Line, urgent: boolean): Line & { turn: Promise<void> } {
+function inTurn(open: () => Line, urgent: boolean, holds: boolean): Line & { turn: Promise<void> } {
   let line: Line | undefined, mine!: Turn;
-  const turn = new Promise<void>((begin) => { mine = { urgent, begin }; });
+  const turn = new Promise<void>((begin) => { mine = { urgent, holds, begin }; });
   turns.add(mine);
   letIn();
   return {
@@ -257,20 +298,23 @@ function inTurn(open: () => Line, urgent: boolean): Line & { turn: Promise<void>
     }),
     ask: (sql, params) => line!.ask(sql, params),
     isOpen: () => !line || line.isOpen(),
+    isOwed: async () => await line?.isOwed?.() ?? false,
     close: async (now) => {
       if (turns.delete(mine)) return;                        // it never began
-      await inTime((async () => line?.close(now))(), LIMIT).catch(() => {});
+      // Postgres may take its time to end its side. The engine first ends what it is doing, and has limits of its own.
+      await inTime((async () => line?.close(now))(), holds ? CONNECT + LIMIT : LIMIT).catch(() => {});
       lines--;
       letIn();
     },
   };
 }
 
-/** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. */
-function overOneLine(open: () => Line): Ask {
+/** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. `holds`: it keeps the app alive. */
+function overOneLine(open: () => Line, holds = false): Ask {
   let line: ReturnType<typeof inTurn> | undefined;
   let quiet: NodeJS.Timeout | undefined;
   let last: Promise<unknown> = Promise.resolve();
+  let owed = false;
 
   const hangUp = (now: boolean): void => {
     void line?.close(now);
@@ -282,18 +326,19 @@ function overOneLine(open: () => Line): Ask {
     hangUp(false);
   };
   const askOnce = async (sql: string, params: Scalar[], urgent: boolean): Promise<Scalar[][]> => {
-    line ??= inTurn(open, urgent);
+    line ??= inTurn(open, urgent, holds);
     if (!urgent) await line.turn;                            // otherwise that is a part of the limit
     await inTime(line.ready, CONNECT);
     return inTime(line.ask(sql, params), LIMIT);
   };
 
-  return (sql, params, keep = 0) => {
+  const ask: Ask = (sql, params, keep = 0) => {
     const answer = last.then(async () => {
       clearTimeout(quiet);
       kept.delete(giveUp);
       if (line && !line.isOpen()) hangUp(true);
       const wasOpen = line !== undefined;
+      owed = false;
       try {
         return await askOnce(sql, params, keep > 0).catch((error: { code?: string }) => {
           if (!wasOpen || !wasClosed(error)) throw error;
@@ -301,30 +346,36 @@ function overOneLine(open: () => Line): Ask {
           return askOnce(sql, params, keep > 0);
         });
       } catch (error) {
-        hangUp(true);
+        owed = await line?.isOwed?.() ?? false;
+        if (!owed) hangUp(true);
         // Node tries every address of a name. When all of them fail, only the errors inside say so.
         const { message, code, errors } = error as AggregateError & { code?: string };
         throw Object.assign(new Error(message || errors?.[0]?.message), { code });
       } finally {
-        quiet = setTimeout(giveUp, keep).unref();
-        kept.add(giveUp);
-        if (turns.size) giveUp();
+        // What owes an answer keeps its place, or the next one would be one more. The engine asks over it again, and only an answer tells that it is free.
+        if (owed) quiet = setTimeout(() => void ask('select 1', []).catch(() => {}), AGAIN).unref();
+        else {
+          quiet = setTimeout(giveUp, keep).unref();
+          kept.add(giveUp);
+          if (turns.size) giveUp();
+        }
       }
     });
     last = answer.catch(() => {});
     return answer;
   };
+  return ask;
 }
 
 /** Whether this is no answer but the end of the connection: SQLSTATE 08… and 57P…, a code of Node, or none. */
 const wasClosed = ({ code }: { code?: string }): boolean => !code || /^(08|57P|E)/.test(code);
 
+const late = (ms: number): Error => Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: LATE });
+
 function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: LATE })), ms).unref();
-  });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(late(ms)), ms).unref(); });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
 /** The library's own class, also when the app extends it: the app's constructor never runs for us. */
@@ -416,13 +467,15 @@ function goesElsewhere({ connectionParameters: { host, port, isDomainSocket }, c
   return !samePort || (remoteAddress !== host && !(host === 'localhost' && /^(127\.|::1$|::ffff:127\.)/.test(remoteAddress)));
 }
 
+/** Where this client of `pg` goes and how it gets in. Nothing is left that a new client would look up again. `pg` hides the password from a copy. */
+const settingsOf = ({ connectionParameters: given, password, enableChannelBinding }: PgClient): object =>
+  ({ ...given, password: password ?? given.password, enableChannelBinding, replication: undefined, binary: false });
+
 /** Asks the database of this `pg` client. `stream`: the way its connections go, if that does not stand in its settings. */
 export function askPg(app: object, stream?: Stream): Ask {
-  const { connectionParameters: given, password, enableChannelBinding } = app as PgClient;
   const Client = classOf(app, 'connect');
-  // `pg` hides the password from a copy. Text stays text, whatever parsers the app has set. The time limit of `pg` comes after ours: it closes a socket that never got through.
-  const settings = { ...given, password: password ?? given.password, enableChannelBinding, replication: undefined, binary: false,
-    query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT + 1_000, types: { getTypeParser: () => String }, stream: stream && ownSocketOf(stream).open };
+  // Text stays text, whatever parsers the app has set. The time limit of `pg` comes after ours: it closes a socket that never got through.
+  const settings = { ...settingsOf(app as PgClient), query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT + 1_000, types: { getTypeParser: () => String }, stream: stream && ownSocketOf(stream).open };
   return overOneLine(() => {
     const client = new Client(settings);
     let open = true, connected = false;
@@ -455,42 +508,58 @@ export function askPg(app: object, stream?: Stream): Ask {
 export const CHANGED = 'changed';
 
 interface PrismaError extends Error { errorCode?: string; meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
-interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
+interface PrismaAdapter { connect?: Function; config?: { password?: unknown; stream?: Socket | Stream }; options?: { schema?: string } }
 interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter } }
 type Address = [source: string, address: string];            // empty: not known
-/** A client of our own. `cut` ends its connection in the middle of a query, `closed` waits for its end. Both only where that is possible. */
-interface Twin { client: any; connect(): Promise<unknown>; cut?(): void; closed?(): Promise<unknown> }
+/** A client of our own. `cut` ends its connection in the middle of a query, `wasCut` fails then, `closed` waits for its end. All only where that is possible. */
+interface Twin { client: any; connect(): Promise<unknown>; cut?(): void; wasCut?: Promise<never>; closed?(): Promise<unknown> }
 
 const LIMITS = `select set_config('transaction_read_only', 'on', true), set_config('statement_timeout', '${LIMIT}', true),
   set_config('idle_in_transaction_session_timeout', '${LIMIT}', true)`;
 
-/** Asks the database of this Prisma client, through a second client. A new one each time: the last one may still be closing. */
-function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error) => string): Ask {
-  const twin = twinsOf(app, address);
+/** Asks the database of this Prisma client, through a second client. A new one each time: the last one may still be closing. `own`: the app's client of `pg` in there. */
+function askPrisma(app: PrismaClient, address: Address, reasonOf: (error: Error) => string): (own?: object) => Ask {
+  const twin = twinsOf(app, address), holds = !app._engineConfig.adapter;
   // What Postgres said, if it said something: Prisma 5 and 6 keep it in one place, 7 in another.
   const explain = (error: PrismaError & { code?: string }): never => {
     if (error.code === NO_WAY) throw error;
+    if (isOwed(error)) throw late(LIMIT);
     const cause = error.meta?.driverAdapterError?.cause;
     const reason = reasonOf(error).replace(/^Raw query failed\. Code: `N\/A`\. Message: `(.*)`$/, '$1');                          // 7, without an answer of Postgres
     throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reason), { code: cause?.originalCode ?? error.meta?.code ?? error.errorCode });
   };
-  return overOneLine(() => {
-    const { client, connect, cut, closed } = twin();
+  const open = (given?: object): Line => {
+    const { client, connect, cut, wasCut, closed } = twin(given);
+    const working = <T>(work: Promise<T>): Promise<T> => (holds ? held(work, wasCut) : work);
+    let question: Promise<unknown> | undefined;
     return {
-      ready: connect().catch(explain),
+      ready: working(connect()).catch(explain),
       ask: async (sql, params) => {
-        const [, rows] = await client.$transaction([client.$queryRawUnsafe(LIMITS), client.$queryRawUnsafe(sql, ...params)]).catch(explain);
-        return rows.map((row: object) => Object.values(row));
+        const answer = working<object[][]>(client.$transaction([client.$queryRawUnsafe(LIMITS), client.$queryRawUnsafe(sql, ...params)]));
+        question = answer;
+        const [, rows] = await answer.catch(explain);
+        return rows!.map((row) => Object.values(row));
       },
       isOpen: () => true,
+      isOwed: async () => holds && !cut && !!question && inTime(question, LIMIT).then(() => false, isOwed),
       close: async (now) => {
         if (now) cut?.();
-        await client.$disconnect();
+        await working(client.$disconnect());
         await closed?.();                                    // a pool says that it has ended before its sockets have
       },
     };
-  });
+  };
+  return (own) => {
+    const given = own && settingsOf(own as PgClient);        // now, and the client itself is not kept
+    return overOneLine(() => open(given), holds);
+  };
 }
+
+/** Whether the engine of Prisma 5 or 6 has given up on an answer. It leaves such a connection open for good, also after `$disconnect`, and asks over it again. */
+const isOwed = ({ code }: { code?: string }): boolean => code === 'P1008' || code === 'P2024' || code === LATE;                   // no answer, no free connection
+
+/** Whether a class of the app decides where this adapter connects, whatever its settings say. */
+export const connectsItself = (adapter: PrismaAdapter): boolean => adapter.connect !== classOf(adapter, 'connect').prototype.connect;
 
 /** Whether this is an address that `prisma dev` gives out. The engine of 5 and 6 connects by itself, so there is no greeting to hear. */
 function isPrismaDev(address: string): boolean {
@@ -511,10 +580,12 @@ function overHttp(client: any): Twin {
     engine[method] = (query: unknown, options: object) => send.call(engine, query, { ...options, customDataProxyFetch: until });
   }
   // `$connect` does nothing here, and the first answer may take longer than the others.
-  return { client, connect: () => client.$queryRawUnsafe('select 1'), cut: () => end.abort() };
+  const wasCut = new Promise<never>((_resolve, reject) => { end.signal.onabort = () => reject(new Error('cut')); });
+  return { client, connect: () => client.$queryRawUnsafe('select 1'), cut: () => end.abort(), wasCut };
 }
 
-function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
+/** `given`: the settings of a connection of the app, if the client has an adapter and one is known. */
+function twinsOf(app: PrismaClient, [source, address]: Address): (given?: object) => Twin {
   const { adapter } = app._engineConfig;
   const Client = classOf(app, '_request');
   if (!adapter) {
@@ -530,16 +601,22 @@ function twinsOf(app: PrismaClient, [source, address]: Address): () => Twin {
 
   // A wrapper around an adapter. To use it as it is could close the app's own pool.
   if (!adapter.config) return () => { throw noWay('this Prisma adapter does not show its settings'); };
-  const { stream } = adapter.config, { schema } = adapter.options ?? {};
+  if (connectsItself(adapter)) return () => { throw noWay('a class of your app decides where this Prisma adapter connects'); };
+  const { stream, password } = adapter.config, { schema } = adapter.options ?? {};
   if (stream && typeof stream !== 'function') return () => { throw noWay(systemTexts().tool.oneSocket); };
   const own = stream && ownSocketOf(stream);
-  const Adapter = adapter.constructor as new (config: object, options: object) => object;
+  const Adapter = classOf(adapter, 'connect') as new (config: object, options: object) => object;
+  // What the settings leave out, `pg` would look up when we connect, and the variables may say something else by then.
+  const { PGHOST: host, PGPORT: port, PGUSER: user, PGDATABASE: database } = process.env;
+  const settings = { host, port, user, database, ...adapter.config, password };
   // No limits here: the timers of `pg` would keep the app alive.
-  const settings = { ...adapter.config, password: adapter.config.password, max: 1, min: 0, idleTimeoutMillis: 0, connectionTimeoutMillis: 0, query_timeout: 0,
+  const ours = { max: 1, min: 0, idleTimeoutMillis: 0, connectionTimeoutMillis: 0, query_timeout: 0,
     allowExitOnIdle: false, application_name: 'but-why', log: undefined, onConnect: undefined, verify: undefined };
-  return () => {
+  return (given) => {
     let socket: Socket | undefined;
-    const client = new Client({ log: [], adapter: new Adapter({ ...settings, stream(...args: unknown[]) {
+    // The app's connection has read its address already. A password that a function gives may be a new one each time.
+    const known = given && { ...given, connectionString: undefined, ...(typeof password === 'function' && { password }) };
+    const client = new Client({ log: [], adapter: new Adapter({ ...settings, ...known, ...ours, stream(...args: unknown[]) {
       socket = own ? own.open.apply(this, args) : new Socket();
       socket.unref?.();
       return socket;
