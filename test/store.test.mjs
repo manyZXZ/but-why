@@ -77,6 +77,24 @@ test('rollback and savepoint', async () => {
   assert.deepEqual([store.request('r1').writes, store.request('r1').rolledBack], [3, site(9)]);
 });
 
+test('release: the newest savepoint of that name goes, and those opened after it. What they hold stays with the transaction', async () => {
+  const saved = async (...events) => {
+    store = new HistoryStore();
+    let no = 0;
+    const inOrder = events.map((one) => typeof one === 'number' ? write(one, { tx: 'tx1', at: ++no }) : tx(one[0], ++no, { savepoint: one[1] }));
+    await store.add([catalogOf(), request('r1', { method: 'POST' }), ...inOrder, tx('commit', ++no)], 'run1');
+    return [stored().map(Number).reverse(), store.request('r1').writes, store.forgotWrites];
+  };
+  const [open, back, release] = ['savepoint', 'rollback-to', 'release'].map((state) => (name) => [state, name]);
+  // Two `tx.transaction()` of Drizzle side by side both open `sp1`. The first one fails after the second one is done.
+  assert.deepEqual(await saved(1, open('sp1'), 2, open('sp1'), 3, release('sp1'), back('sp1'), 4), [[1, 4], 2, false]);
+  assert.deepEqual(await saved(1, open('sp1'), 2, release('sp1'), open('sp1'), 3, back('sp1'), 4), [[1, 2, 4], 3, false], 'one after the other');
+  assert.deepEqual(await saved(1, open('b'), 2, open('a'), 3, open('b'), 4, release('a'), back('b'), 5), [[1, 5], 2, false], 'the inner b went with a');
+  assert.deepEqual(await saved(1, open('a'), 2, open('b'), 3, release('b'), 4, release('a'), 5), [[1, 2, 3, 4, 5], 5, false]);
+  // Another collector saw how `a` was opened, and before it another `b`.
+  assert.deepEqual(await saved(1, open('b'), 2, release('a'), back('b'), 3), [[3], 1, true]);
+});
+
 test('going back to a savepoint that the history does not have undoes everything it has', async () => {
   const back = [tx('rollback-to', 8, { savepoint: 'a' }), tx('commit', 9)];
   await store.add([request('r1', { method: 'POST' }), write(20, { tx: 'tx1', at: 5, line: 5 }), ...back], 'run1');       // another collector saw the mark
