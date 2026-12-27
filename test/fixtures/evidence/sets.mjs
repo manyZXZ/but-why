@@ -1,8 +1,10 @@
 // The pages with their data, what their requests read from the database, and for every text the cell it really came from.
 // 'computed': worked out on the server, only the answer holds it. 'no cell': the page made it up, for example a count.
-const read = (table, key, column, value, requestId) => ({ cell: { db: 'd', schema: 'public', table, key, column }, codeName: column, keyNames: { id: 'id' },
-  value, stored: String(value), fromWrite: false, requestId, site: { file: 'api.ts', line: 1 }, at: 1 });
-const row = (table, id, columns, url) => Object.entries({ id, ...columns }).map(([column, value]) => read(table, { id: String(id) }, column, value, `GET ${url}`));
+const read = (table, key, column, value, requestId) => ({ requestId, table, key, column, value });
+const row = (table, id, columns, url) => {
+  const key = { id: String(id) };
+  return Object.entries({ id, ...columns }).map(([column, value]) => read(table, key, column, value, `GET ${url}`));
+};
 const nobody = (table, columns, url) => Object.entries(columns).map(([column, value]) => read(table, null, column, value, `GET ${url}`));      // the query did not select the key
 const snake = (field) => field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 /** Every single field of these objects is a column. */
@@ -184,7 +186,10 @@ const lampShop = { id: 1, name: 'Lamp', price: 40, stock: 50 }, reviews = [{ id:
 const transfers = [{ id: 1, amount: 100, from: us[1], to: us[0] }, { id: 2, amount: 25, from: us[2], to: us[1] }];
 const teams = [{ id: 1, name: 'Red', score: 50, players: [{ id: 2, name: 'Eda', score: 50 }, { id: 3, name: 'Fik', score: 11 }] }, { id: 2, name: 'Blue', score: 61, players: [{ id: 1, name: 'Gul', score: 50 }] }];
 const posts = [{ id: 1, title: 'x', likes: 14 }, { id: 2, title: 'y', likes: 14 }], notes = [{ id: 1, text: 'a', read: false, minutes: 100 }, { id: 2, text: 'b', read: true, minutes: 15 }];
-const setting = (key) => ({ ...read('settings', { key }, 'value', '50', 'GET /api/settings'), keyNames: { key: 'key' } });
+const setting = (name) => {
+  const key = { key: name };
+  return Object.entries({ key: name, value: '50' }).map(([column, value]) => read('settings', key, column, value, 'GET /api/settings'));
+};
 const board = [...rows('columns', columns, '/api/columns'), ...rows('tasks', tasks, '/api/tasks')];
 const joins = [
   join('ServerProps', { '/api/users': us, '/api/me': us[0] }, [...meRows, ...usRows], { bal: 'users.coins[1]', 'uc-1': 'users.coins[1]', 'uc-2': 'users.coins[2]', 'uc-3': 'users.coins[3]' }),
@@ -203,7 +208,7 @@ const joins = [
     { 'tm-1': 'teams.score[1]', 'tm-2': 'teams.score[2]', 'ch-Eda': 'players.score[2]', 'ch-Fik': 'players.score[3]', 'ch-Gul': 'players.score[1]' }),
   join('AppAuth', { '/api/me': us[0], '/api/users': us }, [...meRows, ...usRows], { head: 'users.coins[1]', 'gf-2': 'users.coins[2]', 'gf-3': 'users.coins[3]' }),
   join('QueryApp', { '/api/me': us[0], '/api/feed': { items: posts, next: null } }, [...meRows, ...rows('posts', posts, '/api/feed')], { qme: 'users.coins[1]', 'lk-1': 'posts.likes[1]', 'lk-2': 'posts.likes[2]' }),
-  join('Settings', { '/api/settings': [{ key: 'limit', value: '50' }, { key: 'size', value: '50' }] }, [setting('limit'), setting('size')], { 'st-limit': 'settings.value[limit]', 'st-size': 'settings.value[size]' }),
+  join('Settings', { '/api/settings': [{ key: 'limit', value: '50' }, { key: 'size', value: '50' }] }, [...setting('limit'), ...setting('size')], { 'st-limit': 'settings.value[limit]', 'st-size': 'settings.value[size]' }),
   join('Bell', { '/api/notes': notes, '/api/me': us[0] }, [...meRows, ...rows('notes', notes, '/api/notes')],
     { unread: 'no cell', mycoins: 'users.coins[1]', 'nt-1': 'notes.minutes[1]', 'nt-2': 'notes.minutes[2]' }),
 ];
