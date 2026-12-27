@@ -9,7 +9,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { currentCollector, delivered, nextCollector, send } from './link.js';
+import { currentCollector, delivered, isCollector, nextCollector, send, type Target } from './link.js';
+import { askForProof } from '../shared/proof.js';
 import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
@@ -24,7 +25,7 @@ const START_LIMIT = 100_000;                                 // a page that stil
 const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
 
 const ask = http.request;                                    // taken before the app or the tool changes it
-const collector = (): { url: string; token: string } => currentCollector() ?? { url: '', token: '' };
+const collector = (): Target => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
 const waiting = new WeakMap<object, Set<string>>();          // by connection: its requests without an answer
 
@@ -286,32 +287,40 @@ function answerOwn(request: IncomingMessage, response: ServerResponse): true {
   return true;
 }
 
-/** Hands a question of the page on to the collector, with the key that the page never sees. */
+/** Hands a question of the page on to the collector, with the key that the page never sees. Another program that has its port gets neither. */
 export function relay(request: IncomingMessage, response: ServerResponse): void {
   const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
   const body: Buffer[] = [];
-  const put = (target: { url: string; token: string }, first: boolean): void => {
+  const put = async (target: Target, first: boolean): Promise<void> => {
+    const failed = async (error: unknown): Promise<void> => {
+      if (response.headersSent || response.destroyed) return;
+      const next = first ? await nextCollector(target) : null;
+      if (next) return put(next, false);
+      // With status 200, as every error the collector tells: the browser writes any other into the app's console.
+      response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
+    };
+    const nobody = new Error(`connect ECONNREFUSED ${target.url.slice('http://'.length)}`);
+    if (!await isCollector(target)) return failed(nobody);
+    const proof = askForProof(target.token);
     const question = ask(`${target.url}/${pathOf(request).slice(OWN.length)}`, {
       method: 'POST',
       agent: false,                                          // the app may have limited the shared one, or put a proxy into it
-      headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
+      headers: { ...proof.headers, authorization: `Bearer ${target.token}`, 'content-type': 'application/json' },
     }, (answer) => quietly(() => {
+      if (!proof.isIn(answer)) {
+        answer.destroy();
+        return failed(nobody);
+      }
       response.writeHead(answer.statusCode ?? 200, head(answer.headers['content-type']));
       pipeline(answer, response, () => {});
     }));
-    question.on('error', (error) => quietly(async () => {
-      if (response.headersSent || response.destroyed) return;
-      const next = first ? await nextCollector(target) : null;
-      if (next) put(next, false);
-      // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-      else response.writeHead(200, head()).end(JSON.stringify({ error: String(error) }));
-    }));
+    question.on('error', (error) => quietly(() => failed(error)));
     response.on('close', () => question.destroy());
     question.end(Buffer.concat(body));
   };
   request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(async () => {
     await delivered();                                       // the page asks about an answer it has just got: what led to it comes first
-    put(collector(), true);
+    await put(collector(), true);
   }));
 }
 
