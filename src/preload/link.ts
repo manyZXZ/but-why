@@ -1,39 +1,202 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
-import type { AppEvent } from '../shared/protocol.js';
+import { clearTimeout, setImmediate, setTimeout } from 'node:timers';
+import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
+import { isOn, quietly } from './guard.js';
 
-const { BUT_WHY_URL: url, BUT_WHY_TOKEN: token = '', BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
-const post = http.request;                                   // taken before the app or the tool changes it
-let waiting: AppEvent[] = [];
-let busy = false;
+interface Target { url: string; token: string }
+/** What this process can tell about its databases. */
+export interface Answers {
+  knows(db: string): boolean;
+  read(cell: Cell, db: string): Promise<string | null | undefined>;      // undefined: the row is gone
+  catalog(db: string): Promise<void>;                                    // sends the `catalog` event again
+}
 
-/** Sends an event to the collector. One request at a time, so that a commit never overtakes its write. */
+const KEPT = 5_000;                                          // events that wait while no collector answers
+const BATCH = 500;
+const PAUSE = 500;                                           // ms between two looks for a collector
+const FAREWELL = 500;                                        // ms a process that ends may stay for the last events
+
+const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', BUT_WHY_ROOT: root = '' } = process.env;
+const { request } = http;                                    // taken before the app or the tool changes it
+const agent = new http.Agent({ keepAlive: true, timeout: 10_000 });      // not Node's own: the app may have put a proxy there
+const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
+
+/** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
+export const outside = AsyncLocalStorage.snapshot();
+
+let target = targetOf({ url: BUT_WHY_URL, token: BUT_WHY_TOKEN });
+let waiting: (AppEvent | (() => void))[] = [];               // a function is called once everything before it has arrived
+let delivery: Promise<void> | undefined;                     // one request at a time, so that a commit never overtakes its write
+let lost = false;                                            // the last request reached no collector
+let wake = (): void => {};
+const lasting = new Map<string, AppEvent>();                 // what a new collector needs before anything else
+let greeted = '';                                            // the token of the collector that has it
+
+/** Sends an event to the collector. A collector that cannot be reached is not an error. */
 export function send(event: AppEvent): void {
-  if (!url) return;
-  if (waiting.push(event) === 1 && !busy) setImmediate(flush).unref();
+  if (!target || !isOn()) return;
+  const key = lastingKey(event);
+  if (key) lasting.set(key, event);
+  waiting.push(event);
+  if (lost) forgetOldest();
+  deliver();
 }
 
-function flush(): void {
-  if (busy || !waiting.length || !url) return;
-  busy = true;
-  const body = JSON.stringify(waiting);
-  waiting = [];
-  const next = (): void => {
-    if (!busy) return;
-    busy = false;
-    flush();
-  };
-  const request = post(`${url}/events`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
-      'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root) },
-  }, (response) => {
-    response.resume();
-    response.on('close', next);
+function lastingKey(event: AppEvent): string | null {
+  return event.t === 'catalog' || event.t === 'models' ? `${event.t} ${event.db}` : event.t === 'watching' ? `watching ${event.name}` : null;
+}
+
+function forgetOldest(): void {
+  if (waiting.length > KEPT) waiting.splice(0, waiting.length - KEPT);
+}
+
+function deliver(): void {
+  watchEnd();
+  delivery ??= outside(() => quietly(async () => {
+    // What happens in one moment goes together. Not unref'ed: such an immediate may wait for the app's next I/O.
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    while (target && isOn() && (waiting.length || (lasting.size && greeted !== target.token))) {
+      const { token } = target;
+      const isNew = greeted !== token;
+      const part = waiting.splice(0, BATCH);
+      const events = part.filter((item) => typeof item !== 'function' && !(isNew && lastingKey(item)));
+      if (isNew) events.unshift(...lasting.values());
+      if (!events.length || await post('/events', events)) {
+        greeted = token;
+        lost = false;
+        for (const item of part) if (typeof item === 'function') item();
+        continue;
+      }
+      waiting = [...part, ...waiting];
+      greeted = '';                                          // what a new collector needs may be among the forgotten
+      lost = true;
+      forgetOldest();
+      if (leaving) break;
+      await new Promise<void>((resolve) => { wake = resolve; setTimeout(resolve, PAUSE).unref(); });
+      findCollector();
+    }
+    delivery = undefined;
+  }));
+}
+
+/** False: no collector took it. Any answer but 401 counts, the same batch would only fail again. */
+function post(path: string, body: unknown): Promise<boolean> {
+  const { url, token } = target!;
+  const text = JSON.stringify(body);
+  return new Promise((resolve) => {
+    const call = request(`${url}${path}`, { method: 'POST', agent,
+      headers: { ...headers, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) },
+    }, (response) => {
+      response.on('error', () => {}).on('close', () => resolve(response.statusCode !== 401)).resume();
+    });
+    call.on('error', () => resolve(false)).on('timeout', () => call.destroy()).on('socket', (socket) => socket.unref());
+    call.end(text);
   });
-  request.on('error', next);                                 // no collector: nothing to tell, the app goes on
-  request.on('socket', (socket) => socket.unref());
-  request.end(body);
 }
 
-// What a short script did last still goes out: here the open request keeps the process alive until it is answered.
-process.on('beforeExit', flush);
+/** Only an address on this computer: what the app reads from its database never leaves it. */
+function targetOf({ url, token }: { url?: unknown; token?: unknown }): Target | null {
+  const address = typeof url === 'string' && /^http:\/\/127\.0\.0\.1:\d+(?=\/?$)/.exec(url)?.[0];
+  return address && typeof token === 'string' ? { url: address, token } : null;
+}
+
+/** Another terminal's command may have started a new collector and written its address into the file. */
+function findCollector(): void {
+  if (!file) return;
+  try {
+    target = targetOf(JSON.parse(readFileSync(file, 'utf8'))) ?? target;
+  } catch {
+    // not there or half written: the next look comes soon
+  }
+}
+
+let listening = false;
+
+/** From now on the collector can ask this process. */
+export function listen(answers: Answers): void {
+  if (listening || !target) return;
+  listening = true;
+  outside(() => quietly(async () => {
+    while (isOn()) {
+      await commands((command) => obey(command, answers));
+      await new Promise<void>((resolve) => { setTimeout(resolve, PAUSE).unref(); });
+      findCollector();
+    }
+  }));
+}
+
+/** One long answer with a command per line. Resolves when it ends. */
+function commands(take: (command: Command) => Promise<void>): Promise<void> {
+  const { url, token } = target!;
+  return new Promise((resolve) => {
+    const call = request(`${url}/commands`, { agent, headers: { ...headers, authorization: `Bearer ${token}` } }, (response) => {
+      if (response.statusCode === 200) deliver();            // a new collector knows nothing of this process yet
+      let rest = '';
+      response.setEncoding('utf8').on('data', (part: string) => {
+        const lines = (rest + part).split('\n');
+        rest = lines.pop()!;
+        for (const line of lines) if (line.trim()) quietly(() => take(JSON.parse(line)));
+        if (!isOn()) call.destroy();
+      }).on('error', () => {}).on('close', resolve);
+    });
+    call.on('error', () => resolve()).on('socket', (socket) => socket.unref());
+    call.end();
+  });
+}
+
+async function obey(command: Command, answers: Answers): Promise<void> {
+  const { id, db } = command;
+  if (!answers.knows(db)) return;                            // another process does
+  const ask = async (): Promise<Omit<Answer, 'id'>> => {
+    if (command.do === 'read') {
+      const value = await answers.read(command.cell, db);
+      return value === undefined ? { gone: true } : { value };
+    }
+    await answers.catalog(db);
+    await new Promise<void>((resolve) => { waiting.push(resolve); deliver(); });
+    return { done: true };
+  };
+  await post('/answers', { id, ...await ask().catch((error: Error & { code?: unknown }) =>
+    ({ error: { code: typeof error.code === 'string' ? error.code : null, message: error.message } })) });
+}
+
+const unfinished = new Set<Promise<unknown>>();
+let watched = false;
+let leaving = false;
+let gaveUp = false;
+
+/** A process that ends waits a moment for this too. */
+export function beforeEnd(work: Promise<unknown>): void {
+  watchEnd();
+  unfinished.add(work);
+  const done = (): void => { unfinished.delete(work); };
+  work.then(done, done);
+}
+
+function watchEnd(): void {
+  if (watched) return;
+  watched = true;
+  const { emit } = process;
+  // Not a listener: Node asks again after the wait, and the app's own listeners would run twice.
+  process.emit = function (this: NodeJS.Process, ...args: unknown[]) {
+    return args[0] === 'beforeExit' && quietly(stay) ? true : Reflect.apply(emit, this, args);
+  } as typeof process.emit;
+}
+
+/** Called when the process has nothing left to do. True: it stays until the last events are out, at most half a second. */
+function stay(): boolean {
+  if (gaveUp || !(delivery || unfinished.size)) return false;
+  leaving = true;
+  const limit = setTimeout(() => { gaveUp = true; }, FAREWELL);
+  wake();
+  outside(async () => {
+    await Promise.allSettled(unfinished);
+    await Promise.allSettled([delivery]);
+    clearTimeout(limit);
+    leaving = false;
+  });
+  return true;
+}
