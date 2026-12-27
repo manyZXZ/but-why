@@ -65,11 +65,14 @@ export class SearchPath {
     this.savepoints = [];
   }
 
-  /** A text of several statements has failed, and how far it came is not known. `moves`: one of them may change the path. */
+  /**
+   * A text of several statements has failed, and how far it came is not known. So each path may be any of those that were
+   * there before, or a new one if a statement `moves` it.
+   */
   lose(moves: boolean): void {
-    const changed = this.own || this.kept || this.before || this.savepoints.some(({ own, kept }) => own || kept);
-    if (!moves && !changed) return;
-    this.own = this.kept = this.before = true;
-    for (const savepoint of this.savepoints) savepoint.own = savepoint.kept = true;
+    this.kept ||= moves || this.before || this.savepoints.some(({ kept }) => kept);
+    this.own ||= this.kept || this.savepoints.some(({ own }) => own);
+    this.before ||= this.kept;
+    for (const savepoint of this.savepoints) ({ own: savepoint.own, kept: savepoint.kept } = this);
   }
 }

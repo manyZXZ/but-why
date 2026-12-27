@@ -80,6 +80,7 @@ const pathChanges = [
   ['begin'], ['set search_path to a; savepoint t; select nope'], ['rollback to t'], ['reset search_path'], ['rollback to t'], ['commit'], ['reset search_path'],
   ['begin'], ['savepoint s'], ['set search_path to a'], ['savepoint s; select nope'], ['rollback to s'], ['commit'], ['reset search_path'],
   ['begin'], ['savepoint s; select nope'], ['rollback to s'], ['commit'],
+  ['begin'], ['set local search_path to a'], ['savepoint s; select nope'], ['rollback to s'], ['commit'],
   ["select set_config('app.tenant', 'search_path', false)"], ["set app.tenant to 'search_path'"], [`begin; set local search_path to a; ${PATH}; commit`],
 ];
 
