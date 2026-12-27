@@ -439,6 +439,32 @@ test('a new row without its id: the INSERT may have written it, but not a row th
   }
 });
 
+test('the request looks at the old rows and then adds one: the INSERT did not write the old ones', async () => {
+  const plate = { id: 6, product: 'Plate', qty: 1 }, ADD = 'app/api/cart/add/route.ts:12', not = ['not seen', 'no'], may = (qty) => ['not seen', 'maybe', `Current value: ${qty}. I saw a write to this table but do not know which row: ${ADD}`];
+  const look = (w, id, rows, tx) => w.sql(id, `${CART}:5`, 'SELECT id, product, qty FROM cart_items ORDER BY id', [], { table: 'cart_items', rows, tx });
+  const insert = (w, tx) => w.sql('add', ADD, 'INSERT INTO cart_items (product, qty) VALUES ($1, 1)', ['Plate'], { rowCount: 1, tx });
+  const rename = (w, tx) => w.sql('add', 'app/api/cart/add/route.ts:9', 'UPDATE cart_items SET product = $1 WHERE id = $2', ['Mug', 5], { rowCount: 1, tx });
+  for (const tx of [null, 'tx']) {
+    // What the request does, and then the list. Nobody has seen a row before.
+    const flow = (...steps) => {
+      const w = cart().request('add', 'POST /api/cart/add', { click: 'Add' });
+      if (tx) w.tx(tx, 'begin');
+      for (const step of steps) step(w, tx);
+      if (tx) w.tx(tx, 'commit');
+      return showCart(w.response('add'), 'list', [mugs(2), plate]);
+    };
+    const before = (w) => look(w, 'add', [mugs(2)], tx), after = (w) => look(w, 'add', [mugs(2), plate], tx), about = async (w, item) => inCart(w, item, ['add', 'list']), where = tx ? 'in a transaction' : 'without one';
+    assert.deepEqual(await about(flow(before, insert), mugs(2)), not, `looked first, the old row, ${where}`);
+    assert.deepEqual(await about(flow(before, insert), plate), may(1), `looked first, the new row, ${where}`);
+    assert.deepEqual(await about(flow(insert, after), plate), may(1), `looked afterwards, the new row, ${where}`);
+    assert.deepEqual(await about(flow(rename, insert), mugs(2)), not, `changed another cell of the old row first, ${where}`);
+  }
+  // Another request cannot see the new row before the COMMIT, so what it sees was there.
+  const w = cart().request('add', 'POST /api/cart/add', { click: 'Add' }).tx('tx', 'begin');
+  look(insert(w, 'tx').request('other', 'GET /api/cart'), 'other', [mugs(2)], null).response('other').tx('tx', 'commit').response('add');
+  assert.deepEqual(await inCart(showCart(w, 'list', [mugs(2), plate]), mugs(2), ['add', 'list']), not, 'seen by another request between the INSERT and the COMMIT');
+});
+
 test('a row is gone: a DELETE for many rows may have done it, an INSERT or an UPDATE did not', async () => {
   const gone = async (text) => (await inCart(showCart(cart(), 'list', [mugs(0)]).request('other', 'POST /api/cart/other').sql('other', 'app/api/cart/other/route.ts:12', text, [], { rowCount: 2 }).response('other'), mugs(0), ['list'], 'gone')).slice(1);
   assert.deepEqual(await gone('DELETE FROM cart_items WHERE qty <= 0'), ['maybe', 'This row no longer exists. I saw a write to this table but do not know which row: app/api/cart/other/route.ts:12']);

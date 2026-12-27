@@ -258,7 +258,8 @@ function explain(now: Now | null, read: CellRead, last: CellWrite | undefined, t
   const gone = 'gone' in now, asRead = !gone && (now.stored === read.stored || isSameMoment(now.stored, read)), readLast = !last || !isLater(last, read);
   const since = readLast && !asRead ? read.at : last?.at ?? -Infinity;
   // An INSERT changes no row, but it may have made this one if nobody had seen it before. A DELETE changes none either, and an UPDATE takes none away.
-  const isNew = ({ at, requestId }: TableWrite): boolean => !first || first.at >= at || (requestId !== null && requestId === first.requestId);
+  // Its own request sees the new row at once, the others from the COMMIT on.
+  const isNew = ({ at, ranAt = at, requestId }: TableWrite): boolean => !first || first.at >= (requestId !== null && requestId === first.requestId ? ranAt : at);
   const mayExplain = (write: TableWrite): boolean => (write.how === 'insert' ? !last && asRead && isNew(write) : gone ? write.columns === null : write.how !== 'delete');
   const suspect = tableWrites.find((write) => write.at > since && (!readLast || !asRead || isBefore(write, read)) && mayExplain(write)) ?? null;
 
