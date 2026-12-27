@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { answerPage } from './api.js';
 import { storedText, tablesOf } from './cells.js';
@@ -23,6 +24,7 @@ export async function startCollector(): Promise<Collector> {
   const processes = new Map<ServerResponse, string>();       // the open answers to `GET /commands`, with their run
   const questions = new Map<string, (answer: Answer | null) => void>();
   const queried = new Map<string, Set<string>>();            // by root: the libraries whose queries came
+  const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
@@ -110,9 +112,12 @@ export async function startCollector(): Promise<Collector> {
     const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), run = String(request.headers['x-but-why-run'] ?? '');
     switch (`${request.method} ${pathname}`) {
       case 'GET /health': return void response.end();
-      case 'POST /events':
-        await take(request, run);
+      case 'POST /events': {
+        const taken = take(request, run);
+        taking.add(taken);
+        await taken.finally(() => taking.delete(taken));
         return void response.end();
+      }
       case 'GET /commands':
         stream(response, () => processes.delete(response));
         processes.set(response, run);
@@ -132,11 +137,14 @@ export async function startCollector(): Promise<Collector> {
     const name = request.method === 'POST' ? /^\/api\/([\w-]+)$/.exec(pathname)?.[1] : undefined;
     if (!name) return void response.writeHead(404).end();
     const result = await (async () => {
+      // The answer knows everything that was sent before the question. An app that stands at a breakpoint may never finish its batch.
+      const earlier = Promise.race([Promise.allSettled(taking), sleep(PATIENCE, undefined, { ref: false })]);
       const body = await bodyOf(request);
-      await store.add([]);                                   // what came before the question counts
+      await earlier;
+      await store.settled();
       return answerPage(collector, name, body);
     })().catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result ?? null));
+    response.writeHead(200, { 'content-type': 'application/json' }).end(result === undefined ? '' : JSON.stringify(result));
   };
 
   const server = http.createServer((request, response) => {

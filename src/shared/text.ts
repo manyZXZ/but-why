@@ -11,7 +11,7 @@ const en = {
   /** The command `but-why`. */
   command: {
     usage: 'Usage: but-why <command>, for example: but-why npm run dev',
-    willWatch: (names: string[]) => `will watch: ${names.join(', ')}`,
+    willWatch: (names: string) => `will watch: ${names}`,
     watched: (name: string) => `${name} is watched`,
     notWatched: (name: string) => `${name} is not watched`,
     http2: 'the HTTPS (HTTP/2) server is not watched',
@@ -122,7 +122,7 @@ const tr: typeof en = {
   },
   command: {
     usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev',
-    willWatch: (names: string[]) => `izlenecek: ${names.join(', ')}`,
+    willWatch: (names: string) => `izlenecek: ${names}`,
     watched: (name: string) => `${name} izleniyor`,
     notWatched: (name: string) => `${name} izlenmiyor`,
     http2: 'HTTPS (HTTP/2) sunucusu izlenmiyor',

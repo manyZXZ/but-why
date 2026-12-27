@@ -11,8 +11,8 @@ import { systemTexts } from './shared/text.js';
 
 const register = fileURLToPath(new URL('./preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
 
-/** Runs the command `argv` under the tool and gives its exit code. `patience`: how long to wait before it says what it did not see. */
-export async function main(argv: string[], env: NodeJS.ProcessEnv, patience = 30_000): Promise<number> {
+/** Runs the command `argv` under the tool and gives its exit code. */
+export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
   const { command: text, tool } = systemTexts(env);
   const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
   if (!argv[0] || argv[0].startsWith('-')) {
@@ -22,7 +22,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv, patience = 30
 
   const run = randomUUID();
   const folder = realpathSync(process.cwd());
-  const lines = new Lines(text, say, patience);
+  const lines = new Lines(text, say);
   let shared: Shared | null = null;
   let failed = false;
   // The app goes on without the tool, whatever happens in here.
