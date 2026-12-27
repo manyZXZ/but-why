@@ -528,11 +528,15 @@ test('a menu that opens while the mode is locked gets its lines, though nothing 
   assert.deepEqual(await opened(page), ['menu']);
 });
 
-test('a message above a modal dialog does not take the box out of the dialog, where it can be clicked', async (t) => {
-  const { page, card } = await open(t, `<div id="message" popover="manual" style="margin-top: 0">Saved</div><dialog id="own"><b id="coins">20</b></dialog><script>message.showPopover(); own.showModal();</script>`);
+test('a message that no click closes does not get the box: neither alone nor beside a modal dialog, where it could not be clicked', async (t) => {
+  const { page, box, card } = await open(t, `<div id="message" popover="manual" style="margin-top: 0">Saved</div><b id="coins">20</b><dialog id="own"><b id="level">42</b></dialog><script>message.showPopover();</script>`);
   await altClick(page, '#coins');
+  await card.waitFor();
+  assert.equal(await page.locator('body > but-why').count(), 1);
+  await page.evaluate(() => own.showModal());
+  await altClick(page, '#level');
   await card.getByRole('button', { name: 'Close' }).click();
-  await gone(card);
+  await gone(box);
 });
 
 test('an older answer that comes late does not replace what was clicked since', async (t) => {
