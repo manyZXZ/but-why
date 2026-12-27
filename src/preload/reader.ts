@@ -1,3 +1,4 @@
+import { Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import type { Cell, Scalar } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
@@ -5,14 +6,15 @@ import { runWithCall } from './context.js';
 import { isOn } from './guard.js';
 import { beforeEnd, listen, outside, send } from './link.js';
 
-export type Ask = (sql: string, params: Scalar[]) => Promise<Scalar[][]>;
+/** `keep`: how many ms the connection stays for the next question. */
+export type Ask = (sql: string, params: Scalar[], keep?: number) => Promise<Scalar[][]>;
 interface Reader { ask: Ask; shifted: boolean; keyTypes: Map<string, string> }     // keyTypes: only columns of primary keys, as SQL writes the type
-/** A connection of our own. */
-interface Line { ask: Ask; isOpen(): boolean; close(): Promise<unknown> }
+/** A connection of our own. `close(true)`: at once, also in the middle of a question. */
+interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; close(now: boolean): Promise<unknown> }
 
 const LIMIT = 2_000;                                         // ms for one query
 const CONNECT = 5_000;                                       // a database far away needs about ten round trips
-const IDLE = 5_000;
+const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
 const readers = new Map<string, Reader>();
 
 // One text: every library gives it back unchanged, whatever type parsers the app has set.
@@ -41,7 +43,7 @@ type CatalogRow = [tableId: number, schema: string, table: string, columnId: num
  */
 export function addReader(db: string, query: Ask, shifted = false): void {
   if (readers.has(db)) return;
-  readers.set(db, { ask: (sql, params) => outside(() => runWithCall({ requestId: null, site: null }, 'tool', () => query(sql, params))),
+  readers.set(db, { ask: (sql, params, keep) => outside(() => runWithCall({ requestId: null, site: null }, 'tool', () => query(sql, params, keep))),
     shifted, keyTypes: new Map() });
   listen({ knows: (name) => readers.has(name), read: readCell, catalog: refreshCatalog });
   outside(() => introduce(db));
@@ -53,10 +55,12 @@ function introduce(db: string, wait = 5_000): void {
   const first = refreshCatalog(db);
   beforeEnd(first);
   first.catch((error: Error) => {
-    if (wait === 5_000) process.stderr.write(`but-why: ${systemTexts().tool.noReader(error.message.trim().split('\n').at(-1)!)}\n`);
+    if (wait === 5_000) sayNoReader(error.message);
     setTimeout(() => introduce(db, Math.min(wait * 2, 60_000)), wait).unref();
   });
 }
+
+const sayNoReader = (reason: string): unknown => process.stderr.write(`but-why: ${systemTexts().tool.noReader(reason)}\n`);
 
 function readerOf(db: string): Reader {
   const reader = readers.get(db);
@@ -93,45 +97,63 @@ export async function readCell(cell: Cell, db: string): Promise<string | null | 
     const given = `$${i + 1}::${type}`;
     return type.startsWith('timestamp') ? `${quote(column)} >= ${given} and ${quote(column)} < ${given} + interval '1 millisecond'` : `${quote(column)} = ${given}`;
   });
-  const rows = await reader.ask(`select ${quote(cell.column)}::text from ${table} where ${where.join(' and ')} limit 2`, key.map(([, value]) => value));
+  const rows = await reader.ask(`select ${quote(cell.column)}::text from ${table} where ${where.join(' and ')} limit 2`, key.map(([, value]) => value), KEEP);
   if (rows.length > 1) throw new Error('More than one row has this key');
   if (rows[0]) return rows[0][0] as string | null;
-  const [hidden] = await reader.ask('select row_security_active($1::text)::text', [table]);
+  const [hidden] = await reader.ask('select row_security_active($1::text)::text', [table], KEEP);
   if (hidden![0] === 'true') throw new Error('Row security may hide this row');
   return undefined;
 }
 
-/** Called with the app's client at its first query on this database: reads later go through a connection of our own with the same settings. */
+/**
+ * Called with the app's client at its first query on this database: reads later go through a connection of our own with the same settings.
+ * What is needed of that client is taken now, and the client itself is not kept: an app that forgets it must get its connections back.
+ */
 export function readWithPg(db: string, client: object): void {
-  addReader(db, askPg(client));
+  const { host, port } = (client as PgClient).connectionParameters;
+  if (goesElsewhere(client as PgClient)) sayNoReader(systemTexts().tool.otherPlace(`${host}:${port}`));
+  else addReader(db, askPg(client));
 }
 
-/** The same for a Prisma client. */
-export function readWithPrisma(db: string, client: object): void {
-  addReader(db, askPrisma(client), Boolean((client as PrismaClient)._originalClient._engineConfig.adapter));
+/** The same for a Prisma client. `reasonOf` makes one line of an error of Prisma. It is handed over, because an import would go round in a circle. */
+export function readWithPrisma(db: string, client: object, reasonOf: (error: Error) => string): void {
+  addReader(db, askPrisma(client, reasonOf), Boolean((client as PrismaClient)._originalClient._engineConfig.adapter));
 }
 
-/** One query after the other over one connection. It opens when it is needed and closes after five quiet seconds or an error. */
-function overOneLine(open: () => Promise<Line>): Ask {
-  let line: Promise<Line> | undefined;
+/** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. */
+function overOneLine(open: () => Line): Ask {
+  let line: Line | undefined;
   let quiet: NodeJS.Timeout | undefined;
   let last: Promise<unknown> = Promise.resolve();
-  const hangUp = (): void => {
-    line?.then((it) => it.close()).catch(() => {});
+
+  const hangUp = (now: boolean): void => {
+    line?.close(now).catch(() => {});
     line = undefined;
   };
-  return (sql, params) => {
+  const askOnce = async (sql: string, params: Scalar[]): Promise<Scalar[][]> => {
+    line ??= open();
+    await inTime(line.ready, CONNECT);
+    return inTime(line.ask(sql, params), LIMIT);
+  };
+
+  return (sql, params, keep = 0) => {
     const answer = last.then(async () => {
       clearTimeout(quiet);
+      if (line && !line.isOpen()) hangUp(true);
+      const kept = line !== undefined;
       try {
-        if (line && !(await line).isOpen()) line = undefined;
-        line ??= open();
-        return await inTime((await line).ask(sql, params));
+        return await askOnce(sql, params).catch((error: { code?: string }) => {
+          if (!kept || !wasClosed(error)) throw error;
+          hangUp(true);
+          return askOnce(sql, params);
+        });
       } catch (error) {
-        hangUp();
-        throw error;
+        hangUp(true);
+        // Node tries every address of a name. When all of them fail, only the errors inside say so.
+        const { message, code, errors } = error as AggregateError & { code?: string };
+        throw Object.assign(new Error(message || errors?.[0]?.message), { code });
       } finally {
-        quiet = setTimeout(hangUp, IDLE).unref();
+        quiet = setTimeout(hangUp, keep, false).unref();
       }
     });
     last = answer.catch(() => {});
@@ -139,10 +161,13 @@ function overOneLine(open: () => Promise<Line>): Ask {
   };
 }
 
-function inTime<T>(work: Promise<T>): Promise<T> {
+/** Whether this is no answer but the end of the connection: SQLSTATE 08… and 57P…, a code of Node, or none. */
+const wasClosed = ({ code }: { code?: string }): boolean => !code || /^(08|57P|E)/.test(code);
+
+function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`The database did not answer within ${LIMIT} ms`)), LIMIT).unref();
+    timer = setTimeout(() => reject(Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: '57014' })), ms).unref();
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
@@ -155,67 +180,134 @@ function classOf(object: object, method: string): new (options: object) => any {
   return own.constructor as new (options: object) => any;
 }
 
-interface PgClient { connectionParameters: { password?: unknown }; password?: unknown; enableChannelBinding?: boolean }
+interface PgClient {
+  connectionParameters: { host: string; port: number; isDomainSocket?: boolean; password?: unknown };
+  connection: { stream: Socket & { _parent?: Socket } };
+  password?: unknown;
+  enableChannelBinding?: boolean;
+}
+
+/** Whether a connector or a tunnel gave `pg` a socket to some other place. No trace of that stays in the settings. */
+function goesElsewhere({ connectionParameters: { host, port, isDomainSocket }, connection: { stream } }: PgClient): boolean {
+  const socket = stream._parent ?? stream;                   // what lies under TLS
+  const samePort = socket.remotePort === port;
+  // Dialled by `pg` itself. The one that Node puts between TLS and a tunnel looks the same, but has no port.
+  if (socket instanceof Socket && socket.connect === Socket.prototype.connect) return !samePort && !isDomainSocket && !socket.pending;
+  const { remoteAddress = '' } = socket;
+  return !samePort || (remoteAddress !== host && !(host === 'localhost' && /^(127\.|::1$|::ffff:127\.)/.test(remoteAddress)));
+}
 
 /** Asks the database of this `pg` client. */
 export function askPg(app: object): Ask {
-  return overOneLine(async () => {
-    const { connectionParameters: given, password, enableChannelBinding } = app as PgClient;
-    // `pg` hides the password from a copy. Text stays text, whatever parsers the app has set.
-    const client = new (classOf(app, 'connect'))({ ...given, password: password ?? given.password, enableChannelBinding, replication: undefined, binary: false,
-      query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT, types: { getTypeParser: () => String } });
+  const { connectionParameters: given, password, enableChannelBinding } = app as PgClient;
+  const Client = classOf(app, 'connect');
+  // `pg` hides the password from a copy. Text stays text, whatever parsers the app has set.
+  const settings = { ...given, password: password ?? given.password, enableChannelBinding, replication: undefined, binary: false,
+    query_timeout: 0, application_name: 'but-why', connectionTimeoutMillis: CONNECT, types: { getTypeParser: () => String } };
+  return overOneLine(() => {
+    const client = new Client(settings);
     let open = true;
     const closed = (): void => { open = false; };
     client.on('error', closed).on('end', closed);            // an error nobody listens to would end the app
     client.unref();
-    await client.connect();
-    let settled: Promise<unknown> | undefined;               // one query at a time: `pg` is about to stop queueing them
+    let settled: Promise<unknown> = Promise.resolve();       // one query at a time: `pg` is about to stop queueing them
     return {
+      ready: client.connect(),
       ask: async (sql, params) => {
         await settled;
         // Inside the transaction, not as settings of the connection: a pooler like PgBouncer refuses those or hands them on to the app.
-        await client.query(`begin read only; set local statement_timeout = ${LIMIT}`);
+        // The last one is for an app that stands still in a debugger before our `commit`.
+        await client.query(`begin read only; set local statement_timeout = ${LIMIT}; set local idle_in_transaction_session_timeout = ${LIMIT}`);
         const { rows } = await client.query({ text: sql, values: params, rowMode: 'array' });
         settled = client.query('commit').catch(() => {});
         return rows;
       },
       isOpen: () => open,
-      close: () => client.end(),
+      close: async (now) => {
+        if (!now) await inTime(settled, LIMIT).catch(() => {});
+        await client.end();                                  // in the middle of a query it destroys the socket
+      },
     };
   });
 }
 
 interface PrismaError extends Error { meta?: { code?: string; message?: string; driverAdapterError?: { cause?: { originalCode?: string; originalMessage?: string } } } }
-interface PrismaAdapter { constructor: Function; config?: { password?: unknown }; options?: { schema?: string } }
-interface PrismaClient { _originalClient: PrismaClient; _engineConfig: { adapter?: PrismaAdapter; overrideDatasources?: object } }
+interface PrismaAdapter { constructor: Function; config?: { password?: unknown; stream?: Socket | ((options: object) => Socket) }; options?: { schema?: string } }
+interface PrismaClient {
+  _originalClient: PrismaClient;
+  _engineConfig: { adapter?: PrismaAdapter; env?: Record<string, string>; overrideDatasources?: Record<string, { url?: string }>;
+    inlineDatasources?: Record<string, { url: { value?: string | null; fromEnvVar?: string | null } }> };                       // not in 7
+}
+/** A client of our own. `cut` ends its connection in the middle of a query, where that is possible. */
+interface Twin { client: any; connect(): Promise<unknown>; cut?(): void }
+
+const LIMITS = `select set_config('transaction_read_only', 'on', true), set_config('statement_timeout', '${LIMIT}', true),
+  set_config('idle_in_transaction_session_timeout', '${LIMIT}', true)`;
 
 /** Asks the database of this Prisma client, through a second client. A new one each time: the last one may still be closing. */
-export function askPrisma(app: object): Ask {
-  return overOneLine(async () => {
-    const client = secondClient((app as PrismaClient)._originalClient);
-    const close = (): Promise<unknown> => client.$disconnect();
-    const ask: Ask = async (sql, params) => (await client.$queryRawUnsafe(sql, ...params).catch((error: PrismaError) => {
-      // What Postgres said: Prisma 5 and 6 keep it in one place, 7 in another.
-      const cause = error.meta?.driverAdapterError?.cause;
-      throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? error.message), { code: cause?.originalCode ?? error.meta?.code });
-    })).map((row: object) => Object.values(row));
-    // Prisma connects with the first query, and connecting may take longer than the limit of a query.
-    await ask('select 1', []).catch((error) => {
-      close().catch(() => {});
-      throw error;
-    });
-    return { ask, isOpen: () => true, close };
+function askPrisma(app: object, reasonOf: (error: Error) => string): Ask {
+  const twin = twinsOf((app as PrismaClient)._originalClient);
+  // What Postgres said, if it said something: Prisma 5 and 6 keep it in one place, 7 in another.
+  const explain = (error: PrismaError): never => {
+    const cause = error.meta?.driverAdapterError?.cause;
+    throw Object.assign(new Error(cause?.originalMessage ?? error.meta?.message ?? reasonOf(error)), { code: cause?.originalCode ?? error.meta?.code });
+  };
+  return overOneLine(() => {
+    const { client, connect, cut } = twin();
+    return {
+      ready: connect().catch(explain),
+      ask: async (sql, params) => {
+        const [, rows] = await client.$transaction([client.$queryRawUnsafe(LIMITS), client.$queryRawUnsafe(sql, ...params)]).catch(explain);
+        return rows.map((row: object) => Object.values(row));
+      },
+      isOpen: () => true,
+      close: (now) => {
+        if (now) cut?.();
+        return client.$disconnect();
+      },
+    };
   });
 }
 
-function secondClient(app: PrismaClient): any {
-  const { adapter, overrideDatasources } = app._engineConfig;
+function twinsOf(app: PrismaClient): () => Twin {
+  const { adapter } = app._engineConfig;
   const Client = classOf(app, '_request');
-  if (!adapter) return new Client({ log: [], datasources: overrideDatasources });
+  if (!adapter) {
+    const datasources = addressOf(app);
+    return () => {
+      const client = new Client({ log: [], datasources });
+      return { client, connect: () => client.$connect() };
+    };
+  }
+
   // A wrapper around an adapter. To use it as it is could close the app's own pool.
-  if (!adapter.config) throw new Error('this Prisma adapter does not show its settings');
+  if (!adapter.config) return () => { throw new Error('this Prisma adapter does not show its settings'); };
+  const { stream } = adapter.config, { schema } = adapter.options ?? {};
+  if (typeof stream === 'object') return () => { throw new Error('this Prisma adapter was given a socket, and there is only that one'); };
   const Adapter = adapter.constructor as new (config: object, options: object) => object;
-  return new Client({ log: [], adapter: new Adapter({ ...adapter.config, password: adapter.config.password, max: 1, min: 0, idleTimeoutMillis: IDLE,
-    connectionTimeoutMillis: CONNECT, allowExitOnIdle: true, application_name: 'but-why', log: undefined, onConnect: undefined, verify: undefined,
-  }, { schema: adapter.options?.schema }) });
+  // No limits here: the timers of `pg` would keep the app alive.
+  const settings = { ...adapter.config, password: adapter.config.password, max: 1, min: 0, idleTimeoutMillis: 0, connectionTimeoutMillis: 0, query_timeout: 0,
+    allowExitOnIdle: false, application_name: 'but-why', log: undefined, onConnect: undefined, verify: undefined };
+  return () => {
+    let socket: Socket | undefined;
+    const client = new Client({ log: [], adapter: new Adapter({ ...settings, stream: (options: object) => {
+      socket = stream ? stream(options) : new Socket();
+      socket.unref?.();                                      // a tunnel does not have it
+      return socket;
+    } }, { schema }) });
+    // `$connect` only makes a pool here. Connecting may take longer than the limit of a query.
+    return { client, connect: () => client.$queryRawUnsafe('select 1'), cut: () => socket?.destroy() };
+  };
+}
+
+/**
+ * Where a client of Prisma 5 or 6 goes. The variable is read now: an app with one client for each tenant sets it anew for the next one.
+ * The engine cannot be let go, it keeps the app alive until it gives up. Its limits stand in the address, in seconds, and the last of a name counts.
+ */
+function addressOf({ _engineConfig: { inlineDatasources = {}, overrideDatasources = {}, env } }: PrismaClient): Record<string, { url: string }> | undefined {
+  const [name = '', source] = Object.entries(inlineDatasources)[0] ?? [];
+  const address = overrideDatasources[name]?.url ?? source?.url.value ?? { ...env, ...process.env }[source?.url.fromEnvVar ?? ''];
+  if (!address) return undefined;                            // Prisma says it best
+  const ours = `connection_limit=1&connect_timeout=${CONNECT / 1_000}&pool_timeout=${CONNECT / 1_000}&socket_timeout=${LIMIT / 1_000}&application_name=but-why`;
+  return { [name]: { url: /^postgres(ql)?:/.test(address) ? `${address}${address.includes('?') ? '&' : '?'}${ours}` : address } };
 }
