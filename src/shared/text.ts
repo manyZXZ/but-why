@@ -91,7 +91,7 @@ const en = {
   page: {
     hint: 'Click a value to see where it came from.',
     locked: 'Clicks open the card until you press Esc.',
-    noAnswer: (name: string | null, request: string) => `${name === null ? '' : `"${name}", `}${request}, no answer`,
+    noAnswer: 'no answer',
     formField: 'I do not look at form fields: the value here may not be saved yet.',
     looking: 'Looking for the source.',
     silent: 'But Why does not answer. Is your app still running with it?',
@@ -190,7 +190,7 @@ const tr: typeof en = {
   page: {
     hint: 'Nereden geldiğini görmek için bir değere tıkla.',
     locked: 'Esc\'e basana kadar tıklamalar kartı açar.',
-    noAnswer: (name: string | null, request: string) => `${name === null ? '' : `"${name}", `}${request}, cevap gelmedi`,
+    noAnswer: 'cevap gelmedi',
     formField: 'Form alanlarına bakmıyorum: buradaki değer henüz kaydedilmemiş olabilir.',
     looking: 'Kaynağını arıyorum.',
     silent: 'But Why cevap vermiyor. Uygulaman hâlâ onunla mı çalışıyor?',

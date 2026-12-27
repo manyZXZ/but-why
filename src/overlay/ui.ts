@@ -1,11 +1,11 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Source } from '../collector/match.js';
-import { actionView, cardView, type CardView } from '../shared/sentences.js';
+import { actionView, cardView, openLine, type CardView } from '../shared/sentences.js';
 import { texts, type Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
 import { Box, type Look, type Mark } from './box.js';
 import { beginSearch, evidenceFor, labelFor } from './evidence.js';
-import { ask, listen, onRemove, quietly, settled } from './net.js';
+import { ask, listen, onRemove, quietly, settled, type PageRequest } from './net.js';
 import { areasOf, piecesAt, piecesOf, textAt, visibleTexts, type Area, type Clips, type Piece } from './pick.js';
 
 type Kind = Source['kind'];
@@ -31,7 +31,7 @@ export function startUi(): void {
   let look = 0, turn = 0;                                    // the newest search for lines and the newest question; answers to older ones are dropped
   let asked: Question | null = null, prompt = '';            // of the open card
   let action: ActionCard | null = null;
-  let frame = 0, again: ReturnType<typeof setTimeout> | undefined;
+  let frame = 0, again: ReturnType<typeof setTimeout> | undefined, soon: ReturnType<typeof setTimeout> | undefined;
 
   const later = (ms: number, step: () => unknown): ReturnType<typeof setTimeout> => setTimeout(() => quietly(step), ms);
   const changes = new MutationObserver((records) => quietly(() => { if (records.some(({ target }) => target !== box?.host)) moved(); }));
@@ -147,6 +147,7 @@ export function startUi(): void {
     mode = 'off';
     look++;
     clearTimeout(again);
+    clearTimeout(soon);
     rest();
   }
 
@@ -200,10 +201,13 @@ export function startUi(): void {
   }
 
   async function lastAction(): Promise<void> {
-    const line = unanswered();
-    const answer: ActionCard | { error: string } | null = line === null ? await question('last', { tab: window.__BUT_WHY_PAGE__.tab, page: location.pathname, lang }) : null;
+    clearTimeout(soon);
+    const open = unanswered();
+    const answer: ActionCard | { error: string } | null = open ? null : await question('last', { tab: window.__BUT_WHY_PAGE__.tab, page: location.pathname, lang });
     action = answer && !('error' in answer) ? answer : null;
-    if (mode !== 'off') corner(line);
+    if (mode === 'off') return;
+    corner(open && openLine(open, lang));
+    if (open?.running) soon = later(250, lastAction);        // its answer may leave the page as it is
   }
 
   /** `line`: a last action that only the page knows about. */
@@ -212,11 +216,12 @@ export function startUi(): void {
     box!.setCorner({ line, dot: !!action?.diagnosis, opens: !!action, hint: mode === 'locked' ? words.locked : line === null ? words.hint : null });
   }
 
-  /** The newest click led to a request that got no answer. The collector cannot connect the two. */
-  function unanswered(): string | null {
+  /** The newest click led to a request that has no answer, or none yet. The collector cannot connect the two. */
+  function unanswered(): PageRequest | null {
     const sent = window.__BUT_WHY_PAGE__.requests.filter(({ clickId, method }) => clickId !== null && !/^(GET|HEAD|OPTIONS)$/.test(method));
     const newest = sent.filter(({ clickId }) => clickId === sent.at(-1)!.clickId);
-    return newest[0] && newest.every(({ id }) => id === null) ? words.noAnswer(newest[0].label, `${newest[0].method} ${newest[0].path}`) : null;
+    if (newest.some(({ status }) => status !== null)) return null;
+    return newest.find(({ running }) => running) ?? newest[0] ?? null;
   }
 
   // ---- The card
