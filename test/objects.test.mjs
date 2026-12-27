@@ -506,7 +506,8 @@ test('an update that gives the row another key: the one in where is no longer it
   // The same if the key is computed from what was set.
   const computed = { ...more, catalog: catalogOf({ ...TABLES, mails: { mail: 'int4*=n', n: 'int4' } }) };
   const update = (result) => run('Mail.update', { where, data: { n: 6 } }, result, computed);
-  assert.deepEqual([update({ n: 6 }), update({ n: 6, mail: 12 })].map((changes) => [changes.writes.map(({ cell }) => [cell.column, cell.key.mail]), toRows(changes), changes.reads.map(({ cell }) => cell.key)]),
+  const said = (changes) => [changes.writes.map(({ cell }) => [cell.column, cell.key.mail]), toRows(changes), changes.reads.map(({ cell }) => cell.key)];
+  assert.deepEqual([said(update({ n: 6 })), said(update({ n: 6, mail: 12 }))],
     [[[], [['mails', ['n', 'mail'], 1, null]], [null]], [[['n', '12'], ['mail', '12']], [], [{ mail: '12' }, { mail: '12' }]]]);
   assert.deepEqual(toRows(run('Mail.updateMany', { where, data: { n: 6 } }, { count: 1 }, computed)), [['mails', ['n', 'mail'], 1, null]]);
 });
