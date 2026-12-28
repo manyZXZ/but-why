@@ -208,3 +208,23 @@ test('secrets by the name of the field, wherever it is on the path', async () =>
   }
   assert.match((await steps.card('Panel', { ids: ['page'], evidence: [json('page', 'name', { _id: G })] })).prompt, /Panel/);
 });
+
+test('a secret in the message of an error', async () => {
+  const failed = (code, message, change, more = {}) => bot().ask('save', 'POST /api/bot', 'Save').write('save', 30, { does: 'insert', rowIsNew: true, change }, { error: { code, message }, ...more }).answer('save', 500).last(['save']);
+  const duplicate = (key) => `E11000 duplicate key error collection: bot.guilds index: a_1 dup key: { ${key} }`;
+  for (const [code, message, change, left] of [
+    ['E11000', duplicate('apiToken: "tok "with" quote"'), { apiToken: 'tok "with" quote' }, /dup key: \{ apiToken: ••• \}/],
+    ['E11000', duplicate('guildId: "g1", bot.token: "tok, with: more"'), { guildId: 'g1' }, /guildId: "g1", bot\.token: ••• \}/],
+    ['E11000', duplicate('password: 5'), { password: 5 }, /password: ••• \}/],
+    ['CannotCreateField', 'Cannot create field \'x\' in element {apiToken: "tok-old"}', { $set: { 'apiToken.x': 1 } }, /\{apiToken: •••\}/],
+    ['ValidationError', 'Guild validation failed: password: Path `password` (`tok two`, length 7) is shorter than the minimum allowed length (12).', { password: 'tok two' }, /Path `password` \(`•••`/],
+    ['ValidationError', 'Guild validation failed: pin: Cast to Number failed for value "tok-99" (type string) at path "pin" for model "Guild"', { pin: 'tok-99' }, /failed for value "•••" \(type string\) at path "pin"/],
+    ['CastError', 'Cast to string failed for value "{ a: \'tok\' }" (type Object) at path "bot.token" for model "Guild"', { name: 'x' }, /failed for value "•••" \(type Object\)/],
+    ['ValidationError', 'Guild validation failed: bots.0.token: Path `token` is invalid (tok-www).', { bots: [{ token: 'tok-www' }] }, /is invalid \(•••\)/],
+    ['E11000', duplicate('guildId: "g1"'), { guildId: 'g1' }, /\{ guildId: "g1" \}/],
+  ]) {
+    const { prompt, view } = await failed(code, message, change), said = JSON.stringify([prompt, view]);
+    assert.match(prompt, left);
+    assert.ok(!/tok[ -,]|key: 5|password: 5/.test(said), said);
+  }
+});
