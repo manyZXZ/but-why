@@ -208,6 +208,18 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
     assert.deepEqual(app.output, []);
   });
 
+  test('a kept connection that ends just as a question goes out: the question goes over a new one', async (t) => {
+    const db = await database(), gate = await startGate(t, db.url), app = await start(t, gate.url);
+    await app.get('/read');
+    await app.catalog();
+    assert.deepEqual(await app.read(), { value: '50' });
+    const before = gate.ours;
+    gate.drops = true;
+    assert.deepEqual(await app.read(), { value: '50' });
+    assert.deepEqual([gate.drops, gate.ours], [false, before + 1]);
+    assert.deepEqual(app.output, []);
+  });
+
   test('a database that never answers the tool does not hold up the app, nor the end of a script', async (t) => {
     const db = await database(), gate = await startGate(t, db.url), collector = await startCollector(t);
     gate.mute = true;

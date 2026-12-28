@@ -421,8 +421,8 @@ export function overOneLine(open: () => Line, holds = false, silence: Silence = 
   return ask;
 }
 
-/** Whether this is no answer but the end of the connection: SQLSTATE 08… and 57P…, a code of Node, or none. */
-const wasClosed = ({ code }: { code?: string }): boolean => !code || /^(08|57P|E)/.test(code);
+/** Whether this is no answer but the end of the connection: SQLSTATE 08… and 57P…, a code of Node or of postgres.js, or none. */
+const wasClosed = ({ code }: { code?: string }): boolean => !code || /^(08|57P|E|CONNECTION_)/.test(code);
 
 const late = (ms: number): Error => Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: LATE });
 
