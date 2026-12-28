@@ -155,6 +155,23 @@ test('the catalog follows the tables of the app', async () => {
   assert.ok(catalogs().length <= 3);
 });
 
+test('a name with spaces around it and Turkish letters is the file without them', async () => {
+  const name = 'ışık ğüş 1.db', { catalog, read } = await open('create table t (id integer primary key, n int); insert into t values (1, 5)', { file: ` ${path.join(folder, name)} ` });
+  assert.equal(catalog.name, name);
+  assert.equal(await read('t', { id: '1' }, 'n'), '5');
+});
+
+test('databases that are closed or deleted before anybody could ask: not a word in the terminal', async () => {
+  const from = app.output.length, file = path.join(folder, 'short.db');
+  await run(`for (const name of [':memory:', ':memory:', file, file]) {
+    const short = new Database(name);
+    short.exec('create table t (id integer primary key)');
+    short.close();
+    if (name === file) require('node:fs').rmSync(file);
+  } await new Promise((done) => setTimeout(done, 500))`, file);
+  assert.equal(app.output.slice(from).join(''), '');
+});
+
 test('attached files', async () => {
   const other = path.join(folder, 'other.db'), own = new Database(other);
   own.exec("create table t (id integer primary key, n int); insert into t values (1, 7); create table only (id integer primary key)");
