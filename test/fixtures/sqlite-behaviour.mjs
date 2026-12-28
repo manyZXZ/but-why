@@ -36,6 +36,14 @@ for (const [kind, db] of [['file', new Database(path.join(folder, 'a.db'))], ['m
   say('own properties', () => [db, insert, one, Object.getPrototypeOf(one)].map((object) => [Object.getOwnPropertyNames(object), Object.getOwnPropertySymbols(object).length, Object.keys(object)]));
   say('methods', () => [Object.getPrototypeOf(one), Object.getPrototypeOf(db), Object.getPrototypeOf(open)].map((object) =>
     Object.entries(Object.getOwnPropertyDescriptors(object)).map(([name, { value, writable, enumerable, configurable }]) => [name, value?.name, value?.length, writable, enumerable, configurable, 'prototype' in Object(value)])));
+  say('methods without their object', () => [[insert, 'run'], [one, 'get'], [one, 'iterate'], [one, 'pluck'], [open, 'next']].map(([object, name]) => {
+    const { [name]: method } = object;
+    try {
+      return method();
+    } catch (error) {
+      return shownError(error);
+    }
+  }));
   say('locked by that iterator', () => insert.run('no', 1));
   say('not closed by then', () => db.close());
   open.return();

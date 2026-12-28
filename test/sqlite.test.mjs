@@ -122,6 +122,11 @@ test('10,000 rows: 200 are kept, and long texts are left out', async () => {
   assert.deepEqual([all.rows.length, all.rows[0], all.truncated, all.rowCount], [200, [1, { omitted: true }], true, 10_000]);
 });
 
+test('a database behind a proxy', async () => {
+  const { sql } = await visit('/lazy');
+  assert.deepEqual(sql.map(({ site, db }) => [site.line, db]), [[app.lineOf('lazy'), ways.sql[0].db]]);
+});
+
 test('a statement that has other columns since its table was changed', async () => {
   const { sql } = await visit('/changed');
   const { fields, rows } = sql.find(({ site }) => site.line === app.lineOf('more'));
