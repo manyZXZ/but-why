@@ -71,15 +71,18 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ### MySQL
 
-- The modes ANSI_QUOTES, PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and NO_AUTO_VALUE_ON_ZERO are not known to the tool.
-- In a column that ignores case, which is the default, a row that only WHERE names is known if the text has no letters, looks made by a program (UUID, CUID, Nano ID), or is the primary key of a row that was read or written before in the same letters. Otherwise the write counts for the table, not for the row.
+- The modes PIPES_AS_CONCAT and NO_AUTO_VALUE_ON_ZERO are not known to the tool. With ANSI_QUOTES, NO_BACKSLASH_ESCAPES or without a strict mode, a written value is only told once the row is read again.
+- In a column that ignores case, which is the default, a row that only WHERE names is known if the text has no letters, looks made by a program (UUID, CUID, Nano ID), or is the primary key of a row that was read or written before in the same letters and cannot have gone since. A row that something outside the app deleted and made anew goes unnoticed until the app reads it. Otherwise the write counts for the table, not for the row.
 - A date given as a text with its own offset is not told until the row is read again.
-- INSERT IGNORE can change a value on the way in (`'77x'` becomes 77, a long text is cut). Not every such case is seen.
+- What an INSERT IGNORE wrote is not told when MySQL warns about it, because it may have changed a value on the way in.
+- Where the character set of the connection lacks letters (`utf8` lacks emoji, `latin1` lacks ş), a value with a `?` is not taken for the stored one.
+- A `typeCast` of the app that changes a value (2.50 to 250) is told as the stored value.
+- A query that ran into the `timeout` of `mysql2` counts as failed, although the server may have done it. A COMMIT cut off by a lost connection counts as rolled back.
 - A statement with a version comment above 5.7 (`/*!80000 … */`), or MariaDB's `/*M! … */`, is not read.
 - An UPDATE or DELETE of several tables is told per table without a count. TRUNCATE, LOAD DATA, CALL and UPDATE IGNORE only say that the table, or some table, may have changed.
 - Tested with `mysql2` 3.27.0 on MySQL 8.4.6 for Windows. The code of seven versions from 3.9.0 on was compared. MariaDB has not been tried.
 - A user without the TRIGGER right does not see the triggers of a table, and neither does the tool.
-- An app that switches the strict mode off for its own connection is not noticed.
+- Settings of a connection made inside a procedure, by `init_connect` or by a `SET_VAR` hint are not noticed.
 - What is written into a FLOAT(M,D) or a two-digit YEAR column is not told, and neither is a whole number beyond 2^53 given as a JavaScript number.
 - Columns that come out of a subquery in FROM or out of WITH are not tied to a row.
 - Two servers that copy each other count as two databases.
