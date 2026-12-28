@@ -228,3 +228,16 @@ test('a secret in the message of an error', async () => {
     assert.ok(!/tok[ -,]|key: 5|password: 5/.test(said), said);
   }
 });
+
+test('an id beside the value that the document has otherwise: it is another document', async () => {
+  // Mongoose gives a field that a document lacks its default, so the page shows what no document that was read holds.
+  const page = (...docs) => bot().ask('page', 'GET /api').find('page', 6, docs).answer('page'), first = { _id: oid(G), guildId: 'g1', name: 'Ada' }, second = { _id: oid(H), guildId: 'g2', name: 'Bob', coins: 0, settings: { prefix: '!' } };
+  assert.doesNotMatch(source(await page(first, second).card('0', { ids: ['page'], evidence: [json('page', 'coins', { guildId: 'g1' })] })), /guilds/);
+  assert.doesNotMatch(source(await page(first, second).card('!', { ids: ['page'], evidence: [json('page', 'prefix', { guildId: 'g1' })] })), /guilds/);
+  assert.match(source(await page(first, second).card('0', { ids: ['page'], evidence: [json('page', 'coins', { guildId: 'g2' })] })), new RegExp(`_id = ${H}, coins field`));
+  assert.match(source(await page({ ...first, coins: 0 }, second).card('0', { ids: ['page'], evidence: [json('page', 'coins', { guildId: 'g1' })] })), new RegExp(`_id = ${G}, coins field`));
+  // A field of this name in another place of the document can be the one beside it.
+  const deep = { _id: oid(G), channelId: 'c1', welcome: { channelId: 'c2', text: 'Hi' } };
+  assert.match(source(await page(deep).card('Hi', { ids: ['page'], evidence: [json('page', 'text', { channelId: 'c2' })] })), /welcome\.text field/);
+  assert.match(source(await page(deep).card('Hi', { ids: ['page'], evidence: [json('page', 'text', { userId: 'c3' })] })), /welcome\.text field/);
+});
