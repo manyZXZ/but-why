@@ -278,8 +278,9 @@ class Match {
     const loose = !picked.proofs.some((h) => h.counts && h.distance === near && h.row !== 'loose');
     // 57.3K fits a hundred numbers: an object around the text has to have the full one.
     const elsewhere = this.named.size > 0 && !this.named.has(tableId(picked.cell));              // the text stands in a row of another table
-    // Without React nobody can tell a level of 2 from the 2 things in a cart that only the page counts.
-    const digit = !sure && origin === 'server' && this.shown.text.match(/\p{Nd}/gu)?.length === 1 && typeof read.value === 'number';
+    // Without React nobody can tell a level of 2 from the 2 things in a cart that only the page counts, unless the page says that it is the level.
+    const digit = !sure && origin === 'server' && this.shown.text.match(/\p{Nd}/gu)?.length === 1 && typeof read.value === 'number'
+      && !isNamed(picked, new Set(this.shown.called?.map((name) => plain(name.replace(/[\s-]+/g, '_')))));
     const doubt = second || answers.size > 0 || elsewhere || digit || loose || rival || cut || (origin === null && !sure) || (literal && typeof read.value === 'number') || (!sure && isShortened(this.shown.text, this.shown.locales));
     return { kind: doubt ? 'weak' : 'strong', read, confirmed: sure };
   }

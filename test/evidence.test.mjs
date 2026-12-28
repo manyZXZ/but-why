@@ -558,6 +558,22 @@ test('a text that React did not make: what no other row of its list says', async
   assert.equal(ofReact, null, 'its objects say more');
 });
 
+test('a text that React did not make: what the page calls a single digit', async () => {
+  const pages = [
+    ['<p>Level <b data-t="x">5</b></p>', ['Level']], ['<p>Cart <b data-t="x" id="cart-count" class="badge level">5</b></p>', ['Cart', 'cart-count', 'badge', 'level']],
+    ['<table><tr><th>Name</th><th>Level</th></tr><tr><td>Mira</td><td data-t="x">5</td></tr></table>', ['Level']], ['<p>Coins <b data-t="x">55</b></p>', undefined],
+  ];
+  const found = await askBoth('Inline', ['u2'], (page) => page.evaluate((all) => {
+    const place = document.body.appendChild(document.createElement('main'));
+    return all.map((html) => {
+      place.innerHTML = html;
+      collector.beginSearch();
+      return window.ask('x', undefined, []).called;
+    });
+  }, pages.map(([html]) => html)));
+  assert.deepEqual(found.map((called, i) => [pages[i][0], called ?? undefined]), pages);
+});
+
 test('a text that React did not make: all that its row says, without what nobody sees', async () => {
   const deep = (inside) => '<div>'.repeat(300) + inside + '</div>'.repeat(300);
   const pages = [

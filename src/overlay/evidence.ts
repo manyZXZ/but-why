@@ -800,7 +800,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     return [];
   };
   const lists = start ? [] : search.rows.around(node);
-  return { ...(lists.length && { beside: lists.map(({ beside }) => beside), row: lists.map(({ row }) => row) }), evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
+  const called = start || !/^\d$/.test(shown) ? [] : namesOf(node, shown);
+  return { ...(called.length && { called }), ...(lists.length && { beside: lists.map(({ beside }) => beside), row: lists.map(({ row }) => row) }), evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();
@@ -812,6 +813,12 @@ function writtenIn(search: Search, locales: string[]): Written {
 }
 
 const LABEL = 40;
+
+/** What the page and its code call this value. */
+function namesOf(node: Text, shown: string): string[] {
+  const { id, classList } = node.parentElement!;
+  return [labelFor(node, shown), id, ...Array.from(classList)].filter((name): name is string => !!name && name.length <= LABEL).slice(0, HELD);
+}
 
 /** What a person would read out as a name: no lone numbers, no colon at the end. */
 function words(text: string | null | undefined, most = LABEL): string | null {

@@ -585,9 +585,13 @@ test('a number in a named row is not that of another row, and not surely one of 
   is('strong products.stock[1]', besides(31, [['Mug']], [json('stock', { id: 1, stock: 31 })]), shelf);        // the answer to a click on this row
 });
 
-test('without React a single digit is never a strong match', () => {
+test('without React a single digit is a strong match only if the page calls it by the name of its column', () => {
+  const inList2 = json('level', { id: 'u1', level: 2, coins: 20 }, { row: 'loose' });
   const level = [...row('users', 'u1', { id: 'u1', level: 2, coins: 20 })], mine = (key) => [json(key, { id: 'u1', level: 2, coins: 20 })];
   is('weak users.level[u1]', show(2, mine('level'), { origin: 'server' }), level);
+  for (const called of [['Level'], ['stat', 'level'], ['Cart', 'user-level']]) is(`${called.includes('user-level') ? 'weak' : 'strong'} users.level[u1]`, show(2, mine('level'), { origin: 'server', called }), level);
+  is('strong users.max_level[u1]', show(2, [json('maxLevel', { id: 'u1', maxLevel: 2 })], { origin: 'server', called: ['Max level'] }), row('users', 'u1', { id: 'u1', max_level: 2 }));
+  is('weak users.level[u1]', show(2, [inList2], { origin: 'server', called: ['Level'] }), level);
   is('strong users.coins[u1]', show(20, mine('coins'), { origin: 'server' }), level);
   is('strong users.level[u1]', show(2, [object('level', { id: 'u1', level: 2, coins: 20 })], { origin: 'server' }), level);
 });
