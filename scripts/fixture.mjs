@@ -25,6 +25,8 @@ const mongo = (mongoose, mongodb) => ({
 });
 
 export const sets = {
+  nextdb: { next: '16.5.3', react: '19.3.1', 'react-dom': '19.3.1', postgres: '4.4.0', mysql2: '3.27.0', 'better-sqlite3': '13.2.0',
+    mongodb: '7.9.0', mongoose: '9.13.7', 'drizzle-orm': '0.45.4', typescript: '5.9.3', '@types/node': '22.19.0', '@types/react': '19.3.0', '@types/react-dom': '19.2.0' },
   next5: next('5.22.0'),
   next6: next('6.19.3'),
   next7: next('7.10.1', { '@prisma/adapter-pg': '7.10.1' }),

@@ -12,6 +12,20 @@ import { UNWATCHED, patchSource, transformSource, unwatched } from '../dist/prel
 const places = (s) => s.split('__BUT_WHY__').length - 1;
 const lines = (s) => s.split('\n').length;
 
+test('Turbopack: a chunk holding just the Mongoose query module', () => {
+  const file = '.next/dev/server/chunks/node_modules_mongoose_lib_query_123.js';
+  const body = readFileSync('node_modules/mongoose/lib/query.js', 'utf8');
+  const module = `"[project]/node_modules/mongoose/lib/query.js [app-route] (ecmascript)",((__turbopack_context__, module, exports) => {\n${body}\n})`;
+  const source = `module.exports=[${module}];`, mixed = `module.exports=[${module},${module}];`;
+  const { libraries, text } = patchSource(file, source);
+  assert.deepEqual(libraries, ['Mongoose']);
+  assert.equal(places(text), 4);
+  assert.equal(lines(text), lines(source));
+  assert.equal(transformSource(file, mixed), mixed);
+  assert.equal(transformSource(file, source.replace('mongoose/', 'other/')), source.replace('mongoose/', 'other/'));
+  assert.equal(unwatched(file, source.replace('function Query(', 'function Other(')), 'Mongoose');
+});
+
 function isModule(file) {
   if (!file.endsWith('.js')) return file.endsWith('.mjs');
   let folder = path.dirname(file);

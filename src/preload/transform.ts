@@ -102,7 +102,15 @@ const known: { file: RegExp; name: string; needs: Patch[] }[] = [
 ];
 
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');
-const slashes = (file: string): string => file.replaceAll('\\', '/');
+/** Turbopack can put Query in a chunk of its own. Never apply its patches across other modules. */
+function sourcePath(file: string, source: string): string {
+  const path = file.replaceAll('\\', '/');
+  if (!path.includes('/node_modules_mongoose_lib_query_')) return path;
+  const wrapper = '((__turbopack_context__';
+  if (source.startsWith('module.exports=["[project]/node_modules/mongoose/lib/query.js [app-')
+    && source.indexOf(wrapper) > 0 && source.indexOf(wrapper) === source.lastIndexOf(wrapper)) return '/mongoose/lib/query.js';
+  return path;
+}
 
 /**
  * The source with the tool's calls added, and the libraries they watch. The same text when there is nothing to add. Also what Drizzle runs
@@ -111,7 +119,7 @@ const slashes = (file: string): string => file.replaceAll('\\', '/');
 export function patchSource(file: string, source: string): { text: string; libraries: string[] } {
   // Half a patch would miss queries without a word, so a library that cannot be watched stays as it is.
   if (isPatched(source) || unwatched(file, source)) return { text: source, libraries: [] };
-  const path = slashes(file);
+  const path = sourcePath(file, source);
   const libraries = new Set<string>();
   let text = source;
   for (const [library, { find, put, word = '' }] of anywhere) {
@@ -143,7 +151,7 @@ export const transformSource = (file: string, source: string): string => patchSo
 
 /** The library this file belongs to, if the tool cannot watch it. */
 export function unwatched(file: string, source: string): string | null {
-  const path = slashes(file);
+  const path = sourcePath(file, source);
   const library = known.find((candidate) => candidate.file.test(path));
   if (library) return isPatched(source) || library.needs.every(({ find }) => source.search(find) >= 0) ? null : library.name;
   const inPackage = path.split('/node_modules/').slice(1).pop();
