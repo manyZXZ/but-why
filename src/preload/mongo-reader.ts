@@ -22,7 +22,7 @@ interface Bson { serialize(value: object): Uint8Array; deserialize(bytes: Uint8A
   EJSON: { stringify(value: unknown, options: object): string; parse(text: string, options: object): object } }
 interface Driver { bson: Bson; connect(options: object): Promise<Connection>; ns(name: string): object }
 
-const LIMIT = 1_000;                                         // ms that an event waits for its row, and all events behind it
+const LIMIT = 2_000;                                         // ms that an event waits for its row, and all events behind it. A new connection to a server far away takes about eight round trips
 const MOST_WAITING = 50;                                     // questions at once. The app writes faster than the tool can ask
 const MOST_EACH = 20;                                        // for one command
 const INDEXES = 30_000;                                      // ms until the indexes of a collection are asked for again
@@ -188,7 +188,7 @@ class Mongo implements Questions {
     const steps = stepsOf(column), [first] = steps, id = key?._id;
     if (id === undefined || typeof first !== 'string') throw new Error('The row of this cell is not known');
     const like = [id, ...(id === 'true' || id === 'false' ? [id === 'true'] : []), ...idsLike(id)];
-    const found = await this.find(ask, { find: table, filter: { _id: { $in: like } }, limit: 2, maxTimeMS: LIMIT, ...(!/^\$/.test(first) && { projection: { [first]: 1 } }) });
+    const found = await this.find(ask, { find: table, filter: { _id: { $in: like } }, limit: 2, maxTimeMS: 1_000, ...(!/^\$/.test(first) && { projection: { [first]: 1 } }) });
     if (found.length > 1) throw new Error('More than one row has this key');
     if (!found[0]) return undefined;
     let value: DocValue | undefined = { doc: found[0] };

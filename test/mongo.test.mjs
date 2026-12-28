@@ -213,9 +213,11 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
     await open('/values');
     assert.deepEqual(await read('values', 'large', 'after'), { value: '1' });
     const said = await until(() => { const all = collector.events.filter((event) => event.t === 'docs' && event.collection === 'users').map(words); return all.length >= 21 && all; }, 'the writes');
-    assert.equal(said[1], ROWS[1]);
     // Nobody can ask this server about the past. So where the app has written on before the answer, the document is not known.
     for (const [i, each] of said.entries()) assert.ok([ROWS[i], ROWS[i].replace(/(update|replace|delete) \d+:/, '$1 ?:'), ROWS[i].replace(/many \d+:/, 'many ?:')].includes(each), `${each}, not ${ROWS[i]}`);
+    await open('/new?id=ada');
+    await open('/coins?id=ada');
+    await until(() => collector.events.some((event) => event.t === 'docs' && words(event) === 'update users | update the id of ada: 1/1'), 'a write that stands alone');
     assert.ok(!JSON.stringify(collector.events).includes('secret'));
   });
 
