@@ -4,13 +4,14 @@ import { callNow, originOf, runWithCall, takeCall, tick, type Call } from './con
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
+import { sourceOf } from './postgres-js.js';
 
 // What this file reads from Drizzle's objects. Drizzle's own types leave most of it out.
 interface Column { name: string; enum?: unknown; getSQLType(): string }
 interface Table { schema: string | undefined; dbName: string; columns: Record<string, Column>;
   relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
 type Send = (...args: unknown[]) => unknown;
-type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]);           // a function: for `pg-proxy`
+type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]) | { unsafe: Send };           // a function: for `pg-proxy`; unsafe: postgres.js
 interface Session { client: Client; prepareQuery(...args: unknown[]): Prepared }
 interface Prepared { client: Client; fields?: { path: string[] }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
@@ -82,7 +83,7 @@ function runAs<T>(query: object, fn: () => T): T {
 /** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. */
 function watchSession(session: Session): void {
   const prototype = Object.getPrototypeOf(session) as Session;
-  if (watched.has(prototype) || !/^(?:NodePg|PgRemote)Session$/.test(kindOf(session))) return;
+  if (watched.has(prototype) || !/^(?:NodePg|PgRemote|PostgresJs)Session$/.test(kindOf(session))) return;
   watched.add(prototype);
   const { prepareQuery } = prototype;
   prototype.prepareQuery = function (this: Session, ...args) {
@@ -101,7 +102,8 @@ function watchPrepared(query: object, prepared: Prepared): void {
   const call = calls.get(query);
   if (!call) return;
   const { client, fields, customResultMapper: mapper } = prepared;
-  prepared.client = typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
+  prepared.client = 'unsafe' in client ? { unsafe: (...args) => runAs(query, () => client.unsafe(...args)) }
+    : typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
     : { query: (...args) => runAs(query, () => client.query(...args)) };
   if (fields) call.names = fields.map(({ path }) => path.at(-1)!);
   if (!mapper) return;
@@ -110,7 +112,11 @@ function watchPrepared(query: object, prepared: Prepared): void {
   call.names = Object.keys(row as object);
   prepared.customResultMapper = (...args) => {
     const result = mapper(...args);
-    quietly(() => sendObjects(relational, result, hasOwnPath(args[0])));
+    quietly(() => {
+      const { client: used } = relational.session, source = sourceOf(args[0]);
+      const db = source?.db ?? ('unsafe' in used ? null : 'connectionParameters' in used ? dbOf(used) : dbOfPool(used));
+      if (db) sendObjects(relational, result, db, source?.ownPath ?? hasOwnPath(args[0]));             // null: an object of the app that only has `query`
+    });
     return result;
   };
 }
@@ -119,10 +125,7 @@ function watchPrepared(query: object, prepared: Prepared): void {
 const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
 
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
-function sendObjects(query: RelationalQuery, rows: unknown, ownPath: boolean): void {
-  const { client } = query.session;
-  const db = 'connectionParameters' in client ? dbOf(client) : dbOfPool(client);
-  if (!db) return;                                           // not of `pg`, but an object of the app that only has `query`
+function sendObjects(query: RelationalQuery, rows: unknown, db: string, ownPath: boolean): void {
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
