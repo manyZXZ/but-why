@@ -73,6 +73,22 @@ test('an _id beside an id of another kind', async () => {
   assert.match(source(await store().card('50', { ids: ['page'], evidence: [react('coins', { id: 'g20', _id: H })] })), new RegExp(`_id = ${H}, coins field \\(strong match\\)`));
 });
 
+test('a subdocument with an _id of its own is no other document; where nothing proves the document, nothing is claimed', async () => {
+  const S = '66f0000000000000000000c1', one = guild({ settings: { _id: oid(S), prefix: '$' } }), two = guild({ settings: { _id: oid(Y), prefix: '$' } }, H);
+  const about = (docs, evidence) => bot().ask('page', 'GET /api').find('page', 6, docs).card('$', { ids: ['page'], evidence });
+  assert.equal((await about([one], [react('prefix', { _id: S })])).source.kind, 'weak');
+  assert.equal((await about([one, two], [react('prefix', { _id: S })])).source.kind, 'candidates');
+  assert.equal((await about([one], [react('prefix', { _id: H })])).source.kind, 'weak');                                 // H is not known, so it may be that of the settings
+  assert.notEqual((await about([one, guild({ settings: { prefix: 'x' } }, H)], [react('prefix', { _id: H })])).source.kind, 'strong');
+});
+
+test('the same _id in two collections, as with ids of Discord', async () => {
+  const both = (evidence) => bot().ask('page', 'GET /api').find('page', 6, [{ _id: '123456789012345678', name: 'Bot', coins: 5 }]).find('page', 7, [{ _id: '123456789012345678', week: 3, coins: 5 }], { collection: 'stats' }).card('5', { ids: ['page'], evidence });
+  assert.match(source(await both([react('coins', { _id: '123456789012345678', name: 'Bot' })])), /^guilds collection, .* \(strong match\)$/);
+  assert.match(source(await both([react('coins', { _id: '123456789012345678', week: 3 })])), /^stats collection, .* \(strong match\)$/);
+  assert.equal((await both([react('coins', { _id: '123456789012345678' })])).source.kind, 'candidates');
+});
+
 test('written with its line, and the value before', async () => {
   const card = await open().ask('save', 'POST /api/prefix', 'Save').update('save', 36, G, { $set: { 'settings.prefix': '?' } }).answer('save')
     .ask('again', 'GET /api/guild').find('again', 6, [guild({ settings: { prefix: '?' } })]).card('?', { ids: ['page', 'save', 'again'], evidence: [json('again', 'prefix', {}, [{ key: 'settings', id: G }])] });
@@ -175,5 +191,10 @@ test('secrets by the name of the field, wherever it is on the path', async () =>
   const card = await steps.card('abc-def-ghi', { ids: ['page'], evidence: [json('page', 'token', {}, [{ key: 'bot', id: G }])] });
   assert.doesNotMatch(JSON.stringify([card.prompt, card.view]), /abc-def-ghi/);
   assert.doesNotMatch((await steps.card('https://x.test/hook-1', { ids: ['page'], evidence: [json('page', 'url', {}, [{ key: 'webhook', id: G }])] })).prompt, /hook-1/);
+  const token = ['MTIzNDU2Nzg5MDEyMzQ1Njc4', 'GAbCdE', 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789ab'].join('.'), hook = `https://discord.com/api/webhooks/123456789012345678/${'aB3'.repeat(20)}`;
+  for (const secret of [token, hook]) {
+    const { prompt } = await bot().ask('page', 'GET /api').find('page', 6, [{ _id: oid(G), log: { target: secret } }]).card(secret, { ids: ['page'], evidence: [json('page', 'target', {}, [{ key: 'log', id: G }])] });
+    assert.ok(!prompt.includes(secret.slice(-20)), prompt);
+  }
   assert.match((await steps.card('Panel', { ids: ['page'], evidence: [json('page', 'name', { _id: G })] })).prompt, /Panel/);
 });

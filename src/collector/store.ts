@@ -670,7 +670,7 @@ export class HistoryStore implements History {
       const id = rowIdOf(document), unknown = tableWrites.flatMap(({ columns, key }) => (key?._id === document.key!._id ? columns ?? [] : []));
       for (const { cell } of this.rows.get(id)?.places.values() ?? []) {
         const { column } = cell;
-        if (written.has(id + column) || column === path || (column === '_id' && how !== 'deleted') || isPlaced(column) || !covers(path, column) || unknown.some((one) => covers(one, column))) continue;
+        if (written.has(id + column) || (column === '_id' && how !== 'deleted') || isPlaced(column) || !covers(path, column) || unknown.some((one) => covers(one, column))) continue;
         written.add(id + column);
         found.push({ ...seen, cell, how, ...(how === 'deleted' ? { value: undefined, stored: undefined } : { value: null, stored: null }) });
       }

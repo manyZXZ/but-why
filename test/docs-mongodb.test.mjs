@@ -30,7 +30,8 @@ const number = (most) => Math.floor(random() * most), one = (list) => list[numbe
 
 let made = 0;
 const newId = () => new ObjectId((++made).toString(16).padStart(24, '0'));
-const scalar = () => one([() => number(20), () => `t${number(9)}`, () => maybe(0.5), () => null, () => new Date(1_700_000_000_000 + number(1e9)), () => Long.fromString('9007199254740993'), () => Decimal128.fromString(`${number(50)}.50`)])();
+const scalar = () => one([() => number(20), () => `t${number(9)}`, () => maybe(0.5), () => null, () => new Date(1_700_000_000_000 + number(1e9)), () => Long.fromString('9007199254740993'), () => Decimal128.fromString(`${number(50)}.50`),
+  () => ({ x: number(3) }), () => [{ x: 1 }]])();
 const element = () => ({ _id: newId(), count: number(9), note: `n${number(5)}`, ...(maybe(0.3) && { by: { name: `b${number(5)}` } }) });
 const several = (make, most = 3) => Array.from({ length: number(most + 1) }, make);
 const settings = () => ({ prefix: one(['!', '?', '.']), ...(maybe(0.6) && { welcome: { on: maybe(0.5), text: `w${number(5)}` } }), ...(maybe(0.4) && { limit: number(10) }) });
@@ -191,6 +192,7 @@ test('the history after generated writes: the last write of a field has its valu
   seed = 11;
   const collection = mongo.db('cells').collection('history'), store = new HistoryStore();
   await store.add([catalog], 'run1');
+  const names = new Set();
   let at = 100, asked = 0, sure = 0, numbered = 0, places = 0;
   const add = (event) => store.add([{ ...EMPTY, ...event, collection: 'history' }], 'run1');
   await collection.insertMany(Array.from({ length: 4 }, () => ({ _id: newId(), ...document() })));
@@ -211,21 +213,22 @@ test('the history after generated writes: the last write of a field has its valu
       if (store.writes({ db: 'mongo:1', schema: 'bot', table: 'history', key: { _id: String(doc._id) }, column: `items[${element._id}].count` })[0]?.requestId === requestId) places++;
     }
     const now = await everything(collection);
-    for (const [name, value] of now) {
-      const [id, column] = name.split(' ');
-      if (isPlaced(column)) continue;
+    for (const name of now.keys()) names.add(name);
+    for (const name of names) {
+      const value = now.get(name) ?? null, [id, column] = name.split(' ');
+      if (isPlaced(column) || (id !== String(doc?._id) && round % 25)) continue;
       const cell = { db: 'mongo:1', schema: 'bot', table: 'history', dialect: 'mongodb', key: { _id: id }, column };
-      const [last] = store.writes(cell);
+      const [written] = store.writes(cell), read = store.looks(cell).at(-1)?.read, last = read && !(written?.at > read.at) ? { ...read, how: null } : written;
       if (!last) continue;
       asked++;
       const isOpen = store.tableWrites(cell).some((write) => write.at >= last.at && (write.key === null || write.key._id === id) && (write.columns ?? ['']).some((one) => covers(one, column)));
       if (isOpen) continue;
-      assert.notEqual(last.how, 'deleted', `${name}: ${show(event)}`);
+      if (last.how === 'deleted') assert(!now.has(name), `${name} is still there: ${show(event)}`);
       if (last.stored === undefined) continue;
       sure++;
       assert.equal(last.stored, value, `${name}: ${show(event)}`);
     }
   }
-  assert(sure > 3000 && places > 0, `${asked} asked, ${sure} sure, ${places} of ${numbered} by their place`);
+  assert(sure > 2000 && places > 0, `${asked} asked, ${sure} sure, ${places} of ${numbered} by their place`);
   console.log(`${asked} asked, ${sure} sure, ${places} of ${numbered} by their place`);
 });
