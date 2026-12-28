@@ -43,7 +43,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - With a `transform.row` of your own, only values under the column's own name are known.
 - A date for a `timestamptz` column in a zone that only Postgres knows is left out.
 - Version 3: a renamed column is known by its new name only, and a query that fails before it is sent is not reported.
-- Version 4: a serializer of your own runs once more for each value.
+- A value for a type with a serializer of your own is not told if only Postgres knows that type.
+- A date parser of your own runs once more for each `timestamp` value.
 - Unix sockets and a real PGlite have not been tried.
 
 ### SQLite
