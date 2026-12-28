@@ -38,7 +38,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ### postgres.js
 
-- In a minified bundle of postgres.js, the column numbers in the stack of an error can differ from those without the tool. A date parser of the app runs once more for each `timestamp`.
+- If a callback of a `cursor` throws, the stack of the error can have a line of the tool in it (postgres.js 3), or another column number in a minified bundle (4). A date parser of the app runs once more for each `timestamp`.
 - From 3.3. An older one is named in the terminal as not watched.
 - COPY streams, `describe()` and `subscribe` are not reported. The values of `.raw()` are not told.
 - A cursor that is left early has no row count.
