@@ -414,15 +414,15 @@ require('node:module').syncBuiltinESMExports();`;
   const wait = ['node', '-e', 'setInterval(() => {}, 1000)'];
 
   test('says what is watched and what is not, every line once, in the language of the terminal', async (t) => {
-    const packages = { dependencies: { pg: '8', '@prisma/client': '7', react: '19' }, devDependencies: { mongodb: '6', 'drizzle-orm': '1' } };
+    const packages = { dependencies: { pg: '8', '@prisma/client': '7', react: '19' }, devDependencies: { redis: '6', 'drizzle-orm': '1' } };
     for (const [language, lines] of [
-      ['tr_TR.UTF-8', ['izlenecek: pg, Drizzle, Prisma; izlemediğim paketler: mongodb', 'bu Prisma sürümü izlenmiyor', 'HTTPS (HTTP/2) sunucusu izlenmiyor', 'izleniyor: pg 8.23.1']],
-      ['en_US.UTF-8', ['will watch: pg, Drizzle, Prisma; packages I do not watch: mongodb', 'this version of Prisma is not watched', 'the HTTPS (HTTP/2) server is not watched', 'watching: pg 8.23.1']],
+      ['tr_TR.UTF-8', ['izlenecek: pg, Drizzle, Prisma; izlemediğim paketler: redis', 'bu Prisma sürümü izlenmiyor', 'HTTPS (HTTP/2) sunucusu izlenmiyor', 'izleniyor: pg 8.23.1']],
+      ['en_US.UTF-8', ['will watch: pg, Drizzle, Prisma; packages I do not watch: redis', 'this version of Prisma is not watched', 'the HTTPS (HTTP/2) server is not watched', 'watching: pg 8.23.1']],
     ]) {
       const app = await project(t, { 'package.json': packages });
       const { tell } = await otherTerminal(t, app);
       const terminal = app.run(wait, { env: { LC_ALL: language } });
-      await tell(['pg 8.23.1', true], ['http', true], ['mongodb', false], ['pg 8.23.1', true], ['Prisma', false], ['http2', false]);
+      await tell(['pg 8.23.1', true], ['http', true], ['redis', false], ['pg 8.23.1', true], ['Prisma', false], ['http2', false]);
       await until(() => terminal.lines().length >= lines.length, 'the lines');
       assert.deepEqual(terminal.lines(), lines);
       assert.equal(terminal.out, '');
@@ -623,13 +623,13 @@ setInterval(() => {}, 1000);` };
   });
 
   test('a library that only a package further down loads is named too, once', async (t) => {
-    const app = await project(t, { 'package.json': { dependencies: { mongoose: '8' } },
-      'packages/api/node_modules/mongodb/index.js': 'module.exports = {};', 'packages/api/node_modules/mongoose/index.js': 'module.exports = {};',
-      'packages/api/server.cjs': "require('mongodb'); require('mongoose'); console.log('loaded yes'); setInterval(() => {}, 1000);" });
+    const app = await project(t, { 'package.json': { dependencies: { ioredis: '8' } },
+      'packages/api/node_modules/redis/index.js': 'module.exports = {};', 'packages/api/node_modules/ioredis/index.js': 'module.exports = {};',
+      'packages/api/server.cjs': "require('redis'); require('ioredis'); console.log('loaded yes'); setInterval(() => {}, 1000);" });
     const terminal = app.run(['node', '-e', "for (const _ of [1, 2]) child_process.fork('packages/api/server.cjs')"]);
     await terminal.said('loaded');
     await until(() => terminal.lines().length > 1, 'the lines');
-    assert.deepEqual(terminal.lines(), ['packages I do not watch: mongoose', 'packages I do not watch: mongodb']);
+    assert.deepEqual(terminal.lines(), ['packages I do not watch: ioredis', 'packages I do not watch: redis']);
   });
 
   test('an HTTP/2 server, imported by name as Vite does: one line, and it counts as seen', async (t) => {

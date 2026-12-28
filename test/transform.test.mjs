@@ -217,13 +217,13 @@ test('Prisma asks the tool first and goes on alone when it has no answer', () =>
 test('a library that cannot be watched is named', () => {
   assert.equal(unwatched('/p/node_modules/@prisma/client/runtime/client.js', 'class A {}'), 'Prisma');
   assert.equal(unwatched('/p/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js', ''), null);
-  assert.equal(unwatched('C:\\p\\node_modules\\mongodb\\lib\\index.js', ''), 'mongodb');
+  assert.equal(unwatched('C:\\p\\node_modules\\redis\\lib\\index.js', ''), 'redis');
   assert.equal(unwatched('/p/node_modules/pg/lib/client.js', ''), null);
 });
 
 test('the packages that cannot be watched', () => {
   assert.deepEqual([...UNWATCHED].sort(), ['@libsql/client', '@neondatabase/serverless', '@supabase/supabase-js',
-    'ioredis', 'mongodb', 'mongoose', 'pg-native', 'redis']);
+    'ioredis', 'pg-native', 'redis']);
   for (const name of UNWATCHED) {
     assert.equal(unwatched(`/p/node_modules/${name}/lib/index.js`, ''), name);
     assert.equal(unwatched(`/p/node_modules/.pnpm/${name.replace('/', '+')}@1.0.0/node_modules/${name}/index.js`, ''), name);
