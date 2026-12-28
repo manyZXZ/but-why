@@ -27,7 +27,7 @@ const told = new Map<string, boolean>();
 function tell(library: string, known: boolean, file: string): void {
   if (told.get(library) === false || told.get(library) === known) return;
   told.set(library, known);
-  send({ t: 'watching', name: known ? withVersion(library, file) : library, known });
+  send({ t: 'watching', name: known || library === 'postgres.js' ? withVersion(library, file) : library, known });
 }
 
 const parts = new Set<string>();                             // of Drizzle, that this process has loaded

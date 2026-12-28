@@ -131,8 +131,10 @@ describe('Mongoose', { skip: noMongo }, () => {
       for (const seen of [watched, plain]) seen.commands.sort();                 // several are on their way at once
       for (const seen of [watched, plain]) seen['a hook after insertMany'].stack = seen['a hook after insertMany'].stack.replace(/<computed>\.then|_this\.\$__collection\.insertMany\.then/, 'then');
       assert.deepEqual(watched, plain);
-      const said = byStep('mongoose-more.mjs', events);
-      assert.deepEqual(Object.fromEntries(Object.keys(MORE).map((name) => [name, said[name]])), MORE);
+      // `populate` asks for several at once: `2 x …` is two of them in a row.
+      const eachOnce = (all) => all.replace(/(\d) x ([^;]*)/g, (_, times, one) => Array(Number(times)).fill(one).join('; '));
+      const said = byStep('mongoose-more.mjs', events), inOrder = (all) => all.split('; ').sort().join('; ');
+      assert.deepEqual(Object.fromEntries(Object.keys(MORE).map((name) => [name, name === 'populate, deep' ? inOrder(eachOnce(said[name])) : said[name]])), { ...MORE, 'populate, deep': inOrder(eachOnce(MORE['populate, deep'])) });
       assert.deepEqual(events.filter(({ t }) => t === 'tx').map(({ state }) => state), ['rollback', 'rollback', 'commit', 'rollback', 'commit', 'rollback', 'commit']);
     });
 

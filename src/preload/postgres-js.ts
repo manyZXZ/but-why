@@ -110,7 +110,8 @@ function runs(query: Query, isAgain: boolean): void {
   const known = born.get(query);
   if (!known) return;
   if (!isAgain) asked.set(query, { ...known, call: callNow(known.call) });
-  const [done, failed] = 'fulfil' in query ? ['fulfil', 'fail'] as const : ['resolve', 'reject'] as const;
+  const ownCursor = query.cursorFn && Object.hasOwn(query, 'resolve');
+  const [done, failed] = 'fulfil' in query && !ownCursor ? ['fulfil', 'fail'] as const : ['resolve', 'reject'] as const;
   hear(query, done, (result) => answered(query, null, result));
   hear(query, failed, (error) => answered(query, error || new Error('unknown')));
   // The app gets these rows long before the end. They come from the socket, which belongs to no request.

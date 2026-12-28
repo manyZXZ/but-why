@@ -38,6 +38,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ### postgres.js
 
+- From 3.3. An older one is named in the terminal as not watched.
 - COPY streams, `describe()` and `subscribe` are not reported. The values of `.raw()` are not told.
 - A cursor that is left early has no row count.
 - With a `transform.row` of your own, only values under the column's own name are known.
@@ -49,7 +50,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ### SQLite
 
-- Tested with `better-sqlite3` 13.2.0. Of 11 and 12 only the JavaScript was tried, on the binary of 13.
+- Tested with `better-sqlite3` 13.2.0 and 12.11.1. Of 11 only the JavaScript was tried, on the binary of 13.
 - The tool costs about 8 µs per statement, and up to 25 µs while other things run.
 - Databases attached on a connection with `verbose` are not known. For a database in memory that was opened with `verbose`, no values can be shown.
 - For a database in memory, the current value can only be read while no transaction is open.
@@ -93,6 +94,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A write that does not name the `_id` is tied to its document only through a unique index over all fields it names. Until Mongoose has made that index, the write counts for the collection.
 - Without a replica set, a delete by such a key does not name its document.
 - A document made in the same transaction is not found by its unique key.
+- Events after a write that is found by a unique key wait for the answer of the server, at most 2 s. On a distant server with many writes, some documents stay unknown.
+- If only a `name` stands beside a value that the schema fills in because the document lacks the field, another document with this value can be named, as a weak match.
 - Up to 200 documents of a cursor and 200 writes of one command are looked at.
 - A write with `w: 0` has no counts.
 - Encrypted fields are not shown. With client-side encryption, a proxy or OIDC there are no current values.
