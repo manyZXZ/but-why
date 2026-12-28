@@ -31,6 +31,7 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
   held: Scalar[];
   /** Only where React did not make the text and it stands in a list: the texts that no other row of that list has, for each list around it, from the inside out. */
   beside?: string[][];
+  row?: string[][];                                          // all texts of these rows, in their order
   single: boolean }                                          // the page has the record with the value, but in no list, and no React key names it; or a list around the text has lost it
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.

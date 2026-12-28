@@ -60,7 +60,7 @@ class Match {
 
   /** The rows that the text stands in, by table, if the words beside it name them. */
   private get named(): Map<string, Set<string>> {
-    return this.ownNamed ??= this.shown.beside?.length ? namesOfPage(this.pageRequests, () => this.reads).rowsIn(this.shown.beside) : new Map();
+    return this.ownNamed ??= this.shown.beside?.length ? namesOfPage(this.pageRequests, () => this.reads).rowsIn(this.shown.beside, this.shown.row) : new Map();
   }
 
   /** Without the cells of the other rows in such a table. */

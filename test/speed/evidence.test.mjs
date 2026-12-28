@@ -75,3 +75,33 @@ for (const [what, name, options, row, isCut] of [
   assert.deepEqual([first.row, cut], [row, isCut]);
   assert.ok(ms < LIMIT_MS, `${Math.round(ms)} ms`);
 });
+
+const NO_REACT_MS = 50;
+const words = (row, column) => `<td>${column % 2 ? row * column % 97 : `Word ${row} ${column}`}</td>`;
+// `found`: whether the rows are told apart. Above the limit of texts nothing is said about them.
+for (const [what, html, found] of [
+  ['5,000 rows with 10 columns', () => `<table>${Array.from({ length: 5_000 }, (_, row) => `<tr>${Array.from({ length: 10 }, (_, column) => words(row, column)).join('')}</tr>`).join('')}</table>`, true],
+  ['20,000 rows with 10 columns', () => `<table>${Array.from({ length: 20_000 }, (_, row) => `<tr>${Array.from({ length: 10 }, (_, column) => words(row, column)).join('')}</tr>`).join('')}</table>`, false],
+  ['300 rows, 400 elements deep', () => '<div>'.repeat(400) + Array.from({ length: 300 }, (_, row) => `<div>Row ${row} <b>5</b></div>`).join('') + '</div>'.repeat(400), true],
+  ['400 lists in each other', () => Array.from({ length: 400 }, (_, level) => `<div><p>Row ${level} <b>5</b></p><p>${level}</p>`).join('') + '</div>'.repeat(400), true],
+]) test(`the rows of 300 texts without React, ${what}: less than ${NO_REACT_MS} ms`, async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.setContent(html());
+  await page.addScriptTag({ content: scripts[1] });
+  const { times, rows } = await page.evaluate(() => {
+    const texts = [], walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, ({ data }) => (/^\d+$/.test(data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP)), times = [];
+    while (texts.length < 300 && walker.nextNode()) texts.push(walker.currentNode);
+    let rows;
+    for (let press = 0; press < 5; press++) {
+      const start = performance.now();
+      collector.beginSearch();
+      rows = texts.map((node) => collector.evidenceFor(node, node.data, ['en-US'], []).beside);
+      times.push(performance.now() - start);
+    }
+    return { times: times.sort((a, b) => a - b), rows: rows.filter(Boolean).length };
+  });
+  t.diagnostic(`${times.map(Math.round).join(', ')} ms, ${rows} rows told apart`);
+  assert.equal(rows > 0, found);
+  assert.ok(times[2] < NO_REACT_MS, `${Math.round(times[2])} ms`);
+});

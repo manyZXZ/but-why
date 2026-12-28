@@ -799,8 +799,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  const beside = start ? [] : search.rows.around(node);
-  return { ...(beside.length && { beside }), evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
+  const lists = start ? [] : search.rows.around(node);
+  return { ...(lists.length && { beside: lists.map(({ beside }) => beside), row: lists.map(({ row }) => row) }), evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();
