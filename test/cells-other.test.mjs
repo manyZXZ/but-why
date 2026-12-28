@@ -70,6 +70,8 @@ check('mysql', mysql, [
   // What the column makes of it
   ['update kinds set code = ?, kind = 2, day = ? where id = 1', [12, '2026-12-28'], { count: 1 }, { writes: ['kinds.1.code 12', 'kinds.1.kind ? 2', 'kinds.1.day 2026-12-28'] }],
   ['update users set active = 1 where id = ?', [ID], { count: 1, catalog: marked(mysql, 'users', 'onUpdate', false) }, { writes: [`users.${ID}.active true`] }],
+  // A UUID in capitals finds the one in small letters
+  ['update users set coins = 5 where id = ?', [ID.toUpperCase()], { count: 1 }, { tables: ['change users coins,updated_at 1'] }],
   ['truncate table items', [], { count: 0 }, { tables: ['change items * ?'] }],
   ['call pay(1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
   ['select n from items where id = 1 union select user_id from members', [], { columns: 'n', rows: [[1]] }, {}],
@@ -82,6 +84,8 @@ check('sqlite', sqlite, [
   ['update users set coins = :coins where id = :id', [5, 'u1'], { count: 1, names: ['coins', 'id'] }, { writes: ['users.u1.coins 5'] }],
   ['update users set name = ? where id = ?', [5, 'u1'], { count: 1 }, { writes: ['users.u1.name ? 5'] }],
   ['update users set coins = 1 where id = ?', [5], { count: 1 }, { tables: ['change users coins 1'] }],
+  // Only letters from A to Z are the same in any case
+  ['update loose set "Ö" = 5 where id = 1', [], { count: 1 }, { writes: ['loose.1.Ö 5'] }],
   // get() of better-sqlite3 gives one row and no count
   ['update users set coins = 5 where id = ? returning coins', ['u1'], { columns: 'users.coins', rows: [[5]], count: null }, { writes: ['users.u1.coins 5'], reads: ['users.u1.coins 5'] }],
   ['update users set coins = 5 returning coins', [], { columns: 'users.coins', rows: [[5]], count: null }, { reads: ['users.null.coins 5'], tables: ['change users coins ?'] }],

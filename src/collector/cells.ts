@@ -46,7 +46,7 @@ export class Tables {
 
   /** The column with this name. Only Postgres tells `Name` from `name`. */
   column(table: Table | null | undefined, name: string): CatalogColumn | undefined {
-    return table?.columns.find(({ column }) => column === name || this.catalog.dialect !== undefined && column.toLowerCase() === name.toLowerCase());
+    return table?.columns.find(({ column }) => column === name) ?? (this.catalog.dialect && table?.columns.find(({ column }) => column.toLowerCase() === name.toLowerCase()));
   }
 
   /** Whether a text means this table by this name. */
@@ -111,8 +111,8 @@ const FIRST_OWN_ID = 16_384;
 const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
 
 const looksLikeWrite = (text: string) => /^(?:\s|--.*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(insert|update|delete|merge|replace)\b/i.test(text);
-/** A text that nobody writes in other letters: it has none, or a program made it, as it makes a UUID, a CUID or a Nano ID. */
-const hasOneSpelling = (text: string) => /^[!-@[-`{-~]*$/.test(text) || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(text) || /^(?=.*\d)[a-z\d]{20,}$/i.test(text) || /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w-]{21}$/.test(text);
+/** A text that nobody writes in other letters: it has none, or a program made it, as it makes a UUID, a CUID or a Nano ID. Some programs write a UUID in capitals, and others then make small ones of them. */
+const hasOneSpelling = (text: string) => /^[!-@[-`{-~]*$/.test(text) || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(text) || /^(?=.*\d)[a-z\d]{20,}$/i.test(text) || /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w-]{21}$/.test(text);
 /** Whether a column that is equal to this value holds it in the same letters. To `citext` others are equal too, and in MySQL to nearly every text. */
 export const isSpelled = ({ type, anyCase }: CatalogColumn, value: unknown): boolean => type !== 'citext' && (!anyCase || hasOneSpelling(String(value)));
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
