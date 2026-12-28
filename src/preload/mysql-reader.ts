@@ -5,7 +5,7 @@ import type { Catalog, CatalogColumn, Cell, Scalar } from '../shared/protocol.js
 import { cutsOff, roundsUp } from '../shared/rules.js';
 import { systemTexts } from '../shared/text.js';
 import { isPlainMode } from './mysql-text.js';
-import { addReader, classOf, KEEP, LIMIT, overOneLine, ownSocketOf, sayNothing, take, type Ask, type Questions, type Stream } from './reader.js';
+import { addReader, classOf, KEEP, letGo, LIMIT, overOneLine, ownSocketOf, sayNothing, take, type Ask, type Questions, type Stream } from './reader.js';
 
 export interface MysqlConfig { host?: string; port?: number; user?: string; database?: string; socketPath?: string; stream?: Stream | object }
 interface Connection extends EventEmitter {
@@ -57,7 +57,7 @@ export function askMysql(app: object, database: string | null, isMaria: boolean)
     const end = new Promise<void>((resolve) => { connection.stream.once('close', resolve); });
     connection.on('error', closed).on('end', closed);        // an error nobody listens to would end the app
     connection.stream.once('close', closed);
-    connection.stream.unref?.();
+    letGo(connection.stream);
     const run = async (sql: string, params: Scalar[] = []): Promise<Scalar[][]> => {
       isAsking = true;
       try {

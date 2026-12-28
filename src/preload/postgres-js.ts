@@ -7,7 +7,7 @@ import { bindContext, callNow, current, originOf, runInRequest, takeCall, tick, 
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { beginsElsewhere, failureOf, follow, introduced, MAX_ROWS, statementsOf, stored, tableOf, txWord, zoneOf, type Session } from './pg.js';
-import { addReader, inTime, isFree, LIMIT, noWay, overOneLine, sayNothing, tryAgain, wayThrough, type Ask } from './reader.js';
+import { addReader, inTime, isFree, letGo, LIMIT, noWay, overOneLine, sayNothing, tryAgain, wayThrough, type Ask } from './reader.js';
 import { SearchPath } from './search-path.js';
 
 // What this file reads from the objects of postgres.js. In version 3 the text and the types stand in `string` and `statement`, in version 4 in `built`.
@@ -325,7 +325,7 @@ function askPostgresJs(Postgres: Factory, app: Options): Ask {
       const i = tries++ % host.length;
       own = way ? await way(...args) : dial(path, typeof args[1] === 'string' ? args[1] : host[i]!, typeof args[2] === 'number' ? args[2] : port[i] ?? port[0]!);
       if (way && !isFree(own)) throw refused = noWay(systemTexts().tool.oneSocket);
-      own.unref?.();                                         // a tunnel may not have it
+      letGo(own);
       return own;
     };
     // Text stays text, whatever the app has set. `shared`: these options are complete, and nothing is looked up again.

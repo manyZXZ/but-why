@@ -495,6 +495,12 @@ export function take(socket: unknown): unknown {
   return socket;
 }
 
+/** This socket does not keep the app alive. A tunnel may not have `unref`. Node tries each address of a name with a new handle, so the one that got through is let go too. */
+export function letGo(socket: { unref?(): unknown; once?(event: 'connect', listener: () => void): unknown }): void {
+  socket.unref?.();
+  socket.once?.('connect', () => { socket.unref?.(); });
+}
+
 /**
  * The function of the app, for a connection of our own. It may have one socket for all, and to touch that would cut off the
  * app. So the tool leaves alone what a client of the app has got, or what somebody reads from already, and does not ask again.

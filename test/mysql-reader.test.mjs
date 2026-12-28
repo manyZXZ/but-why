@@ -1,6 +1,7 @@
 // What the tool asks a real MySQL server itself, and whether what it says about a value is what the server holds.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import net from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
@@ -280,6 +281,20 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
     assert.ok(kinds.includes('sql'));
     assert.ok(kinds.includes('catalog') || Number(stdout) > 490, `it ended after ${stdout} ms without the catalog, and may stay 500`);
     await until(async () => (await db.lines()) === 0, 'the end of all connections', 3_000);
+  });
+
+  // `localhost` has two addresses, and the first one may lead nowhere.
+  for (const host of ['127.0.0.1', 'localhost']) test(`a server that never answers the tool does not hold up the end of a script: ${host}`, async (t) => {
+    const db = await database(t), collector = await startCollector(t), sockets = [];
+    const gate = net.createServer((client) => {
+      sockets.push(client.on('error', () => {}));
+      if (sockets.length === 1) client.pipe(net.connect(server.port, '127.0.0.1').on('error', () => {})).pipe(client);       // the app comes first
+    }).listen(0, '127.0.0.1');
+    await once(gate, 'listening');
+    t.after(() => { gate.close(); for (const socket of sockets) socket.destroy(); });
+    const { stdout } = await promisify(execFile)('node', ['test/fixtures/reader/mysql.mjs'], { env: { ...process.env, ...watchedEnv(collector, process.cwd()), WAY: 'script', MYSQL_URL: db.url.replace(`127.0.0.1:${server.port}`, `${host}:${gate.address().port}`) } });
+    assert.ok(Number(stdout) < 1_500, `${stdout} ms`);
+    assert.equal(sockets.length, 2, 'the tool did ask');
   });
 
   test('a refused connection leaves the app alone, says so once and works later', async (t) => {

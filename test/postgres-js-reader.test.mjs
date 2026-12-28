@@ -220,7 +220,8 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
     assert.deepEqual(app.output, []);
   });
 
-  test('a database that never answers the tool does not hold up the app, nor the end of a script', async (t) => {
+  // `localhost` has two addresses, and the first one may lead nowhere.
+  for (const host of ['127.0.0.1', 'localhost']) test(`a database that never answers the tool does not hold up the app, nor the end of a script: ${host}`, async (t) => {
     const db = await database(), gate = await startGate(t, db.url), collector = await startCollector(t);
     gate.mute = true;
     const script = `const { default: postgres } = await import('./test/fixtures/postgres-js.mjs');
@@ -230,7 +231,7 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
       await sql.end();
       process.stdout.write(String(coins));`;
     let told;
-    const child = execFile(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: gate.url, LIBRARY } });
+    const child = execFile(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: gate.url.replace('127.0.0.1', host), LIBRARY } });
     child.stdout.on('data', (part) => { told = { part, at: performance.now() }; });
     assert.deepEqual(await once(child, 'exit'), [0, null]);
     assert.equal(told.part, '50');
