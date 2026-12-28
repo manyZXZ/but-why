@@ -402,6 +402,7 @@ test('a file without a map: old code of it, and the text of a loader', async () 
   keepSource(file, text);
   assert.deepEqual(lines(), [2, 6], 'it has as many lines');
   await writeFile(file, typed.replaceAll('one', 'three'));
+  await utimes(file, Date.now() / 1_000 + 1, Date.now() / 1_000 + 1);     // two saves in one tick of the clock count as one
   assert.deepEqual(lines(), [null, null], 'as many lines, but an edit in between');
   await writeFile(file, typed);
   keepSource(file, `"use strict";\n${text}`);
