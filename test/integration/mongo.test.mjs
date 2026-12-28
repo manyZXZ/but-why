@@ -39,7 +39,7 @@ async function startPanel(set, { watched = true } = {}) {
     removeLater(folder);
     const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-panel-'));
     removeLater(temp);
-    const name = `panel_${set}`, [port, web] = await Promise.all([freePort(), freePort()]);
+    const name = `panel_${set}${watched ? '' : '_alone'}`, [port, web] = await Promise.all([freePort(), freePort()]);
     const env = { ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8', NO_COLOR: '1',
       MONGO_URL: mongo.url(name), PORT: String(port), WEB_PORT: String(web) };
     const child = watched ? startInTerminal(`"${process.execPath}" "${cli}" npm run dev`, { cwd: folder, env })
@@ -68,6 +68,19 @@ async function startPanel(set, { watched = true } = {}) {
     await stop();
     throw error;
   }
+}
+
+/** What the API answers to a list of calls, one after the other and some at the same time. Ids and times differ from run to run. */
+async function callAll({ port }) {
+  const said = [], call = async (method, address, body) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/${address}`, { method, ...(method === 'POST' && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }) });
+    const { headers, status } = response, text = (await response.text()).replace(/"[\da-f]{24}"/g, '"id"').replace(/"\d{4}-\d\d-\d\dT[\d:.]+Z"/g, '"time"');
+    return `${method} ${address}: ${status} ${headers.get('content-type')} ${text}`;
+  };
+  for (const step of [['GET', 'guild?guild=g20'], ['GET', 'guild?guild=nobody'], ['POST', 'guild/prefix?guild=g20', { prefix: '?' }], ['POST', 'guild/prefix?guild=g20', { prefix: 'too long' }], ['POST', 'guild/language?guild=g20', { language: 'tr' }],
+    ['POST', 'guild/channel?guild=g20', { channel: 'lounge' }], ['GET', 'guild?guild=g20'], ['POST', 'guild/warn?guild=g20', { warning: 'no id' }], ['POST', 'guild/prefix?guild=nobody', { prefix: '?' }], ['POST', 'guild/language?guild=nobody', { language: 'tr' }],
+    ['POST', 'user/daily?user=u20'], ['POST', 'user/daily?user=nobody'], ['POST', 'user/gift?user=u20', { to: 'nobody' }], ['POST', 'user/gift?user=u20', { to: 'u19' }], ['POST', 'user/title?user=u20', { title: 'Newcomer' }], ['GET', 'user?user=u20'], ['GET', 'user?user=u19']]) said.push(await call(...step));
+  return [...said, ...await Promise.all(Array.from({ length: 20 }, (_, index) => call('GET', `user?user=u${index % 2 ? 20 : 19}`)))];
 }
 
 // ---- The person
@@ -403,8 +416,8 @@ const healthy = {
 };
 
 const versions = [
-  { set: 'mongoose9', names: ['mongodb 7.9.0', 'Mongoose 9.13.7'], pages: { ...bugs, ...healthy } },
-  { set: 'mongoose8', names: ['mongodb 6.20.0', 'Mongoose 8.24.15'], pages: bugs },
+  { set: 'mongoose9', names: ['MongoDB 7.9.0', 'Mongoose 9.13.7'], pages: { ...bugs, ...healthy } },
+  { set: 'mongoose8', names: ['MongoDB 6.20.0', 'Mongoose 8.24.15'], pages: bugs },
 ];
 
 describe('a bot with a web panel, started with npm run dev and concurrently', { concurrency: 2, skip: noMongo }, () => {
@@ -419,7 +432,15 @@ describe('a bot with a web panel, started with npm run dev and concurrently', { 
       await open(t, app, '/');
       const own = () => app.lines().filter((line) => line.includes('but-why: '));
       await until(() => own().length >= 3, 'the lines of the tool');
-      assert.deepEqual(own(), ['but-why: will watch: mongodb, Mongoose', `but-why: watching: ${names.join(', ')}`, 'but-why: ready: hold Alt on the page and click a value']);
+      assert.deepEqual(own(), ['but-why: will watch: MongoDB, Mongoose', `but-why: watching: ${names.join(', ')}`, 'but-why: ready: hold Alt on the page and click a value']);
+    });
+
+    if (set === 'mongoose9') test('the app answers and prints the same as without the tool', { timeout: 60_000 }, async (t) => {
+      const alone = await startPanel(set, { watched: false });
+      t.after(() => alone.stop());
+      const printed = ({ lines }) => lines().filter((line) => line.startsWith('[bot] ') && !line.includes('but-why: '));
+      assert.deepEqual(await callAll(app), await callAll(alone));
+      assert.deepEqual(printed(app), printed(alone));
     });
 
     test('Ctrl+C ends the bot, the web side and the tool', { timeout: 60_000 }, async () => {
