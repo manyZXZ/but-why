@@ -217,18 +217,20 @@ class Sqlite implements Questions {
       const numbered = new Set((ask(`select m.name from ${master} m where m.type = 'table' and not exists (select 1 from pragma_index_list(m.name, ?) where origin = 'pk')`, inside) as [string][])
         .map(([name]) => name));
       // The key of a row may then be written in other letters than the row has it.
-      const inAnyCase = new Set((ask(`select m.name, x.name from ${master} m join pragma_index_list(m.name, ?) l join pragma_index_xinfo(l.name, ?) x
-        where m.type = 'table' and l.origin = 'pk' and x.key = 1 and x.coll <> 'BINARY' collate nocase`, inside, inside) as [string, string][]).map((names) => names.join('\n')));
+      const collations = new Map((ask(`select m.name, x.name, x.coll from ${master} m join pragma_index_list(m.name, ?) l join pragma_index_xinfo(l.name, ?) x
+        where m.type = 'table' and l.origin = 'pk' and x.key = 1 and x.coll <> 'BINARY' collate nocase`, inside, inside) as [string, string, string][]).map(([table, column, collation]) => [`${table}\n${column}`, collation.toLowerCase()]));
+      const hasMoreKeys = new Set((ask(`select distinct m.name from ${master} m join pragma_index_list(m.name, ?) l where m.type = 'table' and l."unique" and l.origin <> 'pk'`, inside) as [string][]).map(([name]) => name));
       const triggered = bitsOf(ask(`select tbl_name, sql from ${master} where type = 'trigger'`) as [string, string][]);
       const texts = new Map(rows.some((row) => row[8] > 1n) ? ask(`select name, sql from ${master} where type = 'table'`) as [string, string][] : []);
       const tables = new Map<string, ColumnRow[]>();
       for (const row of rows) tables.set(row[0], [...tables.get(row[0]) ?? [], row]);
       return [...tables].map(([table, columns]) => columns.map(([, kind, isWithoutRowId, isStrict, id, column, type, place, hidden]): CatalogColumn => {
         const isNumber = place > 0n && !isWithoutRowId && /^integer$/i.test(type) && numbered.has(table) && columns.filter((one) => one[7] > 0n).length === 1;
-        const kindOf = isNumber ? 'int8' : inAnyCase.has(`${table}\n${column}`) ? 'citext' : typeOf(type, isStrict > 0n);
+        const collation = collations.get(`${table}\n${column}`), kindOf = isNumber ? 'int8' : collation && collation !== 'nocase' ? 'citext' : typeOf(type, isStrict > 0n);
+        const onlyKey = kind === 'table' && columns.some((one) => one[7] > 0n) && !hasMoreKeys.has(table);
         return { tableId: 0, schema, table, columnId: Number(id) + 1, column, type: kindOf, primaryKey: place > 0n, modifier: -1,
           generated: hidden > 1n && kind === 'table' ? sourcesOf(column, columns.map((one) => one[5]), texts.get(table) ?? '') : null, view: kind === 'view',
-          triggered: triggered.get(table.toLowerCase()) ?? 0, ...(isNumber && { auto: true as const }) };
+          triggered: triggered.get(table.toLowerCase()) ?? 0, ...(isNumber && { auto: true as const }), ...(collation === 'nocase' && { anyCase: true as const }), ...(onlyKey && { onlyKey: true as const }) };
       }));
     });
   }
