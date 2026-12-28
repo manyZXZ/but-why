@@ -32,6 +32,7 @@ export interface CatalogColumn { tableId: number; schema: string; table: string;
   triggered: number;                                         // of the table: what a trigger can change or stop before it happens to a row, added up: 4 insert, 8 delete, 16 update
   auto?: true;                                               // MySQL and SQLite number new rows by this column, see `newId` of an SqlEvent
   anyCase?: true;                                            // to the database a text in other letters is the same one, like `A` and `a`
+  labels?: string[];                                         // of an enum of MySQL, which takes them in any letters and writes them as they stand here
   onUpdate?: true;                                           // MySQL puts the time into it when an UPDATE changes the row: ON UPDATE CURRENT_TIMESTAMP
   onlyKey?: true }                                           // of the table, MySQL and SQLite: only its primary key is unique, so a new row can meet no other row than the one with its key
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];

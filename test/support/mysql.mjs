@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,7 @@ export async function startMysql({ options = [] } = {}) {
   const pool = mysql.createPool({ ...settings, database: 'shop', connectionLimit: 2 });
   return {
     url: `mysql://root@127.0.0.1:${port}/shop`, port,
+    ca: await readFile(path.join(folder, 'data', 'ca.pem'), 'utf8'),                    // who has a password needs TLS, and the server makes its own certificate
     sql: (text, params) => pool.query(text, params),
     async stop() {
       await pool.end();
