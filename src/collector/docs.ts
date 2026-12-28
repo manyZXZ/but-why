@@ -1,5 +1,5 @@
 import type { AnyStep, DocsEvent, DocValue, DocWrite, Step } from '../shared/docs.js';
-import { lastName, pathOf, patternOf } from '../shared/docs.js';
+import { covers, lastName, pathOf, patternOf } from '../shared/docs.js';
 import type { Catalog, Cell, CellChanges, RowKey, Scalar, Seen, TableName, TableWrite } from '../shared/protocol.js';
 import { isOtherState, MOST_ROWS } from './cells.js';
 import { amountOf } from './stored.js';
@@ -102,7 +102,7 @@ class DocCells {
   readonly seen: Seen;
   readonly table: TableName;
 
-  constructor(readonly event: DocsEvent, db: string, readonly shapeOf: (cell: Cell) => Shape) {
+  constructor(readonly event: DocsEvent, db: string, private readonly shapeOf: (cell: Cell) => Shape) {
     const { requestId, site, at, database, collection, error, writes } = event;
     this.seen = { requestId, site, at };
     this.table = { db, schema: database, table: collection, dialect: 'mongodb' };
@@ -140,6 +140,13 @@ class DocCells {
     } else each(steps, value);
   }
 
+  /** A write before this one in the same operation may have changed what the history knows. */
+  shapeNow(cell: Cell): Shape {
+    const shape = this.shapeOf(cell), { writes, tableWrites } = this.changes, id = cell.key?._id;
+    if (!writes.some(({ cell: { key } }) => key?._id === id) && !tableWrites.some(({ key }) => key === null || key._id === id)) return shape;
+    return Array.isArray(shape) ? 'list' : undefined;
+  }
+
   toTable(how: TableWrite['how'], rows: number | null, { columns = null, key = null, zeroIsFine = false }: Partial<Pick<TableWrite, 'columns' | 'key' | 'zeroIsFine'>>): void {
     this.changes.tableWrites.push({ ...this.seen, table: this.table, columns, rows, zeroIsFine, key, how });
   }
@@ -153,10 +160,12 @@ class DocumentWrite {
   private readonly before: DocValue | undefined;             // the document as it was before or after this write, if it came back
   private readonly after: DocValue | undefined;
   private readonly conditions: Condition[];
+  private readonly first: number;                            // where the cells of this write begin
   private readonly doubts = new Set<string>();               // what may have changed in a way that nobody knows
 
   constructor(private readonly all: DocCells, private readonly write: DocWrite) {
     const { event } = all, { does, returned } = write, id = idText(write.row ?? undefined);
+    this.first = all.changes.writes.length;
     this.conditions = conditionsIn(write.filter);
     const asked = idText(this.conditions.find(({ path, is }) => path === '_id' && is)?.value);
     this.key = id === null ? null : { _id: id };
@@ -294,7 +303,7 @@ class DocumentWrite {
 
   private idsAt(steps: Step[]): Ids | undefined {
     if (this.isNew) return [];
-    const back = valueAt(this.before, steps), column = pathOf(steps), shape = isList(back) ? idsOf(back.list) : column === null ? undefined : this.all.shapeOf(this.cell(column));
+    const back = valueAt(this.before, steps), column = pathOf(steps), shape = isList(back) ? idsOf(back.list) : column === null ? undefined : this.all.shapeNow(this.cell(column));
     return Array.isArray(shape) ? shape : undefined;
   }
 
@@ -329,7 +338,11 @@ class DocumentWrite {
   }
 
   private wipe(steps: Step[], how: Wipe['how'] = 'literal'): void {
-    this.all.changes.wipes.push({ ...this.all.seen, cell: this.cell(patternOf(steps)), how, ranAt: this.all.event.at });
+    const { changes, seen, event } = this.all, place = patternOf(steps), nothing = how === 'deleted' ? undefined : null;
+    // Also what a write before this one in the same operation had put there.
+    const earlier = changes.writes.slice(0, this.first).filter(({ cell: { key, column } }) => key?._id === this.key!._id && column !== '_id' && covers(place, column));
+    for (const { cell } of earlier) changes.writes.push({ ...seen, cell, value: nothing, stored: nothing, how, ranAt: event.at });
+    changes.wipes.push({ ...seen, cell: this.cell(place), how, ranAt: event.at });
   }
 
   private cell(column: string): Cell {
@@ -376,7 +389,7 @@ class DocumentWrite {
     }
     if (!/^(?:0|[1-9]\d*)$/.test(part) || part.length > LONGEST_PLACE || this.isNew) return [part];
     const isKnown = this.key !== null && !steps.some((step) => typeof step === 'object' && !('id' in step)), column = isKnown ? pathOf(steps as Step[]) : null;
-    const shape = isList(node) ? idsOf(node.list) : isDoc(node) ? 'doc' : column === null ? undefined : this.all.shapeOf(this.cell(column));
+    const shape = isList(node) ? idsOf(node.list) : isDoc(node) ? 'doc' : column === null ? undefined : this.all.shapeNow(this.cell(column));
     if (shape === 'doc') return [part];
     if (shape === 'list') return [{ any: true }];
     if (!shape || shape === 'value') return [part, { any: true }];
@@ -388,7 +401,7 @@ class DocumentWrite {
     if (!part.startsWith('$[') || !('id' in (step as object))) return false;
     if (isList(node)) return !idsOf(node.list).includes((step as { id: string }).id);
     const column = pathOf([...steps, step] as Step[]);
-    return column === null || this.key === null || this.all.shapeOf(this.cell(column)) !== 'doc';
+    return column === null || this.key === null || this.all.shapeNow(this.cell(column)) !== 'doc';
   }
 
   /** The element that the filter has found in this list, if it asks for its `_id` and for nothing else in it. With a second list in the filter, `$` may be a place in that one. */
@@ -402,7 +415,7 @@ class DocumentWrite {
   /** This field is known to be no list, and to be in none. */
   private isSingle(path: string): boolean {
     const doc = this.before ?? this.after;
-    return path === '_id' || scalarOf(valueAt(doc, path.split('.'))) !== undefined || (this.key !== null && this.all.shapeOf(this.cell(path)) === 'value');
+    return path === '_id' || scalarOf(valueAt(doc, path.split('.'))) !== undefined || (this.key !== null && this.all.shapeNow(this.cell(path)) === 'value');
   }
 
   /** The element that `arrayFilters` calls by this name. */

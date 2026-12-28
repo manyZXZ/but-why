@@ -708,8 +708,7 @@ export class HistoryStore implements History {
       if (known && isDeepStrictEqual(known.ids, ids)) {
         known.by.add(requestId!);
         if (known.by.size > MOST_SEEN) known.by.delete(first(known.by)!);
-      }
-      else row.lists.set(cell.column, { ids, by: new Set([requestId!]) });
+      } else row.lists.set(cell.column, { ids, by: new Set([requestId!]) });
     }
   }
 

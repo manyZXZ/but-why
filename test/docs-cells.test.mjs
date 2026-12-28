@@ -142,6 +142,12 @@ test('findOneAndUpdate that gives back only some fields still knows its document
   const event = update({ $set: { prefix: '?' } }, { returned: 'after' }, { docs: [{ prefix: '?' }], shape: 'part' });
   assert.deepEqual([read(event), event.reads[0].fromWrite, written(event)], [[['g1 prefix', '?']], true, [['g1 prefix', '?', 'literal']]]);
 });
+test('several writes of one operation to the same document: each one comes after the one before', () => {
+  const one = (change, more = {}) => ({ ...NOTHING, does: 'update', row: 'g1', rowIsNew: false, matched: 1, changed: 1, filter: doc({ _id: 'g1' }), change: doc(change), ...more });
+  const run = (...writes) => cells(eventOf('bulkWrite', writes), ({ column }) => (column === 'items' ? [A, B] : undefined));
+  assert.deepEqual(unknown(run(one({ $pull: { items: { _id: A } } }), one({ $set: { 'items.1.count': 2 } }))).at(-1), ['g1', ['items[*].count'], 1]);
+  assert.deepEqual(written(run(one({ $set: { 'settings.prefix': '?' } }), one({ $set: { settings: { on: true } } }))), [['g1 settings.prefix', '?', 'literal'], ['g1 settings.prefix', null, 'literal'], ['g1 settings.on', true, 'literal']]);
+});
 test('a refused operation wrote nothing, but it is a write', () => {
   const event = eventOf('insert', [{ ...NOTHING, does: 'insert', row: 'g1', change: doc({ name: 'x' }) }], [], { error: { code: 'E11000', message: 'duplicate key' } });
   assert.deepEqual(cells(event), { reads: [], writes: [], tableWrites: [], wipes: [], lists: [] });

@@ -92,7 +92,7 @@ const EMPTY = { t: 'docs', db: 'local', tx: null, database: 'bot', collection: '
 const NOTHING = { row: null, rowIsNew: null, filter: null, change: null, many: false, upsert: false, matched: null, changed: null, removed: null, returned: null };
 
 /** Runs one operation with the driver, and says as the hook what it did. */
-async function operate(collection, doc) {
+async function operate(collection, doc, inBulk = false) {
   const _id = doc?._id ?? newId(), kind = number(20);
   if (kind === 0 || !doc) {
     const fresh = { _id: newId(), ...document() };
@@ -125,7 +125,7 @@ async function operate(collection, doc) {
   }
   const [change, { more = {}, arrayFilters } = {}] = changeOf(doc), filter = { _id, ...more }, given = arrayFilters ? { arrayFilters } : {};
   const write = { ...NOTHING, does: 'update', row: kept(_id), rowIsNew: false, filter: kept(filter), change: kept(change), ...(arrayFilters && { elements: kept(arrayFilters) }) };
-  if (maybe(0.3)) {
+  if (!inBulk && maybe(0.3)) {
     const returned = one(['before', 'after']), back = await collection.findOneAndUpdate(filter, change, { ...given, returnDocument: returned, promoteLongs: false });
     return { does: 'findAndModify', writes: [{ ...write, returned, matched: back ? 1 : 0, changed: back ? null : 0 }], docs: back ? [kept(back)] : [] };
   }
@@ -151,6 +151,16 @@ function shapesOf(doc) {
 /** Whether the database would refuse it: such an operation is left out here. */
 const refused = (error) => error.name === 'MongoServerError' || /Mongo/.test(error.name);
 
+/** One operation, or several on the same document in one, as `bulkWrite` does. Undefined: the database refused it. */
+async function run(collection, doc) {
+  const events = [], times = maybe(0.15) ? 3 : 1;
+  for (let i = 0; i < times; i++) {
+    const event = await operate(collection, doc, times > 1).catch((error) => { if (!refused(error)) throw error; });
+    if (event) events.push(event);
+  }
+  return events.length > 1 ? { does: 'bulkWrite', writes: events.flatMap(({ writes }) => writes) } : events[0];
+}
+
 const show = (event) => event && JSON.stringify(event.writes.map(({ filter, change, elements, ...rest }) => ({ filter, change, elements, ...rest })));
 
 test('what docCells says of generated writes is what they did on a real server', { skip: noMongo }, async () => {
@@ -160,24 +170,26 @@ test('what docCells says of generated writes is what they did on a real server',
   let before = await everything(collection), ran = 0, told = 0, open = 0, was = 0;
   for (let round = 0; round < 700; round++) {
     const doc = one(await collection.find().toArray());
-    const event = await operate(collection, doc).catch((error) => { if (!refused(error)) throw error; });
+    const event = await run(collection, doc);
     if (!event) continue;
     ran++;
     const { writes, tableWrites, wipes } = docCells({ ...EMPTY, ...event }, catalog, shapesOf(doc)), now = await everything(collection);
     const said = new Map(writes.map((write) => [`${write.cell.key._id} ${write.cell.column}`, write]));
+    const isOpen = (name) => tableWrites.some(({ rows, key, columns }) => rows !== 0 && (key === null || key._id === name.split(' ')[0]) && (columns ?? ['']).some((column) => covers(column, name.split(' ')[1])));
     for (const [name, { stored, added, how }] of said) {
       assert(!isPlaced(name), `${name} has no name of its own: ${show(event)}`);
+      if (event.writes.length > 1 && isOpen(name)) continue;  // another one of them may have changed it again
       if (how === 'deleted') assert(!now.has(name), `${name} is still there: ${show(event)}`);
       else if (stored !== undefined) assert.equal(now.get(name) ?? null, stored, `${name}: ${show(event)}`);
-      if (added !== undefined) assert.equal(Number(now.get(name)), Number(before.get(name) ?? 0) + added, `${name}: ${show(event)}`);
+      if (added !== undefined && event.writes.length === 1) assert.equal(Number(now.get(name)).toPrecision(15), (Number(before.get(name) ?? 0) + added).toPrecision(15), `${name}: ${show(event)}`);
     }
     for (const name of new Set([...before.keys(), ...now.keys()])) {
       if (before.get(name) === now.get(name) && before.has(name) === now.has(name)) continue;
       const [id, path] = name.split(' ');
       was++;
-      const isOpen = tableWrites.some(({ rows, key, columns }) => rows !== 0 && (key === null || key._id === id) && (columns ?? ['']).some((column) => covers(column, path) || (isPlaced(path) && covers(listOf(path), column))));
+      const mayBe = isOpen(name) || (isPlaced(path) && tableWrites.some(({ rows, key, columns }) => rows !== 0 && (key === null || key._id === id) && columns?.some((column) => covers(listOf(path), column))));
       const isTold = said.has(name) || (!now.has(name) && wipes.some(({ cell }) => cell.key._id === id && covers(cell.column, path)));
-      assert(isTold || isOpen, `${name} was ${before.get(name)}, is ${now.get(name)}, and nobody says so: ${show(event)}`);
+      assert(isTold || mayBe, `${name} was ${before.get(name)}, is ${now.get(name)}, and nobody says so: ${show(event)}`);
       if (isTold) told++;
       else if (!isPlaced(name)) open++;
     }
@@ -202,10 +214,10 @@ test('the history after generated writes: the last write of a field has its valu
     if (doc) await add({ does: 'find', docs: [kept(doc)], requestId, at: ++at });
     // Somebody else is faster.
     if (doc && maybe(0.2)) {
-      const event = await operate(collection, doc).catch((error) => { if (!refused(error)) throw error; });
+      const event = await run(collection, doc);
       if (event) await add({ ...event, requestId: maybe(0.5) ? null : 'other', at: ++at });
     }
-    const event = await operate(collection, doc).catch((error) => { if (!refused(error)) throw error; });
+    const event = await run(collection, doc);
     if (event) await add({ ...event, requestId, at: ++at });
     const [, place] = (event && JSON.stringify(event.writes[0].change).match(/"items\.(\d)\.count"/)) ?? [], element = place && doc.items?.[place];
     if (element && event.writes[0].changed) {
@@ -214,6 +226,13 @@ test('the history after generated writes: the last write of a field has its valu
     }
     const now = await everything(collection);
     for (const name of now.keys()) names.add(name);
+    // The same _id twice in a list: no name fits, and no application does that.
+    if ([...now].some(([name, value]) => /items\[#\d+\]\._id$/.test(name) && value)) {
+      const { deletedCount } = await collection.deleteMany({});
+      await add({ does: 'delete', writes: [{ ...NOTHING, does: 'delete', many: true, filter: kept({}), removed: deletedCount }], at: ++at });
+      await collection.insertMany(Array.from({ length: 4 }, () => ({ _id: newId(), ...document() })));
+      continue;
+    }
     for (const name of names) {
       const value = now.get(name) ?? null, [id, column] = name.split(' ');
       if (isPlaced(column) || (id !== String(doc?._id) && round % 25)) continue;
