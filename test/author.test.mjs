@@ -117,9 +117,24 @@ Object.assign(yes, {
   'a statement that was prepared before': ["const byId = db.prepare('" + BY_ID + "');\nconst one = (id) => byId.§get(id);", BY_ID],
   'a statement of an object': ["const statements = { byId: db.prepare('" + BY_ID + "') };\nconst one = (id) => statements.byId.§get(id);", BY_ID],
 });
+Object.assign(yes, {
+  'a statement of the file, while another function has one of that name': ["const one = db.prepare('" + BY_ID + "');\nfunction other(sql) { const one = db.prepare(sql); }\nfunction get(id) { return one.§get(id); }", BY_ID],
+  'a statement that gets another text later': ["let one = db.prepare('select id from players');\nif (id) one = db.prepare('" + BY_ID + "');\none.§get(id);", BY_ID],
+  'a field of a class': ["class Players { one = this.db.prepare('" + BY_ID + "'); get(id) { return this.one.pluck().§get(id); } }", BY_ID],
+  'in a loop': ["const one = db.prepare('" + BY_ID + "');\nfunction get(ids) { const rows = [];\n  for (const id of ids) rows.push(one.§get(id)); return rows; }", BY_ID],
+  'a loop over what a statement gives': ["const all = db.prepare('select id from players');\nfunction get() { for (const { id } of all.§iterate()) send(id); }", 'select id from players'],
+  'a function that makes the statement': ["const make = () => db.prepare('" + BY_ID + "');\nconst one = make();\nconst get = (id) => one.§get(id);", BY_ID],
+});
 Object.assign(no, {
   'a helper that prepares what it gets': ["const one = (sql, id) => db.prepare(sql).§get(id);\none('" + BY_ID + "', 1);", BY_ID],
   'a helper whose own object has the name of a constant': ["const db = open('" + BY_ID + "');\nconst one = (db, sql) => db.§get(sql);", BY_ID],
+  'a helper on an object that sent this itself when it was opened': ["function open() { const db = new Database('a'); db.exec('delete from players'); return db; }\nconst db = open();\nconst run = (sql) => db.prepare(sql).§run();", 'delete from players'],
+  'the same in two steps': ["function open() { const db = new Database('a'); db.exec('delete from players'); return db; }\nconst db = open();\nfunction run(sql) { const one = db.prepare(sql); return one.§run(); }", 'delete from players'],
+  'a statement of the function has the name of one of the file': ["const one = db.prepare('" + BY_ID + "');\nfunction get(sql, id) { const one = db.prepare(sql); return one.§get(id); }", BY_ID],
+  'the function takes the statement out of an object': ["const one = db.prepare('" + BY_ID + "');\nfunction get(all, id) { const { one } = all; return one.§get(id); }", BY_ID],
+  'a loop over statements': ["const one = db.prepare('" + BY_ID + "');\nfunction get(all) { for (const one of all) one.§get(1); }", BY_ID],
+  'the method has the name of a statement': ["const get = db.prepare('" + BY_ID + "');\nconst first = (list) => list.§get(1);", BY_ID],
+  'a call before this one that has nothing to do with it': ["load('" + BY_ID + "').§query(sql);", BY_ID],
   'a function in a call before this one sends it': ["later(async () => { await run('" + BY_ID + "'); }).§get(1);", BY_ID],
 });
 for (const [cases, expected] of [[yes, true], [no, false]]) for (const [name, [code, query]] of Object.entries(cases)) {
@@ -214,6 +229,13 @@ for (const [name, code] of Object.entries(madeUp)) {
     }
   });
 }
+
+test('made up: many names in a long function that runs a statement', () => {
+  const names = Array.from({ length: 190 }, (_, i) => `n${i}`), code = `${names.map((name) => `const ${name} = 1;`).join('')}function f() { ${'let [ '.repeat(140_000)}one.get(${names}); }`, source = readSource(code);
+  const start = performance.now();
+  textsAt(source, code.lastIndexOf('get('));
+  assert.ok(performance.now() - start < 1_000);              // it was half a minute
+});
 
 test('what is far more than any code has is not read: then nothing says who wrote the query', () => {
   const inside = (count) => [`${'{'.repeat(count)}run('`, BY_ID, `')${'}'.repeat(count)}`].join(''), textsIn = (count) => textsAt(readSource(inside(count)), count).own.length;

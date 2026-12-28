@@ -427,15 +427,15 @@ function withoutBodies(source: Source, { from, to }: Range): Range[] {
 
 const RUNS = /(?:run|get|all|iterate)\b/y;
 
-/** Where a call with this name starts that stands behind others: `prepare` in `db.prepare('…').run(id)`. And `one` in `one.get(id)`: a prepared statement brings its text along. */
+/** Where the chain starts that runs a prepared statement, which brings its text along: `db` in `db.prepare('…').run(id)`, `one` in `one.get(id)`. Any other call starts with itself. */
 function startOfChain({ code, pairs }: Source, call: number): number {
   RUNS.lastIndex = call;
-  const hasNames = RUNS.test(code);
+  if (!RUNS.test(code)) return call;
   let start = call;
   for (;;) {
     const dot = lastBefore(code, start), last = lastBefore(code, dot), isCall = code[last] === ')' && pairs[last]! >= 0;
     const end = (isCall ? lastBefore(code, pairs[last]!) : last) + 1, name = wordBefore(code, end);
-    if (code[dot] !== '.' || name === end || !isCall && !hasNames) return start;
+    if (code[dot] !== '.' || name === end) return start;
     start = name;
   }
 }
@@ -453,7 +453,14 @@ export function textsAt(source: Source, call: number): Texts {
     return opener < 0 || (opener < call && pairs[opener]! > call) || (own?.from === opener && code[opener] === '(');
   };
   const first = startOfChain(source, call), starts = [first], seen = new Set<string>(), own = new Set<Literal>(), named = new Set<Literal>();
+  const body = first === call ? null : functionAround(source, call);
   let left = MOST_READ;
+  /** A function that has a statement of this name itself does not mean the one around it. */
+  const inFunction = (name: string, values: Value[]): Value[] => {
+    if ((left -= call - body!) < 0) return [];
+    const inside = values.filter(({ at }) => at > body!), mark = `${name.replaceAll('$', '\\$')}(?![\\w$])`;
+    return inside.length || new RegExp(`\\b(?:const|let|var)\\s+(?:${mark}|[{[][^=;)}\\]]{0,300}?(?<![\\w$.])${mark})`).test(code.slice(body!, call)) ? inside : values;
+  };
   for (const from of starts) {
     const range = { from, to: endOf(source, from) }, isOwn = from === first;
     for (const part of isOwn ? withoutBodies(source, range) : [range]) {
@@ -462,12 +469,13 @@ export function textsAt(source: Source, call: number): Texts {
       }
       left -= part.to - part.from + 50;
       if (left < 0) return { own: withTable(own), named: [] };
-      // `texts[key]`: whoever chose the key chose the text.
-      for (const [name] of code.slice(part.from, part.to).matchAll(/(?<![\w$])[a-z_$][\w$]*(?![\w$]|\s*\[)/gi)) {
+      // `texts[key]`: whoever chose the key chose the text. `db.prepare`: what this object did before says nothing.
+      for (const { 0: name, index } of code.slice(part.from, part.to).matchAll(/(?<![\w$])[a-z_$][\w$]*(?![\w$]|\s*\[|\s*\??\.\s*prepare\b)/gi)) {
         if (seen.size === MOST_NAMES) break;
-        if (seen.has(name)) continue;
+        if (seen.has(name) || (isOwn && first !== call && part.from + index === call)) continue;
         seen.add(name);
-        for (const value of names.get(name) ?? []) if (isKnown(name, value)) starts.push(value.at);
+        const known = (names.get(name) ?? []).filter((value) => isKnown(name, value));
+        for (const { at } of isOwn && known.length && body !== null ? inFunction(name, known) : known) starts.push(at);
       }
     }
   }
