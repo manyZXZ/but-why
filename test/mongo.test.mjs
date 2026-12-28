@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { after, before, describe, test } from 'node:test';
+import tls from 'node:tls';
 import { runScript, startApp, until } from './support/app.mjs';
-import { byStep, visit, words } from './support/docs.mjs';
+import { cert, key } from './support/certificate.mjs';
+import { startCollector } from './support/collector.mjs';
+import { byStep, visit, words } from './support/mongo-events.mjs';
 import { noMongo, startMongo } from './support/mongo.mjs';
 
 const fixture = 'test/fixtures/mongo-app.mjs', oldest = '../../node_modules/mongoose-8/node_modules/mongodb/lib/index.js';
@@ -59,6 +63,30 @@ const SAID = {
   watch: 'update things | update 2: 1/1',
   abort: 'find numbers | 0 whole',
 };
+// What it says about the writes of `/rows`.
+const ROWS = [
+  'insert users | insert 1+, insert 2+',
+  'update users | update 1: 1/1',
+  'update users | update 2: 1/1',
+  'update users | update 2: 1/0',
+  'update users | update 9: 0/0',
+  'update users | update ?: 1/1',
+  'update users | update ?: 1/1',
+  'update users | update ?: 1/1',
+  'update users | update ?: 1/1',
+  'update users | update 1: 1/1',
+  'update users | update 1: 1/1',
+  'update users | update many 1: 1/1',
+  'update users | update many ?: 2/2',
+  'update users | replace 1: 1/1',
+  'update users | update new+: 0/0',
+  'findAndModify users | update 1: 1/? before | 1 whole',
+  'findAndModify users | update 1: 1/? after | 1 part',
+  'findAndModify users | delete 2: 1 before | 1 whole',
+  'delete users | delete 1: 1',
+  'delete users | delete ?: 0',
+  'delete users | delete many ?: 1',
+];
 
 describe('the driver of MongoDB', { skip: noMongo }, () => {
   before(async () => { mongo = await startMongo(); });
@@ -95,29 +123,7 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
 
     test('which document a write has touched', async () => {
       const { docs } = await visit(apps.mongodb, '/rows');
-      assert.deepEqual(docs.map(words), [
-        'insert users | insert 1+, insert 2+',
-        'update users | update 1: 1/1',
-        'update users | update 2: 1/1',
-        'update users | update 2: 1/0',
-        'update users | update 9: 0/0',
-        'update users | update ?: 1/1',
-        'update users | update ?: 1/1',
-        'update users | update ?: 1/1',
-        'update users | update ?: 1/1',
-        'update users | update 1: 1/1',
-        'update users | update 1: 1/1',
-        'update users | update many 1: 1/1',
-        'update users | update many ?: 2/2',
-        'update users | replace 1: 1/1',
-        'update users | update new+: 0/0',
-        'findAndModify users | update 1: 1/? before | 1 whole',
-        'findAndModify users | update 1: 1/? after | 1 part',
-        'findAndModify users | delete 2: 1 before | 1 whole',
-        'delete users | delete 1: 1',
-        'delete users | delete ?: 0',
-        'delete users | delete many ?: 1',
-      ]);
+      assert.deepEqual(docs.map(words), ROWS);
     });
 
     test('transactions: one name for each, and how it ended', async () => {
@@ -161,5 +167,75 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
       assert.ok(at.length > 50);
       assert.deepEqual(at, [...new Set(at)].sort((a, b) => a - b));
     });
+  });
+
+  /** The app of this file, and a collector that can ask the tool in it. */
+  async function start(t, DATABASE_URL, env = {}) {
+    const collector = await startCollector(t), app = await startApp([process.execPath, fixture], { env: { MONGODB: 'mongodb', DATABASE_URL, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, ...env } });
+    t.after(() => app.stop());
+    const catalog = await until(() => collector.events.find((event) => event.t === 'catalog'), 'the catalog');
+    return { app, collector, catalog, open: async (address) => assert.equal((await app.get(address)).status, 200, address),
+      read: (table, _id, column) => collector.ask({ do: 'read', db: catalog.db, cell: { schema: catalog.name, table, key: { _id }, column } }) };
+  }
+
+  test('what a cell holds now, asked on a connection of its own that closes again', async (t) => {
+    const { open, read, catalog } = await start(t, mongo.url('cells')), db = mongo.db('cells'), id = '66f000000000000000000001';
+    const ours = async () => (await mongo.db('admin').aggregate([{ $currentOp: { allUsers: true, idleConnections: true } }, { $match: { appName: 'but-why' } }]).toArray()).length;
+    assert.deepEqual(catalog, { t: 'catalog', dialect: 'mongodb', db: catalog.db, identity: catalog.identity, name: 'cells', searchPath: [], columns: [], timeZone: null });
+    assert.equal(catalog.db, `mongodb://127.0.0.1:${mongo.port}/cells`);
+    await open('/values');
+    await db.collection('odd').insertMany([{ _id: 5, a: 1 }, { _id: '5', a: 2 }, { _id: '6', a: 6 }, { _id: true, a: 7 }, { _id: new Date(0), a: 8 }, { _id: 1.5, a: 9 },
+      { _id: 'list', all: [{ _id: 'x', n: 1 }, { _id: 7, n: 2, in: [{ _id: 'y', n: 3 }] }, { _id: 'twice', n: 4 }, { _id: 'twice', n: 5 }], tags: ['a', 'b'] }]);
+    for (const [column, value] of Object.entries({ int: '5', half: '0.5', nan: 'NaN', long: '9007199254740993', decimal: '1.10', date: '2026-01-02T03:04:05.006Z', uuid: 'c32b2dc9-2c44-48b6-abe8-64b379f2eaee', yes: 'true', nothing: null, none_at_all: null,
+      'map.a.b': '1', 'ref.$id': '66f000000000000000000002', emoji: 'şı😀', long1: 'x'.repeat(2_000), 'list[#0]': '1', 'list[#9]': null, _id: id, 'int.more': null })) assert.deepEqual(await read('values', id, column), { value }, column);
+    for (const [_id, column, value] of [['6', 'a', '6'], ['true', 'a', '7'], ['1970-01-01T00:00:00.000Z', 'a', '8'], ['1.5', 'a', '9'], ['list', 'all[x].n', '1'], ['list', 'all[7].in[y].n', '3'], ['list', 'all[gone].n', null], ['list', 'tags[#1]', 'b']])
+      assert.deepEqual(await read('odd', _id, column), { value }, `${_id} ${column}`);
+    assert.ok(await ours() <= 1);
+    for (const [table, _id, column] of [['values', id, 'map'], ['values', id, 'list'], ['values', id, 'long2'], ['odd', '5', 'a'], ['odd', 'list', 'all[twice].n']]) assert.equal(typeof (await read(table, _id, column)).error?.message, 'string', `${_id} ${column}`);
+    const gone = await read('odd', 'nobody', 'a');
+    assert.ok(!('value' in gone) && !gone.error, JSON.stringify(gone));
+    await until(async () => await ours() === 0, 'the end of the connection');
+  });
+
+  test('two apps in one database are told as one, and another database as another', async (t) => {
+    const a = await start(t, mongo.url('one')), b = await start(t, mongo.url('one').replace('127.0.0.1', 'localhost'), { MONGODB: 'mongodb-8' }), c = await start(t, mongo.url('two'));
+    assert.equal(a.catalog.identity, b.catalog.identity);
+    assert.notEqual(a.catalog.db, b.catalog.db);
+    assert.notEqual(a.catalog.identity, c.catalog.identity);
+  });
+
+  for (const MONGODB of ['mongodb', 'mongodb-8', oldest]) test(`a server that stands alone, with a password: ${MONGODB}`, async (t) => {
+    const alone = await startMongo({ isAlone: true });
+    t.after(() => alone.stop());
+    const { open, read, collector, catalog } = await start(t, alone.url('alone'), { MONGODB });
+    assert.equal(catalog.db, `mongodb://app@127.0.0.1:${alone.port}/alone`, 'without the password');
+    await open('/rows');
+    await open('/values');
+    assert.deepEqual(await read('values', 'large', 'after'), { value: '1' });
+    const said = await until(() => { const all = collector.events.filter((event) => event.t === 'docs' && event.collection === 'users').map(words); return all.length >= 21 && all; }, 'the writes');
+    assert.equal(said[1], ROWS[1]);
+    // Nobody can ask this server about the past. So where the app has written on before the answer, the document is not known.
+    for (const [i, each] of said.entries()) assert.ok([ROWS[i], ROWS[i].replace(/(update|replace|delete) \d+:/, '$1 ?:'), ROWS[i].replace(/many \d+:/, 'many ?:')].includes(each), `${each}, not ${ROWS[i]}`);
+    assert.ok(!JSON.stringify(collector.events).includes('secret'));
+  });
+
+  test('over TLS', async (t) => {
+    const gate = tls.createServer({ key, cert }, (socket) => { const to = net.connect(mongo.port, '127.0.0.1'); socket.pipe(to).pipe(socket); for (const each of [socket, to]) each.on('error', () => { socket.destroy(); to.destroy(); }); }).listen(0, '127.0.0.1');
+    await until(() => gate.listening);
+    t.after(() => { gate.close(); });
+    const { open, read } = await start(t, `mongodb://localhost:${gate.address().port}/safe?directConnection=true&tls=true&tlsAllowInvalidCertificates=true`);
+    await open('/values');
+    assert.deepEqual(await read('values', 'large', 'after'), { value: '1' });
+  });
+
+  for (const MONGODB of ['mongodb', 'mongodb-8']) test(`a script ends as soon as without the tool, and all that it did is told: ${MONGODB}`, async () => {
+    const users = mongo.db(`short-${MONGODB}`).collection('users');
+    await users.createIndex({ name: 1 }, { unique: true });
+    await users.insertOne({ _id: 1, name: 'a', coins: 0 });
+    const run = async (options) => { const { coins, end } = await runScript('mongo-short.mjs', { env: { MONGODB, DATABASE_URL: mongo.url(`short-${MONGODB}`) }, ...options }); return { coins, ms: Date.now() - end }; };
+    const events = [], plain = await run({}), watched = await run({ watch: true, events });
+    assert.deepEqual([plain.coins, watched.coins], [1, 2]);
+    assert.ok(watched.ms < plain.ms + 500, `${watched.ms} ms, without the tool ${plain.ms}`);
+    assert.deepEqual(events.filter(({ t }) => t === 'docs').map(words), ['update users | update 1: 1/1', 'find users | 1 whole']);
   });
 });

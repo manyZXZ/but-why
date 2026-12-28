@@ -223,3 +223,55 @@ test('the history knows which requests are incomplete, and that a write is missi
   const writes = Array.from({ length: 100 }, (_, n) => query('r1', `insert into items values (${n}, 'a')`, 0, 1));
   assert.deepEqual((await known(20_000, request('r1'), request('r2'), ...writes)).at(-1), true);
 });
+
+const wrote = (collection, row = null, more) => ({ t: 'docs', requestId: 'r1', collection, writes: [{ row }], docs: [], error: null, ...more });
+
+test('an event that still learns something keeps its place, and everything behind it waits', () => {
+  const queue = filled(undefined, request('r1')), settle = queue.hold(wrote('users'));
+  queue.push(response('r1'));
+  assert.deepEqual([queue.length, queue.isHeld], [1, true]);
+  assert.deepEqual(all(queue), [request('r1')]);
+  assert.deepEqual([queue.length, queue.take().body], [0, null]);
+  settle(wrote('users', 5));
+  settle(wrote('users', 6));
+  assert.equal(queue.isHeld, false);
+  assert.deepEqual(all(queue), [wrote('users', 5), response('r1')], 'the first answer counts');
+});
+
+test('two such events: the second is known first', () => {
+  const queue = new Queue(), first = queue.hold(wrote('a')), second = queue.hold(wrote('b'));
+  second(wrote('b', 2));
+  assert.equal(queue.length, 0);
+  first();
+  assert.deepEqual(all(queue), [wrote('a'), wrote('b', 2)], 'without an answer it goes out as it was');
+});
+
+test('at the end nobody waits any more', () => {
+  const queue = new Queue(), settle = queue.hold(wrote('a'));
+  queue.push(response('r1'));
+  queue.release();
+  settle(wrote('a', 1));
+  assert.deepEqual([queue.isHeld, all(queue)], [false, [wrote('a'), response('r1')]]);
+});
+
+test('an event that was dropped while it waited holds nobody up', () => {
+  const cleared = new Queue(), settle = cleared.hold(wrote('a'));
+  cleared.clear();
+  cleared.push(response('r1'));
+  assert.equal(cleared.length, 2);
+  assert.deepEqual(said(all(cleared)), ['a write is missing', 'response r1']);
+  settle(wrote('a', 1));
+  assert.deepEqual([cleared.length, cleared.isHeld], [0, false]);
+
+  const full = new Queue(3_000), late = full.hold(wrote('a', LONG.repeat(20)));
+  for (let n = 0; n < 5; n++) full.push(wrote('b', LONG.repeat(5)));
+  full.push(response('r1'));
+  assert.ok(full.length > 0 && full.length <= 7, String(full.length));
+  late(wrote('a', 1));
+  assert.ok(all(full).every(({ collection }) => collection !== 'a'));
+});
+
+test('documents that were read are cut before a write is lost', () => {
+  const queue = filled(4_000, { ...wrote('users'), writes: [], docs: Array.from({ length: 50 }, () => LONG), truncated: false }, wrote('users', 1));
+  assert.deepEqual(all(queue).map(({ t, docs, writes, truncated }) => (t === 'docs' ? [docs.length, writes.length, truncated] : t)), [[0, 0, true], 'dropped', [0, 1, undefined]]);
+});

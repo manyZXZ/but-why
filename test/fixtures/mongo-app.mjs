@@ -6,7 +6,7 @@ const client = new MongoClient(process.env.DATABASE_URL, { maxPoolSize: 2 }), db
 await users.createIndex({ name: 1 }, { unique: true });
 await users.createIndex({ email: 1 }, { unique: true, sparse: true });
 await users.createIndex({ nick: 1 }, { unique: true, collation: { locale: 'en', strength: 2 }, partialFilterExpression: { nick: { $exists: true } } });
-await numbers.insertMany(Array.from({ length: 300 }, (_, n) => ({ _id: n, text: 'x' })));
+await numbers.insertMany(Array.from({ length: 300 }, (_, n) => ({ _id: n, text: 'x' })), { ordered: false }).catch(() => {}); // two of these apps can have one database
 // Another way to call the same thing: no function of the app waits for the answer.
 const later = (work) => new Promise((resolve, reject) => { setImmediate(() => { work().then(resolve, reject); }); });
 let tries = 0;
