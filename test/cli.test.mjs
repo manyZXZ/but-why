@@ -726,6 +726,7 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     const again = await get(port, '/api/me');
     const later = await strong(() => cardOf(port, [idOf(again)], '30'));
     assert.deepEqual(later.writes.map(({ value, site }) => [value, site]), [[30, write]]);       // the history starts again
+    assert.equal((await cardOf(port, [idOf(kept)], '20')).older, true, 'the page is still older after the API has reported again');
     assert.deepEqual(apis.lines(), ['will watch: pg', 'watching: pg 8.23.1']);
   });
 

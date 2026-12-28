@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -42,7 +42,7 @@ async function startPanel(set, { watched = true, on = mongo } = {}) {
     removeLater(temp);
     const name = `panel_${set}${watched ? '' : '_alone'}`, [port, web] = await Promise.all([freePort(), freePort()]);
     const env = { ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8', NO_COLOR: '1',
-      MONGO_URL: on.url(name), PORT: String(port), WEB_PORT: String(web) };
+      PANEL_PAUSE: path.join(temp, 'waiting'), MONGO_URL: on.url(name), PORT: String(port), WEB_PORT: String(web) };
     const child = watched ? startInTerminal(`"${process.execPath}" "${cli}" npm run dev`, { cwd: folder, env })
       : spawn('npm run dev', { cwd: folder, env, shell: true, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] });
     undo.push(() => stopTree(child));
@@ -62,6 +62,14 @@ async function startPanel(set, { watched = true, on = mongo } = {}) {
     };
     const db = on.db(name);
     return { site, stop, child, isAlone: on === alone, folder, env, port, web, db, lines, page: `http://localhost:${web}`,
+      async afterRead(step) {
+        await until(() => existsSync(env.PANEL_PAUSE), 'the read before the slow call');
+        try {
+          await step();
+        } finally {
+          await rm(env.PANEL_PAUSE);
+        }
+      },
       idOf: async (collection, filter) => String((await db.collection(collection).findOne(filter))._id),
       /** An event of Discord. What it writes belongs to no request. */
       event: (event, payload) => fetch(`http://127.0.0.1:${port}/gateway`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: event, payload }) }) };
@@ -116,11 +124,10 @@ async function press(page, name, requests, part = page) {
 }
 
 /** Clicks the first button, and the second one when the first request has read and waits. */
-async function pressBoth(page, [first, slow], [second, fast], again) {
+async function pressBoth(page, app, [first, slow], [second, fast], again) {
   const answered = answerTo(page, slow);
   await press(page, first, []);
-  await page.waitForTimeout(500);
-  await press(page, second, [fast, again]);
+  await app.afterRead(() => press(page, second, [fast, again]));
   await answered;
 }
 
@@ -185,7 +192,7 @@ const bugs = {
   async 'a lost write through save(): Buy writes back what it read before the reward came'(t, app) {
     const page = await open(t, app, '/user?user=u2'), id = await app.idOf('users', { userId: 'u2' });
     await shows(page, 'coins', '50');
-    await pressBoth(page, ['Buy', 'POST /api/user/buy'], ['Daily reward', 'POST /api/user/daily'], 'GET /api/user');
+    await pressBoth(page, app, ['Buy', 'POST /api/user/buy'], ['Daily reward', 'POST /api/user/daily'], 'GET /api/user');
     await shows(page, 'coins', '20');
     // Weak, because the answer to Buy has the number too, and without React nobody can tell which of the two the page shows.
     const [buy, readBuy, daily, seed, me] = ['WRITE:buy', 'READ:buy', 'WRITE:daily', 'WRITE:seed-users', 'READ:user'].map(app.site);
@@ -203,7 +210,7 @@ const bugs = {
   async 'a lost write through updateOne: Remove bots writes over what was imported'(t, app) {
     const page = await open(t, app, '/?guild=g2'), id = await app.idOf('guilds', { guildId: 'g2' });
     await shows(page, 'members', '120');
-    await pressBoth(page, ['Remove bots', 'POST /api/guild/remove-bots'], ['Import members', 'POST /api/guild/import'], 'GET /api/guild');
+    await pressBoth(page, app, ['Remove bots', 'POST /api/guild/remove-bots'], ['Import members', 'POST /api/guild/import'], 'GET /api/guild');
     await shows(page, 'members', '115');
     const [remove, readRemove, imported, seed, guild] = ['WRITE:remove-bots', 'READ:remove-bots', 'WRITE:import', 'WRITE:seed-guilds', 'READ:guild'].map(app.site);
     assert.deepEqual(words(await ask(page, value(page, 'members'))), {
@@ -309,8 +316,10 @@ const bugs = {
     await shows(page, 'members', '120');
     const answered = answerTo(page, 'POST /api/guild/remove-bots');
     await press(page, 'Remove bots', []);
-    await page.waitForTimeout(500);
-    await app.event('guildMemberAdd', { guildId: 'g14' });
+    await app.afterRead(async () => {
+      await app.event('guildMemberAdd', { guildId: 'g14' });
+      await until(() => app.db.collection('guilds').findOne({ guildId: 'g14', memberCount: 121 }), 'the member joining');
+    });
     await answered;
     await shows(page, 'members', '115');
     const card = await ask(page, value(page, 'members'));
@@ -340,8 +349,7 @@ const bugs = {
     const { warnings } = await app.db.collection('guilds').findOne({ guildId: 'g12' }), appeal = app.site('WRITE:appeal');
     const answered = answerTo(page, 'POST /api/guild/appeal');
     await press(page, 'Appeal', [], rowOf('u2'));
-    await page.waitForTimeout(500);
-    await press(page, 'Remove', ['POST /api/guild/remove', 'GET /api/guild'], rowOf('u1'));
+    await app.afterRead(() => press(page, 'Remove', ['POST /api/guild/remove', 'GET /api/guild'], rowOf('u1')));
     await answered;
     await countOf('u3').getByText('1', { exact: true }).waitFor();
     assert.deepEqual((await app.db.collection('guilds').findOne({ guildId: 'g12' })).warnings.map(({ userId, count }) => [userId, count]), [['u2', 41], ['u3', 1]]);

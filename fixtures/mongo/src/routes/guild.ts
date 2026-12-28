@@ -1,4 +1,4 @@
-import { setTimeout as wait } from 'node:timers/promises';
+import { pause } from '@/pause';
 import type { FastifyInstance } from 'fastify';
 import { Guild } from '@/models/guild';
 
@@ -99,5 +99,5 @@ export async function guildRoutes(app: FastifyInstance): Promise<void> {
 }
 
 /** Both ask Discord, which takes its time. */
-const countBots = (): Promise<number> => wait(1500, 5);
-const moderatorsAgree = (): Promise<boolean> => wait(1500, true);
+const countBots = (): Promise<number> => pause(5);
+const moderatorsAgree = (): Promise<boolean> => pause(true);

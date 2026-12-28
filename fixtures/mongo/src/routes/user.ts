@@ -1,4 +1,4 @@
-import { setTimeout as wait } from 'node:timers/promises';
+import { pause } from '@/pause';
 import type { FastifyInstance } from 'fastify';
 import mongoose from 'mongoose';
 import { User } from '@/models/user';
@@ -64,4 +64,4 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
   });
 }
 
-const askShop = (): Promise<void> => wait(1500);
+const askShop = (): Promise<void> => pause(undefined);

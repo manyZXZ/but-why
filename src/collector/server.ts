@@ -134,7 +134,7 @@ export async function startCollector(): Promise<Collector> {
     const from = headerOf(request, 'process'), no = Number(headerOf(request, 'batch'));
     const text = await textOf(request), last = batches.get(from);
     if (last && no && no <= last.no) return last.taken;
-    const taken = take(text, headerOf(request, 'run'), headerOf(request, 'root'), from).catch((error: Error) => {
+    const taken = take(text, headerOf(request, 'run'), headerOf(request, 'root'), from, headerOf(request, 'mark')).catch((error: Error) => {
       // The app does not send it again, it would only fail again. The message of JSON.parse shows a part of the text.
       store.forgotWrites = true;
       process.emitWarning(`could not read events of the app, a write may be missing (${error instanceof SyntaxError ? 'not a list in JSON' : oneLine(error.message)})`, 'But Why');
@@ -144,13 +144,13 @@ export async function startCollector(): Promise<Collector> {
     return taken;
   };
 
-  const take = async (text: string, run: string, rootHeader: string, from: string): Promise<void> => {
+  const take = async (text: string, run: string, rootHeader: string, from: string, mark: string): Promise<void> => {
     const events = JSON.parse(text) as AppEvent[], root = decodeURIComponent(rootHeader);
     if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
     if (root) roots.set(run, root);
     for (const event of events) if (event.t === 'watching') hear(run, event.name, event.known);
     notice(run, root, events);
-    await store.add(events.filter(({ t }) => t !== 'watching'), run, from);
+    await store.add(events.filter(({ t }) => t !== 'watching'), run, from, mark);
   };
 
   /** An answer that stays open and gets a line now and then. */

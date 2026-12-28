@@ -31,8 +31,10 @@ const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_FILE: file, BUT_WHY_RUN: run = '', B
 const { request } = http;                                    // taken before the app or the tool changes it
 const headers = { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent(root), 'x-but-why-process': randomUUID() };
 
+let mark = markOf(run);
+
 /** An id for a request of this command. */
-export const newId = (): string => markOf(run) + randomUUID().slice(markOf(run).length);
+export const newId = (): string => mark + randomUUID().slice(mark.length);
 
 /** Runs a function outside every request of the app. What the tool does later belongs to none of them. */
 export const outside = AsyncLocalStorage.snapshot();
@@ -140,7 +142,7 @@ export async function delivered(): Promise<boolean> {
 }
 
 const headersOf = ({ token }: Target, text: string | Buffer, batch = 0): Record<string, string | number> =>
-  ({ ...headers, 'x-but-why-batch': batch, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
+  ({ ...headers, 'x-but-why-mark': mark, 'x-but-why-batch': batch, authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
 
 /**
  * What an answer to `/health` without the proof means: another program has the port, and it is not asked again. Except after 400 and
@@ -246,7 +248,10 @@ function targetOf({ url, token }: { url?: unknown; token?: unknown }): Target | 
 function findCollector(): void {
   if (!file) return;
   try {
-    target = targetOf(JSON.parse(readOwnFile(file))) ?? target;
+    const next = targetOf(JSON.parse(readOwnFile(file)));
+    // The same command now reports to a new history. Requests of the old one are no longer on their way.
+    if (next && next.token !== target?.token) mark = markOf(randomUUID());
+    target = next ?? target;
   } catch {
     // not there, half written or of another user: the next look comes soon
   }

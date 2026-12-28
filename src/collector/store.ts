@@ -156,7 +156,7 @@ export class HistoryStore implements History {
   private readonly used = new Set<Owner>();                  // the requests that matter, oldest first
   private readonly idle = new Set<Owner>();                  // the others
   private readonly gone = new Map<string, Gone>();           // the forgotten ones that a page may still name
-  private readonly runs = new Set<string>();                 // the commands that have told something
+  private readonly marks = new Set<string>();                // requests with one of these beginnings may still arrive
   private isUnsure = false;                                  // there were too many of those
   private readonly outside = new Map<string, Owner>();       // by run: what happens there outside of requests now
   private readonly readers = new Set<Owner>();               // who has cells to forget and never wrote, oldest first
@@ -182,8 +182,8 @@ export class HistoryStore implements History {
   constructor(private readonly limits: { requests: number; cells: number } = { requests: 2_000, cells: 100_000 }) {}
 
   /** Calls are processed one after the other. A query without its catalog waits, the promise does not wait for it. */
-  add(events: AppEvent[], run = '', from = ''): Promise<void> {
-    if (run) this.runs.add(run);
+  add(events: AppEvent[], run = '', from = '', mark = ''): Promise<void> {
+    if (run) this.marks.add(mark || markOf(run));
     return this.next(async () => {
       for (const event of events) await this.take(event, run, from);
       await this.goOn();
@@ -290,7 +290,7 @@ export class HistoryStore implements History {
   }
 
   heardOf(id: string): boolean | null {
-    return this.gone.has(id) || !!this.requests.get(id)?.request || (this.isUnsure || [...this.runs].some((run) => id.startsWith(markOf(run))) ? null : false);
+    return this.gone.has(id) || !!this.requests.get(id)?.request || (this.isUnsure || [...this.marks].some((mark) => id.startsWith(mark)) ? null : false);
   }
 
   outermost(id: string): string {

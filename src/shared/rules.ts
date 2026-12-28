@@ -3,7 +3,7 @@
 /** A request with one of these methods never counts as the one that should have saved something. */
 export const onlyReads = (method: string): boolean => /^(GET|HEAD|OPTIONS)$/i.test(method);
 
-/** The id of a request begins like the id of its command. So a request that the collector does not know is either late or older than the tool. */
+/** A request id begins like the command id until the collector changes. Then the process picks a new beginning. */
 export const markOf = (run: string): string => run.slice(0, 8);
 
 /** Prisma did not find the row to change. That write is among those that changed 0 rows. */
