@@ -8,7 +8,7 @@ A development tool for web apps on Node with Postgres, MySQL, SQLite or MongoDB.
 npx @dotgist/but-why npm run dev
 ```
 
-Your code and your configuration stay as they are.
+There is nothing to install or set up first, and your code and your configuration stay as they are. To keep it in your project, run `npm i -D @dotgist/but-why`. The command stays the same.
 
 ![A shop page shows Coins 20. The But Why card beside it says: written by "Buy" at app/api/buy/route.ts:17, 150 before that, likely cause lost write.](docs/assets/card.png)
 

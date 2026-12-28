@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (2026-12-28)
+
+- More keywords on npm, and the README says how to keep the tool in a project. The tool itself is the same as in 0.1.0.
+
 ## 0.1.0 (2026-12-28)
 
 First version.

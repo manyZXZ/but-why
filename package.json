@@ -1,6 +1,6 @@
 {
   "name": "@dotgist/but-why",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Alt+click a wrong value in your running app to see where it came from, which line of code wrote it and the likely cause.",
   "type": "module",
   "license": "MIT",
@@ -47,5 +47,10 @@
   },
   "allowScripts": { "better-sqlite3": false },
   "overrides": { "react-dom-18": { "react": "$react" } },
-  "keywords": ["debugging", "devtools", "postgres", "mysql", "sqlite", "mongodb", "mongoose", "drizzle", "prisma", "nextjs", "vite", "sveltekit", "nuxt", "astro"]
+  "keywords": [
+    "debug", "debugging", "debugger", "devtools", "developer-tools",
+    "ai", "ai-tools", "claude", "claude-code", "cursor", "mcp", "mcp-server",
+    "database", "postgres", "mysql", "sqlite", "mongodb", "mongoose", "drizzle", "prisma",
+    "nodejs", "react", "nextjs", "vite", "vue", "nuxt", "svelte", "sveltekit", "astro", "express", "fastify"
+  ]
 }

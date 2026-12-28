@@ -8,7 +8,7 @@ Postgres, MySQL, SQLite ya da MongoDB kullanan, Node ile çalışan web uygulama
 npx @dotgist/but-why npm run dev
 ```
 
-Koduna da ayarlarına da dokunmazsın.
+Önceden bir şey kurman ya da ayarlaman gerekmez, koduna da ayarlarına da dokunmazsın. Projende kalsın istersen `npm i -D @dotgist/but-why` yaz. Komut aynı kalır.
 
 ![Sayfada Coins 20 yazıyor. Yanındaki But Why kartı yazanı "Buy", app/api/buy/route.ts:17 olarak, ondan önceki değeri 150 olarak, olası sebebi kayıp yazma olarak gösteriyor.](assets/card.tr.png)
 
