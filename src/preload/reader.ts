@@ -22,10 +22,10 @@ export interface Questions {
 interface Reader { ask: Ask; questions: Questions;
   told: Promise<void> }                                      // the last catalog that was asked for
 /** A connection of our own. `close(true)`: at once, also in the middle of a question. `isOwed`: the last question has no answer yet, and until then nobody can close it. */
-interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
+export interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
 
-const LIMIT = 2_000;                                         // ms for one query
-const CONNECT = 5_000;                                       // a database far away needs about ten round trips
+export const LIMIT = 2_000;                                  // ms for one query
+export const CONNECT = 5_000;                                // a database far away needs about ten round trips
 const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
 const MOST = 3;                                              // connections of our own at once in this process: an app's user is often allowed only a few
 const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm
@@ -128,12 +128,12 @@ export function tryAgain(db: string): void {
 
 const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
 const sayNoReader = (reason: string): void => say(systemTexts().tool.noReader(reason));
-const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
+export const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
 
 const said = new Set<string>();
 
 /** Once for each reason: an app can have many clients of one database. */
-function sayNothing(reason: string): void {
+export function sayNothing(reason: string): void {
   if (!said.has(reason)) say(systemTexts().tool.nothing(reason));
   said.add(reason);
 }
@@ -353,7 +353,7 @@ function silenceOf(db: string): Silence {
 }
 
 /** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. `holds`: it keeps the app alive. */
-function overOneLine(open: () => Line, holds = false, silence: Silence = { questions: 0, rests: false }): Ask {
+export function overOneLine(open: () => Line, holds = false, silence: Silence = { questions: 0, rests: false }): Ask {
   let line: ReturnType<typeof inTurn> | undefined;
   let quiet: NodeJS.Timeout | undefined;
   let last: Promise<unknown> = Promise.resolve();
@@ -426,7 +426,7 @@ const wasClosed = ({ code }: { code?: string }): boolean => !code || /^(08|57P|E
 
 const late = (ms: number): Error => Object.assign(new Error(`The database did not answer within ${ms} ms`), { code: LATE });
 
-function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+export function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(late(ms)), ms).unref(); });
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
@@ -444,7 +444,7 @@ function classOf(object: object, method: string): new (options: object) => any {
 type Stream = (this: unknown, ...args: unknown[]) => Socket;
 
 const streams = new WeakMap<object, Stream>();               // by connection
-const ways = new WeakMap<Stream, string>();                  // by function: an id
+const ways = new WeakMap<Function, string>();                // by function: an id
 const taken = new WeakSet<object>();                         // every socket that a client of the app got
 
 /**
@@ -454,9 +454,13 @@ const taken = new WeakSet<object>();                         // every socket tha
 export function wayOf(client: object): string {
   const { connection } = client as Partial<PgClient>;        // a native client has none
   const stream = connection && streams.get(connection);
-  if (stream && !ways.has(stream)) ways.set(stream, randomUUID());
-  if (stream) return ` through ${ways.get(stream)}`;
+  if (stream) return wayThrough(stream);
   return connection?.stream && goesElsewhere(client as PgClient) ? ' elsewhere' : '';
+}
+
+export function wayThrough(stream: Function): string {
+  if (!ways.has(stream)) ways.set(stream, randomUUID());
+  return ` through ${ways.get(stream)}`;
 }
 
 /**
@@ -498,11 +502,13 @@ function ownSocketOf(stream: Stream): { open: Stream; refused: Error | null } {
   const own: ReturnType<typeof ownSocketOf> = { refused: null, open(...args) {
     if (own.refused) throw own.refused;
     const socket = stream.apply(this, args);
-    if (!taken.has(socket) && !socket.destroyed && socket.readableFlowing == null) return socket;
+    if (isFree(socket)) return socket;
     throw own.refused = noWay(systemTexts().tool.oneSocket);
   } };
   return own;
 }
+
+export const isFree = (socket: Socket): boolean => !taken.has(socket) && !socket.destroyed && socket.readableFlowing == null;
 
 interface PgClient {
   connectionParameters: { host: string; port: number; isDomainSocket?: boolean; password?: unknown };

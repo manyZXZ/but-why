@@ -1,6 +1,6 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import type { Models, Stored } from '../shared/protocol.js';
-import { current, isOpen, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
+import { callNow, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
@@ -69,15 +69,9 @@ export function run<T>(query: object, execute: () => T): T | undefined {
   }
 }
 
-/**
- * The line is where the query was created. The request is the one that runs it: a query at module level serves many.
- * A job outside of any request may run it for the one that created it, but only while that one still waits.
- */
 function callOf(query: object): Call | undefined {
   const call = calls.get(query);
-  if (!call) return undefined;
-  const { requestId } = call;
-  return { ...call, requestId: current().requestId ?? (requestId && isOpen(requestId) ? requestId : null) };
+  return call && callNow(call);
 }
 
 function runAs<T>(query: object, fn: () => T): T {

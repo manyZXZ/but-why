@@ -41,7 +41,7 @@ export async function startPostgres() {
 
 async function start(folder, port) {
   const server = new EmbeddedPostgres({ databaseDir: path.join(folder, 'data'), user: 'postgres', password, port, persistent: false,
-    initdbFlags, onLog() {}, onError() {} });
+    initdbFlags, postgresFlags: ['-c', 'max_prepared_transactions=5'], onLog() {}, onError() {} });
   await server.initialise();
   await server.start();
   return async () => {
@@ -81,7 +81,7 @@ async function startOnWindows(folder, port) {
     await writeFile(secret, password);
     await run(program('initdb'), ['-D', data, '-U', 'postgres', '-A', 'password', `--pwfile=${secret}`, '--no-sync', ...initdbFlags]);
     await unlink(secret);
-    if (!await control(['start', '-D', data, '-l', log, '-o', `-p ${port} -c fsync=off`])) throw new Error(await readFile(log, 'utf8'));
+    if (!await control(['start', '-D', data, '-l', log, '-o', `-p ${port} -c fsync=off -c max_prepared_transactions=5`])) throw new Error(await readFile(log, 'utf8'));
   } catch (error) {
     await rm(secret, { force: true });
     await stop();
