@@ -7,8 +7,8 @@ import { amountOf } from './stored.js';
 type Doc = Record<string, DocValue>;
 /** The `_id` of every element of a list, in their order. Null: it has none. */
 export type Ids = (string | null)[];
-/** What the history knows of a place in a document: it holds fields, or it is a list. Undefined: it is not sure. */
-export type Shape = 'doc' | Ids | undefined;
+/** What the history knows of a place in a document: it is a single value, holds fields, or is a list with these elements, or with others by now. Undefined: it is not sure. */
+export type Shape = 'value' | 'doc' | 'list' | Ids | undefined;
 /** What stood below `cell.column` and is not among the writes of the same query is gone. deleted: with the whole document. */
 export interface Wipe extends Seen { cell: Cell; how: 'literal' | 'deleted'; ranAt: number }
 /** The elements of the list at `cell.column`. Null: a write may have moved them, there and below, or in the list that has this element. One that only adds to the end moves none. */
@@ -16,7 +16,7 @@ export interface List { cell: Cell; ids: Ids | null }
 export interface DocChanges extends CellChanges { wipes: Wipe[]; lists: List[] }
 
 /** One of the places that a path can stand for, and what is known to be there. */
-interface Target { steps: AnyStep[]; node: DocValue | undefined }
+interface Target { steps: AnyStep[]; node: DocValue | undefined; mayLack?: boolean }           // mayLack: the document may have no such element
 interface Condition { path: string; is: boolean; value: DocValue; isExists?: true }
 
 const LONGEST_PLACE = 7;                                     // digits: a longer number is a name, like the id of a user on Discord
@@ -106,7 +106,11 @@ class DocCells {
     const { requestId, site, at, database, collection, error, writes } = event;
     this.seen = { requestId, site, at };
     this.table = { db, schema: database, table: collection, dialect: 'mongodb' };
-    if (error) return;
+    if (error) {
+      // It stops at the first document that is refused. Those before it stay changed.
+      if (error.code !== 'ValidationError') for (const write of writes) if (write.many) new DocumentWrite(this, write).perhaps();
+      return;
+    }
     this.read();
     for (const write of writes.slice(0, MOST_ROWS)) new DocumentWrite(this, write).read();
     const more = writes.slice(MOST_ROWS);
@@ -185,6 +189,10 @@ class DocumentWrite {
     else if (does === 'replace') this.replace();
     else this.update();
     if (this.doubts.size) all.toTable(how, 1, { columns: [...this.doubts], key: this.key });
+  }
+
+  perhaps(): void {
+    this.all.toTable(howOf(this.write), null, { columns: this.write.does === 'delete' ? null : this.named() });
   }
 
   private remove(): void {
@@ -301,11 +309,14 @@ class DocumentWrite {
   // ---- Values
 
   private set(targets: Target[], value: DocValue): void {
-    const steps = sureOf(targets), last = steps?.at(-1);
-    if (!steps) return this.unknownIn(targets);
-    // Another element stands in this place now.
-    if (typeof last === 'object' && 'id' in last && !(isDoc(value) && idText(value.doc._id) === last.id)) return this.unknown(patternOf(steps));
-    this.put(steps, value);
+    const steps = sureOf(targets), last = steps?.at(-1), id = isDoc(value) ? idText(value.doc._id) : null;
+    // Another element, or none, may have stood in the place of a list. The document as it is after the write does not say which.
+    if (!steps || (typeof last === 'object' && this.after !== undefined)) return this.unknown(...targets.map((target) => patternOf(target.steps).replace(/\[[^\]]*\]$/, '[*]')));
+    if (typeof last !== 'object' || !('id' in last) || last.id === id) return this.put(steps, value);
+    const list = steps.slice(0, -1);
+    this.wipe(steps);
+    this.unknown(`${patternOf(list)}[#]`);
+    if (id !== null) this.put([...list, { id }], value);
   }
 
   /** Writes a value and everything in it. */
@@ -362,7 +373,7 @@ class DocumentWrite {
   private targets(path: string): Target[] {
     const parts = path.split('.');
     return parts.reduce<Target[]>((targets, part, i) => targets.flatMap((target) => this.next(target, part, parts.slice(0, i).join('.'))
-      .map((step) => ({ steps: [...target.steps, step], node: valueAt(target.node, [step]) }))), [{ steps: [], node: this.before ?? this.after }]);
+      .map((step) => ({ steps: [...target.steps, step], node: valueAt(target.node, [step]), mayLack: target.mayLack || this.mayLack(target, part, step) }))), [{ steps: [], node: this.before ?? this.after }]);
   }
 
   /** What one part of a path can stand for. `before`: the parts before it. */
@@ -375,16 +386,31 @@ class DocumentWrite {
     const isKnown = this.key !== null && !steps.some((step) => typeof step === 'object' && !('id' in step)), column = isKnown ? pathOf(steps as Step[]) : null;
     const shape = isList(node) ? idsOf(node.list) : isDoc(node) ? 'doc' : column === null ? undefined : this.all.shapeOf(this.cell(column));
     if (shape === 'doc') return [part];
-    if (!shape) return [part, { any: true }];
+    if (shape === 'list') return [{ any: true }];
+    if (!shape || shape === 'value') return [part, { any: true }];
     return [Number(part) < shape.length ? stepTo(shape, Number(part)) : { any: true }];              // it was added after the list was seen
   }
 
-  /** The element that the filter has found in this list, if it asks for its `_id` and for nothing else in it. */
+  /** `$[name]` also finds nothing without a word. */
+  private mayLack({ steps, node }: Target, part: string, step: AnyStep): boolean {
+    if (!part.startsWith('$[') || !('id' in (step as object))) return false;
+    if (isList(node)) return !idsOf(node.list).includes((step as { id: string }).id);
+    const column = pathOf([...steps, step] as Step[]);
+    return column === null || this.key === null || this.all.shapeOf(this.cell(column)) !== 'doc';
+  }
+
+  /** The element that the filter has found in this list, if it asks for its `_id` and for nothing else in it. With a second list in the filter, `$` may be a place in that one. */
   private foundIn(list: string): string | null {
-    const [only, ...more] = allConditionsIn(this.write.filter).filter(([path]) => path === list || path.startsWith(`${list}.`));
-    if (!only || more.length) return null;
+    const all = allConditionsIn(this.write.filter), isIn = ([path]: [string, DocValue]): boolean => path === list || path.startsWith(`${list}.`), [only, ...more] = all.filter(isIn);
+    if (!only || more.length || all.some((asked) => !isIn(asked) && !this.isSingle(asked[0]))) return null;
     const [path, value] = only, match = isDoc(value) && path === list ? value.doc.$elemMatch : undefined;
     return idText(equalTo(isDoc(match) ? match.doc._id : path === `${list}._id` ? value : undefined));
+  }
+
+  /** This field is known to be no list, and to be in none. */
+  private isSingle(path: string): boolean {
+    const doc = this.before ?? this.after;
+    return path === '_id' || scalarOf(valueAt(doc, path.split('.'))) !== undefined || (this.key !== null && this.all.shapeOf(this.cell(path)) === 'value');
   }
 
   /** The element that `arrayFilters` calls by this name. */
@@ -407,5 +433,5 @@ class DocumentWrite {
 
 /** The one place where a write surely goes. */
 function sureOf([only, ...more]: Target[]): Step[] | null {
-  return only && !more.length && only.steps.every((step) => typeof step === 'string' || 'id' in step) ? only.steps as Step[] : null;
+  return only && !more.length && !only.mayLack && only.steps.every((step) => typeof step === 'string' || 'id' in step) ? only.steps as Step[] : null;
 }
