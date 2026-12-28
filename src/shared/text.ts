@@ -151,7 +151,7 @@ const en = {
     // Why there is no answer: the title of the card, which is cut after three lines, and what stands below it.
     silent: ['But Why does not answer. Is your app still running with it?'],
     gone: ['Your app cannot reach the but-why command that started it.', 'Start your app with but-why again.'],
-    policy: ['But Why cannot ask anything on this page.', 'Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server.'],
+    policy: ['But Why cannot ask anything on this page.', "Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server. If its values come from a database, add connect-src 'self' to the rule while you develop. A demo or a page of fixed content has nothing to trace."],
     address: (here: string, there: string) => [`This page is open at ${here}.`, `But Why only answers at your app's own address, ${there}.`],
     failed: (reason: string) => [`But Why could not answer: ${reason}`],
     showText: 'The text for your AI',
@@ -307,7 +307,7 @@ const tr: typeof en = {
     looking: 'Kaynağını arıyorum.',
     silent: ['But Why cevap vermiyor. Uygulaman hâlâ onunla mı çalışıyor?'],
     gone: ['Uygulaman, onu başlatan but-why komutuna ulaşamıyor.', 'Uygulamanı yeniden but-why ile başlat.'],
-    policy: ['But Why bu sayfada bir şey soramıyor.', 'Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor.'],
+    policy: ['But Why bu sayfada bir şey soramıyor.', "Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor. Değerler bir veritabanından geliyorsa geliştirirken kurala connect-src 'self' ekle. Demo ya da sabit içerikli bir sayfada izlenecek bir şey yoktur."],
     address: (here: string, there: string) => [`Bu sayfa ${here} adresinde açık.`, `But Why yalnızca uygulamanın kendi adresinde (${there}) cevap verir.`],
     failed: (reason: string) => [`But Why cevap veremedi: ${reason}`],
     showText: 'AI\'a gidecek metin',

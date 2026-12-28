@@ -593,7 +593,7 @@ test('a strict policy lets the script run, and a page without <head> keeps its l
   await close();
 });
 
-const STOPPED = ['But Why cannot ask anything on this page.', 'Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server.'];
+const STOPPED = ['But Why cannot ask anything on this page.', "Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server. If its values come from a database, add connect-src 'self' to the rule while you develop. A demo or a page of fixed content has nothing to trace."];
 const under = (header, ...metas) => `${app.url}/policy?${new URLSearchParams([...(header ? [['header', header]] : []), ...metas.map((policy) => ['meta', policy])])}`;
 
 for (const [name, header, ...metas] of [
@@ -614,7 +614,7 @@ for (const [name, header, ...metas] of [
 
 test('the same in Turkish', async () => {
   const { page, close } = await open(under(null, "connect-src 'none'"), await browser.newContext({ locale: 'tr-TR' }));
-  await askFor(page, 'But Why bu sayfada bir şey soramıyor.', 'Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor.');
+  await askFor(page, 'But Why bu sayfada bir şey soramıyor.', "Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor. Değerler bir veritabanından geliyorsa geliştirirken kurala connect-src 'self' ekle. Demo ya da sabit içerikli bir sayfada izlenecek bir şey yoktur.");
   await close();
 });
 
