@@ -1,6 +1,5 @@
 // A shop with the mistakes that the tool explains. LIBRARY: 'callbacks' for mysql2, 'promises' for mysql2/promise, or 'drizzle'. "// <library> <name>" marks a line.
 import http from 'node:http';
-import { setTimeout } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { boolean, datetime, int, mysqlTable, varchar } from 'drizzle-orm/mysql-core';
 import { drizzle } from 'drizzle-orm/mysql2';
@@ -70,6 +69,7 @@ const withDrizzle = {
     tx.rollback();
   }).catch(() => {}),
 };
+const read = Promise.withResolvers(), paid = Promise.withResolvers();
 const use = { callbacks, promises, drizzle: withDrizzle }[LIBRARY];
 
 const routes = {
@@ -78,9 +78,12 @@ const routes = {
   'POST /daily': async () => { await use.add(100); },
   'POST /buy': async () => {
     const coins = await use.coins();
-    await setTimeout(900);                                   // the payment
+    read.resolve();
+    await paid.promise;
     await use.set(coins - 30);
   },
+  'GET /has-read': () => read.promise,
+  'POST /paid': () => paid.resolve(),
   'POST /order': () => use.order('a cap'),
   'GET /item': (id) => use.item(id),
   'POST /item': async (id) => { await use.more(id); },

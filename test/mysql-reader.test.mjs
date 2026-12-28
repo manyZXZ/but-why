@@ -9,7 +9,7 @@ import { sqlCells } from '../dist/collector/cells.js';
 import { storedText } from '../dist/collector/stored.js';
 import { askMysql, readWithMysql } from '../dist/preload/mysql-reader.js';
 import { readCell } from '../dist/preload/reader.js';
-import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
+import { runScript, startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
 import { noMysql, startMysql } from './support/mysql.mjs';
 
@@ -49,6 +49,11 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
     readWithMysql(db, connection.connection, { database: name, zone: null });
     return (table, key, column) => readCell({ db: 'any', schema: name, table, key, column }, db);
   }
+
+  test('a question that goes out as the server ends the kept connection is asked again over a new one', async (t) => {
+    const { url } = await database(t);
+    assert.deepEqual(await runScript('reader/mysql.mjs', { env: { WAY: 'lost', MYSQL_URL: url } }), [['killed', true], ['too quiet', true]]);
+  });
 
   for (const [SETTINGS, ZONE, TZ] of [[{}, '', ''], [{ timezone: 'Z', supportBigNumbers: true, bigNumberStrings: true, decimalNumbers: true }, '+00:00', 'America/New_York'], [{ timezone: '+05:30', dateStrings: true }, '-03:30', 'UTC']])
     test(`every value of every type, ${JSON.stringify(SETTINGS)}, ${ZONE || 'the zone of the server'}: what is told is what the column holds`, async (t) => {

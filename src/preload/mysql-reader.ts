@@ -94,7 +94,8 @@ export function askMysql(app: object, database: string | null, isMaria: boolean)
   });
 }
 
-const CODES: Record<string, string> = { PROTOCOL_CONNECTION_LOST: '08006', ER_SERVER_SHUTDOWN: '08006', ER_BAD_DB_ERROR: '3D000', ER_BAD_FIELD_ERROR: '42703', ER_NO_SUCH_TABLE: '42P01' };
+const CODES: Record<string, string> = { PROTOCOL_CONNECTION_LOST: '08006', ER_SERVER_SHUTDOWN: '08006', ER_CLIENT_INTERACTION_TIMEOUT: '08006', ER_SESSION_WAS_KILLED: '08006',
+  ER_BAD_DB_ERROR: '3D000', ER_BAD_FIELD_ERROR: '42703', ER_NO_SUCH_TABLE: '42P01' };
 
 /** The same error under the code that Postgres has for it, which is what the rest of the tool knows. */
 function inPostgres(error: Error & { code?: string; sqlState?: string }): Error {
