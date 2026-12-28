@@ -301,7 +301,7 @@ const bugs = {
     });
   },
 
-  // The model itself has written into the wrong element. The card has to name the one that the database has changed.
+  // Which element stood in that place nobody can tell for sure, so the card says no more than that there was a write.
   async 'the wrong element of a list, because another one was removed in the meantime'(t, app) {
     const page = await open(t, app, '/?guild=g12'), rowOf = (user) => page.getByTestId(`warning-${user}`), countOf = (user) => rowOf(user).locator('strong');
     const { warnings } = await app.db.collection('guilds').findOne({ guildId: 'g12' }), appeal = app.site('WRITE:appeal');
@@ -316,7 +316,8 @@ const bugs = {
     noCause(spared, 'the count of u2');
     assert.ok(spared.lines[0][1].includes(`warnings[${warnings[1]._id}].count`) && !spared.lines.some(([, text]) => text.includes(appeal)), spared.prompt);
     assert.ok(hit.lines[0][1].includes(`warnings[${warnings[2]._id}].count`), hit.prompt);
-    assert.deepEqual(hit.lines[2], ['Written', `"Appeal", ${appeal}`]);
+    assert.deepEqual([hit.lines[2], hit.causes], [['Written', 'not seen'], []]);
+    assert.ok(hit.prompt.includes(`I saw a write to this document but do not know if it changed this value: ${appeal}`), hit.prompt);
   },
 
   async 'the driver by itself: a poll stays open, because its id is a number'(t, app) {
