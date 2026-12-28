@@ -206,6 +206,12 @@ test('secrets by the name of the field, wherever it is on the path', async () =>
     const { prompt } = await bot().ask('page', 'GET /api').find('page', 6, [{ _id: oid(G), log: { target: secret } }]).card(secret, { ids: ['page'], evidence: [json('page', 'target', {}, [{ key: 'log', id: G }])] });
     assert.ok(!prompt.includes(secret.slice(-20)), prompt);
   }
+  const lists = bot().ask('page', 'GET /api').find('page', 6, [{ _id: oid(G), fcmTokens: ['abc-list-1'], tokens: [{ _id: oid(X), value: 'abc-list-2' }], webhooks: [{ _id: oid(Y), url: 'https://x.test/abc-list-3' }], usage: { tokens: 1234 } }]);
+  for (const [text, key, outer] of [['abc-list-1', '0', 'fcmTokens'], ['abc-list-2', 'value', 'tokens'], ['https://x.test/abc-list-3', 'url', 'webhooks']]) {
+    const { prompt, view } = await lists.card(text, { ids: ['page'], evidence: [json('page', key, {}, [{ key: outer, id: null }])] });
+    assert.doesNotMatch(JSON.stringify([prompt, view]), /abc-list/, key);
+  }
+  assert.match((await lists.card('1234', { ids: ['page'], evidence: [json('page', 'tokens', {}, [{ key: 'usage', id: G }])] })).prompt, /1234/);
   assert.match((await steps.card('Panel', { ids: ['page'], evidence: [json('page', 'name', { _id: G })] })).prompt, /Panel/);
 });
 
@@ -221,6 +227,8 @@ test('a secret in the message of an error', async () => {
     ['ValidationError', 'Guild validation failed: pin: Cast to Number failed for value "tok-99" (type string) at path "pin" for model "Guild"', { pin: 'tok-99' }, /failed for value "•••" \(type string\) at path "pin"/],
     ['CastError', 'Cast to string failed for value "{ a: \'tok\' }" (type Object) at path "bot.token" for model "Guild"', { name: 'x' }, /failed for value "•••" \(type Object\)/],
     ['ValidationError', 'Guild validation failed: bots.0.token: Path `token` is invalid (tok-www).', { bots: [{ token: 'tok-www' }] }, /is invalid \(•••\)/],
+    ['E11000', duplicate('tokens: "tok-multi"'), { $push: { tokens: 'tok-multi' } }, /tokens: ••• \}/],
+    ['ValidationError', 'Guild validation failed: tokens.0.value: no tok-in-list', { tokens: [{ value: 'tok-in-list' }] }, /value: no •••/],
     ['E11000', duplicate('guildId: "g1"'), { guildId: 'g1' }, /\{ guildId: "g1" \}/],
   ]) {
     const { prompt, view } = await failed(code, message, change), said = JSON.stringify([prompt, view]);
