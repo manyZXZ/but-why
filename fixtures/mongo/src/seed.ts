@@ -12,10 +12,10 @@ const items: [name: string, price: number, stock: number, rarity: string][] = [
 /** Fills an empty database, so that `npm run dev` shows something at once. */
 export async function seed(): Promise<void> {
   if (await Guild.exists({})) return;
-  await Guild.create(numbers.map((n) => ({
+  await Guild.create(numbers.map((n) => ({ // WRITE:seed-guilds
     guildId: `g${n}`, name: `Server ${n}`, memberCount: 120, tags: ['games', 'music'],
     warnings: [{ userId: 'u1', count: 2 }, { userId: 'u2', count: 41 }, { userId: 'u3', count: 41 }],
-  }))); // WRITE:seed-guilds
+  })));
   await User.insertMany(numbers.map((n) => ({ userId: `u${n}`, name: `Player ${n}`, coins: 50, level: 14 }))); // WRITE:seed-users
   await Item.insertMany(items.map(([name, price, stock, rarity]) => ({ name, price, stock, rarity }))); // WRITE:seed-items
 }
