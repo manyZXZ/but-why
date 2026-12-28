@@ -43,7 +43,7 @@ const files = new Map<string, FilePlace>();                  // by path
 let count = 0;                                               // of the databases in memory
 
 export function placeOf(db: Database, options: Options): Place {
-  const Class = classOf(db), file = db.memory ? null : fileOf(db.name);
+  const Class = classOf(db), file = db.memory ? null : fileOf(db.name.trim());        // as the library opens it
   if (!file) return new MemoryPlace(db, Class, options);
   const known = files.get(file.path), place = known?.db === `sqlite:${file.id}` ? known : new FilePlace(file, Class, options);
   if (known && known !== place) known.closed(true);          // the app has put another file in its place
@@ -98,8 +98,10 @@ class FilePlace {
   private readonly visit: Visit = (schema, step) => {
     const file = schema === 'main' ? this.file.path : this.attached.get(schema);
     if (!file) throw new Error(`no such table: ${schema}`);
+    const now = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!now) throw Object.assign(new Error('The file of the database is gone'), { code: '3D000' });
     // Only on Windows an open file cannot be replaced.
-    if (schema === 'main' && statSync(file, { bigint: true }).ino !== this.file.ino) throw new Error('Another file has taken the place of the one that the app has open');
+    if (schema === 'main' && now.ino !== this.file.ino) throw new Error('Another file has taken the place of the one that the app has open');
     return asTool(() => {
       const { nativeBinding } = this.options;
       const own = new this.Class(file, { readonly: true, fileMustExist: true, timeout: 0, ...(nativeBinding !== undefined && { nativeBinding }) });

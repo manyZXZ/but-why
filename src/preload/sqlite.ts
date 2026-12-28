@@ -95,11 +95,21 @@ function cleanStack(error: unknown, method: Method): void {
   if (preparing) error.stack = error.stack.replace(/\n\s+at .*[\\/]preload[\\/]drizzle\.[jt]s\b.*/, '');
 }
 
+/** Runs a method that has nothing to tell, for example without its object. */
+function passOn(own: Method, self: unknown, args: unknown[], method: Method): unknown {
+  try {
+    return own.apply(self, args);
+  } catch (error) {
+    quietly(() => cleanStack(error, method));
+    throw error;
+  }
+}
+
 function watchNative(prototype: object): void {
   if (!isNew(prototype)) return;
   replace(prototype, 'prepare', (prepare) => function method(this, ...args) {
-    const [text, db] = args, connection = current().owner !== 'tool' ? connections.get(db) : undefined;
-    if (!connection) return prepare.apply(this, args);
+    const [text] = args, connection = current().owner !== 'tool' ? connections.get(this) : undefined;
+    if (!connection) return passOn(prepare, this, args, method);
     let statement;
     try {
       statement = prepare.apply(this, args);
@@ -118,7 +128,7 @@ function watchNative(prototype: object): void {
   });
   replace(prototype, 'exec', (exec) => function method(this, ...args) {
     const [text] = args, connection = current().owner !== 'tool' ? connections.get(this) : undefined;
-    if (!connection || typeof text !== 'string') return exec.apply(this, args);
+    if (!connection || typeof text !== 'string') return passOn(exec, this, args, method);
     let result;
     try {
       result = exec.apply(this, args);
@@ -158,7 +168,7 @@ function watchStatements(prototype: object): void {
   const watch = (name: string, outcomeOf: (known: Known, statement: Statement, result: any) => Outcome): void =>
     replace(prototype, name, (own) => function method(this, ...args) {
       const known = statements.get(this);
-      if (!known) return own.apply(this, args);
+      if (!known) return passOn(own, this, args, method);
       let result;
       try {
         result = own.apply(this, args);
@@ -180,7 +190,7 @@ function watchStatements(prototype: object): void {
 
   replace(prototype, 'iterate', (iterate) => function method(this, ...args) {
     const known = statements.get(this);
-    if (!known) return iterate.apply(this, args);
+    if (!known) return passOn(iterate, this, args, method);
     let iterator;
     try {
       iterator = iterate.apply(this, args);
@@ -223,7 +233,7 @@ function watchIterators(prototype: object): void {
   if (!isNew(prototype)) return;
   for (const name of ['next', 'return']) replace(prototype, name, (own) => function method(this, ...args) {
     const reading = readings.get(this);
-    if (!reading) return own.apply(this, args);
+    if (!reading) return passOn(own, this, args, method);
     let result;
     try {
       result = own.apply(this, args);

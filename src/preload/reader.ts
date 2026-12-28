@@ -96,6 +96,7 @@ function introduce(db: string, wait = 5_000): void {
   const first = refreshCatalog(db, 0);
   beforeEnd(first);
   first.catch(({ message, code }: Error & { code?: string }) => {
+    if (readers.get(db) !== reader) return;                  // forgotten in the meantime
     if (code === NO_WAY) {
       reader.ask = () => Promise.reject(noWay(message));                         // answers, but never tries again
       return sayNothing(message);

@@ -13,6 +13,7 @@ db.pragma('foreign_keys = on');
 
 const insert = db.prepare('insert into notes (name, n) values (?, ?)'), one = db.prepare('select id, name, n from notes where id = ?');
 const save = (name, n) => insert.run(name, n); // save
+const lazy = new Proxy({}, { get: (_target, name) => db[name] });          // opened at its first use, in many apps
 const failed = (step) => {
   try {
     step();
@@ -113,6 +114,7 @@ const paths = {
     db.exec("alter table parts add column more text default 'm'");
     all.get(); // more
   },
+  '/lazy': () => lazy.prepare('select name from notes where id = 1').get(), // lazy
   '/slow': async (id) => {
     one.get(1); // before
     await setTimeout(Number(id) % 7);
