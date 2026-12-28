@@ -74,12 +74,12 @@ test('a library that cannot be watched is reported once', async (t) => {
     writeFileSync(file, text);
     return file;
   };
-  const esm = '{ "type": "module", "exports": "./index.js" }';
-  write('node_modules/postgres/package.json', esm);
-  write('node_modules/other/package.json', esm);
+  const esm = (file) => `{ "type": "module", "exports": "${file}" }`;
+  write('node_modules/postgres/package.json', esm('./src/index.js'));
+  write('node_modules/other/package.json', esm('./index.js'));
   write('node_modules/other/index.js', 'export default 1;');
   const expected = [
-    [write('node_modules/postgres/index.js', 'export default 1;'), false, 'postgres'],
+    [write('node_modules/postgres/src/index.js', 'export default 1;'), false, 'postgres.js'],
     [write('node_modules/mongodb/index.js', 'exports.a = 1;'), false, 'mongodb'],
     [write('node_modules/@prisma/client/runtime/library.js', 'exports.a = 1;'), false, 'Prisma'],
     [write('node_modules/drizzle-orm/query-promise.cjs', 'exports.Q = class { [Symbol.toStringTag] = "QueryPromise"; };'), false, 'Drizzle'],

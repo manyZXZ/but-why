@@ -7,10 +7,11 @@ export const DRIVERS: ReadonlyMap<string, string> = new Map([['pg', 'pg'], ['pos
 /** The sessions of Drizzle on them, without the word `Session`. */
 const WATCHED_SESSIONS = /^(?:NodePg|PostgresJs|MySql2|BetterSQLite)$/;
 
-interface Patch { find: RegExp; put: string }
+/** word: stands in the same file of the library. A text without it is not searched, because some searches take long. */
+interface Patch { find: RegExp; put: string; word?: string }
 
 /** A space in the pattern stands for any white space or none: the same code arrives formatted, bundled and minified. */
-const patch = (pattern: RegExp, put: string): Patch => ({ find: new RegExp(pattern.source.replaceAll(' ', '\\s*'), 'g'), put });
+const patch = (pattern: RegExp, put: string, word = ''): Patch => ({ find: new RegExp(pattern.source.replaceAll(' ', '\\s*'), 'g'), put, word });
 
 // Every `put` keeps the matched text ($1, $2) and adds to it without a line break, so that line numbers stay right.
 const queryCreated = patch(/(\[ Symbol \. toStringTag \] = )("QueryPromise")(?= ;)/,
@@ -35,10 +36,32 @@ const sqliteOpened = patch(/(\[ ([\w$]+) \. cppdb \] : \{ value : new\s+[\w$]+ \
 const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` \) \( require \))/,
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
+// postgres.js, versions 3 and 4. A client takes its options before anything else, and each transaction in it has a handler of its own for its queries.
+const postgresBorn = patch(/(this \. tagged = )(Array \. isArray \( ([\w$]+) \) && Array \. isArray \( \3 \. raw \))/,
+  '$1(globalThis.__BUT_WHY__?.postgresJs.born(this), $2)', 'tagged');
+const postgresMade = patch(/(([\w$]+) \. no_subscribe)(?= \|\| [^;]{0,200}?\( ([\w$]+) , \{ \.\.\. \2\b)/,
+  '(globalThis.__BUT_WHY__?.postgresJs.made($3, $2), $1)', 'no_subscribe');
+const postgresSql = patch(/(function\s+[\w$]+ \( ([\w$]+) \) \{ (?:return\s+)?\2 \. debug = )(([\w$]+) \. debug)(?= [;,]? (?:Object \. entries \( \4 \. types \)|\2 \. options = \4\b))/,
+  '$1(globalThis.__BUT_WHY__?.postgresJs.sql($2, $4), $3)', 'no_subscribe');
+// The text of `sql.file`: in version 3 its handler is one without options, version 4 copies them.
+const postgresFile = patch(/(([\w$]+) \. strings = \[ [\w$]+ \])(?= [;,]? ([\w$]+) \( \2 \))/,
+  '$1, globalThis.__BUT_WHY__?.postgresJs.file($2, $3)', 'no_subscribe');
+const postgresFiles = patch(new RegExp(`${postgresFile.find.source}|Object \\. assign \\( [\\w$]+ , [\\w$]+ \\) [;,]? return\\s+new\\s+[^;(]+\\( \\[ \\]`), '');
+// Without these three nothing is missed but the end of a lost connection, and callbacks of a connection may count for the request that opened it.
+const postgresOpens = patch(/(function\s+[\w$]+ \( \) \{ )(setTimeout \( ([\w$]+) , ([\w$]+) \? Math \. max \( 0 , \4 \+ [\w$]+ - [\w$."'\[\]]+ \. now \( \) \) : 0 \))/,
+  '$1globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => $2) : $2', 'CONNECTION_CLOSED');
+const postgresLease = patch(/([\w$]+ \. lease \( (?:'(?:reserve|transaction)'|"(?:reserve|transaction)") , [\w$]+ \))/,
+  '(globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => $1) : $1)', 'no_subscribe');
+const postgresClosed = patch(/(([\w$]+) \. closed = [\w$]+ = )([\w$."'\[\]]+)(?= \. connection \()/,
+  '$1(globalThis.__BUT_WHY__?.postgresJs.closed($2.backend), $3)', 'CONNECTION_CLOSED');
+const postgresClosed3 = patch(/([\w$]+ = )([\w$."'\[\]]+ \. now \( \))(?= [;,]? [\w$]+ && [\w$]+ \. shared \. retries \+\+)(?<=\b([\w$]+) = \{ pid : null , secret : null \}[^]*?)/,
+  '$1(globalThis.__BUT_WHY__?.postgresJs.closed($3), $2)', 'CONNECTION_CLOSED');
+
 const anywhere: [library: string, patch: Patch][] = [
   ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
   ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
   ['better-sqlite3', sqliteOpened],
+  ...[postgresBorn, postgresMade, postgresSql, postgresFile, postgresOpens, postgresLease, postgresClosed, postgresClosed3].map((patch): [string, Patch] => ['postgres.js', patch]),
 ];
 
 const atEnd: [path: string, code: string][] = [
@@ -52,6 +75,8 @@ const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/drizzle-orm\/query-promise\.c?js$/, name: 'Drizzle', needs: [queryCreated, queryRuns] },
   { file: /\/drizzle-orm\/(?:pg|sqlite)-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
   { file: /\/better-sqlite3\/lib\/database\.js$/, name: 'better-sqlite3', needs: [sqliteOpened] },
+  { file: /\/postgres\/(?:cjs\/)?src\/query\.js$/, name: 'postgres.js', needs: [postgresBorn] },
+  { file: /\/postgres\/(?:cjs\/)?src\/index\.js$/, name: 'postgres.js', needs: [postgresMade, postgresSql, postgresFiles] },
 ];
 
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');
@@ -67,7 +92,8 @@ export function patchSource(file: string, source: string): { text: string; libra
   const path = slashes(file);
   const libraries = new Set<string>();
   let text = source;
-  for (const [library, { find, put }] of anywhere) {
+  for (const [library, { find, put, word = '' }] of anywhere) {
+    if (!source.includes(word)) continue;
     const before = text;
     text = text.replace(find, put);
     if (text !== before) libraries.add(library);

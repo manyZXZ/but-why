@@ -13,7 +13,7 @@ const READY = Buffer.from('Z\0\0\0\x05I');                   // for the first qu
  */
 export async function startGate(t, url, database = null) {
   const { hostname, port } = new URL(url);
-  const gate = { port: 0, url: '', opened: 0, ours: 0, open: 0, most: 0, cut: 0, silent: false, mute: false, came() {}, answer() {
+  const gate = { port: 0, url: '', opened: 0, ours: 0, open: 0, most: 0, cut: 0, silent: false, mute: false, drops: false, came() {}, answer() {
     gate.mute = false;
     for (const goOn of waiting.splice(0)) goOn();
   } };
@@ -26,7 +26,11 @@ export async function startGate(t, url, database = null) {
     client.on('data', (part) => {
       const message = first && database ? asking(part, database) : part;
       first = false;
-      if (own && ready && gate.mute === 'questions') waiting.push(() => behind.write(message));
+      if (own && ready && gate.drops) {                      // the next question ends its connection
+        gate.drops = false;
+        client.end();
+        behind.destroy();
+      } else if (own && ready && gate.mute === 'questions') waiting.push(() => behind.write(message));
       else behind.write(message);
     }).on('end', () => behind.end());
     behind.on('data', (part) => { ready ||= part.includes(READY); });
