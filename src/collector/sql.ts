@@ -51,11 +51,11 @@ const callName = (table: RangeVar | undefined) => table?.alias?.aliasname ?? tab
 export const isWrite = (statement: Statement): statement is Write => statement.verb !== 'select';
 
 /** The part of an event that says what was sent. */
-export type Sent = Pick<SqlEvent, 'text' | 'params' | 'dialect' | 'names'>;
+export type Sent = Pick<SqlEvent, 'text' | 'params' | 'dialect' | 'names' | 'charset'>;
 
 /** What the text reads and writes, as far as the text alone can tell. Null: the parser does not know this syntax. */
-export async function readSql({ text, params, dialect, names }: Sent): Promise<Query | null> {
-  if (dialect) return readOther(text, params, dialect, names);
+export async function readSql({ text, params, dialect, names, charset }: Sent): Promise<Query | null> {
+  if (dialect) return readOther(text, params, dialect, names, charset);
   const tree = await parse(text).catch(() => null);
   if (!tree) return null;
   const reader = new Reader(params);

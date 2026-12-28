@@ -129,6 +129,26 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
       '1001 moment': '2026-07-27T15:00:00.000Z', '1002 moment': '2026-07-27T15:00:00.000Z' });
   });
 
+  test('letters that the character set of the connection lacks: neither a value nor a row is told by them', async (t) => {
+    const db = await database(t), collector = await startCollector(t);
+    await db.sql('create table letters (name varchar(9) collate utf8mb4_bin primary key, n int, note varchar(9))');
+    await db.sql("insert into letters values ('?', 1, 'a'), ('ş', 2, 'ş'), ('x', 3, 'a😀'), ('ü', 4, 'ü')");
+    const read = 'select * from letters order by n', write = [['update letters set note = ? where name = ?', ['ğ', 'x']], "update letters set note = 'ğ' where name = 'x'", "update letters set note = 'ok' where name = 'x'"];
+    const connections = [{ options: { charset: 'utf8_general_ci' }, texts: [read] }, { options: { charset: 'latin1_swedish_ci' }, texts: [read, ...write] }, { texts: ['set names latin1', read, ...write, 'set names utf8mb4', write[0]] }];
+    const child = spawn(process.execPath, ['test/fixtures/mysql-session.mjs'], { stdio: ['ignore', 'ignore', 'inherit'],
+      env: { ...process.env, ...watchedEnv(collector, process.cwd()), MYSQL_URL: db.url, CONNECTIONS: JSON.stringify(connections) } });
+    t.after(() => stopTree(child));
+    await until(() => collector.events.some(({ text }) => text?.includes("'the end'")), 'the end');
+    const catalog = await until(() => collector.events.find((one) => one.t === 'catalog'), 'the catalog'), told = [];
+    for (const event of collector.events.filter(({ t, text }) => t === 'sql' && text.includes('letters'))) {
+      const { reads, writes } = await sqlCells(event, catalog);
+      told.push([...reads, ...writes].filter(({ cell, stored }) => cell.column !== 'name' && stored !== undefined).map(({ cell, stored }) => `${cell.key?.name}.${cell.column} = ${stored}`).join(', '));
+    }
+    const latin = (x) => [`undefined.n = 1, undefined.note = a, undefined.n = 2, x.n = 3, ${x}ü.n = 4, ü.note = ü`, '', '', 'x.note = ok'];
+    assert.deepEqual(told, ['undefined.n = 1, undefined.note = a, ş.n = 2, ş.note = ş, x.n = 3, ü.n = 4, ü.note = ü', ...latin(''), ...latin('x.note = ok, '), 'x.note = ğ']);
+    assert.deepEqual(collector.events.find(({ params }) => params?.length === 2).params, ['ğ', 'x'], 'what the app sent is told as it was');
+  });
+
   test('the catalog', async (t) => {
     const db = await database(t, ["create table `odd ``na.me` (id bigint unsigned primary key auto_increment, `Value` decimal(10,2) not null, half decimal(12,3) as (`Value` / 2) stored, note varchar(9) collate utf8mb4_bin, active tinyint(1), state enum('new', 'it''s, paid'), changed datetime default current_timestamp on update current_timestamp, at timestamp(3) null)",
       'create table pairs (a int, b char(3), c varchar(5) unique, tr varchar(5) collate utf8mb4_tr_0900_ai_ci, f float, primary key (b, a))', 'create table loose (id int)', 'create view shown as select id from users',

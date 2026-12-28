@@ -29,12 +29,13 @@ interface Result { fields?: Field[]; rows: unknown[]; count: number; header?: He
 /** What is known when the app calls `mysql2`. `sql`: the text as the app gave it. `timezone`: in which the library writes and reads dates. */
 interface Asked extends Part { sql: string; call: Call; via: SqlEvent['via']; isPrepared: boolean; timezone?: string; command?: Command }
 /** What a name without a schema means to a statement. */
-interface Where { database: string | null; isLost: boolean; ownTables: string[] }
+interface Where { database: string | null; isLost: boolean; ownTables: string[]; charset: string | null }
 /**
  * What the tool knows of a connection. `database` and `zone`: as they are now. `isLost`: nobody knows the database. `zone` null: as the server sets it.
+ * `charset`: of what is sent and comes back, null: it has every letter.
  * `ownMode`: the app has set a `sql_mode` in which a column can hold something else than what was sent. `ownSteps`: and how far new numbers lie apart.
  */
-interface Session { place: string; database: string | null; isLost: boolean; zone: string | null; ownMode: boolean; ownSteps: boolean; tx: string | null; isHeard: boolean; isAnswered: boolean; temporary: Set<string> }
+interface Session { place: string; database: string | null; isLost: boolean; zone: string | null; charset: string | null; ownMode: boolean; ownSteps: boolean; tx: string | null; isHeard: boolean; isAnswered: boolean; temporary: Set<string> }
 
 const MAX_ROWS = 200;
 const MAX_PARAMS = 65_535;                                   // as many as Postgres takes. A longer list is told as the app wrote it
@@ -292,15 +293,11 @@ function resultsOf(rows: unknown, fields: unknown): Result[] {
 
 const resultOf = (rows: unknown, fields: unknown): Result => (Array.isArray(rows) ? { fields: fields as Field[], rows, count: rows.length } : { rows: [], count: 0, header: rows as Header });
 
-/** On a connection that is not in UTF-8, MySQL gets a `?` in place of a letter that its character set lacks. */
-const asReceived = (params: Stored[], { clientEncoding = 'utf8' }: Connection): Stored[] =>
-  (/^(?:utf|cesu)/i.test(clientEncoding) ? params : params.map((param) => (typeof param === 'string' && /[^\0-\x7f]/.test(param) ? { omitted: true } : param)));
-
 /** The error is an answer of the server, not the end of a connection or a mistake in the call. */
 const isFromServer = (error: unknown): boolean => typeof (error as { sqlState?: unknown }).sqlState === 'string';
 
 function answered(connection: Connection, asked: Asked, error: unknown, given: Result[]): void {
-  const session = sessionOf(connection), { command, text } = asked, params = asReceived(asked.params, connection);
+  const session = sessionOf(connection), { command, text, params } = asked;
   const takesSeveral = !asked.isPrepared && ((connection.config.clientFlags ?? 0) & SEVERAL) !== 0;
   // What came before the statement that failed has happened.
   const { _rows: rows = [], _fields: fields = [], _resultIndex: index = 0 } = command ?? {};
@@ -412,6 +409,8 @@ function change(session: Session, text: string, header: Header | undefined): voi
   // Not every server tells it, and some that only speak the language of MySQL do not.
   const zone = systemVariables?.time_zone ?? /^\s*set\s+(?:session\s+|local\s+|@@(?:session\.)?)?time_zone\s*:?=\s*'([^']+)'/i.exec(text)?.[1];
   if (zone) session.zone = zone;
+  const { character_set_client: sent, character_set_results: got } = systemVariables ?? {};
+  if (sent || got) session.charset = [sent, got].find((name) => name && name !== 'utf8mb4') ?? (sent && got ? null : session.charset);
   if (firstWords(text, 1)[0] === 'set') {
     session.ownMode ||= /\bsql_mode\b/i.test(text) && !keepsMode(text);
     session.ownSteps ||= /\bauto_increment_increment\b/i.test(text);
@@ -421,8 +420,8 @@ function change(session: Session, text: string, header: Header | undefined): voi
 }
 
 /** `ownTables`: those of this connection alone that a statement can mean. Under the same name everybody else has another one. */
-const whereOf = ({ database, isLost, temporary }: Session, text: string): Where =>
-  ({ database, isLost, ownTables: temporary.size ? [...temporary].filter((name) => text.toLowerCase().includes(name)) : [] });
+const whereOf = ({ database, isLost, charset, temporary }: Session, text: string): Where =>
+  ({ database, isLost, charset, ownTables: temporary.size ? [...temporary].filter((name) => text.toLowerCase().includes(name)) : [] });
 
 function open(connection: Connection, session: Session, isNew = false): void {
   if (isNew) session.tx = null;
@@ -450,9 +449,9 @@ function sessionOf(connection: Connection): Session {
   return session;
 }
 
-function sessionFrom({ config }: Connection): Session {
+function sessionFrom({ config, clientEncoding = 'utf8' }: Connection): Session {
   const { host, port, user, database, socketPath } = config;
-  return { place: `mysql://${user ?? ''}@${socketPath ?? `${host ?? 'localhost'}:${port ?? 3306}`}${wayOfMysql(config)}`, database: database || null, isLost: false, zone: null, ownMode: false, ownSteps: false,
+  return { place: `mysql://${user ?? ''}@${socketPath ?? `${host ?? 'localhost'}:${port ?? 3306}`}${wayOfMysql(config)}`, database: database || null, isLost: false, zone: null, charset: clientEncoding === 'utf8' ? null : clientEncoding, ownMode: false, ownSteps: false,
     tx: null, isHeard: false, isAnswered: false, temporary: new Set() };
 }
 
@@ -461,14 +460,14 @@ const nameOf = ({ place, database, zone, ownMode, ownSteps }: Session): string =
   `${place}/${database ?? ''}${zone === null ? '' : ` in ${zone}`}${ownMode ? ' in a mode of its own' : ''}${ownSteps ? ' in steps of its own' : ''}`;
 
 function report(asked: Asked, { text, params }: Part, db: string, tx: string | null, error: unknown, result: Result | null, words: string[] = [], where?: Where): void {
-  const { sql, call, via } = asked, { database = null, ownTables = [], isLost = false } = where ?? {};
+  const { sql, call, via } = asked, { database = null, ownTables = [], isLost = false, charset = null } = where ?? {};
   const place = { db, ...((isLost || ownTables.length) && { ownPath: true as const }) };
   if (result?.rows) places.set(result.rows, place);
   const isUpsert = /\bon\s+duplicate\s+key\s+update\b/i.test(text);
   const newId = error || isUpsert || !/^(?:insert|replace)$/.test(words[0] ?? '') ? null : idText(result?.header?.insertId);
   send({
     t: 'sql', ...originOf(call, sql), at: tick(), via, ...place, tx, dialect: 'mysql', text, params, ...tableOf(result, asked, (field) => originIn(text, field, database, ownTables)),
-    rowCount: result ? countOf(result, words, isUpsert) : null, error: error ? failureOf(error) : null, ...(newId !== null && { newId }), ...(result?.header?.warningStatus && { warned: true as const }),
+    rowCount: result ? countOf(result, words, isUpsert) : null, error: error ? failureOf(error) : null, ...(newId !== null && { newId }), ...(result?.header?.warningStatus && { warned: true as const }), ...(charset && { charset }),
   });
 }
 

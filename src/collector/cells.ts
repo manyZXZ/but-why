@@ -553,6 +553,7 @@ class SqlCells {
 
   /** A value of the result in the form Postgres holds. */
   private back(value: Stored | undefined, { type }: CatalogColumn): Text {
+    if (this.event.charset && typeof value === 'string' && value.includes('?')) return undefined;   // it may stand for another letter
     return !isKept(value) || typeof value === 'number' && isRounded(value, type) ? undefined : storedText(value, type, this.timeZone);
   }
 

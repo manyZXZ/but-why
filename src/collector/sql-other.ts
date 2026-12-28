@@ -5,8 +5,8 @@ import type { Asked, Assignment, Equality, Given, Named, Query, Source, Statemen
 import { amountOf, IS_DATE } from './stored.js';
 
 /** The same as `readSql` for a database that is not Postgres. Never throws. */
-export function readOther(text: string, params: Stored[], dialect: SqlDialect, names?: string[]): Query | null {
-  return understood(() => ({ statements: new Reader(tokenize(text, dialect, params, names), params, dialect).statements(), inWith: [] }));
+export function readOther(text: string, params: Stored[], dialect: SqlDialect, names?: string[], charset = 'utf8'): Query | null {
+  return understood(() => ({ statements: new Reader(tokenize(text, dialect, params, names), params, dialect, !/^(?:utf|cesu)/.test(charset)).statements(), inWith: [] }));
 }
 
 type Range = readonly [from: number, to: number];            // of tokens, without the last one
@@ -42,7 +42,7 @@ class Reader {
   private readonly isMysql: boolean;
   private depth = 0;
 
-  constructor(private readonly tokens: Token[], private readonly params: Stored[], dialect: SqlDialect) {
+  constructor(private readonly tokens: Token[], private readonly params: Stored[], dialect: SqlDialect, private readonly lacksLetters: boolean) {
     this.isMysql = dialect === 'mysql';
   }
 
@@ -561,7 +561,12 @@ class Reader {
 
   /** MySQL moves a time with an offset into the time zone of the session. Only as a parameter it is a date of the app, which `mysql2` sends without one. */
   private text(value: string): Given {
-    return { value: this.isMysql && IS_DATE.test(value) ? undefined : value, casts: [] };
+    return { value: this.isMysql && IS_DATE.test(value) || this.isLost(value) ? undefined : value, casts: [] };
+  }
+
+  /** Whether another text may have reached the database. */
+  private isLost(value: Stored | undefined): boolean {
+    return this.lacksLetters && typeof value === 'string' && /[^\0-\x7f]/.test(value);
   }
 
   private single({ kind, text, is, param }: Token): Given | null {
@@ -573,7 +578,7 @@ class Reader {
     if (kind !== 'param' || param < 0) return null;
     const value = this.params[param];
     if (typeof value === 'boolean') return { value: value ? 1 : 0, casts: [] };
-    return { value: typeof value === 'object' && value !== null ? undefined : value, casts: [] };
+    return { value: typeof value === 'object' && value !== null || this.isLost(value) ? undefined : value, casts: [] };
   }
 
   private number(text: string): Given {
