@@ -3,6 +3,7 @@ import net, { type Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { stepsOf, type DocValue } from '../shared/docs.js';
 import type { Catalog, Cell } from '../shared/protocol.js';
+import { systemTexts } from '../shared/text.js';
 import { documentAt, bufferOf, valueOf, type Raw } from './bson.js';
 import { quietly } from './guard.js';
 import { outside } from './link.js';
@@ -95,9 +96,9 @@ const ourName = (metadata: unknown): unknown => metadata && Promise.resolve(meta
 
 /** Connections of the tool's own that would do harm, or lead nowhere. */
 function reasonAgainst({ autoEncrypter, autoEncryption, proxyHost, credentials }: Options): string | null {
-  if (autoEncrypter || autoEncryption) return 'the app encrypts what it sends';
-  if (proxyHost) return 'the app goes through a proxy';
-  return credentials?.mechanism === 'MONGODB-OIDC' ? 'the app signs in with a token' : null;
+  if (autoEncrypter || autoEncryption) return systemTexts().tool.encrypted;
+  if (proxyHost) return systemTexts().tool.proxied;
+  return credentials?.mechanism === 'MONGODB-OIDC' ? systemTexts().tool.tokens : null;
 }
 
 /** The driver's own connection without its pool and its monitors. The socket is ours, so that it never keeps a finished app alive. */
