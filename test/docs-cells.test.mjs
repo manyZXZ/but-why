@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { docCells, isDocWrite } from '../dist/collector/docs.js';
 import { covers, isPlaced, lastName, listOf } from '../dist/shared/docs.js';
-import { doc, NOTHING, oid } from './support/docs.mjs';
+import { doc, NOTHING, oid } from './support/documents.mjs';
 
 const catalog = { identity: 'mongo:1' };
 

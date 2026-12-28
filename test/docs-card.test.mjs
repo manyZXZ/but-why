@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { answerPage } from '../dist/collector/api.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { actionView, cardView } from '../dist/shared/sentences.js';
-import { doc, NOTHING, oid } from './support/docs.mjs';
+import { doc, NOTHING, oid } from './support/documents.mjs';
 import { shownAs } from './support/history.mjs';
 
 const G = '66f0000000000000000000a1', H = '66f0000000000000000000a2', X = '66f0000000000000000000b1', Y = '66f0000000000000000000b2';
