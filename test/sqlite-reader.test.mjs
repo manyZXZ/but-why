@@ -51,6 +51,7 @@ test('tables: the kind of each column, the key, and which key SQLite numbers its
     create table numbered (id integer primary key, a text) without rowid;
     create table pair (b text, a integer, c text, primary key (a, b));
     create table keyless (a text);
+    create table letters (id text primary key collate nocase, a text collate nocase);
     create table strict (id integer primary key, a any, b text) strict;`);
   assert.deepEqual(typesOf(catalog, 'plain'), { id: 'int8*+', a: 'any', b: 'text', c: 'text', d: 'blob', e: 'blob', f: 'any', g: 'any', h: 'any', i: 'any', j: 'any', k: 'any', l: 'any' });
   assert.deepEqual(typesOf(catalog, 'old'), { id: 'any*', a: 'text' });
@@ -59,6 +60,7 @@ test('tables: the kind of each column, the key, and which key SQLite numbers its
   assert.deepEqual(typesOf(catalog, 'numbered'), { id: 'any*', a: 'text' });
   assert.deepEqual(typesOf(catalog, 'pair'), { b: 'text*', a: 'any*', c: 'text' });
   assert.deepEqual(typesOf(catalog, 'keyless'), { a: 'text' });
+  assert.deepEqual(typesOf(catalog, 'letters'), { id: 'citext*', a: 'text' });
   assert.deepEqual(typesOf(catalog, 'strict'), { id: 'int8*+', a: 'blob', b: 'text' });
   assert.deepEqual([catalog.dialect, catalog.searchPath, catalog.timeZone], ['sqlite', ['temp', 'main'], null]);
   assert.equal(new Set(catalog.columns.map(({ table, tableId }) => `${table} ${tableId}`)).size, new Set(catalog.columns.map(({ tableId }) => tableId)).size);

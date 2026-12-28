@@ -12,7 +12,7 @@ const TABLES = `
   create table members (team_id text, user_id text, role text, primary key (team_id, user_id)) without rowid;
   create table kinds (id integer primary key, whole int, real real, amount numeric, body text, plain, bytes blob, flag boolean, day datetime);
   create table lines (id integer primary key, qty int, price real, total real generated always as (qty * price), note text);
-  create table loose (id primary key, n int);
+  create table loose (id primary key, n int); create table letters (id text primary key collate nocase, n int); insert into letters values ('Ada', 1);
   create table accounts (id text primary key, email text, coins int, touched int);
   create trigger tidy after insert on accounts begin update accounts set email = lower(new.email), touched = 1 where id = new.id; end;
   create trigger touch after update on accounts when new.touched is old.touched begin update accounts set touched = coalesce(old.touched, 0) + 1 where id = new.id; end;
@@ -123,6 +123,10 @@ const statements = [
   ['run', 'insert into loose values (?, 1)', [5], 2, 0],
   ['run', "insert into loose values ('6', 1)", [], 2, 0],
   ['run', 'update loose set n = 2 where id = ?', [5], 1, 0, 1],
+  // The same key in other letters.
+  ['run', 'update letters set n = 2 where id = ?', ['ADA'], 0, 0],
+  ['get', 'update letters set n = 3 where id = ? returning id', ['ADA'], 1, 1, 1],
+  ['get', 'select n from letters where id = ?', ['ada'], 0, 0],
   // Triggers come after the row is written, and after RETURNING.
   ['run', 'insert into accounts (id, email, coins) values (?, ?, ?)', ['a1', 'Ada@X.Y', 5], null, 0],
   ['get', 'insert into accounts (id, email, coins) values (?, ?, ?) returning *', ['a2', 'Bob@X.Y', 5], null, null, 0],

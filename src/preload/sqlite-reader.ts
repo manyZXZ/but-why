@@ -51,11 +51,15 @@ export function placeOf(db: Database, options: Options): Place {
   return { db: place.db, used: () => place.used(), changed: (text) => place.changed(text, askOf(Class, db), !options.verbose), closed: () => {} };
 }
 
+interface File { path: string; id: string; ino: bigint }
+
 /** `id` is another one when the file was deleted and made again. It comes to the page, which need not know where the file lies. Null: SQLite has it from somewhere else. */
-function fileOf(name: string): { path: string; id: string } | null {
+function fileOf(name: string): File | null {
   try {
-    const file = realpathSync.native(path.resolve(name)), { ino, birthtimeNs } = statSync(file, { bigint: true });
-    return { path: file, id: `${path.basename(file)}:${hash('sha256', `${file}:${ino}:${birthtimeNs}`).slice(0, 16)}` };
+    const file = realpathSync.native(path.resolve(name)), { ino, birthtimeNs } = statSync(file, { bigint: true }), folder = statSync(path.dirname(file), { bigint: true });
+    // Where a file system does not know when a file was made, this is the time of its last change. A folder has changed since, at the latest when it got this file.
+    const born = folder.birthtimeNs === folder.ctimeNs ? 0 : birthtimeNs;
+    return { path: file, id: `${path.basename(file)}:${hash('sha256', `${file}:${ino}:${born}`).slice(0, 16)}`, ino };
   } catch {
     return null;
   }
@@ -68,7 +72,7 @@ class FilePlace {
   private isKnown = false;
   private readonly renewed = renewal(() => this.db);
 
-  constructor(private readonly file: { path: string; id: string }, private readonly Class: DatabaseClass, private readonly options: Options) {
+  constructor(private readonly file: File, private readonly Class: DatabaseClass, private readonly options: Options) {
     this.db = `sqlite:${file.id}`;
   }
 
@@ -94,6 +98,8 @@ class FilePlace {
   private readonly visit: Visit = (schema, step) => {
     const file = schema === 'main' ? this.file.path : this.attached.get(schema);
     if (!file) throw new Error(`no such table: ${schema}`);
+    // Only on Windows an open file cannot be replaced.
+    if (schema === 'main' && statSync(file, { bigint: true }).ino !== this.file.ino) throw new Error('Another file has taken the place of the one that the app has open');
     return asTool(() => {
       const { nativeBinding } = this.options;
       const own = new this.Class(file, { readonly: true, fileMustExist: true, timeout: 0, ...(nativeBinding !== undefined && { nativeBinding }) });
@@ -210,13 +216,17 @@ class Sqlite implements Questions {
       }
       const numbered = new Set((ask(`select m.name from ${master} m where m.type = 'table' and not exists (select 1 from pragma_index_list(m.name, ?) where origin = 'pk')`, inside) as [string][])
         .map(([name]) => name));
+      // The key of a row may then be written in other letters than the row has it.
+      const inAnyCase = new Set((ask(`select m.name, x.name from ${master} m join pragma_index_list(m.name, ?) l join pragma_index_xinfo(l.name, ?) x
+        where m.type = 'table' and l.origin = 'pk' and x.key = 1 and x.coll <> 'BINARY' collate nocase`, inside, inside) as [string, string][]).map((names) => names.join('\n')));
       const triggered = bitsOf(ask(`select tbl_name, sql from ${master} where type = 'trigger'`) as [string, string][]);
       const texts = new Map(rows.some((row) => row[8] > 1n) ? ask(`select name, sql from ${master} where type = 'table'`) as [string, string][] : []);
       const tables = new Map<string, ColumnRow[]>();
       for (const row of rows) tables.set(row[0], [...tables.get(row[0]) ?? [], row]);
       return [...tables].map(([table, columns]) => columns.map(([, kind, isWithoutRowId, isStrict, id, column, type, place, hidden]): CatalogColumn => {
         const isNumber = place > 0n && !isWithoutRowId && /^integer$/i.test(type) && numbered.has(table) && columns.filter((one) => one[7] > 0n).length === 1;
-        return { tableId: 0, schema, table, columnId: Number(id) + 1, column, type: isNumber ? 'int8' : typeOf(type, isStrict > 0n), primaryKey: place > 0n, modifier: -1,
+        const kindOf = isNumber ? 'int8' : inAnyCase.has(`${table}\n${column}`) ? 'citext' : typeOf(type, isStrict > 0n);
+        return { tableId: 0, schema, table, columnId: Number(id) + 1, column, type: kindOf, primaryKey: place > 0n, modifier: -1,
           generated: hidden > 1n && kind === 'table' ? sourcesOf(column, columns.map((one) => one[5]), texts.get(table) ?? '') : null, view: kind === 'view',
           triggered: triggered.get(table.toLowerCase()) ?? 0, ...(isNumber && { auto: true as const }) };
       }));
