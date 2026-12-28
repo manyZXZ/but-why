@@ -126,14 +126,14 @@ On Windows 11 with a Ryzen 7 9700X. The figures for the example pages, the match
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono. SvelteKit 3.7.0, Nuxt 4.7.1 and Astro 7.5.3.
 - **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it. Each library was also run in the oldest version named above, and Drizzle back to 0.33. The Next.js example gave the right cell, lines and cause on postgres.js, MySQL, SQLite, MongoDB, Mongoose and Drizzle on MySQL. The SvelteKit, Nuxt, Astro and Express examples did so on `pg`, postgres.js, MySQL and SQLite.
 - **First card.** 4.0 seconds in one run from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
-- **Package.** 317 KB packed, 67 files.
+- **Package.** 326 KB packed, 69 files.
 - **Cost.** 1,000 `pg` queries took 250 ms longer on Node 26.15.1 and 399 ms longer on Node 22.15.0.
 
 ## Known limits
 
 macOS and Linux have not been tried yet.
 
-- Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis and Supabase from the browser.
+- Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, Supabase from the browser and Neon through `@neondatabase/serverless`. Through `pg` or postgres.js a Supabase or Neon database should work like any Postgres, but neither has been tried.
 - MariaDB, Atlas and sharded MongoDB have not been tried.
 - It works on your own machine only, on a page opened as `localhost`. Not behind a tunnel or in Codespaces.
 - Form fields are not looked at. A computed value, such as a total, gets no history and no cause.

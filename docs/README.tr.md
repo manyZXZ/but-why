@@ -126,14 +126,14 @@ Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda. Örnek sayfaların
 - **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono. SvelteKit 3.7.0, Nuxt 4.7.1 ve Astro 7.5.3.
 - **Diğer veritabanları.** MySQL 8.4.6 ile `mysql2` 3.27.0, SQLite ile `better-sqlite3` 13.2.0, MongoDB 8.0.13 ile `mongodb` 6.20.0 ve 7.9.0, Mongoose 8.24.15 ve 9.13.7 denendi. Web paneli olan bir bot (Fastify, Mongoose, Svelte) araçla da araçsız da aynı cevapları ve aynı çıktıyı verdi. Her kütüphane yukarıda yazan en eski sürümüyle de çalıştırıldı, Drizzle 0.33'e kadar. Next.js örneği postgres.js, MySQL, SQLite, MongoDB, Mongoose ve MySQL üzerinde Drizzle ile doğru hücreyi, satırları ve sebebi verdi. SvelteKit, Nuxt, Astro ve Express örnekleri de `pg`, postgres.js, MySQL ve SQLite ile.
 - **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta tek ölçümde 4,0 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
-- **Paket.** Sıkıştırılmış hâli 317 KB, 67 dosya.
+- **Paket.** Sıkıştırılmış hâli 326 KB, 69 dosya.
 - **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 250 ms, Node 22.15.0'da 399 ms daha uzun sürdü.
 
 ## Bilinen sınırlar
 
 macOS ve Linux'ta henüz denenmedi.
 
-- İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis ve tarayıcıdan doğrudan Supabase.
+- İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, tarayıcıdan doğrudan Supabase ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
 - MariaDB, Atlas ve sharded MongoDB denenmedi.
 - Yalnız kendi bilgisayarında, `localhost` ile açılan sayfada çalışır. Tünel arkasında ve Codespaces'te çalışmaz.
 - Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz.

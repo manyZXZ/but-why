@@ -102,7 +102,7 @@ function last(sources: Sources, { store, requestIds }: Page, tab: string, addres
   return actionCardFor(sources, sameClick, later, requestIds, address, lang);
 }
 
-const projectsOf = ({ root }: Sources, runs: (string | undefined)[]): string[] => [...new Set(runs.flatMap((run) => (run === undefined ? [] : root(run) ?? [])))];
+const projectsOf = (sources: Sources, runs: (string | undefined)[]): string[] => [...new Set(runs.flatMap((run) => (run === undefined ? [] : sources.root(run) ?? [])))];
 
 /** The last action in the app of this folder, whichever tab it came from. */
 async function lastAction(sources: Sources, folder: string, late: boolean, lang: Lang): Promise<Evidence[]> {

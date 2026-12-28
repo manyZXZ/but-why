@@ -22,7 +22,8 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Databases and libraries
 
-- Redis, Supabase from the browser, SQL Server and Oracle are not watched.
+- Redis, Supabase from the browser (`@supabase/supabase-js`), Neon through `@neondatabase/serverless`, SQL Server and Oracle are not watched.
+- A database at Supabase or Neon that the app reaches through `pg` or postgres.js should work like any Postgres. Neither has been tried.
 - Neither are `node:sqlite`, `bun:sqlite`, `sqlite3`, libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
 
 ### Postgres

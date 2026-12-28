@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
+import { askAi, untasked } from '../support/ai.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMongo, startMongo } from '../support/mongo.mjs';
@@ -200,7 +201,8 @@ const bugs = {
     await shows(page, 'coins', '20');
     // Weak, because the answer to Buy has the number too, and without React nobody can tell which of the two the page shows.
     const [buy, readBuy, daily, seed, me] = ['WRITE:buy', 'READ:buy', 'WRITE:daily', 'WRITE:seed-users', 'READ:user'].map(app.site);
-    assert.deepEqual(words(await ask(page, value(page, 'coins'))), {
+    const card = await ask(page, value(page, 'coins'));
+    assert.deepEqual(words(card), {
       title: 'Why 20?',
       lines: [['Source', `users collection, _id = ${id}, coins field (weak match)`], ['Read', `GET /api/user, ${me}`], ['Written', `"Buy", ${buy}`], ['Before', `150, "Daily reward", ${daily}`]],
       notes: [],
@@ -209,6 +211,7 @@ const bugs = {
         ...table(['20', 'POST /api/user/buy', buy, `(had read 50: ${path.basename(readBuy)})`], ['150', 'POST /api/user/daily', daily], ['50', 'outside a request', seed]),
         'Likely cause: lost write. /api/user/buy overwrote the 150 written by /api/user/daily without seeing it.', CONFIRM].join('\n'),
     });
+    assert.equal(await askAi(app, 'clicked_value'), untasked(card.prompt));
   },
 
   async 'a lost write through updateOne: Remove bots writes over what was imported'(t, app) {
@@ -233,7 +236,9 @@ const bugs = {
     await shows(page, 'language', 'en');
     await press(page, 'Save language', ['POST /api/guild/language', 'GET /api/guild']);
     const why = `Not saved: the write at ${app.site('WRITE:language')} changed 0 documents.`;
-    assert.deepEqual(await askLast(page), { title: '"Save language", POST /api/guild/language, 200, 0 documents changed', lines: [], notes: [], causes: [[why]],
+    const heard = await askAi(app, 'last_action'), card = await askLast(page);
+    assert.equal(heard, untasked(card.prompt).replace(/ \(page [^)]*\)/, ''));
+    assert.deepEqual(card, { title: '"Save language", POST /api/guild/language, 200, 0 documents changed', lines: [], notes: [], causes: [[why]],
       prompt: ['Last action: "Save language", POST /api/guild/language, 200 (page /)', why, CONFIRM].join('\n') });
     noCause(await ask(page, value(page, 'language')), 'the language');
   },
@@ -245,7 +250,9 @@ const bugs = {
     await press(page, 'Save prefix', ['POST /api/guild/prefix', 'GET /api/guild']);
     const why = 'Not saved: the request returned 200 but its write failed.';
     const error = `Database error: Guild validation failed: settings.prefix: A prefix has at most 3 characters (${app.site('WRITE:prefix')})`;
-    assert.deepEqual(await askLast(page), { title: '"Save prefix", POST /api/guild/prefix, 200, write failed', lines: [], notes: [], causes: [[why, error]],
+    const heard = await askAi(app, 'last_action'), card = await askLast(page);
+    assert.equal(heard, untasked(card.prompt).replace(/ \(page [^)]*\)/, ''));
+    assert.deepEqual(card, { title: '"Save prefix", POST /api/guild/prefix, 200, write failed', lines: [], notes: [], causes: [[why, error]],
       prompt: ['Last action: "Save prefix", POST /api/guild/prefix, 200 (page /)', why, error, CONFIRM].join('\n') });
     noCause(await ask(page, value(page, 'prefix')), 'the prefix');
   },
