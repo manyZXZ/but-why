@@ -1,12 +1,12 @@
 import type { CatalogColumn, Scalar, ValueForm } from '../shared/protocol.js';
 
 const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
-const NUMBERS = new Set([...WHOLE, 'numeric', 'float4', 'float8']);
+const NUMBERS = new Set([...WHOLE, 'numeric', 'float4', 'float8', 'float']);              // `float`: of MySQL, which shows one digit less than `float4`
 const TEXTS = new Set(['text', 'varchar', 'citext']);
 /** Of SQLite, where a column takes every value. `any` makes a number of a text that looks like one, `blob` changes nothing. */
 const LOOSE = new Set(['any', 'blob']);
 /** Types whose texts `storedText` brings to one form. Postgres rewrites the others, like money and MAC addresses, in ways of its own. */
-const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, ...LOOSE, 'enum', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date', 'time']);
+const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, ...LOOSE, 'enum', 'bool', 'bpchar', 'year', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date', 'time']);
 /** A text that a trigger may well have written in another way, for example in small letters. */
 export const isText = (type: string): boolean => TEXTS.has(type) || type === 'bpchar';
 const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
@@ -34,6 +34,8 @@ export const outOfForm = (value: Scalar, form: string): Scalar =>
 /** What a column holds after `value` was written into it, in the form of `storedText`. Undefined: it cannot be told. */
 export function heldText(value: Scalar, { type, modifier = -1 }: Pick<CatalogColumn, 'type' | 'modifier'>, timeZone?: string | null): string | null | undefined {
   if (value !== null && (!HAS_ONE_FORM.has(type) || type === 'inet' && !PLAIN_ADDRESS.test(String(value)))) return undefined;
+  // MySQL makes 2005 of 5, and rounds in a way of its own for a FLOAT(7, 3).
+  if (value !== null && (type === 'year' && !(Number(value) > 1900) || /^float8?$/.test(type) && modifier >= 0)) return undefined;
   if (type === 'any' && typeof value === 'string' && isCut(value)) return undefined;
   return storedText(value, type, timeZone, modifier);
 }
@@ -67,10 +69,11 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
   if (value === null || isJson) return isJson ? undefined : null;
   const text = String(LOOSE.has(type) && typeof value === 'boolean' ? Number(value) : value);
   // Postgres makes another number of a negative oid.
-  if (WHOLE.has(type)) return isWhole(text) && !(type === 'oid' && text.includes('-')) ? decimal(text) : undefined;
+  if (WHOLE.has(type)) return typeof value === 'boolean' ? String(Number(value)) : isWhole(text) && !(type === 'oid' && text.includes('-')) ? decimal(text) : undefined;
   switch (type) {
     case 'numeric': return modifier < 0 ? decimal(text) : toScale(decimal(text), modifier - 4 << 21 >> 21);
-    case 'float4': case 'float8': return float(text, type === 'float4');
+    case 'float4': case 'float8': case 'float': return float(text, type);
+    case 'year': return decimal(text);
     case 'bool': return /^\s*(t|tr|tru|true|y|ye|yes|on|1)\s*$/i.test(text) ? 'true' : /^\s*(f|fa|fal|fals|false|n|no|of|off|0)\s*$/i.test(text) ? 'false' : undefined;
     case 'varchar': return modifier < 0 ? text : [...text].slice(0, modifier - 4).join('');       // only blanks can be too many
     case 'bpchar': return text.replace(/ +$/, '');
@@ -111,11 +114,11 @@ function toScale(plain: string | undefined, scale: number): string | undefined {
 
 const special = (text: string) => /nan/i.test(text) ? 'NaN' : text.includes('-') ? '-Infinity' : 'Infinity';
 
-function float(text: string, single: boolean): string | undefined {
+function float(text: string, type: string): string | undefined {
   if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
   if (!/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
   // Prisma 5 and 6 keep only so many digits, when they read and when they write.
-  return String(single ? rounded(Math.fround(Number(text)), 7) : rounded(Number(text), 16));
+  return String(type === 'float8' ? rounded(Number(text), 16) : rounded(Math.fround(Number(text)), type === 'float' ? 6 : 7));
 }
 
 /** Rounds as they do: what lies exactly in the middle goes to the even digit. JavaScript would take it up. */
@@ -134,9 +137,11 @@ const DAY = 86_400_000;
 
 /** The milliseconds of a part of a second, rounded to the digits of the column. The half goes away from the start of Postgres's count. */
 function millis(fraction: string, modifier: number, isBefore = false): number {
-  const exact = Number(`0.${fraction}`) * 1e6, unit = 10 ** (6 - (modifier < 0 ? 6 : modifier));
+  const digits = modifier >= 10 ? modifier - 10 : modifier < -1 ? -2 - modifier : modifier;
+  if (modifier < -1) return Number(fraction.slice(0, Math.min(digits, 3)).padEnd(3, '0'));
+  const exact = Number(`0.${fraction}`) * 1e6, unit = 10 ** (6 - (digits < 0 ? 6 : digits));
   const micros = exact % 1 === 0.5 ? 2 * Math.round(exact / 2) : Math.round(exact);              // C's rint
-  return Math.floor((isBefore ? Math.ceil(micros / unit - 0.5) : Math.floor(micros / unit + 0.5)) * unit / 1000);
+  return Math.floor((isBefore && modifier < 10 ? Math.ceil(micros / unit - 0.5) : Math.floor(micros / unit + 0.5)) * unit / 1000);
 }
 
 const MOMENT = /^\s*(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?)?\s*(?:(Z)|([+-])(\d\d)(?::?(\d\d))?(?::?(\d\d))?)?\s*$/i;
@@ -149,7 +154,7 @@ function moment(text: string, type: string, timeZone: string | null, modifier: n
   const [, day = '', clock = '00:00', seconds = '00', fraction = '', utc, sign, hours, minutes = '0', rest = '0'] = match;
   const second = Date.parse(`${day}T${clock}:${seconds}Z`);
   if (Number.isNaN(second)) return undefined;
-  if (type === 'date') return day;
+  if (type === 'date') return modifier < 10 ? day : new Date(second + millis(fraction, modifier)).toISOString().slice(0, 10);     // MySQL first rounds to a second
   const offset = type === 'timestamp' || timeZone !== null ? 0 : (Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(rest)) * (sign === '-' ? -1000 : 1000);
   const written = second - offset + millis(fraction, modifier, second - offset < START);
   if (type === 'timestamp') return new Date(written).toISOString().replace('T', ' ').slice(0, -1);

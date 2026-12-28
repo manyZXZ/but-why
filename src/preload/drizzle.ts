@@ -3,6 +3,7 @@ import type { Models, Stored, ValueForm } from '../shared/protocol.js';
 import { callNow, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
+import { callForOptions, placeOfRows } from './mysql.js';
 import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
 import { sourceOf } from './postgres-js.js';
 import { callFor, dbOfSqlite, preparesFor } from './sqlite.js';
@@ -14,9 +15,9 @@ interface Table { schema: string | undefined; dbName: string; columns: Record<st
 type Send = (...args: unknown[]) => unknown;
 type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]) | { unsafe: Send };           // a function: for `pg-proxy`; unsafe: postgres.js
 interface Session { client: Client; prepareQuery(...args: unknown[]): Prepared }
-interface Prepared { client: Client; stmt?: object; fields?: { path: string[]; field: object }[]; customResultMapper?: Mapper }
+interface Prepared { client: Client; query?: object; rawQuery?: object; stmt?: object; fields?: { path: string[]; field: object }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
-interface RelationalQuery { mode: 'many' | 'first'; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
+interface RelationalQuery { mode: string; queryMode?: string; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
   tableConfig: { tsName: string }; dialect: { casing?: { getColumnCasing(column: Column): string } }; session: Session }
 
 const calls = new WeakMap<object, Call>();
@@ -30,26 +31,31 @@ const kindOf = (value: object): string => (value.constructor as unknown as Recor
 export function born(query: object): undefined {
   quietly(() => {
     const kind = kindOf(query);
-    if (!/^(?:Pg|SQLite)/.test(kind)) return;                // for another database
+    if (!/^(?:Pg|MySql|SQLite)/.test(kind)) return;          // for another database
     calls.set(query, takeCall());
-    const prototype = Object.getPrototypeOf(query);
-    if (kind === 'PgRaw' || watched.has(prototype) || !prototype._prepare) return;
+    const prototype = Object.getPrototypeOf(query), name = kind.startsWith('MySql') ? 'prepare' : '_prepare';
+    if (kind === 'PgRaw' || watched.has(prototype) || !prototype[name]) return;
     watched.add(prototype);
-    const prepare = prototype._prepare;
-    // A getter, not a wrapper: an error while Drizzle builds the SQL has no frame of the tool in its stack.
-    Object.defineProperty(prototype, '_prepare', {
-      configurable: true,
-      get(this: { session?: Session }) {
-        quietly(() => {
-          preparing = this;
-          if (this.session) watchSession(this.session);
-        });
-        return prepare;
-      },
-      set(value) {
-        Object.defineProperty(this, '_prepare', { value, configurable: true, enumerable: true, writable: true });
-      },
+    whenTaken(prototype, name, (query) => {
+      preparing = query;
+      const { session } = query as { session?: Session };
+      if (session) watchSession(session);
     });
+  });
+}
+
+/** Does a step each time Drizzle takes this method. A getter, not a wrapper: an error while Drizzle builds the SQL has no frame of the tool in its stack. */
+function whenTaken(prototype: Record<string, unknown>, name: string, step: (object: object) => void): void {
+  const method = prototype[name];
+  Object.defineProperty(prototype, name, {
+    configurable: true,
+    get(this: object) {
+      quietly(() => step(this));
+      return method;
+    },
+    set(value) {
+      Object.defineProperty(this, name, { value, configurable: true, enumerable: true, writable: true });
+    },
   });
 }
 
@@ -81,12 +87,14 @@ function runAs<T>(query: object, fn: () => T): T {
   return call ? runWithCall(call, 'drizzle', fn) : fn();
 }
 
-/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. */
+/** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`, or `prepare` for MySQL. */
 function watchSession(session: Session): void {
   const prototype = Object.getPrototypeOf(session) as Session;
-  if (watched.has(prototype) || !/^(?:NodePg|PgRemote|PostgresJs|BetterSQLite)Session$/.test(kindOf(session))) return;
+  if (watched.has(prototype) || !/^(?:NodePg|PgRemote|PostgresJs|MySql2|BetterSQLite)Session$/.test(kindOf(session))) return;
   watched.add(prototype);
-  const { prepareQuery } = prototype, isSqlite = kindOf(session) === 'BetterSQLiteSession';
+  const { prepareQuery } = prototype, isMysql = kindOf(session) === 'MySql2Session', isSqlite = kindOf(session) === 'BetterSQLiteSession';
+  // Raw SQL comes through here first, and `preparing` can be left over from a query that failed.
+  if (isMysql) whenTaken(prototype as unknown as Record<string, unknown>, 'execute', () => { preparing = null; });
   prototype.prepareQuery = function (this: Session, ...args) {
     const next = args[3] ? preparing : null;
     let prepared: Prepared;
@@ -99,7 +107,7 @@ function watchSession(session: Session): void {
     quietly(() => {
       const query = preparing;
       preparing = null;
-      const isBuilt = args[3];                               // false: raw SQL, `preparing` is then left over from a query that failed
+      const isBuilt = isMysql || args[3];                    // false: raw SQL, `preparing` is then left over from a query that failed
       if (query && isBuilt) watchPrepared(query, prepared);
     });
     return prepared;
@@ -109,24 +117,29 @@ function watchSession(session: Session): void {
 function watchPrepared(query: object, prepared: Prepared): void {
   const call = calls.get(query);
   if (!call) return;
-  const { client, stmt, fields, customResultMapper: mapper } = prepared;
+  const { client, query: options, rawQuery, stmt, fields, customResultMapper: mapper } = prepared, isMysql = kindOf(query).startsWith('MySql');
   if (stmt) callFor(stmt, () => callOf(query));
+  else if (isMysql) for (const sent of [options, rawQuery]) callForOptions(sent ?? {}, () => callOf(query));
   else prepared.client = 'unsafe' in client ? { unsafe: (...args) => runAs(query, () => client.unsafe(...args)) }
     : typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
     : { query: (...args) => runAs(query, () => client.query(...args)) };
+  const hasForms = isMysql || !!stmt;
   if (fields) {
     call.names = fields.map(({ path }) => path.at(-1)!);
-    if (stmt) call.forms = fields.map(({ field }) => formOf(field));
+    if (hasForms) call.forms = fields.map(({ field }) => formOf(field));
   }
   if (!mapper) return;
   const relational = query as RelationalQuery;
-  const [row = {}] = [mapper([nothing], () => null)].flat();
-  call.names = Object.keys(row as object);
-  if (stmt) call.forms = call.names.map((name) => formOf(relational.schema[relational.tableConfig.tsName]?.columns[name!] ?? {}));
+  if (isMysql) call.names = namesOf(mapper);
+  else {
+    const [row = {}] = [mapper([nothing], () => null)].flat();
+    call.names = Object.keys(row as object);
+  }
+  if (hasForms) call.forms = call.names?.map((name) => formOf(relational.schema[relational.tableConfig.tsName]?.columns[name!] ?? {}));
   prepared.customResultMapper = (...args) => {
     const result = mapper(...args);
     quietly(() => {
-      const { client: used } = relational.session, source = sourceOf(args[0]);
+      const { client: used } = relational.session, source = sourceOf(args[0]) ?? placeOfRows(args[0]);
       const db = source?.db ?? dbOfSqlite(used) ?? ('unsafe' in used ? null : 'connectionParameters' in used ? dbOf(used) : dbOfPool(used));
       if (db) sendObjects(relational, result, db, source?.ownPath ?? hasOwnPath(args[0]));             // null: an object of the app that only has `query`
     });
@@ -134,17 +147,36 @@ function watchPrepared(query: object, prepared: Prepared): void {
   };
 }
 
-/** SQLite has neither booleans nor dates, and Drizzle makes them out of numbers. */
+/**
+ * What a relational query for MySQL calls its columns. There Drizzle gives every value to the converter of its column, which can be the
+ * app's own, but not a null. So the row holds nothing else, and an empty list at each place where Drizzle fails without one.
+ */
+function namesOf(mapper: Mapper): string[] | undefined {
+  const lists = new Set<unknown>();
+  for (;;) {
+    let last: unknown;
+    const row = new Proxy([], { get: (_target, index) => (lists.has(last = index) ? [] : null) });
+    try {
+      const [names = {}] = [mapper([row])].flat();
+      return Object.keys(names as object);
+    } catch {
+      if (last === undefined || lists.has(last)) return undefined;
+      lists.add(last);
+    }
+  }
+}
+
+/** SQLite has neither booleans nor dates, and MySQL no booleans: Drizzle makes them out of numbers. */
 function formOf(column: object): ValueForm | undefined {
   switch (kindOf(column)) {
-    case 'SQLiteBoolean': return 'flag';
+    case 'SQLiteBoolean': case 'MySqlBoolean': return 'flag';
     case 'SQLiteTimestamp': return (column as Column).mode === 'timestamp' ? 'seconds' : 'ms';
     default: return undefined;
   }
 }
 
 /** 'json': nobody can tell from the value of the app what the database holds. */
-const typeOf = (column: Column): string => formOf(column) ?? (/^SQLite(?:TextJson|BlobJson|BlobBuffer|BigInt|CustomColumn)$/.test(kindOf(column)) ? 'json' : column.getSQLType());
+const typeOf = (column: Column): string => formOf(column) ?? (/^(?:SQLite(?:TextJson|BlobJson|BlobBuffer|BigInt|CustomColumn)|MySql(?:Json|Binary|VarBinary|CustomColumn))$/.test(kindOf(column)) ? 'json' : column.getSQLType());
 
 // A row without values: whatever is read from it is the same again, and as a list it is empty. Drizzle turns it into the names alone.
 const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
@@ -154,7 +186,7 @@ function sendObjects(query: RelationalQuery, rows: unknown, db: string, ownPath:
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
-  send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: query.mode === 'first' ? 'findFirst' : 'findMany', args: {}, result,
+  send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: (query.queryMode ?? query.mode) === 'first' ? 'findFirst' : 'findMany', args: {}, result,
     truncated: kept.truncated, error: null, ...originOf(callOf(query)!), at: tick(), ...(ownPath && { ownPath }) });
 }
 

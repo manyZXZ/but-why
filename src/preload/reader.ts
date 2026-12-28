@@ -26,7 +26,7 @@ export interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar
 
 export const LIMIT = 2_000;                                  // ms for one query
 const CONNECT = 5_000;                                       // a database far away needs about ten round trips
-const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
+export const KEEP = 500;                                     // for the other values of a card. No longer: `drop database` waits for it
 const MOST = 3;                                              // connections of our own at once in this process: an app's user is often allowed only a few
 const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm
 const LATE = 'late';                                         // of an error that is no answer: the time was up
@@ -434,7 +434,7 @@ export function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
 }
 
 /** The library's own class, also when the app extends it: the app's constructor never runs for us. */
-function classOf(object: object, method: string): new (options: object) => any {
+export function classOf(object: object, method: string): new (options: object) => any {
   let own: object | undefined;
   for (let p = Object.getPrototypeOf(object); p; p = Object.getPrototypeOf(p)) if (Object.hasOwn(p, method)) own = p;
   if (!own) throw new Error(`No class with ${method}`);
@@ -442,7 +442,7 @@ function classOf(object: object, method: string): new (options: object) => any {
 }
 
 /** What an app can give `pg` as `stream`, as with a connector or an SSH tunnel: `pg` calls it for each connection. */
-type Stream = (this: unknown, ...args: unknown[]) => Socket;
+export type Stream = (this: unknown, ...args: unknown[]) => Socket;
 
 const streams = new WeakMap<object, Stream>();               // by connection
 const ways = new WeakMap<Function, string>();                // by function: an id
@@ -490,7 +490,7 @@ function noted(connection: object, option: unknown): unknown {
   };
 }
 
-function take(socket: unknown): unknown {
+export function take(socket: unknown): unknown {
   if (typeof socket === 'object' && socket) taken.add(socket);
   return socket;
 }
@@ -499,7 +499,7 @@ function take(socket: unknown): unknown {
  * The function of the app, for a connection of our own. It may have one socket for all, and to touch that would cut off the
  * app. So the tool leaves alone what a client of the app has got, or what somebody reads from already, and does not ask again.
  */
-function ownSocketOf(stream: Stream): { open: Stream; refused: Error | null } {
+export function ownSocketOf(stream: Stream): { open: Stream; refused: Error | null } {
   const own: ReturnType<typeof ownSocketOf> = { refused: null, open(...args) {
     if (own.refused) throw own.refused;
     const socket = stream.apply(this, args);

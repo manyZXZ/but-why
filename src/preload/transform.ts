@@ -18,9 +18,18 @@ const queryCreated = patch(/(\[ Symbol \. toStringTag \] = )("QueryPromise")(?= 
   '$1(globalThis.__BUT_WHY__?.born(this), $2)');
 const queryRuns = patch(/(then \( onFulfilled , onRejected \) \{ return\s+)(this \. execute \( \))(?= \. then \()/,
   '$1(globalThis.__BUT_WHY__?.run(this, () => this.execute()) ?? $2)');
-const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(?:Pg|SQLite)Select" ;)/,
+const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(?:Pg|MySql|SQLite)Select" ;)/,
   '$1 #butWhy = globalThis.__BUT_WHY__?.born(this);');
 const drizzleSession = patch(/static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(\w+)Session"/, '').find;
+// `mysql2` is often bundled into the app, so its files are known by what is in them. Older versions call the first two classes `Connection` and `Pool`.
+// esbuild writes `module2.exports` and `var Pool = class`. Webpack may keep a module as text between quotes, so what is added has none.
+const mysqlConnection = patch(/(module\d* \. exports = ((?:Base)?Connection\d*) ;)(?<=static\s+createQuery \([^]*?)/, '$1globalThis.__BUT_WHY__?.mysql(`connection`,$2);');
+const mysqlPool = patch(/(module\d* \. exports = ((?:Base)?Pool\d*) ;)(?<=(?:class\s+(?:Base)?Pool\d*|\b(?:Base)?Pool\d* = class(?:\s+\w+)?)\s+extends\s+[\w$.]+ \{[^]*?_connectionQueue[^]*?)/, '$1globalThis.__BUT_WHY__?.mysql(`pool`,$2);');
+const mysqlCluster = patch(/(module\d* \. exports = PoolCluster\d* ;)(?<=(?:class\s+(PoolNamespace\d*)|\b(PoolNamespace\d*) = class(?:\s+\w+)?) \{[^]*?)/, '$1globalThis.__BUT_WHY__?.mysql(`cluster`,$2$3);');
+const mysqlStatement = patch(/(module\d* \. exports = Prepare\d* ;)(?<=(?:class\s+(PreparedStatementInfo\d*)|\b(PreparedStatementInfo\d*) = class(?:\s+\w+)?) \{[^]*?)/, '$1globalThis.__BUT_WHY__?.mysql(`statement`,$2$3);');
+// From 3.12 on these two files only add `promise` to the classes in `base`.
+const mysqlDerived = patch(/require \( ["']\.\/base\/(?:connection|pool)(?:\.js)?["'] \)/, '');
+const mysqlOlder = (own: Patch): Patch => ({ find: new RegExp(`${own.find.source}|${mysqlDerived.find.source}`), put: '' });
 // In a block of its own: the rest of this minified function may use the name `bw` for something else.
 const prismaRuns = patch(/(_request \( ([\w$]+) \) \{)(?= \2 \. otelParentCtx = this \. _tracingHelper \. getActiveContext \( \) ;)/,
   '$1{const bw=globalThis.__BUT_WHY__?.prisma(this,$2);if(bw)return bw;}');
@@ -60,6 +69,7 @@ const postgresClosed3 = patch(/([\w$]+ = )([\w$."'\[\]]+ \. now \( \))(?= [;,]? 
 const anywhere: [library: string, patch: Patch][] = [
   ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
   ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
+  ['mysql2', mysqlConnection], ['mysql2', mysqlPool], ['mysql2', mysqlCluster], ['mysql2', mysqlStatement],
   ['better-sqlite3', sqliteOpened],
   ...[postgresBorn, postgresMade, postgresSql, postgresFile, postgresOpens, postgresLease, postgresClosed, postgresClosed3].map((patch): [string, Patch] => ['postgres.js', patch]),
 ];
@@ -73,7 +83,13 @@ const atEnd: [path: string, code: string][] = [
 const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/@prisma\/client\/runtime\/(?:library|binary|client)\.m?js$/, name: 'Prisma', needs: [prismaRuns, prismaCreated] },
   { file: /\/drizzle-orm\/query-promise\.c?js$/, name: 'Drizzle', needs: [queryCreated, queryRuns] },
-  { file: /\/drizzle-orm\/(?:pg|sqlite)-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  { file: /\/drizzle-orm\/(?:pg|mysql|sqlite)-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  { file: /\/mysql2\/lib\/base\/connection\.js$/, name: 'mysql2', needs: [mysqlConnection] },
+  { file: /\/mysql2\/lib\/base\/pool\.js$/, name: 'mysql2', needs: [mysqlPool] },
+  { file: /\/mysql2\/lib\/connection\.js$/, name: 'mysql2', needs: [mysqlOlder(mysqlConnection)] },
+  { file: /\/mysql2\/lib\/pool\.js$/, name: 'mysql2', needs: [mysqlOlder(mysqlPool)] },
+  { file: /\/mysql2\/lib\/pool_cluster\.js$/, name: 'mysql2', needs: [mysqlCluster] },
+  { file: /\/mysql2\/lib\/commands\/prepare\.js$/, name: 'mysql2', needs: [mysqlStatement] },
   { file: /\/better-sqlite3\/lib\/database\.js$/, name: 'better-sqlite3', needs: [sqliteOpened] },
   { file: /\/postgres\/(?:cjs\/)?src\/query\.js$/, name: 'postgres.js', needs: [postgresBorn] },
   { file: /\/postgres\/(?:cjs\/)?src\/index\.js$/, name: 'postgres.js', needs: [postgresMade, postgresSql, postgresFiles] },

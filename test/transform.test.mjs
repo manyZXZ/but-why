@@ -33,6 +33,8 @@ async function assertParses(file, source) {
 
 const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
+  'drizzle-orm/mysql-core/query-builders/select.js': 1, 'drizzle-orm/mysql-core/query-builders/select.cjs': 1,
+  'mysql2/lib/base/connection.js': 1, 'mysql2/lib/base/pool.js': 1, 'mysql2/lib/pool_cluster.js': 1, 'mysql2/lib/commands/prepare.js': 1, 'mysql2/lib/connection.js': 0, 'mysql2/lib/pool.js': 0,
   'drizzle-orm/sqlite-core/query-builders/select.js': 1, 'drizzle-orm/sqlite-core/query-builders/select.cjs': 1,
   'better-sqlite3/lib/database.js': 1,
   ...Object.fromEntries(['postgres-3/src', 'postgres-3/cjs/src'].flatMap((folder) => [['query', 1], ['index', 3], ['connection', 3]].map(([name, count]) => [`${folder}/${name}.js`, count]))),
@@ -135,7 +137,7 @@ for (const [name, file, before] of table) test(`white space does not matter: ${n
 });
 
 for (const [name, file, before] of table) test(`the library is named: ${name}`, () => {
-  const library = ['pg', 'Drizzle', 'Prisma', 'better-sqlite3', 'postgres.js'].filter((word) => name.includes(word));
+  const library = ['pg', 'Drizzle', 'Prisma', 'better-sqlite3', 'postgres.js', 'mysql2'].filter((word) => name.includes(word));
   assert.deepEqual(patchSource(file, before), { text: transformSource(file, before), libraries: library });
 });
 
@@ -156,6 +158,26 @@ test('what Drizzle runs its queries with is named, without a change', () => {
   }
   const [, , before, after] = table.find(([name]) => name === 'a new Drizzle query'), both = [session('NodePgSession'), session('NeonHttpSession')].join('\n');
   assert.deepEqual(patchSource(chunk, before + both), { text: after + both, libraries: ['Drizzle', ...on, ...other] });
+});
+
+test('`mysql2` before 3.12, where the classes have other names and stand in other files', () => {
+  const older = { connection: "class Connection extends EventEmitter { static createQuery(sql) {} }\nmodule.exports = Connection;", pool: 'class Pool extends EventEmitter { constructor() { this._connectionQueue = 1; } }\nmodule.exports = Pool;' };
+  for (const [name, text] of Object.entries(older)) {
+    const file = `/p/node_modules/mysql2/lib/${name}.js`;
+    assert.equal(unwatched(file, text), null);
+    assert.ok(transformSource(file, text).endsWith(`;globalThis.__BUT_WHY__?.mysql(\`${name}\`,${name === 'pool' ? 'Pool' : 'Connection'});`));
+  }
+  const others = 'class Pool { constructor() { this.connections = []; } }\nmodule.exports = Pool;\nclass Connection { createQuery() {} }\nmodule.exports = Connection;';
+  assert.equal(transformSource('/p/node_modules/other/index.js', others), others, 'classes of another library');
+});
+
+test('`mysql2` as webpack keeps it, in a text between quotes: the text stays one', () => {
+  for (const name of ['base/connection', 'base/pool', 'pool_cluster', 'commands/prepare']) {
+    const source = readFileSync(path.resolve(`node_modules/mysql2/lib/${name}.js`), 'utf8');
+    const out = transformSource('/p/.next/server/vendor-chunks/mysql2.js', `eval(${JSON.stringify(source)});`);
+    assert.equal(places(out), 1, name);
+    assert.equal(JSON.parse(out.slice('eval('.length, -2)).replace(/globalThis\.__BUT_WHY__[^;]*;/, ''), source, name);
+  }
 });
 
 test('two copies in one file both get the text', () => {
@@ -211,7 +233,7 @@ test('a similar text is left alone', () => {
   for (const text of [
     'class A { [Symbol.toStringTag] = "Promise"; }',
     'class A { static [entityKind] = "PgSelectBuilder"; }',
-    'class A { static [entityKind] = "MySqlSelect"; }',
+    'class A { static [entityKind] = "SingleStoreSelect"; }',
     'class A { then(onFulfilled, onRejected) { return this.run().then(onFulfilled, onRejected); } }',
     'class A { _request(n) { n.otelParentCtx = 1; } }',
     'class A { _request(n) { m.otelParentCtx = this._tracingHelper.getActiveContext(); } }',
@@ -305,6 +327,7 @@ test('a known file is named and stays as it is when any text it should hold is m
     const selectFile = `C:\\p\\node_modules\\drizzle-orm\\pg-core\\query-builders\\select.${end}`;
     assert.equal(unwatched(selectFile, select), null);
     refused(selectFile, select.replace('"PgSelect"', '"Other"'), 'Drizzle');
+    refused(selectFile.replace('pg-core', 'mysql-core'), select.replace('"PgSelect"', '"Other"'), 'Drizzle');
     refused(selectFile.replace('pg-core', 'sqlite-core'), select.replace('"PgSelect"', '"Other"'), 'Drizzle');
   }
   const sqliteFile = '/p/node_modules/better-sqlite3/lib/database.js', sqlite = read('better-sqlite3/lib/database.js');
@@ -316,7 +339,13 @@ test('a known file is named and stays as it is when any text it should hold is m
     assert.equal(unwatched(file, transformSource(file, source)), null, 'a text that is already patched');
     for (const text of texts) refused(file, source.replaceAll(text, 'other'), 'postgres.js');
   }
+  for (const [name, needed] of [['base/connection', 'createQuery'], ['base/pool', '_connectionQueue'], ['pool_cluster', 'PoolNamespace'], ['commands/prepare', 'PreparedStatementInfo'], ['connection', './base/connection'], ['pool', './base/pool']]) {
+    const file = `C:\\p\\node_modules\\mysql2\\lib\\${name.replace('/', '\\')}.js`, text = read(`mysql2/lib/${name}.js`);
+    assert.equal(unwatched(file, text), null);
+    refused(file, text.replaceAll(needed, 'other'), 'mysql2');
+  }
+  assert.equal(unwatched('/p/node_modules/mysql2/lib/base/pool_connection.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/pg-core/query-builders/insert.js', ''), null);
-  assert.equal(unwatched('/p/node_modules/drizzle-orm/mysql-core/query-builders/select.js', ''), null);
+  assert.equal(unwatched('/p/node_modules/drizzle-orm/singlestore-core/query-builders/select.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/query-promise.d.ts', ''), null);
 });

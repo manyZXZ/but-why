@@ -87,6 +87,11 @@ export function bindContext<A extends unknown[], R>(fn: (this: unknown, ...args:
   };
 }
 
+/** Everything after this in the same event of a socket runs as if it were called there: the app's listeners, which come after the tool's own. */
+export function goOnIn(context: Context): void {
+  storage.enterWith(context);
+}
+
 export function current(): Context {
   return storage.getStore() ?? outside;
 }

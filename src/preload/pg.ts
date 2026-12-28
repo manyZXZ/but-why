@@ -432,7 +432,7 @@ export function zoneOf(offset: number): string {
 }
 
 /** A date as `pg` sends it to Postgres: in local time, or in UTC for an app that has set `parseInputDatesAsUTC`. A list may hold hundreds, and the app waits. */
-function dateText(date: Date, utc: boolean): string {
+export function dateText(date: Date, utc: boolean): string {
   const year = utc ? date.getUTCFullYear() : date.getFullYear();
   const [month, day, hours, minutes, seconds, offset] = utc
     ? [date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), 0] as const

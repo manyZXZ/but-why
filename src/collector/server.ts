@@ -115,7 +115,7 @@ export async function startCollector(): Promise<Collector> {
         const { run: asked = '' } = store.request(event.id) ?? {};
         if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
       }
-      if (event.t === 'watching' && event.known && /^(?:pg|postgres\.js|Drizzle|Prisma)\b/.test(event.name)) {
+      if (event.t === 'watching' && event.known && /^(?:pg|postgres\.js|mysql2|Drizzle|Prisma)\b/.test(event.name)) {
         names.add('library');
         anyLibrary = true;
       }

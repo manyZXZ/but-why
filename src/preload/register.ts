@@ -5,6 +5,7 @@ import { quietly } from './guard.js';
 import { watchHttp } from './http.js';
 import { send } from './link.js';
 import { installLoader, type Loaded } from './loader.js';
+import { watchMysql } from './mysql.js';
 import { watchClient, watchPool } from './pg.js';
 import { postgresJs } from './postgres-js.js';
 import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
@@ -56,6 +57,7 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
       if (Connection) quietly(() => watchConnection(Connection));
     },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
+    mysql: (kind, Class) => { quietly(() => watchMysql(kind, Class)); },
     sqlite: (db, native, options) => { quietly(() => watchSqlite(db as Database, native as { inTransaction: boolean }, options)); },
     born, run, postgresJs, prismaBorn, prismaMade, prisma: watchPrisma,
     hot: (code) => quietly(() => hot(code)) ?? code,
