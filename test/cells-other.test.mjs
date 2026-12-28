@@ -72,6 +72,16 @@ check('mysql', mysql, [
   ['update users set active = 1 where id = ?', [ID], { count: 1, catalog: marked(mysql, 'users', 'onUpdate', false) }, { writes: [`users.${ID}.active true`] }],
   // A UUID in capitals finds the one in small letters
   ['update users set coins = 5 where id = ?', [ID.toUpperCase()], { count: 1 }, { tables: ['change users coins,updated_at 1'] }],
+  // JavaScript shows 2 ** 60 as 1152921504606847000. A prepared statement sends the number itself, and MySQL writes one from 1e15 on with an exponent into a text
+  ['update wide set big = ?, note = ?, price = ? where id = 1', [2 ** 60, 1e15, 2 ** 60], { count: 1 }, { writes: ['wide.1.big ? 1152921504606847000', 'wide.1.note ? 1000000000000000', 'wide.1.price 1152921504606847000'] }],
+  ['update wide set price = 1 where id = ?', [2 ** 60], { count: 1 }, { tables: ['change wide price 1'] }],
+  ['update wide set big = 1152921504606847000, note = 1e15 where id = 9007199254740993', [], { count: 1 }, { writes: ['wide.9007199254740993.big 1152921504606847000', 'wide.9007199254740993.note ? 1e15'] }],
+  // MySQL writes a constant into a text in a way of its own
+  ...[['.5', '0.5'], ['-.5', '-0.5'], ['5.', '5'], ['00.50', '0.50'], ['-0.0', '0.0'], ['1.50', '1.50'], ['007', '7'], ['0', '0'], ['-0', '0'], ['12345678901234567890', '12345678901234567890']]
+    .map(([number, text]) => [`update wide set note = ${number} where id = 1`, [], { count: 1 }, { writes: [`wide.1.note ${text}`] }]),
+  // It moves a time with an offset into the time zone of the session. A date of the app comes with one too, and goes without it
+  ['update wide set at = ? where id = 1', ['2026-12-28 10:00:00+05:00'], { count: 1 }, { writes: ['wide.1.at ? 2026-12-28 10:00:00+05:00'] }],
+  ['update wide set at = ? where id = 1', ['2026-12-28T10:00:00.000+03:00'], { count: 1 }, { writes: ['wide.1.at 2026-12-28 10:00:00.000'] }],
   ['truncate table items', [], { count: 0 }, { tables: ['change items * ?'] }],
   ['call pay(1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
   ['select n from items where id = 1 union select user_id from members', [], { columns: 'n', rows: [[1]] }, {}],
@@ -84,6 +94,13 @@ check('sqlite', sqlite, [
   ['update users set coins = :coins where id = :id', [5, 'u1'], { count: 1, names: ['coins', 'id'] }, { writes: ['users.u1.coins 5'] }],
   ['update users set name = ? where id = ?', [5, 'u1'], { count: 1 }, { writes: ['users.u1.name ? 5'] }],
   ['update users set coins = 1 where id = ?', [5], { count: 1 }, { tables: ['change users coins 1'] }],
+  // better-sqlite3 hands over the number itself, and JavaScript shows 2 ** 60 as 1152921504606847000
+  ['update loose set whole = ?, plain = ? where id = 1', [2 ** 60, 2 ** 60], { count: 1 }, { writes: ['loose.1.whole ? 1152921504606847000', 'loose.1.plain ? 1152921504606847000'] }],
+  ['update loose set whole = 1 where id = ?', [2 ** 60], { count: 1 }, { tables: ['change loose whole 1'] }],
+  ['update loose set whole = 1152921504606847000, plain = .5 where id = 9007199254740993', [], { count: 1 }, { writes: ['loose.9007199254740993.whole 1152921504606847000', 'loose.9007199254740993.plain 0.5'] }],
+  // A text that looks like a number becomes one, and one like this is too large or too small for any
+  ['update loose set whole = ?, plain = ? where id = 1', ['12e4567', '12e4567'], { count: 1 }, { writes: ['loose.1.whole ? 12e4567', 'loose.1.plain 12e4567'] }],
+  ['update loose set whole = ? where id = 1', ['1e-400'], { count: 1 }, { writes: ['loose.1.whole ? 1e-400'] }],
   // Only letters from A to Z are the same in any case
   ['update loose set "Ö" = 5 where id = 1', [], { count: 1 }, { writes: ['loose.1.Ö 5'] }],
   // get() of better-sqlite3 gives one row and no count

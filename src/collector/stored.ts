@@ -16,6 +16,9 @@ const digitsOf = (value: Scalar) => String(value).replace(/e[^]*$/i, '').replace
 /** SQLite keeps whole numbers of 64 bits, and 15 digits of any other number that it reads from a text. */
 const isCut = (text: string) => digitsOf(text) > 15 && decimal(text) !== undefined && !(isWhole(text) && BigInt.asIntN(64, BigInt(text)) === BigInt(text));
 
+/** SQLite makes 0 or infinity of most of them. */
+const HAS_LONG_EXPONENT = /^\s*[+-]?[\d.]+e[+-]?\d{3,}\s*$/i;
+
 /** What `models` calls these forms, where a type would stand. */
 export const formOf = (type: string): ValueForm | undefined => (type === 'flag' || type === 'seconds' || type === 'ms' ? type : undefined);
 
@@ -34,7 +37,7 @@ export const outOfForm = (value: Scalar, form: string): Scalar =>
 /** What a column holds after `value` was written into it, in the form of `storedText`. Undefined: it cannot be told. */
 export function heldText(value: Scalar, { type, modifier = -1 }: Pick<CatalogColumn, 'type' | 'modifier'>, timeZone?: string | null): string | null | undefined {
   if (value !== null && (!HAS_ONE_FORM.has(type) || type === 'inet' && !PLAIN_ADDRESS.test(String(value)))) return undefined;
-  if (type === 'any' && typeof value === 'string' && isCut(value)) return undefined;
+  if (type === 'any' && typeof value === 'string' && (isCut(value) || HAS_LONG_EXPONENT.test(value))) return undefined;
   return storedText(value, type, timeZone, modifier);
 }
 

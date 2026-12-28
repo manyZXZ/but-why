@@ -118,6 +118,8 @@ export const isSpelled = ({ type, anyCase }: CatalogColumn, value: unknown): boo
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
 const isKept = (value: Stored | undefined): value is Scalar => value === null || value !== undefined && typeof value !== 'object';
 
+/** MySQL takes a time with an offset for one of that zone. A date of the app is noted in this form too, but the driver sends it without the offset. */
+const HAS_OFFSET = /^(?!\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$).*[+-]\d\d:\d\d\s*$/;
 /** With IGNORE, MySQL makes the largest number of one that is too large. */
 const LARGEST: Record<string, number> = { int2: 2 ** 15, int4: 2 ** 31, int8: 2 ** 63 };
 
@@ -557,6 +559,9 @@ class SqlCells {
   private isUsual(value: Scalar, type: string, isCompared: boolean): boolean {
     const isMysql = this.dialect === 'mysql', isNumber = typeof value === 'number';
     if (!this.dialect || value === null) return true;
+    // JavaScript shows zeros for the last digits of such a number, and the database gets the number itself. MySQL writes one from 1e15 on with an exponent into a text.
+    if (isNumber && (Number.isInteger(value) && !Number.isSafeInteger(value) && !type.startsWith('float') || isText(type) && Math.abs(value) >= 1e15)) return false;
+    if (isMysql && /^(?:date|time)/.test(type) && HAS_OFFSET.test(String(value))) return false;
     // SQLite can write 5 as 5.0. MySQL finds '5', '05' and '5a' when it looks for the number 5, and in many a collation 'a ' where it looks for 'a'.
     if (isText(type)) return isNumber ? isMysql && !isCompared && !String(value).includes('e') : !(isMysql && isCompared && /\s$/.test(String(value)));
     if (isMysql && type === 'enum') return !/^\d*$/.test(String(value));                                          // the place of a label

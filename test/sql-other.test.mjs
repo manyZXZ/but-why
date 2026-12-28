@@ -110,7 +110,7 @@ check('mysql', 'its own signs', [
   ['select * from users where id <=> ? and n <=> null', 'select from users where id = 1, n = null', [1]],
   ['select * from users where ! id = 1', 'select from users'],
   ['select * from users where id = _utf8mb4\'a\' and name = \'b\' collate utf8mb4_bin', 'select from users where id = "a"'],
-  ['select * from users where id = 0x41 and n = 1e2 and m = .5', 'select from users where id = unknown, n = "1e2"::float8, m = ".5"'],
+  ['select * from users where id = 0x41 and n = 1e2 and m = .5', 'select from users where id = unknown, n = "1e2"::float8, m = 0.5'],
   ['select * from ?? where ?? = ?', 'select from users where id = 5', ['users', 'id', 5]],
   ['select * from users where id = :id and n = :n', 'select from users where id = 5, n = 6', [6, 5], ['n', 'id']],
   ['select * from users where id = @id', 'select from users'], ['select * from users /* where id = 1', null],
