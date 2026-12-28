@@ -513,8 +513,8 @@ test('what SvelteKit and Nuxt load behind a link is a request of the page, and i
     const seen = new Set();
     return [typeof id, JSON.stringify(json, (_, value) => (typeof value !== 'object' || value === null ? value : seen.has(value) ? 'again' : (seen.add(value), value)))];
   }));
-  const opened = { products: [{ id: 5, name: 'Bowl', stock: 5 }, { id: 'Bowl', self: 'again' }], me: { coins: 5 }, at: '2026-12-28T09:00:00.000Z', none: null, tags: ['Bowl', 5] };
-  assert.deepEqual(values.map(([id, json]) => [id, JSON.parse(json)]), [['string', [null, opened, null]], ['string', opened], ['string', null], ['string', list]]);
+  const opened = { products: [{ id: 5, name: 'Bowl', stock: 5 }, { id: 'Bowl', self: 'again' }], me: { coins: 5 }, at: '2026-12-28T09:00:00.000Z', tags: ['Bowl', 5] };
+  assert.deepEqual(values.map(([id, json]) => [id, JSON.parse(json)]), [['string', { 'node 1': opened }], ['string', opened], ['string', answers['/shop/__data.json']], ['string', list]]);
   await close();
 });
 
