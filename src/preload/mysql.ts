@@ -113,11 +113,13 @@ function reached(pool: object, asked: Asked | null, error: unknown, connection: 
 function watchConnection(prototype: Record<string, Method>): void {
   prototype.query = watchCall(prototype.query!, false);
   prototype.execute = watchCall(prototype.execute!, true);
-  for (const name of ['reset', 'changeUser']) {
+  for (const name of ['prepare', 'ping', 'reset', 'changeUser']) {
     const method = prototype[name];
     if (method) prototype[name] = function (...args) {
+      const place = isOn() ? args.findIndex((arg) => typeof arg === 'function') : -1;
+      if (place >= 0) args[place] = bindContext(args[place] as Method);
       const command = method.apply(this, args) as Command;
-      if (current().owner !== 'tool') quietly(() => command.once('end', () => quietly(() => startAnew(this as Connection, name === 'reset'))));
+      if (/^[rc]/.test(name) && current().owner !== 'tool') quietly(() => command.once('end', () => quietly(() => startAnew(this as Connection, name === 'reset'))));
       return command;
     };
   }

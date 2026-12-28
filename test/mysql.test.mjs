@@ -134,7 +134,8 @@ describe('on a real server', { skip: noMysql }, () => {
   });
 
   test('20 requests at once over few connections: every query keeps its line and its request, also in a callback, an event or a cluster', async () => {
-    const lines = { nested: ['outer', 'inner'], promise: ['promise'], held: ['held'], events: ['first', 'second'], cluster: ['cluster'], 'cluster-retry': ['retry'], prepared: ['prepared'] };
+    const lines = { nested: ['outer', 'inner'], promise: ['promise'], held: ['held'], events: ['first', 'second'], cluster: ['cluster'], 'cluster-retry': ['retry'], prepared: ['prepared'],
+      'after-callbacks': ['called back', 'called back', 'called last'] };
     await Promise.all(Object.keys(lines).flatMap((name) => [0, 1, 2].map(async (n) => {
       const { body, sql } = await visit(`/${name}?id=${name}${n}`);
       assert.equal(JSON.parse(body), `${name}${n}`);

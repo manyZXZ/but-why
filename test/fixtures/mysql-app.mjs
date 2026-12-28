@@ -180,6 +180,15 @@ const routes = {
     const [rows] = await statement.execute([id]); // prepared
     return rows[0].id;
   }),
+  // On a connection that another request has opened.
+  '/after-callbacks': (id) => new Promise((resolve) => {
+    single.getConnection((_error, one) => one.prepare('select 1', () => one.ping(() => one.query('select ? as id', [id], () => one.reset(() => one.query('select ? as id', [id], () => one.changeUser({}, () => { // called back
+      one.query('select ? as id', [id], (_problem, rows) => { // called last
+        one.release();
+        resolve(rows[0].id);
+      });
+    })))))));
+  }),
   '/failing-value': async () => (await pool.query('select ? as value', [{ toSqlString() { throw new Error('not for you'); } }]).catch(({ message }) => message)),
 };
 
