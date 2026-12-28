@@ -92,12 +92,13 @@ It does not change your SQL or run your queries a second time. To show the curre
 
 On Windows 11 with a Ryzen 7 9700X.
 
-- **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. No healthy page got a cause.
-- **Matching.** On 348 texts chosen to be hard, 141 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
+- **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. No healthy page got a cause. With Prisma 7, 6 and 5 it was the same.
+- **Your app.** 87 tests of 9 apps gave the same result with the tool and without it.
+- **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono.
-- **First card.** 5.5 and 5.8 seconds in two runs from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
-- **Package.** 360 KB packed.
-- **Cost.** 1,000 `pg` queries took 225 ms longer on Node 26.15.1 and 341 ms longer on Node 22.15.0.
+- **First card.** 4.0 seconds in one run from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
+- **Package.** 216 KB packed, 47 files.
+- **Cost.** 1,000 `pg` queries took 250 ms longer on Node 26.15.1 and 399 ms longer on Node 22.15.0.
 
 ## Known limits
 

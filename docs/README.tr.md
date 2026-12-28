@@ -92,12 +92,13 @@ SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin güncel de�
 
 Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda.
 
-- **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Sağlam sayfaların hiçbirinde sebep yazılmadı.
-- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 141'i doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
+- **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Sağlam sayfaların hiçbirinde sebep yazılmadı. Prisma 7, 6 ve 5 ile de sonuç aynıydı.
+- **Uygulaman.** 9 uygulamanın 87 testi araçla da araçsız da aynı sonucu verdi.
+- **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono.
-- **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta iki ölçümde 5,5 ve 5,8 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
-- **Paket.** Sıkıştırılmış hâli 360 KB.
-- **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 225 ms, Node 22.15.0'da 341 ms daha uzun sürdü.
+- **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta tek ölçümde 4,0 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
+- **Paket.** Sıkıştırılmış hâli 216 KB, 47 dosya.
+- **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 250 ms, Node 22.15.0'da 399 ms daha uzun sürdü.
 
 ## Bilinen sınırlar
 
