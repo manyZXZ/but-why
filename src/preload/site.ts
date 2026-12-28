@@ -60,24 +60,29 @@ function realPath(folder: string): string {
   }
 }
 
-/** The raw frames of the running code, without Node's own and the tool's. */
-export function framesOf(): Frame[] {
+/** The running code as V8 gives it. */
+export function callSites(): NodeJS.CallSite[] {
   const { stackTraceLimit, prepareStackTrace } = Error;
   const holder: { stack?: NodeJS.CallSite[] } = {};
   try {
     Error.stackTraceLimit = 50;
     Error.prepareStackTrace = (_error, sites) => sites;
-    Error.captureStackTrace(holder, framesOf);
-    return (holder.stack ?? []).flatMap((site) => {
-      const file = site.getFileName() ?? site.getScriptNameOrSourceURL();
-      const line = site.getLineNumber();
-      if (!file || !line || file.startsWith('node:') || file.startsWith(ownFolder) || file.startsWith(ownPath)) return [];
-      return [{ file, line, column: site.getColumnNumber() ?? 1, script: site }];
-    });
+    Error.captureStackTrace(holder, callSites);
+    return holder.stack ?? [];
   } finally {
     Error.stackTraceLimit = stackTraceLimit;
     Error.prepareStackTrace = prepareStackTrace;
   }
+}
+
+/** The raw frames of the running code, without Node's own and the tool's. */
+export function framesOf(sites = callSites()): Frame[] {
+  return sites.flatMap((site) => {
+    const file = site.getFileName() ?? site.getScriptNameOrSourceURL();
+    const line = site.getLineNumber();
+    if (!file || !line || file.startsWith('node:') || file.startsWith(ownFolder) || file.startsWith(ownPath)) return [];
+    return [{ file, line, column: site.getColumnNumber() ?? 1, script: site }];
+  });
 }
 
 /** The address in the last comment of this kind. */

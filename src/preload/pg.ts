@@ -326,7 +326,7 @@ export function txWord(text: string): TxWord | null {
 }
 
 /** The statements of a text that holds several. */
-function statementsOf(text: string): string[] {
+export function statementsOf(text: string): string[] {
   const statements = [''];
   for (const [piece] of text.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$\w*\$)[\s\S]*?\1|--.*|\/\*(?:[^*]|\*(?!\/))*\*\/|[^'"$;/-]+|[\s\S]/g)) {
     if (piece === ';') statements.push('');

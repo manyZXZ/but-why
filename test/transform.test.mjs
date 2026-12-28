@@ -32,6 +32,7 @@ async function assertParses(file, source) {
 
 const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
+  'better-sqlite3/lib/database.js': 1,
   'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
 for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
   const file = path.resolve('node_modules', name), source = readFileSync(file, 'utf8');
@@ -84,6 +85,9 @@ const table = [
   ['a new Prisma query, Prisma 6 and 7', chunk,
     'function f(e){return function($r,n){let i,o=(s=e)=>{try{return s===void 0||s?.kind==="itx"?1:2}catch{}}}}',
     'function f(e){return function($r,n){$r=globalThis.__BUT_WHY__?.prismaBorn($r)??$r;let i,o=(s=e)=>{try{return s===void 0||s?.kind==="itx"?1:2}catch{}}}}'],
+  ['a database of better-sqlite3', '/p/node_modules/better-sqlite3/lib/database.js',
+    'function Database(name, options) { Object.defineProperties(this, { [util.cppdb]: { value: new addon.Database(name, verbose || null) }, ...wrappers.getters }); }',
+    'function Database(name, options) { Object.defineProperties(this, { [util.cppdb]: { value: new addon.Database(name, verbose || null) }, ...wrappers.getters });globalThis.__BUT_WHY__?.sqlite(this,this[util.cppdb],options); }'],
   ['a hot update of Next.js', runtime,
     'return (0, eval)(`(require) => ${code}`)(require);',
     'return (0, eval)(`(require) => ${globalThis.__BUT_WHY__?.hot(code) ?? code}`)(require);'],
@@ -103,7 +107,7 @@ for (const [name, file, before] of table) test(`white space does not matter: ${n
 });
 
 for (const [name, file, before] of table) test(`the library is named: ${name}`, () => {
-  const library = ['pg', 'Drizzle', 'Prisma'].filter((word) => name.includes(word));
+  const library = ['pg', 'Drizzle', 'Prisma', 'better-sqlite3'].filter((word) => name.includes(word));
   assert.deepEqual(patchSource(file, before), { text: transformSource(file, before), libraries: library });
 });
 
@@ -258,6 +262,9 @@ test('a known file is named and stays as it is when any text it should hold is m
     assert.equal(unwatched(selectFile, select), null);
     refused(selectFile, select.replace('"PgSelect"', '"Other"'), 'Drizzle');
   }
+  const sqliteFile = '/p/node_modules/better-sqlite3/lib/database.js', sqlite = read('better-sqlite3/lib/database.js');
+  assert.equal(unwatched(sqliteFile, sqlite), null);
+  refused(sqliteFile, sqlite.replaceAll('cppdb', 'other'), 'better-sqlite3');
   assert.equal(unwatched('/p/node_modules/drizzle-orm/pg-core/query-builders/insert.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/mysql-core/query-builders/select.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/query-promise.d.ts', ''), null);
