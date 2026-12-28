@@ -302,6 +302,21 @@ const bugs = {
     });
   },
 
+  // The tool names no lost write here, because the other write belongs to no request. Both lines are on the card.
+  async 'a member who joins while Remove bots waits is lost'(t, app) {
+    const page = await open(t, app, '/?guild=g14'), [remove, joined, seed] = ['WRITE:remove-bots', 'WRITE:guildMemberAdd', 'WRITE:seed-guilds'].map(app.site);
+    await shows(page, 'members', '120');
+    const answered = answerTo(page, 'POST /api/guild/remove-bots');
+    await press(page, 'Remove bots', []);
+    await page.waitForTimeout(500);
+    await app.event('guildMemberAdd', { guildId: 'g14' });
+    await answered;
+    await shows(page, 'members', '115');
+    const card = await ask(page, value(page, 'members'));
+    assert.deepEqual([card.lines.slice(2), card.causes], [[['Written', `"Remove bots", ${remove}`], ['Before', `value not seen, outside a request, ${joined}`]], []]);
+    assert.ok(card.prompt.includes(table(['115', 'POST /api/guild/remove-bots', remove], ['value not seen', 'outside a request', joined], ['120', 'outside a request', seed]).join('\n')), card.prompt);
+  },
+
   // Which element stood in that place nobody can tell for sure, so the card says no more than that there was a write.
   async 'the wrong element of a list, because another one was removed in the meantime'(t, app) {
     const page = await open(t, app, '/?guild=g12'), rowOf = (user) => page.getByTestId(`warning-${user}`), countOf = (user) => rowOf(user).locator('strong');
@@ -394,14 +409,14 @@ const healthy = {
     const seeded = `outside a request, ${seed}`;
     await change('u2', 'Warn', 'warn');
     await check(1, 'u2', '42', `"Warn", ${warn}`, `41, ${seeded}`);
-    await change('u2', 'Forgive', 'forgive');
-    await check(1, 'u2', '1', `"Forgive", ${forgive}`, `42, "Warn", ${warn}`);
+    await change('u1', 'Forgive', 'forgive');
+    await check(0, 'u1', '1', `"Forgive", ${forgive}`, `2, ${seeded}`);
     await change('u1', 'Remove', 'remove');
     await rowOf('u1').waitFor({ state: 'detached' });
     await check(2, 'u3', '41', seeded);
     await change('u3', 'Forgive', 'forgive');
     await check(2, 'u3', '1', `"Forgive", ${forgive}`, `41, ${seeded}`);
-    await check(1, 'u2', '1', `"Forgive", ${forgive}`, `42, "Warn", ${warn}`);
+    await check(1, 'u2', '42', `"Warn", ${warn}`, `41, ${seeded}`);
   },
 
   async 'a sum from aggregate, which is computed'(t, app) {
