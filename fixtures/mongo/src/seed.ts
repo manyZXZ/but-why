@@ -13,7 +13,7 @@ const items: [name: string, price: number, stock: number, rarity: string][] = [
 export async function seed(): Promise<void> {
   if (await Guild.exists({})) return;
   await Guild.create(numbers.map((n) => ({ // WRITE:seed-guilds
-    guildId: `g${n}`, name: `Server ${n}`, memberCount: 120, tags: ['games', 'music'],
+    guildId: `g${n}`, name: `Server ${n}`, memberCount: 120, tags: ['games', 'music'], premiumUntil: new Date('2027-03-01T12:30:00Z'),
     warnings: [{ userId: 'u1', count: 2 }, { userId: 'u2', count: 41 }, { userId: 'u3', count: 41 }],
   })));
   await User.insertMany(numbers.map((n) => ({ userId: `u${n}`, name: `Player ${n}`, coins: 50, level: 14 }))); // WRITE:seed-users

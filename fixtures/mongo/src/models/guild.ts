@@ -14,6 +14,7 @@ const guildSchema = new Schema({
   },
   warnings: [{ userId: { type: String, required: true }, count: { type: Number, default: 1 }, at: { type: Date, default: Date.now } }],
   tags: [String],
+  premiumUntil: Date,
 }, { timestamps: true });
 
 export const Guild = model('Guild', guildSchema);

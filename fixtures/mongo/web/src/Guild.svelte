@@ -2,7 +2,7 @@
   import { from, get, post } from './api';
 
   interface Warning { _id: string; userId: string; count: number }
-  interface Guild { name: string; memberCount: number; tags: string[]; warnings: Warning[];
+  interface Guild { name: string; memberCount: number; premiumUntil?: string; tags: string[]; warnings: Warning[];
     settings: { prefix: string; language: string; modules: { welcome: { channel: string }; leveling: { rate: number } } } }
 
   const id = from('guild', 'g1');
@@ -25,6 +25,9 @@
   <p>Welcome channel <strong data-testid="channel">{guild.settings.modules.welcome.channel}</strong>
     <input aria-label="New channel" bind:value={channel} /> <button onclick={() => save('channel', { channel })}>Save channel</button></p>
   <p>Leveling rate <strong data-testid="rate">{guild.settings.modules.leveling.rate}</strong></p>
+  {#if guild.premiumUntil}
+    <p>Premium until <strong data-testid="premium">{new Date(guild.premiumUntil).toLocaleString()}</strong> <button onclick={() => save('extend')}>Extend</button></p>
+  {/if}
   <p>Tags {#each guild.tags as tag (tag)}<em>{tag}</em> {/each}</p>
   <h2>Warnings</h2>
   <ul>

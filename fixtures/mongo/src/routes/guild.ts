@@ -52,6 +52,13 @@ export async function guildRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true };
   });
 
+  app.post<InGuild>('/guild/extend', async ({ query }) => {
+    const guild = await Guild.findOne({ guildId: query.guild });
+    guild!.premiumUntil = new Date(guild!.premiumUntil!.getTime() + 30 * 24 * 60 * 60 * 1000);
+    await guild!.save(); // WRITE:extend
+    return { ok: true };
+  });
+
   app.post<InGuild<{ warning: string }>>('/guild/warn', async ({ query, body }) => {
     await Guild.findOneAndUpdate({ guildId: query.guild, 'warnings._id': body.warning }, { $inc: { 'warnings.$.count': 1 } }, { returnDocument: 'after' }); // WRITE:warn
     return { ok: true };
