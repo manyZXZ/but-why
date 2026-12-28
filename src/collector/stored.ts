@@ -1,4 +1,4 @@
-import type { CatalogColumn, Scalar } from '../shared/protocol.js';
+import type { CatalogColumn, Scalar, ValueForm } from '../shared/protocol.js';
 
 const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
 const NUMBERS = new Set([...WHOLE, 'numeric', 'float4', 'float8']);
@@ -15,6 +15,21 @@ const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
 const digitsOf = (value: Scalar) => String(value).replace(/e.*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
 /** SQLite keeps whole numbers of 64 bits, and 15 digits of any other number that it reads from a text. */
 const isCut = (text: string) => digitsOf(text) > 15 && decimal(text) !== undefined && !(isWhole(text) && BigInt.asIntN(64, BigInt(text)) === BigInt(text));
+
+/** What `models` calls these forms, where a type would stand. */
+export const formOf = (type: string): ValueForm | undefined => (type === 'flag' || type === 'seconds' || type === 'ms' ? type : undefined);
+
+/** What the code makes of what the database holds. Undefined: that is no such number. */
+export function inForm(stored: Scalar, form: ValueForm | undefined): Scalar | undefined {
+  if (!form || stored === null) return stored;
+  if (form === 'flag') return Number(stored) === 1;
+  const date = new Date(Number(stored) * (form === 'seconds' ? 1_000 : 1));
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/** The other way round. */
+export const outOfForm = (value: Scalar, form: string): Scalar =>
+  (form === 'seconds' ? Date.parse(String(value)) / 1_000 : form === 'ms' ? Date.parse(String(value)) : value);
 
 /** What a column holds after `value` was written into it, in the form of `storedText`. Undefined: it cannot be told. */
 export function heldText(value: Scalar, { type, modifier = -1 }: Pick<CatalogColumn, 'type' | 'modifier'>, timeZone?: string | null): string | null | undefined {

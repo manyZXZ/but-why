@@ -17,7 +17,7 @@ const queryCreated = patch(/(\[ Symbol \. toStringTag \] = )("QueryPromise")(?= 
   '$1(globalThis.__BUT_WHY__?.born(this), $2)');
 const queryRuns = patch(/(then \( onFulfilled , onRejected \) \{ return\s+)(this \. execute \( \))(?= \. then \()/,
   '$1(globalThis.__BUT_WHY__?.run(this, () => this.execute()) ?? $2)');
-const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "PgSelect" ;)/,
+const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(?:Pg|SQLite)Select" ;)/,
   '$1 #butWhy = globalThis.__BUT_WHY__?.born(this);');
 const drizzleSession = patch(/static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(\w+)Session"/, '').find;
 // In a block of its own: the rest of this minified function may use the name `bw` for something else.
@@ -50,7 +50,7 @@ const atEnd: [path: string, code: string][] = [
 const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/@prisma\/client\/runtime\/(?:library|binary|client)\.m?js$/, name: 'Prisma', needs: [prismaRuns, prismaCreated] },
   { file: /\/drizzle-orm\/query-promise\.c?js$/, name: 'Drizzle', needs: [queryCreated, queryRuns] },
-  { file: /\/drizzle-orm\/pg-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  { file: /\/drizzle-orm\/(?:pg|sqlite)-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
   { file: /\/better-sqlite3\/lib\/database\.js$/, name: 'better-sqlite3', needs: [sqliteOpened] },
 ];
 

@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite } from '../shared/protocol.js';
+import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
 import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
@@ -10,6 +10,7 @@ import type { Source } from './match.js';
 import { Timeline } from './past.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
+import { inForm } from './stored.js';
 
 export interface Card { source: Source; page: string; label: string | null; read: CellRead | null; writes: CellWrite[]; later: CellWrite[];   // writes: the one that wrote the value on screen and older ones; later: newer ones
   readAt: Site[];                                                                                              // every line with which the request of `read` got this value, in order: nobody can tell which of them the page shows
@@ -255,7 +256,7 @@ class Mask {
 
   write({ added: _, ...write }: CellWrite, like: CellRead): CellWrite {
     const cell = { ...write.cell, key: this.key(write.cell, write.cell.key, like.keyNames) };
-    if (write.value === undefined || !this.isHidden(like, write.value)) return { ...write, cell };
+    if (write.value === undefined || !this.isHidden(like, write.value)) return { ...write, cell, ...(like.as && write.value !== undefined && { value: inForm(write.value, like.as) }) };
     return { ...write, cell, value: HIDDEN, stored: write.stored === undefined ? undefined : HIDDEN };
   }
 
@@ -265,7 +266,7 @@ class Mask {
   }
 
   now(now: Now | null, like: CellRead | null): Now | null {
-    return now && 'stored' in now && like && this.isHiddenNow(like, now) ? { stored: HIDDEN } : now;
+    return now && 'stored' in now && like && this.isHiddenNow(like, now) ? { stored: HIDDEN } : now && 'stored' in now && like?.as ? { stored: textIn(now.stored, like.as) } : now;
   }
 
   tableWrite(write: TableWrite): TableWrite {
@@ -358,6 +359,12 @@ function isFromUnwatched(requests: RequestInfo[], evidence: Shown['evidence']): 
   const named = requests.filter(({ id }) => evidence.some(({ requestId }) => requestId === id));
   return (named.length ? named : requests).every(({ queries }) => !queries.length)
     && (named.length ? named.every(({ unwatched }) => unwatched) : requests.some(({ unwatched }) => unwatched));
+}
+
+/** What the card says of the value the database holds now: what the code would make of it. */
+function textIn(stored: string | null, form: ValueForm): string | null {
+  const value = inForm(stored, form);
+  return value === null ? null : String(value ?? stored);
 }
 
 /** Every line with which its request read this value from the cell, in order. */

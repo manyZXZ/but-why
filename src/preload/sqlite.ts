@@ -25,10 +25,11 @@ interface Shape { mode: Mode; changed: number; names: Set<string>; count: number
 interface Known { connection: Connection; text: string; word: TxWord | null; mode: Mode; bound: Given | null; shape?: Shape;
   names?: string[];                                          // of the parameters in the text
   isInsert?: boolean;
+  callOf?: () => Call | undefined;                           // of Drizzle
   last?: { key: string; until: number; origin: Origin } }
 type Origin = ReturnType<typeof originOf>;
 /** Whose a query is. */
-interface Asked { origin: Origin; via: SqlEvent['via']; codeNames: Call['names'] }
+interface Asked { origin: Origin; via: SqlEvent['via']; call?: Call }
 /** What came of a query. `rows`: taken out of what the app got. */
 interface Outcome { rows?: Stored[][]; truncated?: boolean; rowCount: number | null; newId?: string; error?: unknown }
 /** An iterator that the app has not finished yet. */
@@ -42,6 +43,7 @@ const connections = new WeakMap<object, Connection>();       // by the app's obj
 const statements = new WeakMap<object, Known>();
 const readings = new WeakMap<object, Reading>();
 const watched = new WeakSet<object>();                       // prototypes
+let preparing: Known['callOf'] | null = null;
 
 /** A database was opened. `native`: the addon's object. */
 export function watchSqlite(db: Database, native: Native, options: Options): void {
@@ -50,6 +52,23 @@ export function watchSqlite(db: Database, native: Native, options: Options): voi
   const connection: Connection = { native, place: placeOf(db, options), tx: null, changed: 0 };
   connections.set(db, connection);
   connections.set(native, connection);
+}
+
+/** The name of an open database, by the app's object. */
+export const dbOfSqlite = (db: object): string | undefined => connections.get(db)?.place.db;
+
+/**
+ * Drizzle runs this statement for a query, and `callOf` knows its line: an awaited query runs when nothing of the app is on the stack.
+ * Nothing is put around the statement, because its errors would show that.
+ */
+export function callFor(statement: object, callOf: () => Call | undefined): void {
+  const known = statements.get(statement);
+  if (known) known.callOf = callOf;
+}
+
+/** The same for one that is prepared from now on, in a method of the tool, in case that fails. Null: it is done. */
+export function preparesFor(callOf: (() => Call | undefined) | null): void {
+  preparing = callOf;
 }
 
 /** Puts a method in the place of the addon's. `make` gets that one. */
@@ -68,7 +87,12 @@ function isNew(prototype: object): boolean {
 /** An error of the addon says where it was called. Without this, a line of the tool would stand there. One from a function of the app that SQL calls stays as it is. */
 function cleanStack(error: unknown, method: Method): void {
   if (!(error instanceof Error) || typeof error.stack !== 'string' || Object.isFrozen(error)) return;
-  if (/^\s+at .*$/m.exec(error.stack)?.[0].match(/[\\/]preload[\\/]sqlite\.[jt]s\b/)) Error.captureStackTrace(error, method);
+  if (!/^\s+at .*$/m.exec(error.stack)?.[0].match(/[\\/]preload[\\/]sqlite\.[jt]s\b/)) return;
+  const { stackTraceLimit } = Error;
+  if (preparing && stackTraceLimit > 0) quietly(() => { Error.stackTraceLimit = stackTraceLimit + 1; });                 // it throws in a process with --frozen-intrinsics
+  Error.captureStackTrace(error, method);
+  if (Error.stackTraceLimit !== stackTraceLimit) Error.stackTraceLimit = stackTraceLimit;
+  if (preparing) error.stack = error.stack.replace(/\n\s+at .*[\\/]preload[\\/]drizzle\.[jt]s\b.*/, '');
 }
 
 function watchNative(prototype: object): void {
@@ -302,23 +326,24 @@ function tell(changes: Change[]): void {
 
 /** Finding the line takes longer than SQLite takes for a row. In a loop, the answer of a moment ago still holds. */
 function ask(text: string, known?: Known): Asked {
-  const { requestId, call, owner } = current();
-  if (call && owner !== 'prisma') return { origin: originOf(call, text), via: owner === 'drizzle' ? 'drizzle' : null, codeNames: call.names };
+  const own = (known ? known.callOf : preparing)?.();
+  if (own) return { origin: originOf(own, text), via: 'drizzle', call: own };
+  const { requestId } = current();
   const sites = callSites(), now = performance.now(), { last } = known ?? {};
   let key = '';
   for (const site of sites) key += `${site.getPosition()} `;
-  if (last && last.key === key && last.until > now) return { origin: { ...last.origin, requestId }, via: null, codeNames: undefined };
+  if (last && last.key === key && last.until > now) return { origin: { ...last.origin, requestId }, via: null };
   const origin = originOf(takeCall(framesOf(sites)), text);
   if (known) known.last = { key, until: now + MOMENT, origin };
-  return { origin, via: null, codeNames: undefined };
+  return { origin, via: null };
 }
 
-function report({ connection, text, shape }: Pick<Known, 'connection' | 'text' | 'shape'>, { origin, via, codeNames }: Asked, given: Given, tx: string | null,
+function report({ connection, text, shape }: Pick<Known, 'connection' | 'text' | 'shape'>, { origin, via, call }: Asked, given: Given, tx: string | null,
   { rows, truncated = false, rowCount, newId, error }: Outcome): void {
   connection.place.used();
-  const names = shape && codeNames?.length === shape.count ? codeNames : [];
+  const { names = [], forms = [] } = shape && call?.names?.length === shape.count ? call : {};
   send({ t: 'sql', ...origin, at: tick(), via, db: connection.place.db, tx, dialect: 'sqlite', text, ...given,
-    fields: !rows || !shape ? [] : shape.columns.map(({ name, index, from }) => ({ name, codeName: names[index] ?? null, tableId: 0, columnId: 0, ...(from && { from }) })),
+    fields: !rows || !shape ? [] : shape.columns.map(({ name, index, from }) => ({ name, codeName: names[index] ?? null, tableId: 0, columnId: 0, ...(from && { from }), ...(forms[index] && { as: forms[index] }) })),
     rows: rows ?? [], truncated, rowCount, ...(newId !== undefined && { newId }), error: error ? failureOf(error) : null });
 }
 

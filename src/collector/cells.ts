@@ -1,7 +1,7 @@
-import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
+import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
 import type { Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
-import { heldText, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
+import { heldText, inForm, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
@@ -103,7 +103,7 @@ const looksLikeWrite = (text: string) => /^\s*(insert|update|delete|merge|replac
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
 const isKept = (value: Stored | undefined): value is Scalar => value === null || value !== undefined && typeof value !== 'object';
 
-interface Field { index: number; table: Table; column: CatalogColumn; codeName: string }
+interface Field { index: number; table: Table; column: CatalogColumn; codeName: string; as?: ValueForm }
 export type Text = string | null | undefined;                  // undefined: it cannot be told
 
 class SqlCells {
@@ -121,9 +121,9 @@ class SqlCells {
     this.tables = tables;
     this.timeZone = catalog.timeZone;
     this.count = event.rowCount;
-    this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from }, index) => {
+    this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from, as }, index) => {
       const table = from ? tables.find(from) : tables.withId(tableId), column = from ? tables.column(table, from.column) : table?.columns.find((one) => one.columnId === columnId);
-      return table && column ? [{ index, table, column, codeName: codeName ?? name }] : [];
+      return table && column ? [{ index, table, column, codeName: codeName ?? name, ...(as && { as }) }] : [];
     });
     const sources = [...query?.statements ?? [], ...query?.inWith ?? []].flatMap((statement) => statement.sources);
     this.named = new Set(sources.filter(({ schema }) => schema !== null).map((ref) => tables.find(ref)));
@@ -198,13 +198,13 @@ class SqlCells {
       for (const [index, row] of this.event.rows.entries()) {
         const rowKey = keyOf(row, index);
         for (const field of fields) {
-          const { column, codeName } = field, value = row[field.index], stored = this.back(value, column), isOther = this.isOther(statement, field);
+          const { column, codeName, as } = field, raw = row[field.index], stored = this.back(raw, column), value = isKept(raw) ? inForm(raw, as) : raw, isOther = this.isOther(statement, field);
           // Without the form Postgres holds, every comparison with this value would be wrong.
           if (!isKept(value) || stored === undefined) continue;
           // There is no `new.column` of a row that is gone, and no `old.column` of a new one.
           if (isOther && value === null && write?.verb !== 'update') continue;
           const key = isOther && isMoved ? null : rowKey;                                        // the old values had the old key
-          this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames: key ? names : {}, value, stored, fromWrite });
+          this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames: key ? names : {}, value, stored, fromWrite, ...(as && { as }) });
         }
       }
     }

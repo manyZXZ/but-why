@@ -32,6 +32,7 @@ async function assertParses(file, source) {
 
 const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
+  'drizzle-orm/sqlite-core/query-builders/select.js': 1, 'drizzle-orm/sqlite-core/query-builders/select.cjs': 1,
   'better-sqlite3/lib/database.js': 1,
   'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
 for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
@@ -261,6 +262,7 @@ test('a known file is named and stays as it is when any text it should hold is m
     const selectFile = `C:\\p\\node_modules\\drizzle-orm\\pg-core\\query-builders\\select.${end}`;
     assert.equal(unwatched(selectFile, select), null);
     refused(selectFile, select.replace('"PgSelect"', '"Other"'), 'Drizzle');
+    refused(selectFile.replace('pg-core', 'sqlite-core'), select.replace('"PgSelect"', '"Other"'), 'Drizzle');
   }
   const sqliteFile = '/p/node_modules/better-sqlite3/lib/database.js', sqlite = read('better-sqlite3/lib/database.js');
   assert.equal(unwatched(sqliteFile, sqlite), null);

@@ -28,10 +28,10 @@ async function run(text, file = null) {
 }
 
 /** An app with a database of its own, and the first catalog of it. */
-async function open(sql, { file = path.join(folder, `${++files}.db`), options = '{}', keeps = true } = {}) {
-  const from = collector.events.length;
-  await run(`const own1 = own[file] = new Database(${file === ':memory:' ? 'file' : 'file'}, ${options}); own1.exec(${JSON.stringify(sql)}); ${keeps ? '' : 'own1.close();'}`, file);
-  const catalogs = () => collector.events.slice(from).filter((event) => event.t === 'catalog');
+async function open(sql, { file = path.join(folder, `${++files}.db`) } = {}) {
+  const all = () => collector.events.filter((event) => event.t === 'catalog'), before = new Set(all().map(({ db }) => db));
+  await run(`own[file] = new Database(file); own[file].exec(${JSON.stringify(sql)})`, file);
+  const catalogs = () => all().filter(({ db }) => !before.has(db));
   const catalog = await until(() => catalogs()[0], 'the catalog');
   const read = async (table, key, column, schema = 'main') => {
     const { value, error } = await collector.ask({ do: 'read', db: catalog.db, cell: { schema, table, key, column } });
