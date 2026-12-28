@@ -565,6 +565,20 @@ test('a name in parts or without its end is not the shorter one', () => {
   is('weak jobs.size[1]', besides(6, [['Wait...']]), waiting);
 });
 
+test('a name that ends in a number, and a price behind a name', () => {
+  const packs = [[1, 'Pack'], [2, 'Pack 1'], [3, 'Pack 10'], [4, 'Pack 100']].flatMap(([id, name]) => row('packs', id, { id, name, stock: 77 }));
+  const of = (id, ...texts) => is(`weak packs.stock[${id}]`, besides(77, [texts.slice(0, 1)], [], { row: [texts] }), packs);
+  for (const price of ['1.234,50 ₺', '1,234.50 USD', '₺1.234,50', "1'234.50 CHF"]) {
+    of(1, `Pack ${price}`, '77');
+    of(2, `Pack 1 ${price}`, '77');
+    of(4, `Pack 100: ${price}`, '77');
+  }
+  of(4, 'Pack 100', '77');
+  of(1, 'Pack', '1.234,50 ₺', '77');
+  is('candidates packs.stock[1] packs.stock[3]', besides(77, [['Pack']], [], { row: [['Pack', '10', '77']] }), packs);
+  is('candidates packs.stock[1] packs.stock[3]', besides(77, [['Pack']], [], { row: [['Pack', '10 left', '77']] }), packs);
+});
+
 test('the inner list knows better than the ones around it', () => {
   is('weak products.stock[3]', besides(5, [['Bowl'], ['Bowl', 'Vase', 'Sticker']], fives), shelf);
   is('weak products.stock[3]', besides(5, [['5 in stock'], ['Bowl']], fives), shelf);

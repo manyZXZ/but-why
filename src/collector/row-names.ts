@@ -12,6 +12,17 @@ const tokensOf = (text: string): string[] => text.match(/[\p{L}\p{N}_]+/gu) ?? [
 /** "Mug (bl…": the page has cut off the end. */
 const CUT = /\s*(?:…|\.{3})$/;
 const joined = (text: string): string => text.replace(/\s+/g, '');
+/** Whether a value stands in these texts one after the other, and not only the first digits of a number. */
+function standsIn(texts: string[]): (value: string) => boolean {
+  const ends = new Set<number>();
+  let all = '';
+  for (const part of texts.join(' ').split(/\s+/)) ends.add((all += part).length);
+  return (value) => {
+    const wanted = joined(value);
+    for (let at = all.indexOf(wanted); at >= 0; at = all.indexOf(wanted, at + 1)) if (ends.has(at + wanted.length) || !/\d$/.test(wanted) || !/^[.,'’]?\d/.test(all.slice(at + wanted.length))) return true;
+    return false;
+  };
+}
 
 const common = (some: Set<string> | undefined, others: Set<string>): Set<string> => (some ? new Set([...some].filter((one) => others.has(one))) : others);
 
@@ -20,9 +31,12 @@ const columnOf = ({ table, column }: Word): string => `${table} ${column}`;
 export const tableId = ({ db, schema, table }: Cell): string => JSON.stringify([db, schema, table]);
 export const rowId = ({ key }: Cell): string => JSON.stringify(Object.entries(key ?? {}).sort());
 
-/** Where these words begin in the text. Not inside of longer ones: "Cap" is not in "Capital". */
+/** Where these words begin in the text. Not inside of longer ones: "Cap" is not in "Capital", and "Pack 1" not in "Pack 1.234,50 ₺". */
 function placeOf(text: string, words: string): number {
-  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + 1)) if (!isLetter(text[at - 1]) && !isLetter(text[at + words.length])) return at;
+  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + 1)) {
+    const end = at + words.length;
+    if (!isLetter(text[at - 1]) && !isLetter(text[end]) && !(/\d$/.test(words) && /^[.,'’]\d/.test(text.slice(end, end + 2)))) return at;
+  }
   return -1;
 }
 
@@ -85,9 +99,9 @@ export class RowNames {
   /** The other values of these columns that stand in the row, also in parts: <mark>Mug</mark> (blue). */
   private othersIn(own: Word[], row: string[]): Word[] {
     if (!own.length || !row.length) return [];
-    const all = joined(row.join('')), columns = new Set(own.map(columnOf));
+    const isHere = standsIn(row), columns = new Set(own.map(columnOf));
     return [...new Set([...row.flatMap((text) => this.wordsIn(text)).filter((word) => columns.has(columnOf(word))),
-      ...own.flatMap((word) => this.longerThan(word)).filter(({ value }) => all.includes(joined(value)))])].filter((word) => !own.includes(word));
+      ...own.flatMap((word) => this.longerThan(word)).filter(({ value }) => isHere(value))])].filter((word) => !own.includes(word));
   }
 
   private longerThan(word: Word): Word[] {
