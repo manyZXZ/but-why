@@ -22,9 +22,11 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Databases and libraries
 
-- Postgres only. MongoDB, Redis, MySQL, SQLite and Supabase from the browser are not watched.
-- Drizzle is watched on top of `pg` only.
-- `pg.native` is not watched.
+- Redis, Supabase from the browser, SQL Server and Oracle are not watched.
+- Neither are `node:sqlite`, `bun:sqlite`, `sqlite3`, libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
+
+### Postgres
+
 - Tested with `pg` 8.23.1 and `drizzle-orm` 0.45.4.
 - Prisma 7: only with `@prisma/adapter-pg`. Other adapters are not watched.
 - Prisma 6 with an adapter has not been tested.
@@ -32,6 +34,36 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Raw SQL in Prisma 5 and 6 (`$queryRaw`) has no known table.
 - The same raw SQL with the same parameters, in several transactions at the same moment, can be swapped between them.
 - A Prisma query made in one request and awaited in another belongs to the second.
+- Prisma on MySQL, SQLite, MongoDB or another database than Postgres is not watched.
+
+### SQLite
+
+- Tested with `better-sqlite3` 13.2.0. Of 11 and 12 only the JavaScript was tried, on the binary of 13.
+- The tool costs about 10 µs per statement.
+- Databases attached on a connection with `verbose` are not known. For a database in memory that was opened with `verbose`, no values can be shown.
+- For a database in memory, the current value can only be read while no transaction is open.
+- Temporary tables of a file database are not known. One with the name of a real table is taken for that table.
+- Empty `-wal` and `-shm` files can be left if the app closes the database while the tool is asking.
+- `exec` is one entry, and the rows it changed are not known.
+- An iterator that is never finished is not reported.
+- A number written into a TEXT column is not told, because SQLite can store 5 as `5.0`.
+- A cell cannot be read if it needs a collation or an extension that only the app's connection has.
+- What comes through a view or a UNION is not tied to a row or a cell.
+- `get()` on a write with RETURNING does not tell how many rows changed, unless the statement names one row.
+- A primary key with a collation other than BINARY or NOCASE is not used to name a row. With NOCASE it is used only for texts that nobody writes in other letters, like a UUID.
+- `UPDATE OR …`, and several `DO UPDATE` clauses in one INSERT, only say that the table may have changed. `ON CONFLICT REPLACE` inside CREATE TABLE is not seen.
+- Relational queries of Drizzle leave out json, custom and blob columns. A Drizzle boolean shown as `false` can be any number other than 1.
+- An error that the app does not catch: Node prints a file and line of the tool above the stack. The stack itself is right. The stack of an error inside a function that SQL calls (`db.function`) has one line of the tool.
+- A database file that is replaced while the app has it open was not tried on macOS and Linux.
+
+### MySQL
+
+- The modes ANSI_QUOTES, PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and NO_AUTO_VALUE_ON_ZERO are not known to the tool.
+- In a column that ignores case, a row that only WHERE names is known only if the text has no letters or looks made by a program (UUID, CUID, Nano ID). Otherwise the write counts for the table, not for the row.
+- An enum value written in other letters than its label is taken as it was written, and a date given as a text with its own offset without the offset.
+- INSERT IGNORE can change a value on the way in (`'77x'` becomes 77, a long text is cut). Not every such case is seen.
+- A statement with a version comment above 5.7 (`/*!80000 … */`), or MariaDB's `/*M! … */`, is not read.
+- An UPDATE or DELETE of several tables is told per table without a count. TRUNCATE, LOAD DATA, CALL and UPDATE IGNORE only say that the table, or some table, may have changed.
 
 ## What is seen of a write
 
@@ -86,6 +118,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - JSON, arrays, binary data, intervals and texts over 2,000 characters are not compared.
 - Dates are read in the languages of the browser. A page that fixes another format may not be matched.
 - `timestamptz` before about 1910 on Prisma 7, and `inet` networks on Prisma 5 and 6, can look wrong.
+- On a page without React, a value in a list is matched by the words in its row, so it is usually a weak match. Two equal values in the same row stay a list to choose from. So do rows without words, rows with the same name, names that are shown shortened or changed, and grids without an element around each row.
+- On such a page a row is only named by columns of its own table: a stock from a joined table without a name is not.
+- SvelteKit data that is streamed in parts, and the actions of Astro, are not read as evidence.
 - With about 100,000 objects on a page, a press of Alt takes close to a second and every match is weak.
 
 ## The causes
@@ -138,6 +173,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Terminal and lines of code
 
+- SvelteKit, Nuxt and Astro load server files when they are first needed. If the first page uses no database, the terminal says after 4 s that it has not seen a library yet.
 - Terminals share one history only if they run the same version of But Why.
 - On Windows, after Ctrl+C, `cmd.exe` can still ask to terminate the batch job of `npx`.
 - On Windows, an app that needs long to shut down can outlive the command.
