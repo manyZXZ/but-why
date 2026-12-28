@@ -8,7 +8,7 @@ import { nameOfDatabase, type Client } from './mongo-reader.js';
 // ---- What this file uses of Mongoose.
 interface Connection { name?: string; client?: Client }
 interface Model { db: Connection; collection: { name: string }; base: { mongo: { BSON: { serialize(value: object): Uint8Array } } } }
-interface Document { constructor: Model; $isNew?: boolean; _id?: unknown; $toObject(options: object): Record<string, unknown>; directModifiedPaths(): string[] }
+interface Document { constructor: Model; $isNew?: boolean; $errors?: Record<string, unknown>; _id?: unknown; $toObject(options: object): Record<string, unknown>; directModifiedPaths(): string[] }
 interface Query { model: Model; op?: string; _conditions?: object; _update?: object; options?: { upsert?: boolean } }
 
 const waits = new WeakMap<object, Call>();                   // by the arguments of a call that waits for the connection
@@ -26,7 +26,8 @@ export function goesOn(args: object | undefined): void {
 
 /** Mongoose does not send this document, because it does not fit its schema. */
 export function documentRefused(document: Document, error: unknown): void {
-  if (nameIn(error) !== 'ValidationError') return;
+  // A hook can fail over a document of its own, also when this one is saved already.
+  if (nameIn(error) !== 'ValidationError' || !Object.entries((error as { errors?: object }).errors ?? {}).some(([path, one]) => document.$errors?.[path] === one)) return;
   const { constructor: model } = document, isNew = document.$isNew !== false, id = told(model, () => ({ _id: plainOf(document)._id })), row = docIn(id)._id ?? null;
   const change = told(model, () => {
     const plain = plainOf(document), wrong = notCast(error);
