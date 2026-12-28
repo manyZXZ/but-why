@@ -357,7 +357,7 @@ async function listeners(t) {
   return { tell: tellFrom(collector), since };
 }
 const watching = (name, known = true) => ({ t: 'watching', name, known });
-const response = (id) => ({ t: 'response', id, status: 200, at: 2 });
+const response = (id, status = 200) => ({ t: 'response', id, status, at: 2 });
 
 test('what every command hears: its first answer, and that a library was loaded in its project, whichever terminal was first', async (t) => {
   const { tell, since } = await listeners(t);
@@ -367,6 +367,8 @@ test('what every command hears: its first answer, and that a library was loaded 
   assert.deepEqual(since(), { page: ['http'], api: ['http2', 'Node 20.19.4', 'page', 'Drizzle on another driver', 'mongodb'], blog: ['http'] });
   await tell('api', 'shop', watching('pg 8.23.1'));
   assert.deepEqual(since(), { page: ['library', 'other library'], api: ['pg 8.23.1', 'library', 'other library'], blog: ['other library'] });
+  await tell('page', 'shop', response('p', 503));
+  assert.deepEqual(since(), {}, 'the app is not there yet');
   await tell('page', 'shop', response('p'), opened('q'), response('q'));
   await tell('late', 'shop', watching('http'));
   assert.deepEqual(since(), { page: ['response'], late: ['http', 'library', 'other library'] });

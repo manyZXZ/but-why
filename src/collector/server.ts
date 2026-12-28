@@ -109,7 +109,7 @@ export async function startCollector(): Promise<Collector> {
     const names = common.get(root) ?? new Set<string>();
     common.set(root, names);
     for (const event of events) {
-      if (event.t === 'response') hear(run, 'response');
+      if (event.t === 'response' && event.status !== 503) hear(run, 'response');        // 503: the page of Nuxt that waits for the app
       if (event.t === 'child' && event.unwatched) hear(run, 'elsewhere');
       if (event.t === 'child' && event.id && !names.has('library')) {
         const { run: asked = '' } = store.request(event.id) ?? {};
