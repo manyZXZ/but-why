@@ -94,6 +94,12 @@ export function txWordOf(text: string): TxWord | null {
   return state && { state, savepoint: isNamed ? savepoint : null, chain: !isNamed && words.join(' ').includes('and chain') };
 }
 
+/**
+ * Whether a column holds what was sent, or an error comes, in the `sql_mode` that these words name. Without a strict one MySQL changes what does not fit,
+ * and two others make something else of the quotes and backslashes in a text.
+ */
+export const isPlainMode = (words: string): boolean => /STRICT_(?:TRANS|ALL)_TABLES|TRADITIONAL/i.test(words) && !/ANSI|NO_BACKSLASH_ESCAPES/i.test(words);
+
 /** The name of the table that a statement makes for this connection alone. */
 export function temporaryTable(text: string): string | null {
   const [create, temporary, table, ...names] = firstWords(text, WORDS);

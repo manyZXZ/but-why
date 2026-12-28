@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import type { Catalog, CatalogColumn, Cell, Scalar } from '../shared/protocol.js';
 import { cutsOff, roundsUp } from '../shared/rules.js';
 import { systemTexts } from '../shared/text.js';
+import { isPlainMode } from './mysql-text.js';
 import { addReader, classOf, KEEP, LIMIT, overOneLine, ownSocketOf, sayNothing, take, type Ask, type Questions, type Stream } from './reader.js';
 
 export interface MysqlConfig { host?: string; port?: number; user?: string; database?: string; socketPath?: string; stream?: Stream | object }
@@ -26,13 +27,13 @@ export function wayOfMysql({ stream }: MysqlConfig): string {
   return ` through ${ways.get(stream)}`;
 }
 
-/** Called with the app's connection at its first answer. What is needed of it is taken now, and it is not kept. `zone`: of the session, if the app has set one. */
-export function readWithMysql(db: string, app: object, { database, zone }: { database: string | null; zone: string | null }): void {
+/** Called with the app's connection at its first answer. What is needed of it is taken now, and it is not kept. `zone`: of the session, if the app has set one, like the other two. */
+export function readWithMysql(db: string, app: object, { database, zone, ownMode = false, ownSteps = false }: { database: string | null; zone: string | null; ownMode?: boolean; ownSteps?: boolean }): void {
   const { config, stream, _handshakePacket: greeting } = app as Connection;
   if (config.stream && typeof config.stream !== 'function') return sayNothing(systemTexts().tool.oneSocket);
   take(stream);
   const isMaria = /mariadb/i.test(greeting?.serverVersion ?? '');
-  addReader(db, askMysql(app, database, isMaria), new Mysql(database, zone, isMaria));
+  addReader(db, askMysql(app, database, isMaria), new Mysql(database, zone, isMaria, ownMode, ownSteps));
 }
 
 /** In place of what the app has set for its own queries: every value comes as a text, and nothing of ours is written anywhere. */
@@ -117,7 +118,7 @@ class Mysql implements Questions {
   private readonly keys = new Map<string, string>();         // of the columns of primary keys: how to compare one with a text
   private readonly values = new Map<string, string>();       // of all columns: what to ask for, with `$` for the column
 
-  constructor(private readonly database: string | null, private readonly zone: string | null, private readonly isMaria: boolean) {}
+  constructor(private readonly database: string | null, private readonly zone: string | null, private readonly isMaria: boolean, private readonly ownMode: boolean, private readonly ownSteps: boolean) {}
 
   async catalog(ask: Ask, keep: number): Promise<Omit<Catalog, 'db'>> {
     const set = Object.fromEntries(await ask(`show variables where variable_name in (${SETTINGS.map((name) => `'${name}'`).join(', ')})`, [], keep)) as Record<string, string | undefined>;
@@ -144,10 +145,10 @@ class Mysql implements Questions {
   }
 
   private columns({ rows, views, unique, triggers, grants }: Awaited<ReturnType<Mysql['tables']>>, set: Record<string, string | undefined>, timeZone: string | null): CatalogColumn[] {
-    const modes = set.sql_mode ?? '', isStrict = /STRICT_(?:TRANS|ALL)_TABLES/.test(modes);
+    const modes = set.sql_mode ?? '', isPlain = !this.ownMode && isPlainMode(modes);
     const cutsTime = this.isMaria ? !modes.includes('TIME_ROUND_FRACTIONAL') : modes.includes('TIME_TRUNCATE_FRACTIONAL');
     // Without a strict mode MySQL changes what does not fit and says nothing, just as a trigger can.
-    const changed = new Map<string, number>(), always = isStrict ? 0 : BEFORE_INSERT | BEFORE_UPDATE, seesTriggers = triggersSeenWith(grants);
+    const changed = new Map<string, number>(), always = isPlain ? 0 : BEFORE_INSERT | BEFORE_UPDATE, seesTriggers = triggersSeenWith(grants);
     for (const [schema, table, event] of triggers) {
       const id = idOf(String(schema), String(table)), bit = event === 'INSERT' ? BEFORE_INSERT : event === 'UPDATE' ? BEFORE_UPDATE : 0;
       changed.set(id, (changed.get(id) ?? 0) | bit);
@@ -172,7 +173,7 @@ class Mysql implements Questions {
       return { tableId: ids.get(id)!, schema, table, columnId: Number(position), column, type, primaryKey, modifier,
         generated: sourcesOf(expression, names.get(id)!), view: views.has(id), triggered: (changed.get(id) ?? 0) | always,
         // Several new rows are only numbered one by one where the server does not leave gaps, as in a cluster.
-        ...(/\bauto_increment\b/i.test(extra) && (set.auto_increment_increment ?? '1') === '1' && { auto: true as const }),
+        ...(/\bauto_increment\b/i.test(extra) && !this.ownSteps && (set.auto_increment_increment ?? '1') === '1' && { auto: true as const }),
         ...(labels && { labels }), ...(isAnyCase && !isTurkish && { anyCase: true as const }), ...(/\bon update\b/i.test(extra) && { onUpdate: true as const }),
         ...(keyed.has(id) && !unique.has(id) && { onlyKey: true as const }) };
     });

@@ -93,6 +93,41 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
       assert.ok(asked.size > 25, `only ${asked.size} types were asked`);
     });
 
+  test('a value that MySQL changes, or a number that it gives in steps, on a connection with settings of its own: only what is sure is told', async (t) => {
+    const db = await database(t), collector = await startCollector(t);
+    await db.sql('create table kept (id int primary key auto_increment, tiny tinyint, whole int unsigned, price decimal(5,2), name varchar(9), at datetime(3), moment timestamp(3) null)');
+    const mode = (value) => `set session sql_mode = ${value}`, all = "300, -5, 12345.678, 'a', null, null", zone = "set time_zone = '-05:00'", when = "'2026-07-27 10:00:00'";
+    const connections = [
+      { texts: [`insert ignore into kept values (1, ${all})`, "insert ignore into kept values (2, 5, 5, 1.25, 'a', null, null)", "insert into kept values (3, 5, 5, 1.255, 'a', '2026-07-27T23:30:00.000+02:00', '2026-07-27T23:30:00.000+02:00')"] },
+      { texts: [mode("''"), `insert into kept values (11, ${all})`, 'update kept set tiny = 300 where id = 11'] },
+      { texts: [mode("(select replace(@@sql_mode, 'ONLY_FULL_GROUP_BY', ''))"), "insert into kept (id, tiny) values (21, 5)"] },
+      { texts: [mode("'STRICT_TRANS_TABLES'"), "insert into kept (id, tiny) values (22, 5)"] },
+      { texts: [mode("'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES'"), "insert into kept (id, name) values (31, 'a\\\\b')"] },
+      { texts: ['set @@auto_increment_increment = 10', "insert into kept (name) values ('b'), ('c')"] },
+      { options: { flags: ['-SESSION_TRACK'] }, texts: [zone, `insert into kept (id, moment) values (1001, ${when})`] },
+      { texts: [zone, `insert into kept (id, moment) values (1002, ${when})`] }];
+    const child = spawn(process.execPath, ['test/fixtures/mysql-session.mjs'], { stdio: ['ignore', 'ignore', 'inherit'],
+      env: { ...process.env, ...watchedEnv(collector, process.cwd()), MYSQL_URL: db.url, CONNECTIONS: JSON.stringify(connections) } });
+    t.after(() => stopTree(child));
+    await until(() => collector.events.some(({ text }) => text?.includes("'the end'")), 'the end');
+    const look = await mysql.createConnection({ uri: server.url.replace(/\w+$/, db.name), dateStrings: true });
+    t.after(() => look.end());
+    await look.query("set time_zone = '+00:00'");
+    const held = new Map((await look.query('select * from kept'))[0].map((row) => [String(row.id), row])), sure = {}, wrong = [];
+    for (const event of collector.events.filter(({ t, text, error }) => t === 'sql' && !error && /^(?:insert|update)/.test(text))) {
+      const catalog = await until(() => collector.events.find((one) => one.t === 'catalog' && one.db === event.db), `the catalog of ${event.db}`);
+      for (const { cell: { key, column }, stored } of (await sqlCells(event, catalog)).writes) {
+        const row = held.get(key.id), { type } = catalog.columns.find((one) => one.table === 'kept' && one.column === column), is = row?.[column] ?? null;
+        if (stored === undefined) continue;
+        if (stored !== (is === null ? null : storedText(type === 'timestamptz' ? `${is.replace(' ', 'T')}Z` : is, type))) wrong.push([event.text, key, column, stored, row]);
+        else if (stored !== null && column !== 'id') sure[`${key.id} ${column}`] = stored;
+      }
+    }
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(sure, { '2 tiny': '5', '2 whole': '5', '2 price': '1.25', '2 name': 'a', '3 tiny': '5', '3 whole': '5', '3 price': '1.26', '3 name': 'a', '21 tiny': '5', '22 tiny': '5',
+      '1001 moment': '2026-07-27T15:00:00.000Z', '1002 moment': '2026-07-27T15:00:00.000Z' });
+  });
+
   test('the catalog', async (t) => {
     const db = await database(t, ["create table `odd ``na.me` (id bigint unsigned primary key auto_increment, `Value` decimal(10,2) not null, half decimal(12,3) as (`Value` / 2) stored, note varchar(9) collate utf8mb4_bin, active tinyint(1), state enum('new', 'it''s, paid'), changed datetime default current_timestamp on update current_timestamp, at timestamp(3) null)",
       'create table pairs (a int, b char(3), c varchar(5) unique, tr varchar(5) collate utf8mb4_tr_0900_ai_ci, f float, primary key (b, a))', 'create table loose (id int)', 'create view shown as select id from users',

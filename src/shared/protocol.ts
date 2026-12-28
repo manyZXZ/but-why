@@ -55,6 +55,7 @@ export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: st
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
+  warned?: true;                                             // MySQL warns, as when it puts another value in the place of one that does not fit, because of IGNORE
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing

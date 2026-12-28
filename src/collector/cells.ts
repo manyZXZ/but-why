@@ -1,7 +1,7 @@
 import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, Dialect, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
 import type { Equality, Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
-import { heldText, inForm, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
+import { heldText, inForm, IS_DATE, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
@@ -297,7 +297,8 @@ class SqlCells {
 
   /** What VALUES gives a column of its row `index`. When a conflict left rows out, it is not known which. */
   private inserted(write: Write, table: Table, column: string, index: number): Term {
-    const count = this.countOf(write, table), isWhole = write.lists?.length === count, term = isWhole ? this.listed(write, table, column, index) : 'computed';
+    const count = this.countOf(write, table), isWhole = write.lists?.length === count, isBent = this.event.warned && write.conflict && !write.conflict.update && !write.conflict.replaces;
+    const term = isWhole && !isBent ? this.listed(write, table, column, index) : 'computed';
     if (!this.dialect || !table.columns.some((one) => one.column === column && one.auto)) return term ?? 'computed';
     const newId = this.numberOf(write, count), isNew = newId !== undefined && !write.conflict?.update && !write.hasOwnNumber;
     if (count === 1 ? isGiven(term) && !this.isLeftOut(term) : !this.isLeftOut(term)) return term!;
@@ -577,9 +578,6 @@ class SqlCells {
     return casts.every((cast, index) => isPlainCast(cast, value, casts[index + 1] ?? type)) ? heldText(value, { type, modifier: asked }, this.timeZone) : undefined;
   }
 }
-
-/** A date of the app as the tool notes it. What MySQL gets, and writes into a text, looks different. */
-const IS_DATE = /^\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$/;
 
 /** A number is the place of a label, not its name. */
 function labelOf(value: Scalar, labels: string[]): Text {

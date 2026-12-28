@@ -2,7 +2,7 @@ import type { SqlDialect, Scalar, Stored } from '../shared/protocol.js';
 import { fail, tokenize, understood } from './sql-tokens.js';
 import type { Token } from './sql-tokens.js';
 import type { Asked, Assignment, Equality, Given, Named, Query, Source, Statement, TableRef, Term, Write } from './sql.js';
-import { amountOf } from './stored.js';
+import { amountOf, IS_DATE } from './stored.js';
 
 /** The same as `readSql` for a database that is not Postgres. Never throws. */
 export function readOther(text: string, params: Stored[], dialect: SqlDialect, names?: string[]): Query | null {
@@ -550,8 +550,8 @@ class Reader {
     if (count === 2 && next.kind === 'number' && this.is(from, '-', '+')) return next.text.startsWith('-') ? null : this.number(token.is === '-' ? `-${next.text}` : next.text);
     if (this.isMysql && next.kind === 'text' && this.tokens.slice(from + 1, to).every(({ kind }) => kind === 'text')) {
       const value = this.tokens.slice(token.kind === 'text' ? from : from + 1, to).map(({ text }) => text).join('');
-      if (token.kind === 'text' || token.is === '_UTF8MB4' || token.is === '_UTF8') return { value, casts: [] };
-      return this.is(from, 'DATE', 'TIME', 'TIMESTAMP') ? { value, casts: [token.is.toLowerCase()] } : null;
+      if (token.kind === 'text' || token.is === '_UTF8MB4' || token.is === '_UTF8') return this.text(value);
+      return this.is(from, 'DATE', 'TIME', 'TIMESTAMP') ? { ...this.text(value), casts: [token.is.toLowerCase()] } : null;
     }
     const isCast = this.is(from, 'CAST'), isConvert = this.isMysql && this.is(from, 'CONVERT');
     if (!isCast && !isConvert || !this.is(from + 1, '(') || next.close !== to - 1) return null;
@@ -559,8 +559,13 @@ class Reader {
     return inner && { value: inner.value, casts: [...inner.casts, this.cast(as + 1, to - 1, inner.value)] };
   }
 
+  /** MySQL moves a time with an offset into the time zone of the session. Only as a parameter it is a date of the app, which `mysql2` sends without one. */
+  private text(value: string): Given {
+    return { value: this.isMysql && IS_DATE.test(value) ? undefined : value, casts: [] };
+  }
+
   private single({ kind, text, is, param }: Token): Given | null {
-    if (kind === 'text') return { value: text, casts: [] };
+    if (kind === 'text') return this.text(text);
     if (kind === 'number') return this.number(text);
     if (kind === 'bytes') return { value: undefined, casts: [] };
     if (is === 'NULL') return { value: null, casts: [] };

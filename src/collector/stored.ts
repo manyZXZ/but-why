@@ -11,6 +11,9 @@ const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, ...LOOSE, 'enum', 'bool', 'b
 export const isText = (type: string): boolean => TEXTS.has(type) || type === 'bpchar';
 const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
 
+/** A date of the app as the tool notes it. What MySQL gets, and writes into a text, looks different. */
+export const IS_DATE = /^\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$/;
+
 const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
 const digitsOf = (value: Scalar) => String(value).replace(/e[^]*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
 /** SQLite keeps whole numbers of 64 bits, and 15 digits of any other number that it reads from a text. */

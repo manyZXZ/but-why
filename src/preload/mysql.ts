@@ -6,7 +6,7 @@ import { bindContext, current, goOnIn, originOf, runInRequest, takeCall, tick, t
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { readWithMysql, wayOfMysql, type MysqlConfig } from './mysql-reader.js';
-import { firstWords, isReadDirectly, statementsOf, temporaryTable, txWordOf, type Part } from './mysql-text.js';
+import { firstWords, isPlainMode, isReadDirectly, statementsOf, temporaryTable, txWordOf, type Part } from './mysql-text.js';
 import { dateText, failureOf, stored, type TxWord } from './pg.js';
 import { tryAgain } from './reader.js';
 
@@ -21,7 +21,7 @@ interface Named { sql: string; values: unknown; namedPlaceholders?: boolean }
 interface Command extends EventEmitter { sql?: string; values?: unknown; namedPlaceholders?: boolean; onResult?: Method; options?: { nestTables?: boolean | string };
   _rows?: unknown[]; _fields?: unknown[]; _resultIndex?: number }
 interface Field { name: string; schema?: string; table?: string; orgTable?: string; orgName?: string; columnType?: number; characterSet?: number }
-interface Header { affectedRows?: number; insertId?: number | string; info?: string; serverStatus?: number;
+interface Header { affectedRows?: number; insertId?: number | string; info?: string; serverStatus?: number; warningStatus?: number;
   stateChanges?: { schema?: string | null; systemVariables?: Record<string, string> } }
 /** What one statement gave back: rows, or a header where there are none. */
 interface Result { fields?: Field[]; rows: unknown[]; count: number; header?: Header }
@@ -30,8 +30,11 @@ interface Result { fields?: Field[]; rows: unknown[]; count: number; header?: He
 interface Asked extends Part { sql: string; call: Call; via: SqlEvent['via']; isPrepared: boolean; timezone?: string; command?: Command }
 /** What a name without a schema means to a statement. */
 interface Where { database: string | null; isLost: boolean; ownTables: string[] }
-/** What the tool knows of a connection. `database` and `zone`: as they are now. `isLost`: nobody knows the database. `zone` null: as the server sets it. */
-interface Session { place: string; database: string | null; isLost: boolean; zone: string | null; tx: string | null; isHeard: boolean; isAnswered: boolean; temporary: Set<string> }
+/**
+ * What the tool knows of a connection. `database` and `zone`: as they are now. `isLost`: nobody knows the database. `zone` null: as the server sets it.
+ * `ownMode`: the app has set a `sql_mode` in which a column can hold something else than what was sent. `ownSteps`: and how far new numbers lie apart.
+ */
+interface Session { place: string; database: string | null; isLost: boolean; zone: string | null; ownMode: boolean; ownSteps: boolean; tx: string | null; isHeard: boolean; isAnswered: boolean; temporary: Set<string> }
 
 const MAX_ROWS = 200;
 const MAX_PARAMS = 65_535;                                   // as many as Postgres takes. A longer list is told as the app wrote it
@@ -393,13 +396,22 @@ function followAll(connection: Connection, session: Session, asked: Asked, state
   if (((result?.header?.serverStatus ?? 0) & IN_TRANSACTION) === 0) session.tx = null;
 }
 
+/** Many apps only take one word out of the mode that the server has. */
+const keepsMode = (text: string): boolean => (/\bsql_mode\s*:?=[\s\w(]*@@(?:\w+\.)?sql_mode\b/i.test(text) ? !/STRICT_|TRADITIONAL|ANSI|NO_BACKSLASH/i.test(text) : isPlainMode(text));
+
 /** What the statement has changed for all that come after it on this connection. */
 function change(session: Session, text: string, header: Header | undefined): void {
   const { schema, systemVariables } = header?.stateChanges ?? {};
   const [, quoted, plain] = /^\s*use\s+(?:`((?:[^`]|``)+)`|([^\s;`]+))/i.exec(text) ?? [];
   const database = schema || quoted?.replaceAll('``', '`') || plain;
   if (database) Object.assign(session, { database, isLost: false });
-  if (systemVariables?.time_zone) session.zone = systemVariables.time_zone;
+  // Not every server tells it, and some that only speak the language of MySQL do not.
+  const zone = systemVariables?.time_zone ?? /^\s*set\s+(?:session\s+|local\s+|@@(?:session\.)?)?time_zone\s*:?=\s*'([^']+)'/i.exec(text)?.[1];
+  if (zone) session.zone = zone;
+  if (firstWords(text, 1)[0] === 'set') {
+    session.ownMode ||= /\bsql_mode\b/i.test(text) && !keepsMode(text);
+    session.ownSteps ||= /\bauto_increment_increment\b/i.test(text);
+  }
   const temporary = temporaryTable(text);
   if (temporary) session.temporary.add(temporary);
 }
@@ -436,12 +448,13 @@ function sessionOf(connection: Connection): Session {
 
 function sessionFrom({ config }: Connection): Session {
   const { host, port, user, database, socketPath } = config;
-  return { place: `mysql://${user ?? ''}@${socketPath ?? `${host ?? 'localhost'}:${port ?? 3306}`}${wayOfMysql(config)}`, database: database || null, isLost: false, zone: null,
+  return { place: `mysql://${user ?? ''}@${socketPath ?? `${host ?? 'localhost'}:${port ?? 3306}`}${wayOfMysql(config)}`, database: database || null, isLost: false, zone: null, ownMode: false, ownSteps: false,
     tx: null, isHeard: false, isAnswered: false, temporary: new Set() };
 }
 
-/** One name per server, user, database and time zone. Those of one database meet again in its `identity`. */
-const nameOf = ({ place, database, zone }: Session): string => `${place}/${database ?? ''}${zone === null ? '' : ` in ${zone}`}`;
+/** One name per server, user, database and settings of the session. Those of one database meet again in its `identity`. */
+const nameOf = ({ place, database, zone, ownMode, ownSteps }: Session): string =>
+  `${place}/${database ?? ''}${zone === null ? '' : ` in ${zone}`}${ownMode ? ' in a mode of its own' : ''}${ownSteps ? ' in steps of its own' : ''}`;
 
 function report(asked: Asked, { text, params }: Part, db: string, tx: string | null, error: unknown, result: Result | null, words: string[] = [], where?: Where): void {
   const { sql, call, via } = asked, { database = null, ownTables = [], isLost = false } = where ?? {};
@@ -451,7 +464,7 @@ function report(asked: Asked, { text, params }: Part, db: string, tx: string | n
   const newId = error || isUpsert || !/^(?:insert|replace)$/.test(words[0] ?? '') ? null : idText(result?.header?.insertId);
   send({
     t: 'sql', ...originOf(call, sql), at: tick(), via, ...place, tx, dialect: 'mysql', text, params, ...tableOf(result, asked, (field) => originIn(text, field, database, ownTables)),
-    rowCount: result ? countOf(result, words, isUpsert) : null, error: error ? failureOf(error) : null, ...(newId !== null && { newId }),
+    rowCount: result ? countOf(result, words, isUpsert) : null, error: error ? failureOf(error) : null, ...(newId !== null && { newId }), ...(result?.header?.warningStatus && { warned: true as const }),
   });
 }
 
