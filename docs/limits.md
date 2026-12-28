@@ -18,7 +18,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
 - Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers that are not Node, production.
 - With your front end and your server in two terminals and But Why in front of the server only, the terminal does not say so when a Next.js server calls the API with its own `fetch`.
-- Next.js 16.5.3 is the version tested.
+- Next.js 16.5.3 is the version tested, with Turbopack. Mongoose is watched there as Next.js runs it by default, outside of its bundles, and in a development bundle of its own.
 
 ## Databases and libraries
 
@@ -38,6 +38,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ### postgres.js
 
+- In a minified bundle of postgres.js, the column numbers in the stack of an error can differ from those without the tool. A date parser of the app runs once more for each `timestamp`.
 - From 3.3. An older one is named in the terminal as not watched.
 - COPY streams, `describe()` and `subscribe` are not reported. The values of `.raw()` are not told.
 - A cursor that is left early has no row count.
