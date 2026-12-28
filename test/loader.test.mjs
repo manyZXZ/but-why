@@ -75,19 +75,19 @@ test('a library that cannot be watched is reported once', async (t) => {
     return file;
   };
   const esm = '{ "type": "module", "exports": "./index.js" }';
-  write('node_modules/postgres/package.json', esm);
+  write('node_modules/ioredis/package.json', esm);
   write('node_modules/other/package.json', esm);
   write('node_modules/other/index.js', 'export default 1;');
   const expected = [
-    [write('node_modules/postgres/index.js', 'export default 1;'), false, 'postgres'],
-    [write('node_modules/mongodb/index.js', 'exports.a = 1;'), false, 'mongodb'],
+    [write('node_modules/ioredis/index.js', 'export default 1;'), false, 'ioredis'],
+    [write('node_modules/redis/index.js', 'exports.a = 1;'), false, 'redis'],
     [write('node_modules/@prisma/client/runtime/library.js', 'exports.a = 1;'), false, 'Prisma'],
     [write('node_modules/drizzle-orm/query-promise.cjs', 'exports.Q = class { [Symbol.toStringTag] = "QueryPromise"; };'), false, 'Drizzle'],
   ].map(([file, patched, unwatched]) => ({ file, patched, libraries: [], unwatched }));
   const entry = write('app.mjs', `
-    import 'postgres';
+    import 'ioredis';
     import 'other';
-    import 'mongodb';
+    import 'redis';
     import './node_modules/@prisma/client/runtime/library.js';
     import './node_modules/drizzle-orm/query-promise.cjs';
     import { createRequire } from 'node:module';

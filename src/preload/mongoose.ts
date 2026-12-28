@@ -2,7 +2,7 @@ import type { DocsEvent, DocValue, DocWrite } from '../shared/docs.js';
 import { budget, bufferOf, documentAt, valueOf } from './bson.js';
 import { originOf, tick, type Call } from './context.js';
 import { send } from './link.js';
-import { callNow, enterCall, inRequest } from './mongo-call.js';
+import { callNow, callOf, enterCall } from './mongo-call.js';
 import { nameOfDatabase, type Client } from './mongo-reader.js';
 
 // ---- What this file uses of Mongoose.
@@ -11,22 +11,9 @@ interface Model { db: Connection; collection: { name: string }; base: { mongo: {
 interface Document { constructor: Model; $isNew?: boolean; _id?: unknown; $toObject(options: object): Record<string, unknown>; directModifiedPaths(): string[] }
 interface Query { model: Model; op?: string; _conditions?: object; _update?: object; options?: { upsert?: boolean } }
 
-const made = new WeakMap<object, Call>();                    // by query, aggregate or document
 const waits = new WeakMap<object, Call>();                   // by the arguments of a call that waits for the connection
 const REFUSALS = new Set(['ValidationError', 'CastError', 'StrictModeError']);
 const UPDATES = /^(?:update|replace|findOneAnd(?:Update|Replace))/;
-
-/** A query, an aggregate or a save begins in the code. */
-export function madeNow(object: object): void {
-  made.set(object, callNow());
-}
-
-export const callOf = (object: object | undefined): Call => (object && made.get(object)) ?? callNow();
-
-/** Mongoose now does what this object stands for. */
-export function runsNow(object: object | undefined): void {
-  enterCall(inRequest(callOf(object)));
-}
 
 /** An operation waits until Mongoose is connected. Then Mongoose starts it from its connection, where nobody knows whose it was. */
 export function waitsNow(args: object | undefined): void {

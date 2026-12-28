@@ -45,8 +45,8 @@ test('the way of an ordinary project: four lines at most, whatever comes first',
   assert.deepEqual(slow, [start, NO_SERVER, watching, READY]);
   const prisma = after(t, { packages: ['@prisma/client', '@prisma/adapter-pg', 'pg'] }, 'pg 8.23.1', 'library', 'http', ...page, 40, 'Prisma 7.10.1', 'Prisma query', 60);
   assert.deepEqual(prisma, ['will watch: pg, Prisma', 'watching: pg 8.23.1', READY, 'watching: Prisma 7.10.1'], 'the first page needs no data');
-  const nested = after(t, { packages: ['pg'] }, 'pg 8.23.1', 'library', 'mongodb (no)', 'http', 2, ...page, 60);
-  assert.deepEqual(nested, ['will watch: pg', 'watching: pg 8.23.1; packages I do not watch: mongodb', READY]);
+  const nested = after(t, { packages: ['pg'] }, 'pg 8.23.1', 'library', 'redis (no)', 'http', 2, ...page, 60);
+  assert.deepEqual(nested, ['will watch: pg', 'watching: pg 8.23.1; packages I do not watch: redis', READY]);
   const foreign = after(t, { packages: ['pg'] }, 'pg 8.23.1', 'library', 'http', 2, 'other page', 'response', 60);
   assert.deepEqual(foreign, ['will watch: pg', 'watching: pg 8.23.1'], 'not opened at localhost: another line has said it');
 });
@@ -92,7 +92,7 @@ test('nothing of the app is watched: one line soon after its first answer, also 
   assert.deepEqual(after(t, {}, ...opened, 5), [NOTHING]);
   assert.deepEqual(after(t, {}, ...opened, 5, ...opened, 40), [NOTHING], 'once');
   assert.deepEqual(after(t, {}, 31, ...opened, 5), [NO_SERVER, NOTHING], 'the app was built first');
-  for (const name of ['mongoose', 'redis', '@libsql/client']) {
+  for (const name of ['ioredis', 'redis', '@libsql/client']) {
     assert.deepEqual(after(t, { packages: [name] }, `${name} (no)`, ...opened, 40), [`packages I do not watch: ${name}`, NOTHING]);
     assert.deepEqual(after(t, {}, `${name} (no)`, ...opened, 40), [`packages I do not watch: ${name}`, NOTHING]);
   }
