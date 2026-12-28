@@ -185,13 +185,14 @@ const bugs = {
     await shows(page, 'coins', '50');
     await pressBoth(page, ['Buy', 'POST /api/user/buy'], ['Daily reward', 'POST /api/user/daily'], 'GET /api/user');
     await shows(page, 'coins', '20');
+    // Weak, because the answer to Buy has the number too, and without React nobody can tell which of the two the page shows.
     const [buy, readBuy, daily, seed, me] = ['WRITE:buy', 'READ:buy', 'WRITE:daily', 'WRITE:seed-users', 'READ:user'].map(app.site);
     assert.deepEqual(words(await ask(page, value(page, 'coins'))), {
       title: 'Why 20?',
-      lines: [['Source', `users collection, _id = ${id}, coins field (strong match)`], ['Read', `GET /api/user, ${me}`], ['Written', `"Buy", ${buy}`], ['Before', `150, "Daily reward", ${daily}`]],
+      lines: [['Source', `users collection, _id = ${id}, coins field (weak match)`], ['Read', `GET /api/user, ${me}`], ['Written', `"Buy", ${buy}`], ['Before', `150, "Daily reward", ${daily}`]],
       notes: [],
       causes: [['Likely cause: lost write', '"Buy" read 50, then "Daily reward" wrote 150.', '"Buy" wrote 20 without seeing it.']],
-      prompt: ['Value on screen: 20 (page /user, next to "Coins")', `Source: users.coins, _id = ${id} (strong match)`, `Read: GET /api/user, ${me}`, 'History, newest first:',
+      prompt: ['Value on screen: 20 (page /user, next to "Coins")', `Source: users.coins, _id = ${id} (weak match)`, `Read: GET /api/user, ${me}`, 'History, newest first:',
         ...table(['20', 'POST /api/user/buy', buy, `(had read 50: ${path.basename(readBuy)})`], ['150', 'POST /api/user/daily', daily], ['50', 'outside a request', seed]),
         'Likely cause: lost write. /api/user/buy overwrote the 150 written by /api/user/daily without seeing it.', CONFIRM].join('\n'),
     });
@@ -270,7 +271,7 @@ const bugs = {
     const card = await ask(page, row.getByRole('cell').nth(2));
     assert.deepEqual([card.title, card.lines, card.causes], ['Why 3?',
       [['Source', `items collection, _id = ${id}, stock field (strong match)`], ['Read', `GET /api/items, ${app.site('READ:items')}`], ['Written', `outside a request, ${app.site('WRITE:seed-items')}`],
-        ['Then', `value not seen, "Restock", ${app.site('WRITE:restock')}`]],
+        ['Then', `10, "Restock", ${app.site('WRITE:restock')}`]],
       [['Likely cause: stale screen', 'After the page read this value, the record changed to 10. The screen still shows the old value.']]]);
   },
 
@@ -385,7 +386,9 @@ const healthy = {
     const check = async (place, user, text, written, before) => {
       const card = await ask(page, rowOf(user).locator('strong'));
       noCause(card, `the count of ${user}`);
-      assert.deepEqual([card.title, card.lines[0], ...card.lines.slice(2)], [`Why ${text}?`, ['Source', `guilds collection, _id = ${id}, warnings[${warnings[place]._id}].count field (strong match)`],
+      // Without React the page does not say which row it is, so the match may be weak. The element has to be the right one.
+      const [, source] = /^(.*) \((?:strong|weak) match\)$/.exec(card.lines[0][1]) ?? [];
+      assert.deepEqual([card.title, source, ...card.lines.slice(2)], [`Why ${text}?`, `guilds collection, _id = ${id}, warnings[${warnings[place]._id}].count field`,
         ['Written', written], ...(before ? [['Before', before]] : [])]);
     };
     const seeded = `outside a request, ${seed}`;
