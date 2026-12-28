@@ -1,6 +1,6 @@
 import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey, Scalar, Seen, TableWrite } from '../shared/protocol.js';
 import { isNotFound } from '../shared/rules.js';
-import { computedFrom, isOtherState, isTriggered, MOST_ROWS, tablesOf } from './cells.js';
+import { computedFrom, isOtherState, isSpelled, isTriggered, MOST_ROWS, tablesOf } from './cells.js';
 import type { RowEvent, Table, Text } from './cells.js';
 import { amountOf, heldText, isExact, isRounded, isText, storedText } from './stored.js';
 
@@ -338,9 +338,9 @@ class ObjectCells {
     return typeof value === 'number' && column.type === 'numeric' && held(Number(value.toPrecision(16))) !== held(value) ? undefined : held(value);
   }
 
-  /** A value of `where`, which is only compared with the column. To `citext` other letters are equal too. */
+  /** A value of `where`, which is only compared with the column. */
   private asked(value: unknown, field: Field, column: CatalogColumn): Text {
-    return isScalar(value) && column.type !== 'citext' ? this.held(value, field, { ...column, modifier: -1 }) : undefined;
+    return isScalar(value) && isSpelled(column, value) ? this.held(value, field, { ...column, modifier: -1 }) : undefined;
   }
 
   private text(value: Scalar, { type: kind, labels }: Field, { type }: CatalogColumn, inForm: typeof storedText): Text {
