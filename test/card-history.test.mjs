@@ -882,8 +882,8 @@ test('a database that is not watched: the order was stored and the mail failed. 
 });
 
 const WITHOUT = {
-  en: { data: 'The data comes from a server that runs without But Why. Put npx but-why in front of that command too.', request: 'This request went on to a server that runs without But Why. Put npx but-why in front of that command too.' },
-  tr: { data: 'Veri, But Why olmadan çalışan bir sunucudan geliyor. O komutun başına da npx but-why ekle.', request: 'Bu istek, But Why olmadan çalışan bir sunucuya gitti. O komutun başına da npx but-why ekle.' },
+  en: { data: 'The data comes from a server that runs without But Why. Put npx @dotgist/but-why in front of that command too.', request: 'This request went on to a server that runs without But Why. Put npx @dotgist/but-why in front of that command too.' },
+  tr: { data: 'Veri, But Why olmadan çalışan bir sunucudan geliyor. O komutun başına da npx @dotgist/but-why ekle.', request: 'Bu istek, But Why olmadan çalışan bir sunucuya gitti. O komutun başına da npx @dotgist/but-why ekle.' },
 };
 
 test('the tool stands in front of only one of two terminals: the last action says so, and what to do', async () => {

@@ -126,7 +126,7 @@ test('a short script ends by itself', async () => {
 test('other kinds of files and loading errors stay the same', async () => {
   const { stdout } = await run(fixture('odd.mjs'));
   assert.equal(stdout, (await run(fixture('odd.mjs'), { hooks: false })).stdout);
-  assert.match(stdout, /^import json "but-why"$/m);
+  assert.match(stdout, /^import json "@dotgist\/but-why"$/m);
 });
 
 test('a load result without a text of a file on disk passes through', () => {

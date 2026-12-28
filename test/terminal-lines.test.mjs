@@ -7,8 +7,8 @@ import { texts } from '../dist/shared/text.js';
 const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose';
 const NO_SERVER = 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself';
 const READY = 'ready: hold Alt on the page and click a value';
-const ELSEWHERE = 'the data comes from a server that runs without But Why; put npx but-why in front of that command too';
-const NO_PAGE = 'I see requests but no page; put npx but-why in front of the command that opens the page too';
+const ELSEWHERE = 'the data comes from a server that runs without But Why; put npx @dotgist/but-why in front of that command too';
+const NO_PAGE = 'I see requests but no page; put npx @dotgist/but-why in front of the command that opens the page too';
 const PRODUCTION = 'NODE_ENV is production, so I watch nothing; start your app with its dev command, such as npm run dev';
 const ON_ONE = 'Drizzle is only watched on top of pg, postgres.js, mysql2 or better-sqlite3';
 
@@ -62,8 +62,8 @@ test('the same in Turkish', (t) => {
     "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB",
     "Drizzle'ı yalnız pg, postgres.js, mysql2 ya da better-sqlite3 ile kullanıldığında izleyebilirim",
     "Prisma'yı yalnız Postgres'te, kendi motoruyla ya da @prisma/adapter-pg ile kullanıldığında izleyebilirim", 'bu Prisma sürümü izlenmiyor']);
-  assert.deepEqual(tr([], 'elsewhere', 5), ['veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx but-why ekle']);
-  assert.deepEqual(tr([], 'call', 'library', 5), ['istek görüyorum ama sayfa görmüyorum; sayfayı açan komutun başına da npx but-why ekle']);
+  assert.deepEqual(tr([], 'elsewhere', 5), ['veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx @dotgist/but-why ekle']);
+  assert.deepEqual(tr([], 'call', 'library', 5), ['istek görüyorum ama sayfa görmüyorum; sayfayı açan komutun başına da npx @dotgist/but-why ekle']);
   assert.deepEqual(tr([], 'production (no)', 'http2 (no)', 'Next.js (webpack) (no)', 'Node 20.19.4 (no)', 'Node 24.24.0 (no)'), [
     'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum; uygulamanı geliştirme komutuyla başlat, örneğin npm run dev',
     'HTTPS (HTTP/2) sunucusu izlenmiyor',

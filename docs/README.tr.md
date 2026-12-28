@@ -5,7 +5,7 @@
 Postgres, MySQL, SQLite ya da MongoDB kullanan, Node ile çalışan web uygulamaları için bir geliştirme aracı. Kendi bilgisayarında çalışır, kanıtı AI'ına vereceğin metin olarak çıkarır.
 
 ```sh
-npx but-why npm run dev
+npx @dotgist/but-why npm run dev
 ```
 
 Koduna da ayarlarına da dokunmazsın.
@@ -24,7 +24,7 @@ But Why bunları çalışan uygulamandan öğrenir ve kanıtı sana metin olarak
 
 ## Kullanımı
 
-1. Her zamanki komutunun başına `npx but-why` ekle. Ön yüzle sunucu ayrı terminallerde çalışıyorsa ikisine de ekle, tek bir geçmişte birleşirler.
+1. Her zamanki komutunun başına `npx @dotgist/but-why` ekle. Ön yüzle sunucu ayrı terminallerde çalışıyorsa ikisine de ekle, tek bir geçmişte birleşirler.
 2. Uygulamayı tarayıcıda aç, **Alt** tuşunu basılı tut. Kaynağı bilinen değerlerin altı çizilir. Ekranda eskimiş kalan değer sarı yanar. Köşede son işlemin nasıl bittiği yazar.
 
    ![Alt basılıyken aynı sayfa: adın ve coin sayısının altı çizili, köşede son işlem.](assets/xray.tr.png)
@@ -54,13 +54,13 @@ Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.
 But Why aynı zamanda bir MCP sunucusudur, yani MCP bilen bir asistan metni kendisi alabilir. Claude Code için projenin klasöründe bir kez şunu çalıştır:
 
 ```sh
-claude mcp add but-why -- npx but-why mcp
+claude mcp add but-why -- npx @dotgist/but-why mcp
 ```
 
 Sunucularını bir JSON dosyasından okuyan asistanlar için:
 
 ```json
-{ "mcpServers": { "but-why": { "command": "npx", "args": ["but-why", "mcp"] } } }
+{ "mcpServers": { "but-why": { "command": "npx", "args": ["@dotgist/but-why", "mcp"] } } }
 ```
 
 Sonra uygulamanı her zamanki gibi But Why ile başlat, yanlış değere Alt+tıkla ve "tıkladığım değer yanlış, neden?" yaz. AI'ın iki şey sorabilir:

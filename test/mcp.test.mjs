@@ -160,7 +160,7 @@ test('what it cannot answer', async (t) => {
 
 test('no app runs: it says how to start one, and leaves what others have written', async (t) => {
   const its = await world(t), it = its.ai();
-  assert.match(await it.text('clicked_value'), new RegExp(`No app runs with But Why ${version.replaceAll('.', '\\.')}\\. .*npx but-why npm run dev`));
+  assert.match(await it.text('clicked_value'), new RegExp(`No app runs with But Why ${version.replaceAll('.', '\\.')}\\. .*npx @dotgist/but-why npm run dev`));
   // Of a command that is gone, half written, and of another program that has the port now.
   const { default: http } = await import('node:http');
   const seen = [], stranger = http.createServer((request, response) => { seen.push(request.headers); response.end('{}'); });

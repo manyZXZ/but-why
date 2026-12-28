@@ -175,7 +175,7 @@ describe('but-why', { concurrency: 4 }, () => {
   after(() => postgres.stop());
 
   test('without a command: the usage. Exit code 0 only for somebody who asked for it, or for the version', async (t) => {
-    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx but-why mcp\n', version = `${manifest.version}\n`;
+    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp\n', version = `${manifest.version}\n`;
     for (const [args, ...expected] of [[[], 1, '', usage], [['--port'], 1, '', usage], [['--help'], 0, usage, ''], [['-h'], 0, usage, ''], [['--version'], 0, version, ''], [['-v'], 0, version, '']]) {
       const terminal = app.run(args);
       assert.deepEqual([await terminal.ended, terminal.out, terminal.err], expected, args.join(' '));
@@ -185,7 +185,7 @@ describe('but-why', { concurrency: 4 }, () => {
   test('`but-why mcp` by hand: it says who starts it, and does not wait for an AI', async (t) => {
     const app = await project(t), terminal = app.type(`"${process.execPath}" "${cli}" mcp`);
     assert.equal(await terminal.ended, 0);
-    assert.deepEqual([terminal.out, windows ? terminal.err.trim() : ''], ['', windows ? 'but-why: Your AI starts this command itself. For Claude Code, set it up with: claude mcp add but-why -- npx but-why mcp' : '']);
+    assert.deepEqual([terminal.out, windows ? terminal.err.trim() : ''], ['', windows ? 'but-why: Your AI starts this command itself. For Claude Code, set it up with: claude mcp add but-why -- npx @dotgist/but-why mcp' : '']);
   });
 
   test('gives the exit code of the command and leaves no file', async (t) => {
@@ -753,8 +753,8 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
       return terminal.lines();
     };
     assert.deepEqual(await Promise.all(['web.mjs', 'api.mjs'].map(lines)), [
-      ['will watch: pg', 'the data comes from a server that runs without But Why; put npx but-why in front of that command too'],
-      ['will watch: pg', 'watching: pg 8.23.1', 'I see requests but no page; put npx but-why in front of the command that opens the page too'],
+      ['will watch: pg', 'the data comes from a server that runs without But Why; put npx @dotgist/but-why in front of that command too'],
+      ['will watch: pg', 'watching: pg 8.23.1', 'I see requests but no page; put npx @dotgist/but-why in front of the command that opens the page too'],
     ]);
   });
 });

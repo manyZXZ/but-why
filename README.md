@@ -5,7 +5,7 @@ Alt+click a wrong value in your running app. See which database cell it came fro
 A development tool for web apps on Node with Postgres, MySQL, SQLite or MongoDB. It runs on your machine and gives you the evidence as text for your AI.
 
 ```sh
-npx but-why npm run dev
+npx @dotgist/but-why npm run dev
 ```
 
 Your code and your configuration stay as they are.
@@ -24,7 +24,7 @@ But Why finds that out from your running app and gives you the evidence as text.
 
 ## Use it
 
-1. Put `npx but-why` in front of your usual command. If your front end and your server run in two terminals, do it in both. They share one history.
+1. Put `npx @dotgist/but-why` in front of your usual command. If your front end and your server run in two terminals, do it in both. They share one history.
 2. Open the app in your browser and hold **Alt**. Values with a known source get a line under them. A value that is out of date on the screen lights up yellow. The corner shows how the last action ended.
 
    ![The same page with Alt held: lines under the name and the coins, and the last action in the corner.](docs/assets/xray.png)
@@ -54,13 +54,13 @@ Task: First confirm this cause in the code, then fix it. Do not touch unrelated 
 But Why is also an MCP server, so an assistant that speaks MCP can get the text by itself. For Claude Code, run this once in the folder of your project:
 
 ```sh
-claude mcp add but-why -- npx but-why mcp
+claude mcp add but-why -- npx @dotgist/but-why mcp
 ```
 
 For an assistant that reads its servers from a JSON file:
 
 ```json
-{ "mcpServers": { "but-why": { "command": "npx", "args": ["but-why", "mcp"] } } }
+{ "mcpServers": { "but-why": { "command": "npx", "args": ["@dotgist/but-why", "mcp"] } } }
 ```
 
 Then start your app with But Why as usual, Alt+click the wrong value and write "the value I clicked is wrong, why?". Your AI has two questions it can ask:
