@@ -52,6 +52,9 @@ function nameOf(client: Client): string {
   return name;
 }
 
+/** The name of a database for the collector. */
+export const nameOfDatabase = (client: Client, database: string): string => `${nameOf(client)}/${database}`;
+
 /** The server that takes writes. One that only gives copies can lag behind what the app wrote. */
 const WRITABLE = new Set(['RSPrimary', 'Standalone', 'Mongos', 'LoadBalancer']);
 const writableOf = ({ topology }: Client): Server | undefined => Array.from(topology?.s.servers.values() ?? []).find(({ description }) => WRITABLE.has(description.type));
@@ -66,7 +69,7 @@ const databases = new Map<string, Mongo>();                  // by name
 
 /** The name of this database for the collector. The first time, the tool also learns how to ask it. */
 export function databaseOf(client: Client, require: NodeJS.Require, database: string): string {
-  const db = `${nameOf(client)}/${database}`, server = writableOf(client), known = databases.get(db);
+  const db = nameOfDatabase(client, database), server = writableOf(client), known = databases.get(db);
   if (!server || known?.way.description === server.description) return db;
   const { description, pool } = server, identity = identityOf(description, database);
   if (known?.way.identity === identity) {

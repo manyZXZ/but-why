@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import type { DocsEvent } from '../shared/docs.js';
 import type { Failure, MongoWatch } from '../shared/protocol.js';
 import { bufferOf, documentAt, elementsOf, fieldsOf, numberOf, textOf } from './bson.js';
-import { current, originOf, takeCall, tick, type Call } from './context.js';
+import { originOf, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send, sendLater } from './link.js';
+import { callNow, inRequest } from './mongo-call.js';
 import { told, type Opened, type Told } from './mongo-events.js';
 import { databaseOf, findRows, type Client } from './mongo-reader.js';
 import { noteWrite, writeBegins, writeEnds, type Flight } from './mongo-rows.js';
-import { framesOf, projectRoot, siteFromFrames } from './site.js';
 
 interface Session { transaction: object; inTransaction(): boolean }
 /** What the tool knows of a cursor. `opened`: the command behind it, null while there is none or when it is of no interest. `count`: its documents that were told. */
@@ -28,17 +28,6 @@ const running = new AsyncLocalStorage<Running | undefined>();
 const cursors = new WeakMap<object, Cursor>();
 const more = new WeakMap<object, Cursor>();                  // by operation
 let opening: Cursor | undefined;                             // the operation that begins next opens it
-
-/**
- * The line that asks. What stands in the stack without an `await` before it runs right now, so it counts more than the caller that a library above
- * has noted. What only waits for an answer counts less.
- */
-export function callNow(): Call {
-  const { call, requestId } = current(), frames = framesOf();
-  if (!call) return takeCall(frames);
-  const first = frames.findIndex(({ script }) => script?.isAsync());
-  return siteFromFrames(first < 0 ? frames : frames.slice(0, first), projectRoot) ? takeCall(frames) : { ...call, requestId };
-}
 
 /** A cursor was made in the code. */
 export function cursorMade(cursor: object): void {
@@ -60,7 +49,7 @@ export function cursorGoesOn(cursor: object, operation: object): void {
 export function watchOperation(client: object, operation: object, require: NodeJS.Require): MongoWatch {
   const next = more.get(operation), cursor = next ?? opening ?? null, { session } = operation as { session?: Session | null };
   opening = undefined;
-  const call = cursor ? { ...cursor.call, requestId: cursor.call.requestId ?? current().requestId } : callNow();
+  const call = cursor ? inRequest(cursor.call) : callNow();
   const mine: Running = { client: client as Client, require, call, transaction: session?.transaction ?? null, isInside: session?.inTransaction() ?? false, cursor, isMore: next !== undefined,
     sent: null, got: null, times: 0, flight: null, error: null, isOver: false };
   let before: Running | undefined;

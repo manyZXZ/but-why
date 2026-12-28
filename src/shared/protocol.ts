@@ -86,5 +86,13 @@ export interface ButWhyGlobal {                             // globalThis.__BUT_
   mongoCursor(cursor: object): void;                        // a cursor was made
   mongoOpens(cursor: object): void;                         // the operation that begins in this moment opens it
   mongoMore(cursor: object, operation: object): void;       // this operation gets its next documents
+  mongooseMade(object: object): void;                       // a query, an aggregate or the save of a document begins in the code
+  mongooseCall(): object | undefined;                       // the line that calls now
+  mongooseIn(object?: object): void;                        // Mongoose now works for one of these, until mongooseOut
+  mongooseOut(): void;
+  mongooseWaits(args: object | undefined): void;            // a call with these arguments waits for the connection
+  mongooseGoesOn(args: object | undefined): void;           // as mongooseIn, for that call
+  mongooseRefused(document: object, error: unknown): void;  // Mongoose could not save this document
+  mongooseQueryRefused(query: object, error: unknown): void;
   hot(code: string): string;                                // the text of a module that Next.js replaces while it runs
 }
