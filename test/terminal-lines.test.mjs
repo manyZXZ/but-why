@@ -102,7 +102,7 @@ test('nothing of the app is watched: one line soon after its first answer, also 
   assert.deepEqual(after(t, {}, 'other library', ...opened, 40), [], 'another terminal has one, the page may get its data from there');
   // What another line has said explains it.
   for (const [name, line] of [['http2', 'the HTTPS (HTTP/2) server is not watched'], ['Node 20.19.4', 'Node 20.19.4 is not watched; I need 22.15 or newer'], ['Drizzle on another driver', ON_ONE],
-    ['Drizzle', 'this version of Drizzle is not watched'], ['Prisma 6.19.3', 'Prisma is only watched on Postgres, with its own engine or @prisma/adapter-pg'],
+    ['Drizzle', 'this version of Drizzle is not watched'], ['postgres.js 3.0.0', 'postgres.js 3.0.0 is not watched'], ['Prisma 6.19.3', 'Prisma is only watched on Postgres, with its own engine or @prisma/adapter-pg'],
     ['Next.js (webpack)', 'Next.js runs with webpack, where I may miss queries; start it with next dev --turbopack']]) {
     assert.deepEqual(after(t, {}, `${name} (no)`, ...opened, 40), [line]);
   }

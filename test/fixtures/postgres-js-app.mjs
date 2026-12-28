@@ -151,6 +151,13 @@ const routes = {
     await sql`select n as each from generate_series(1, 1000) n`.forEach(() => { count++; });
     return count;
   },
+  'older-cursor': async () => {
+    const query = sql`select 1 as n`.cursor(1, () => {});
+    // A cursor iterator in 4.0 installs its own resolve and reject instead of fulfil and fail.
+    query.resolve = query.fulfil;
+    query.reject = query.fail;
+    await query;
+  },
   batch: async () => (await sql.batch([
     sql`insert into notes values (20, 'twenty') on conflict (id) do update set name = 'twenty' returning id`, // first of the batch
     sql`select ${'b'}::text as second`, // second of the batch
