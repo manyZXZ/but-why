@@ -137,8 +137,9 @@ async function operate(collection, doc, inBulk = false) {
 function shapesOf(doc) {
   const shapes = new Map(), walk = (value, path) => {
     if (Array.isArray(value)) {
-      shapes.set(path, value.map((one) => (one?._id ? String(one._id) : null)));
-      for (const one of value) if (one?._id) walk(one, `${path}[${one._id}]`);
+      const all = value.map((one) => (one?._id ? String(one._id) : null)), ids = all.map((id) => (all.indexOf(id) === all.lastIndexOf(id) ? id : null));   // twice in a list: no name
+      shapes.set(path, ids);
+      value.forEach((one, i) => { if (ids[i]) walk(one, `${path}[${ids[i]}]`); });
     } else if (value && Object.getPrototypeOf(value) === Object.prototype) {
       shapes.set(path, 'doc');
       for (const [name, one] of Object.entries(value)) walk(one, path ? `${path}.${name}` : name);
@@ -163,6 +164,9 @@ async function run(collection, doc) {
 
 const show = (event) => event && JSON.stringify(event.writes.map(({ filter, change, elements, ...rest }) => ({ filter, change, elements, ...rest })));
 
+// A long is more than a number of JavaScript can count exactly.
+const isSum = (was, added, is) => ([was, added, is].every((one) => /^-?\d+$/.test(one)) ? BigInt(was) + BigInt(added) === BigInt(is) : Math.abs(Number(was) + added - Number(is)) < 1e-9);
+
 test('what docCells says of generated writes is what they did on a real server', { skip: noMongo }, async () => {
   seed = 7;
   const collection = mongo.db('cells').collection('things');
@@ -181,7 +185,7 @@ test('what docCells says of generated writes is what they did on a real server',
       if (event.writes.length > 1 && isOpen(name)) continue;  // another one of them may have changed it again
       if (how === 'deleted') assert(!now.has(name), `${name} is still there: ${show(event)}`);
       else if (stored !== undefined) assert.equal(now.get(name) ?? null, stored, `${name}: ${show(event)}`);
-      if (added !== undefined && event.writes.length === 1) assert.equal(Number(now.get(name)).toPrecision(15), (Number(before.get(name) ?? 0) + added).toPrecision(15), `${name}: ${show(event)}`);
+      if (added !== undefined && event.writes.length === 1) assert(isSum(before.get(name) ?? '0', added, now.get(name)), `${name}: ${before.get(name)} and ${added} is not ${now.get(name)}: ${show(event)}`);
     }
     for (const name of now.keys()) {
       const [id, path] = name.split(' '), isGone = !said.has(name) && path !== '_id' && !isPlaced(path) && !isOpen(name) && wipes.some(({ cell }) => cell.key._id === id && covers(cell.column, path));

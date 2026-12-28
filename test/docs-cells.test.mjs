@@ -83,6 +83,12 @@ test('a number in a path: a place only where the list is known, a long one is a 
   assert.deepEqual(written(update({ $set: { 'members.123456789012345678.xp': 2 } })), [['g1 members.123456789012345678.xp', 2, 'literal']]);
   assert.deepEqual(written(update({ $set: { 'byYear.2026.xp': 2 } }, {}, { shapeOf: () => 'doc' })), [['g1 byYear.2026.xp', 2, 'literal']]);
 });
+test('a place in a list where the same _id stands twice names no element', () => {
+  const docs = [{ _id: 'g1', items: [{ _id: oid(A), n: 1 }, { _id: oid(B), n: 2 }, { _id: oid(A), n: 3 }] }], lists = find(...docs).lists.map(({ ids }) => ids);
+  assert.deepEqual(lists, [[null, B, null]]);
+  const other = update({ $set: { 'items.0.n': 5 } }, {}, { shapeOf: ({ column }) => (column === 'items' ? lists[0] : undefined) });
+  assert(![...other.writes].some(({ cell }) => cell.column.includes(A)) && other.tableWrites.some(({ columns }) => columns.some((column) => covers(column, 'items[#0].n'))), JSON.stringify(other));
+});
 test('another element at a place of a list', () => {
   const other = update({ $set: { 'items.0': { _id: oid(B), n: 1 } } }, {}, { shapeOf: ({ column }) => (column === 'items' ? [A] : undefined) });
   assert.deepEqual([wiped(other)[0], written(other)], [[`items[${A}]`, 'literal'], [[`g1 items[${B}]._id`, B, 'literal'], [`g1 items[${B}].n`, 1, 'literal']]]);
