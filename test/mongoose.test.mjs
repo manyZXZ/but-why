@@ -102,9 +102,11 @@ describe('Mongoose', { skip: noMongo }, () => {
           assert.equal(docs[3].writes[0].change.doc.coins, 'many', 'what the app gave, though it does not fit');
         }
         if (way === 'save') assert.deepEqual(docs[3].writes[0].change.doc.$set, { doc: { 'warnings.0.count': 5, coins: 2 } });
-        if (way === 'chain') assert.deepEqual(docs.map(words).slice(2), ['findAndModify guilds | update new: 1/? before | 1 whole', 'update guilds | update new: 1/1', 'delete guilds | delete new: 1']);
       }
       assert.equal(app.events.filter(({ t, requestId }) => t === 'docs' && !requestId).length, 0);
+      // Mongoose makes its unique index while the first requests already run. From then on the filter by it leads to the document.
+      const expected = ['findAndModify guilds | update new: 1/? before | 1 whole', 'update guilds | update new: 1/1', 'delete guilds | delete new: 1'].join();
+      await until(async () => (await visit(app, '/chain?id=later')).docs.map(words).slice(2).join() === expected, 'the documents of these writes');
     });
   });
 });
