@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { sqlCells } from '../dist/collector/cells.js';
 import { readOther } from '../dist/collector/sql-other.js';
+import { triggered } from './support/catalog.mjs';
 import { schemaOf, statementsFor, tablesOf } from './support/statements.mjs';
 import { dice, everything, otherCatalog, untrue } from './support/truth.mjs';
 
@@ -53,8 +54,14 @@ function opened(schema) {
   return db;
 }
 
-test('generated statements on a real SQLite: whatever is said is true, and no change goes without a word', async () => {
-  const db = opened(schemaOf('sqlite')), { problems, known } = await check(statementsFor('sqlite', COUNT, SEED), { db, catalog: otherCatalog('sqlite', tablesOf('sqlite')) });
+// SQLite runs them after it has answered.
+const TRIGGERS = `create trigger small after insert on things begin update things set label = lower(new.label), n = coalesce(new.n, 0) + 1 where id = new.id; end;
+  create trigger large after update of n on things when new.n > 1 begin update things set label = upper(new.label) where id = new.id; end;
+  create trigger other after insert on users begin update users set coins = 7 where id = new.id; end;`;
+
+for (const hasTriggers of [false, true]) test(`generated statements on a real SQLite${hasTriggers ? ' with triggers' : ''}: whatever is said is true, and no change goes without a word`, async () => {
+  const plain = otherCatalog('sqlite', tablesOf('sqlite')), catalog = hasTriggers ? triggered(triggered(plain, 'things', 'insert', 'update'), 'users', 'insert') : plain;
+  const db = opened(schemaOf('sqlite') + (hasTriggers ? TRIGGERS : '')), { problems, known } = await check(statementsFor('sqlite', COUNT, SEED), { db, catalog });
   assert.equal(problems.length, 0, `${problems.length} problems\n${problems.slice(0, 12).join('\n')}`);
   assert.deepEqual(known.unread, []);
   assert.ok(known.ran > COUNT * 0.7 && known.named > known.changed * 0.4, `of ${known.ran} statements ${known.changed} changed something, and ${known.named} named the row`);
