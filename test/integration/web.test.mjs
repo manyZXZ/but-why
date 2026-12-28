@@ -87,7 +87,7 @@ async function start(t, name, version) {
   return {
     ...apps[name], name, url, folder, child, wait, answers,
     sql: (text) => client.query(text),
-    tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
+    output: () => said.out, tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
     /** Where the line of the SQL with this mark stands now. */
     async line(mark) {
       const at = (await readFile(path.join(folder, SQL), 'utf8')).split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1;
@@ -164,7 +164,7 @@ async function balance(shop, page) {
   await page.reload({ waitUntil: 'networkidle' });
   await shows(coins(page), '80');
   await Promise.all([page.waitForRequest('**/api/buy'), page.getByRole('button', { name: 'Buy' }).click()]);
-  await page.waitForTimeout(300);                            // it has read by now, and waits
+  await shop.wait(() => shop.output().includes('Buy has read'), 'the read of Buy'); // it waits now
   await page.getByRole('button', { name: 'Daily reward' }).click();
   await shows(coins(page), '180');
   await shows(coins(page), '50');
