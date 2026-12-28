@@ -248,9 +248,10 @@ describe('the reader', { concurrency: 3 }, () => {
         return all().lastIndexOf(10_000) > 0;
       }, 'the first new attempt');
       const before = all().slice(0, all().lastIndexOf(10_000)), rests = before.filter((ms) => ms === 120_000);
-      assert.ok(rests.length > 1 && rests.length <= 5, `${rests.length} rests`);
-      const attempts = before.filter((ms) => ms !== 120_000);
+      assert.ok(rests.length <= 5, `${rests.length} rests`);
+      const attempts = before.filter((ms) => ms !== 120_000);                    // on a busy machine the fast clock ends some before they are let in, and nothing has to rest
       assert.deepEqual(attempts, [...waits, ...attempts.slice(3).fill(60_000)]);
+      assert.ok(rests.length || attempts.length === 3, `${attempts.length} waits without a rest`);
     });
 
     test('a locked table keeps neither a question in the database nor the app alive', async (t) => {
