@@ -6,7 +6,8 @@ import type { Watching } from './shared-collector.js';
 const LIBRARIES = [...[...DRIVERS].map(([shown, name]) => [name, shown] as const), ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
 /** Drizzle can run its queries with these packages too, where the tool does not see them. */
 const OTHER_DRIVERS = ['@neondatabase/serverless', '@libsql/client'];
-const LIBRARY = new RegExp(`^(?:${LIBRARIES.map(([, shown]) => shown.replaceAll('.', '\\.')).join('|')})(?![\\w.-])`);
+/** The name of one of them, as a process tells it. */
+export const LIBRARY = new RegExp(`^(?:${LIBRARIES.map(([, shown]) => shown.replaceAll('.', '\\.')).join('|')})(?![\\w.-])`);
 const PATIENCE = 30_000;                                     // ms until it says what it did not see
 const SOON = 4_000;                                          // ms after the first answer: by then the app has loaded what this page needs
 const TOGETHER = 1_000;                                      // ms: what is loaded in this time shares a line

@@ -84,10 +84,12 @@ export function areasOf({ node, start, end }: Pick<Piece, 'node' | 'start' | 'en
 
 const placesOf = (node: Text, clips: Clips): Area[] => areasOf({ node, start: 0, end: node.length }, clips);
 
-export function* textsIn(root: Node): Generator<Text> {
+/** `without`: more elements to leave out. */
+export function* textsIn(root: Node, without = ''): Generator<Text> {
+  const left = notShown + without;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
     if (node.nodeType === Node.TEXT_NODE) return /\S/.test((node as Text).data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-    return (node as Element).matches(notShown) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    return (node as Element).matches(left) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
   });
   while (walker.nextNode()) yield walker.currentNode as Text;
 }

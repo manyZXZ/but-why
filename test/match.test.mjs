@@ -531,6 +531,54 @@ test('words that name no row, or more than one, change nothing', () => {
   is('weak products.stock[?]', besides(5, [['Bowl']]), unknown);
 });
 
+test('a name that other rows have too can be the one of this row as well', () => {
+  const all = 'candidates products.stock[3] products.stock[8] products.price[9]';
+  const task = (own, row, text = 5) => besides(text, [own], [], { row: [row] });
+  is('weak products.stock[3]', task(['Bowl'], ['Bowl', 'Stock', '5', 'Buy']), shelf);
+  is('candidates products.stock[3] products.price[9]', task(['Sticker'], ['Bowl', '5', 'Goes with', 'Sticker']), shelf);
+  const team = [...row('users', 1, { id: 1, name: 'Ali', points: 5, role: 'lead' }), ...row('users', 2, { id: 2, name: 'Veli', points: 7, role: 'guest' }), ...row('users', 3, { id: 3, name: 'Can', points: 5, role: 'guest' })];
+  is('weak users.points[1]', task(['Fix', 'Veli'], ['Fix', 'Ali', '5', 'Veli']), team);                      // Ali has more tasks than this one
+  is('candidates users.points[1] users.points[3]', task(['Fix', 'Can'], ['Fix', 'Ali', '5', 'Can']), team);
+  assert.equal('inRow' in ask(task(['Fix', 'Veli'], ['Fix', 'Ali', '5', 'Veli']), team), false);
+  is('weak users.points[1]', task(['Ali'], ['Ali', 'lead', '5', 'Make guest']), team);
+  is(all, task(['Bowl', 'Vase'], ['Bowl', '5', 'Vase']), shelf);
+});
+
+test('a label with the name of a row does not hide the row that the text stands in', () => {
+  const named = [...shelf, ...row('products', 15, { id: 15, name: 'Stock', price: 49, stock: 77 })], lists = (name, own = [name]) => [[['Stock'], own], { row: [['Stock', '5'], [name, 'Price', '9', 'Stock', '5']] }];
+  const [bowl, more] = lists('Bowl');
+  is('weak products.stock[3]', besides(5, bowl, [], more), named);
+  // An inner list without the outer name in it, and the same row in two sections.
+  is('weak products.stock[3]', besides(5, [['Bowl'], ['Vase']], [], { row: [['Bowl', '5'], ['Vase', '5']] }), shelf);
+  is('weak products.stock[3]', besides(5, [['Bowl'], ['New']], [], { row: [['Bowl', '5'], ['New', 'Bowl', '5', 'Vase', '5']] }), shelf);
+});
+
+test('a name in parts or without its end is not the shorter one', () => {
+  const both = 'candidates products.price[1] products.price[4]';
+  is(both, besides(12, [['Mug', '(blue)']], [], { row: [['Mug', '(blue)', '12']] }), shelf);
+  is(both, besides(12, [['Mug (', 'blu', 'e)']], [], { row: [['Mug (', 'blu', 'e)', '12']] }), shelf);
+  is('weak products.price[1]', besides(12, [['Mug']], [], { row: [['Mug', 'blue', '12']] }), shelf);
+  for (const text of ['Mug (bl…', 'Mug (bl...', 'Mug (…']) is('weak products.price[4]', besides(12, [[text]]), shelf);
+  is(both, besides(12, [['Mug…']]), shelf);
+  is(both, besides(12, [['Mug (red…']]), shelf);
+  const waiting = [...row('jobs', 1, { id: 1, name: 'Wait...', size: 6 }), ...row('jobs', 2, { id: 2, name: 'Wait and see', size: 6 })];
+  is('weak jobs.size[1]', besides(6, [['Wait...']]), waiting);
+});
+
+test('a name that ends in a number, and a price behind a name', () => {
+  const packs = [[1, 'Pack'], [2, 'Pack 1'], [3, 'Pack 10'], [4, 'Pack 100']].flatMap(([id, name]) => row('packs', id, { id, name, stock: 77 }));
+  const of = (id, ...texts) => is(`weak packs.stock[${id}]`, besides(77, [texts.slice(0, 1)], [], { row: [texts] }), packs);
+  for (const price of ['1.234,50 ₺', '1,234.50 USD', '₺1.234,50', "1'234.50 CHF"]) {
+    of(1, `Pack ${price}`, '77');
+    of(2, `Pack 1 ${price}`, '77');
+    of(4, `Pack 100: ${price}`, '77');
+  }
+  of(4, 'Pack 100', '77');
+  of(1, 'Pack', '1.234,50 ₺', '77');
+  is('candidates packs.stock[1] packs.stock[3]', besides(77, [['Pack']], [], { row: [['Pack', '10', '77']] }), packs);
+  is('candidates packs.stock[1] packs.stock[3]', besides(77, [['Pack']], [], { row: [['Pack', '10 left', '77']] }), packs);
+});
+
 test('the inner list knows better than the ones around it', () => {
   is('weak products.stock[3]', besides(5, [['Bowl'], ['Bowl', 'Vase', 'Sticker']], fives), shelf);
   is('weak products.stock[3]', besides(5, [['5 in stock'], ['Bowl']], fives), shelf);
@@ -551,9 +599,13 @@ test('a number in a named row is not that of another row, and not surely one of 
   is('strong products.stock[1]', besides(31, [['Mug']], [json('stock', { id: 1, stock: 31 })]), shelf);        // the answer to a click on this row
 });
 
-test('without React a single digit is never a strong match', () => {
+test('without React a single digit is a strong match only if the page calls it by the name of its column', () => {
+  const inList2 = json('level', { id: 'u1', level: 2, coins: 20 }, { row: 'loose' });
   const level = [...row('users', 'u1', { id: 'u1', level: 2, coins: 20 })], mine = (key) => [json(key, { id: 'u1', level: 2, coins: 20 })];
   is('weak users.level[u1]', show(2, mine('level'), { origin: 'server' }), level);
+  for (const called of [['Level'], ['stat', 'level'], ['Cart', 'user-level']]) is(`${called.includes('user-level') ? 'weak' : 'strong'} users.level[u1]`, show(2, mine('level'), { origin: 'server', called }), level);
+  is('strong users.max_level[u1]', show(2, [json('maxLevel', { id: 'u1', maxLevel: 2 })], { origin: 'server', called: ['Max level'] }), row('users', 'u1', { id: 'u1', max_level: 2 }));
+  is('weak users.level[u1]', show(2, [inList2], { origin: 'server', called: ['Level'] }), level);
   is('strong users.coins[u1]', show(20, mine('coins'), { origin: 'server' }), level);
   is('strong users.level[u1]', show(2, [object('level', { id: 'u1', level: 2, coins: 20 })], { origin: 'server' }), level);
 });

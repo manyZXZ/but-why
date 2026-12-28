@@ -564,7 +564,6 @@ class SqlCells {
     if (isMysql && /^(?:date|time)/.test(type) && HAS_OFFSET.test(String(value))) return false;
     // SQLite can write 5 as 5.0. MySQL finds '5', '05' and '5a' when it looks for the number 5, and in many a collation 'a ' where it looks for 'a'.
     if (isText(type)) return isNumber ? isMysql && !isCompared && !String(value).includes('e') : !(isMysql && (isCompared && /\s$/.test(String(value)) || IS_DATE.test(String(value))));
-    if (isMysql && /^(?:date|timestamp)/.test(type) && HAS_OFFSET.test(String(value)) && !IS_DATE.test(String(value))) return false;       // it moves such a text into the time zone of the session
     if (isMysql && type === 'enum') return !/^\d*$/.test(String(value));                                          // the place of a label
     return !(Math.abs(Number(value)) > (LARGEST[type] ?? Infinity));
   }
@@ -580,7 +579,7 @@ class SqlCells {
 }
 
 /** A date of the app as the tool notes it. What MySQL gets, and writes into a text, looks different. */
-const HAS_OFFSET = /:\d\d(?:\.\d+)?[+-]\d\d:\d\d\s*$/, IS_DATE = /^\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$/;
+const IS_DATE = /^\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$/;
 
 /** A number is the place of a label, not its name. */
 function labelOf(value: Scalar, labels: string[]): Text {

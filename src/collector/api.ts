@@ -41,11 +41,12 @@ async function remember({ store }: Sources, events: Initiator[]): Promise<void> 
 }
 
 function shownOf(value: unknown): Shown {
-  const { text, locales, evidence, rowHints, rival, literal, sentence, cut, origin, held, single, beside } = (value ?? {}) as Record<string, unknown>;
+  const { text, locales, evidence, rowHints, rival, literal, sentence, cut, origin, held, single, beside, row, called } = (value ?? {}) as Record<string, unknown>;
   return { text: orNull(text) ?? '', locales: listOf(locales).filter(isText), evidence: listOf(evidence) as Shown['evidence'],
     rowHints: listOf(rowHints).filter(isText), rival: rival === true, literal: literal === true, sentence: sentence === true, cut: cut === true,
     origin: origin === 'server' || origin === null ? origin : 'state',     // not told: nothing speaks against a state
-    held: listOf(held).filter(isScalar), single: single === true, beside: listOf(beside).map((texts) => listOf(texts).filter(isText)) };
+    held: listOf(held).filter(isScalar), single: single === true, beside: listOf(beside).map((texts) => listOf(texts).filter(isText)),
+    called: listOf(called).filter(isText), row: listOf(row).map((texts) => listOf(texts).filter(isText)) };
 }
 
 type Found = ReturnType<History['find']>;

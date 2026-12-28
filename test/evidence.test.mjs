@@ -557,6 +557,45 @@ test('a text that React did not make: what no other row of its list says', async
   assert.deepEqual(found.map((lists, i) => [pages[i][0], lists ?? undefined]), pages);
   assert.equal(ofReact, null, 'its objects say more');
 });
+
+test('a text that React did not make: what the page calls a single digit', async () => {
+  const pages = [
+    ['<p>Level <b data-t="x">5</b></p>', ['Level']], ['<p>Cart <b data-t="x" id="cart-count" class="badge level">5</b></p>', ['Cart', 'cart-count', 'badge', 'level']],
+    ['<table><tr><th>Name</th><th>Level</th></tr><tr><td>Mira</td><td data-t="x">5</td></tr></table>', ['Level']], ['<p>Coins <b data-t="x">55</b></p>', undefined],
+  ];
+  const found = await askBoth('Inline', ['u2'], (page) => page.evaluate((all) => {
+    const place = document.body.appendChild(document.createElement('main'));
+    return all.map((html) => {
+      place.innerHTML = html;
+      collector.beginSearch();
+      return window.ask('x', undefined, []).called;
+    });
+  }, pages.map(([html]) => html)));
+  assert.deepEqual(found.map((called, i) => [pages[i][0], called ?? undefined]), pages);
+});
+
+test('a text that React did not make: all that its row says, without what nobody sees', async () => {
+  const deep = (inside) => '<div>'.repeat(300) + inside + '</div>'.repeat(300);
+  const pages = [
+    ['<ul><li>Fix <i>Ali</i> <b data-t="x">5</b> <i>Veli</i></li><li>Doc <i>Ali</i> <b>5</b> <i>Can</i></li></ul>', [['Fix', 'Veli']], [['Fix', 'Ali', '5', 'Veli']]],
+    ['<ul><li>Bowl <i hidden>Vase</i> <i style="visibility:hidden">Mug</i> <b data-t="x">5</b></li><li>Cap 5</li></ul>', [['Bowl']], [['Bowl', '5']]],
+    ['<ul><li><i hidden>Bowl</i><i>Bowl</i> <b data-t="x">5</b></li><li>Cap 5</li></ul>', [['Bowl']], [['Bowl', '5']]],
+    ['<ul><li>Bowl <b data-t="x">5</b><select><option>Vase</option></select></li><li>Cap 5</li></ul>', [['Bowl']], [['Bowl', '5']]],
+    [deep('<p>Bowl <b data-t="x">5</b></p><p>Vase 5</p>'), [['Bowl']], [['Bowl', '5']]],
+    // The other rows are read to their end, however long they are.
+    [`<ul><li>Bowl <b data-t="x">5</b></li><li>${'<i>a b</i>'.repeat(150)}<i>Bowl</i></li></ul>`],
+  ];
+  const found = await askBoth('Inline', ['u2'], (page) => page.evaluate((all) => {
+    const place = document.body.appendChild(document.createElement('main'));
+    return all.map((html) => {
+      place.innerHTML = html;
+      collector.beginSearch();
+      const { beside, row } = window.ask('x', '5', []);
+      return [html, beside, row];
+    });
+  }, pages.map(([html]) => html)));
+  assert.deepEqual(found.map((one) => one.filter((part) => part != null)), pages);
+});
 test('a component that ran on the server: its props and those of its owner', async () => {
   const [row] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
     const element = document.querySelector('[data-t="u2"]'), fiber = element[Object.keys(element).find((name) => name.startsWith('__reactFiber$'))];
