@@ -117,6 +117,16 @@ test('a lost write: $set of a value that was read before. $inc loses nothing', a
   assert.deepEqual((await race((coins) => ({ $inc: { coins } }))).diagnoses.filter(({ kind }) => kind === 'lost-update'), []);
 });
 
+test('$inc of a long beyond the safe numbers, and of a decimal: the sum is the value that is read later', async () => {
+  const long = (as) => ({ is: 'Long', as }), decimal = (as) => ({ is: 'Decimal128', as });
+  for (const [was, added, is] of [[long('9007199254740999'), 6, long('9007199254741005')], [decimal('6.50'), decimal('0.01'), decimal('6.51')], [undefined, 5, 5]]) {
+    const text = String(is.as ?? is), card = await bot().ask('page', 'GET /api').find('page', 6, [guild(was === undefined ? { coins: null } : { coins: was })]).ask('save', 'POST /api/daily', 'Daily').update('save', 18, G, { $inc: { coins: added } }).answer('save')
+      .ask('again', 'GET /api').find('again', 6, [guild({ coins: is })]).card(text, { ids: ['page', 'save', 'again'], evidence: [json('again', 'coins', { _id: G, coins: text })] });
+    assert.deepEqual([card.unseen, card.diagnoses, card.view.notes], ['no', [], []], text);
+    assert.match(lineOf(card, 'Written'), /"Daily", src\/guild\.ts:18/);
+  }
+});
+
 test('an event of a bot, outside of any request, can be what was overwritten', async () => {
   const joined = (more = (steps) => steps, lang = 'en') => more(open().ask('save', 'POST /api/remove-bots', 'Remove bots').find('save', 20, [guild()]).update(null, 12, G, { $inc: { coins: 1 } })).update('save', 22, G, { $set: { coins: 45 } }).answer('save')
     .ask('again', 'GET /api/guild').find('again', 6, [guild({ coins: 45 })]).card('45', { ids: ['page', 'save', 'again'], evidence: [json('again', 'coins', { _id: G })], lang });

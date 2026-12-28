@@ -183,6 +183,10 @@ test('what docCells says of generated writes is what they did on a real server',
       else if (stored !== undefined) assert.equal(now.get(name) ?? null, stored, `${name}: ${show(event)}`);
       if (added !== undefined && event.writes.length === 1) assert.equal(Number(now.get(name)).toPrecision(15), (Number(before.get(name) ?? 0) + added).toPrecision(15), `${name}: ${show(event)}`);
     }
+    for (const name of now.keys()) {
+      const [id, path] = name.split(' '), isGone = !said.has(name) && path !== '_id' && !isPlaced(path) && !isOpen(name) && wipes.some(({ cell }) => cell.key._id === id && covers(cell.column, path));
+      assert(!isGone, `${name} is still there: ${show(event)}`);
+    }
     for (const name of new Set([...before.keys(), ...now.keys()])) {
       if (before.get(name) === now.get(name) && before.has(name) === now.has(name)) continue;
       const [id, path] = name.split(' ');
