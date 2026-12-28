@@ -496,3 +496,64 @@ test('a number that a key or a position has is not denied: the source names that
   for (const key of ['count', '_count', 'total', 'sum', 'length', 'avg', 'orderCount', 'total_sum', 'ratingAvg', 'ORDER_COUNT']) placed(`computed page ${key}, none`, show(1042, [json(key, { [key]: 1042 })]), order);
   for (const key of ['discount', 'account', 'totals', 'countOfOrders', 'number']) placed(`computed page ${key}, orders.id[1042]`, show(1042, [json(key, { [key]: 1042 })]), order);
 });
+
+// ---- A page without React: what tells the rows of a list apart is what stands in them.
+
+const shelf = [...row('products', 1, { id: 1, name: 'Mug', price: 12, stock: 31 }), ...row('products', 2, { id: 2, name: 'Cap', price: 15, stock: 24 }), ...row('products', 3, { id: 3, name: 'Bowl', price: 9, stock: 5 }),
+  ...row('products', 4, { id: 4, name: 'Mug (blue)', price: 12, stock: 44 }), ...row('products', 7, { id: 7, name: 'Clock', price: 18, stock: 18 }), ...row('products', 8, { id: 8, name: 'Vase', price: 35, stock: 5 }),
+  ...row('products', 9, { id: 9, name: 'Sticker', price: 5, stock: 90 })];
+const besides = (text, lists, evidence = [], more) => show(text, evidence, { origin: 'server', beside: lists, ...more });
+const inList = (key, id) => json(key, Object.fromEntries(shelf.filter(({ cell }) => cell.key.id === String(id)).map(({ codeName, value }) => [codeName, value])), { row: 'loose' });
+const fives = [inList('stock', 3), inList('stock', 8), inList('price', 9)];
+
+test('the words beside the text name its row, with an answer that has the list and without one', () => {
+  for (const evidence of [[], fives]) {
+    is('candidates products.stock[3] products.stock[8] products.price[9]', besides(5, [], evidence), shelf);
+    for (const [words, cell] of [['Bowl', 'stock[3]'], ['Vase', 'stock[8]'], ['Sticker', 'price[9]']]) {
+      is(`weak products.${cell}`, besides(5, [[words]], evidence), shelf);
+      is(`weak products.${cell}`, besides(5, [[`${words}: 5 left`, 'Last one was sold today']], evidence), shelf);
+      assert.equal(ask(besides(5, [[words]], evidence), shelf).inRow, true);
+    }
+  }
+  is('weak products.price[1]', besides(12, [['Mug']]), shelf);
+  is('weak products.price[4]', besides(12, [['Mug (blue)']]), shelf);
+  is('weak products.price[4]', besides(12, [['Price 12'], ['Mug (blue) 12']]), shelf);
+});
+
+test('words that name no row, or more than one, change nothing', () => {
+  const all = 'candidates products.stock[3] products.stock[8] products.price[9]';
+  for (const lists of [[['Last one!']], [['Bowl', 'Vase']], [['Goes well with a Vase', 'Bowl']], [['Bowls'], ['Capital']]]) is(all, besides(5, lists, fives), shelf);
+  assert.equal('inRow' in ask(besides(5, [['Bowl', 'Vase']], [inList('stock', 3)]), shelf), false);
+  is('candidates products.price[7] products.stock[7]', besides(18, [['Clock']]), shelf);                      // the row is known, the column is not
+  const twins = [...shelf, ...row('products', 10, { id: 10, name: 'Bowl', price: 11, stock: 5 })];
+  is('candidates products.stock[3] products.stock[10]', besides(5, [['Bowl']]), twins);
+  const unknown = row('products', null, { name: 'Bowl', stock: 5 });
+  is('weak products.stock[?]', besides(5, [['Bowl']]), unknown);
+});
+
+test('the inner list knows better than the ones around it', () => {
+  is('weak products.stock[3]', besides(5, [['Bowl'], ['Bowl', 'Vase', 'Sticker']], fives), shelf);
+  is('weak products.stock[3]', besides(5, [['5 in stock'], ['Bowl']], fives), shelf);
+  is('candidates products.stock[3] products.stock[8] products.price[9]', besides(5, [['Bowl', 'Vase', 'Sticker'], ['Bowl']], fives), shelf);
+  const active = [...row('users', 1, { name: 'Ali', state: 'on hold' }), ...row('users', 2, { name: 'Bora', state: 'on hold' })];
+  is('weak users.state[2]', besides('on hold', [['on hold'], ['Bora']]), active);
+});
+
+test('a number in a named row is not that of another row, and not surely one of another table', () => {
+  is('missing', besides(5, [['Mug']]), shelf);
+  is('computed page stock', besides(5, [['Mug']], fives), shelf);
+  const player = row('users', 'u1', { id: 'u1', name: 'Mira', coins: 77 }), mine = [json('coins', { id: 'u1', name: 'Mira', coins: 77 })];
+  is('strong users.coins[u1]', besides(77, [], mine), [...player, ...shelf]);
+  is('strong users.coins[u1]', besides(77, [['Mira']], mine), [...player, ...shelf]);
+  is('weak users.coins[u1]', besides(77, [['Mug']], mine), [...player, ...shelf]);                            // 77 sold
+  const five = row('users', 'u1', { id: 'u1', name: 'Mira', coins: 5 });
+  is('candidates users.coins[u1] products.stock[3]', besides(5, [['Bowl']]), [...five, ...shelf]);
+  is('strong products.stock[1]', besides(31, [['Mug']], [json('stock', { id: 1, stock: 31 })]), shelf);        // the answer to a click on this row
+});
+
+test('without React a single digit is never a strong match', () => {
+  const level = [...row('users', 'u1', { id: 'u1', level: 2, coins: 20 })], mine = (key) => [json(key, { id: 'u1', level: 2, coins: 20 })];
+  is('weak users.level[u1]', show(2, mine('level'), { origin: 'server' }), level);
+  is('strong users.coins[u1]', show(20, mine('coins'), { origin: 'server' }), level);
+  is('strong users.level[u1]', show(2, [object('level', { id: 'u1', level: 2, coins: 20 })], { origin: 'server' }), level);
+});

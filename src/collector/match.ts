@@ -1,10 +1,12 @@
 import type { Cell, CellRead, RowKey, Scalar, Site, TableName } from '../shared/protocol.js';
 import { isShortened, type Evidence, type Shown } from '../shared/value.js';
+import { rowId, RowNames, tableId } from './row-names.js';
 import type { History, KnownRow } from './store.js';
 
 export type Source =
   /** confirmed: the text shows this cell, says a React object that counts and is not `loose`. A JSON answer says only that the page once received the value. */
-  | { kind: 'strong' | 'weak' | 'cache'; read: CellRead; confirmed: boolean }
+  | { kind: 'strong' | 'weak' | 'cache'; read: CellRead; confirmed: boolean;
+      inRow?: true }                                                            // the words beside the text name the row of this cell and no other
   | { kind: 'candidates'; reads: CellRead[] }                                   // at most 8
   /** place: a key or a position that has this number. It may be computed, but nobody can say that it is no value of the database. Not if the answer calls it a count. */
   | { kind: 'computed'; requestId: string; key: string; place?: CellRead }
@@ -34,6 +36,7 @@ class Match {
   private readonly holders: Holder[];
   private around: Set<string> | null = null;                     // the names of the value in the objects around the text
   private ownReads: CellRead[] | null = null;
+  private ownNamed: Map<string, Set<string>> | null = null;
   private readonly rows = once((keyValue: string): KnownRow[] => this.known.rowsWithKey(keyValue));
   private readonly byKey = once((names: string) => this.indexByKey(names.split('\0')));
   private readonly owner = once((holder: Holder) => this.tableOf(holder));
@@ -55,12 +58,22 @@ class Match {
     return this.ownReads ??= this.known.reads?.(this.pageRequests) ?? [];
   }
 
+  /** The rows that the text stands in, by table, if the words beside it name them. */
+  private get named(): Map<string, Set<string>> {
+    return this.ownNamed ??= this.shown.beside?.length ? namesOfPage(this.pageRequests, () => this.reads).rowsIn(this.shown.beside) : new Map();
+  }
+
+  /** Without the cells of the other rows in such a table. */
+  private inRow(fits: Fit[]): Fit[] {
+    return fits.filter(({ cell }) => !cell.key || this.named.get(tableId(cell))?.has(rowId(cell)) !== false);
+  }
+
   source(fed: CellRead[], older: CellRead[], incomplete: boolean): Source {
-    const cells = this.fits(fed, true);
+    const cells = this.inRow(this.fits(fed, true));
     let before: Fit[] | undefined;
     // "Payment due within 30 days": if nothing on this page has the number, an earlier page that had one like it says nothing.
     const isPlainText = this.shown.sentence && !this.holders.length;
-    const earlier = () => before ??= isPlainText ? [] : this.fits(older, false);
+    const earlier = () => before ??= isPlainText ? [] : this.inRow(this.fits(older, false));
     // Props like { id: order.id, coins } may carry the key of something else. An object further up that confirms a cell knows better.
     const props = this.holders.filter((h) => h.asProp);
     if (props.length && [...cells, ...earlier()].some(({ proofs }) => proofs.some((h) => isShown(h) && !h.asProp))) for (const holder of props) holder.counts = false;
@@ -68,7 +81,7 @@ class Match {
     const counts = this.withoutColumn(), counted = counts.length > 0 && this.isCounted(counts, [...cells, ...earlier()]);
     if (!counted) {
       const confirmed = this.confirmed(cells);
-      if (confirmed) return confirmed;
+      if (confirmed) return 'read' in confirmed && this.isNamedRow(confirmed.read.cell) ? { ...confirmed, inRow: true } : confirmed;
       const { picked } = this.choose(earlier());
       if (picked && this.isOffered(picked)) return { kind: 'cache', read: this.best(picked), confirmed: picked.proofs.some(isShown) };
     }
@@ -77,7 +90,14 @@ class Match {
     // What is not here may hold the value too.
     const truncated = found.kind !== 'missing' && (incomplete || this.pageRequests.some((id) => this.known.request(id)?.truncated));
     const source: Source = truncated ? { kind: 'missing' } : found;
+    if ('read' in source && this.isNamedRow(source.read.cell)) return { ...source, inRow: true };
     return place ? { ...source, place } as Source : source;
+  }
+
+  /** The words beside the text name this row and no other. */
+  private isNamedRow(cell: Cell): boolean {
+    const rows = this.named.get(tableId(cell));
+    return cell.key !== null && rows?.size === 1 && rows.has(rowId(cell));
   }
 
   /** Every cell once, with all its reads. `fed`: the page's own requests made them. */
@@ -257,7 +277,10 @@ class Match {
     const read = this.best(picked), sure = picked.proofs.some(isShown), { rival, cut, literal, origin } = this.shown;
     const loose = !picked.proofs.some((h) => h.counts && h.distance === near && h.row !== 'loose');
     // 57.3K fits a hundred numbers: an object around the text has to have the full one.
-    const doubt = second || answers.size > 0 || loose || rival || cut || (origin === null && !sure) || (literal && typeof read.value === 'number') || (!sure && isShortened(this.shown.text, this.shown.locales));
+    const elsewhere = this.named.size > 0 && !this.named.has(tableId(picked.cell));              // the text stands in a row of another table
+    // Without React nobody can tell a level of 2 from the 2 things in a cart that only the page counts.
+    const digit = !sure && origin === 'server' && this.shown.text.match(/\p{Nd}/gu)?.length === 1 && typeof read.value === 'number';
+    const doubt = second || answers.size > 0 || elsewhere || digit || loose || rival || cut || (origin === null && !sure) || (literal && typeof read.value === 'number') || (!sure && isShortened(this.shown.text, this.shown.locales));
     return { kind: doubt ? 'weak' : 'strong', read, confirmed: sure };
   }
 
@@ -354,6 +377,14 @@ class Match {
     if (read.requestId === requestId) return true;
     return this.known.reads ? this.family(requestId).has(read.requestId) : !this.pageRequests.includes(read.requestId);
   }
+}
+
+const pages = new WeakMap<string[], RowNames>();
+/** Kept for the questions about one page: an X-ray asks hundreds. */
+function namesOfPage(requests: string[], reads: () => CellRead[]): RowNames {
+  let names = pages.get(requests);
+  if (!names) pages.set(requests, names = new RowNames(reads()));
+  return names;
 }
 
 const plainNames = new Map<string, string>();
