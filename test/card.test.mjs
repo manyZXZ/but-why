@@ -493,8 +493,8 @@ test('missing, and nothing that is watched has asked the database yet: that is w
     ['en', 'Source', 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres.', `Value on screen: 90 (page /profile, next to "Coins")
 Source: I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres.
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`],
-    ['tr', 'Kaynak', "Bu uygulamanın pg, pg üzerinde Drizzle ya da Prisma kullandığını henüz görmedim. Yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
-Kaynak: Bu uygulamanın pg, pg üzerinde Drizzle ya da Prisma kullandığını henüz görmedim. Yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim.
+    ['tr', 'Kaynak', "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle ya da Postgres'te Prisma.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
+Kaynak: Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle ya da Postgres'te Prisma.
 Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.`],
   ]) {
     const card = await cardOf(store, '90', { ids: ['page'], evidence: [inAnswer('page', 'coins')], label: 'Coins', lang });
