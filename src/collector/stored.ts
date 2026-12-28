@@ -3,25 +3,30 @@ import type { CatalogColumn, Scalar } from '../shared/protocol.js';
 const WHOLE = new Set(['int2', 'int4', 'int8', 'oid']);
 const NUMBERS = new Set([...WHOLE, 'numeric', 'float4', 'float8']);
 const TEXTS = new Set(['text', 'varchar', 'citext']);
+/** Of SQLite, where a column takes every value. `any` makes a number of a text that looks like one, `blob` changes nothing. */
+const LOOSE = new Set(['any', 'blob']);
 /** Types whose texts `storedText` brings to one form. Postgres rewrites the others, like money and MAC addresses, in ways of its own. */
-const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, 'enum', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date', 'time']);
+const HAS_ONE_FORM = new Set([...NUMBERS, ...TEXTS, ...LOOSE, 'enum', 'bool', 'bpchar', 'inet', 'uuid', 'timestamp', 'timestamptz', 'date', 'time']);
 /** A text that a trigger may well have written in another way, for example in small letters. */
 export const isText = (type: string): boolean => TEXTS.has(type) || type === 'bpchar';
 const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
 
 const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
 const digitsOf = (value: Scalar) => String(value).replace(/e.*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
+/** SQLite keeps whole numbers of 64 bits, and 15 digits of any other number that it reads from a text. */
+const isCut = (text: string) => digitsOf(text) > 15 && decimal(text) !== undefined && !(isWhole(text) && BigInt.asIntN(64, BigInt(text)) === BigInt(text));
 
 /** What a column holds after `value` was written into it, in the form of `storedText`. Undefined: it cannot be told. */
 export function heldText(value: Scalar, { type, modifier = -1 }: Pick<CatalogColumn, 'type' | 'modifier'>, timeZone?: string | null): string | null | undefined {
   if (value !== null && (!HAS_ONE_FORM.has(type) || type === 'inet' && !PLAIN_ADDRESS.test(String(value)))) return undefined;
+  if (type === 'any' && typeof value === 'string' && isCut(value)) return undefined;
   return storedText(value, type, timeZone, modifier);
 }
 
 /** Whether a cast leaves a value as it is on its way into a column of this type. One between kinds of time, for example, goes through the time zone of the session. */
 export function isPlainCast(cast: string, value: Scalar, type: string): boolean {
   if (value === null || cast === type || type === 'enum' || TEXTS.has(cast)) return true;
-  if (!NUMBERS.has(type)) return false;
+  if (LOOSE.has(type) ? amountOf(value) === undefined || type === 'blob' && typeof value === 'string' : !NUMBERS.has(type)) return false;
   if (WHOLE.has(cast)) return isWhole(value);
   // A float becomes a number with so many digits.
   return cast === 'numeric' || cast === 'float8' && digitsOf(value) <= 15 || cast === 'float4' && type !== 'float8' && digitsOf(value) <= 6;
@@ -38,14 +43,14 @@ export const isExact = (amount: number, column: Pick<CatalogColumn, 'type' | 'mo
 
 /** Whether JavaScript has rounded this number, because it is longer than its own can be. */
 export function isRounded(value: Scalar, type: string): boolean {
-  return type === 'int8' ? !Number.isSafeInteger(Number(value)) : type === 'numeric' && digitsOf(value) > 15;
+  return type === 'int8' || LOOSE.has(type) && Number.isInteger(value) ? !Number.isSafeInteger(Number(value)) : type === 'numeric' && digitsOf(value) > 15;
 }
 
 /** A value as Postgres holds it, in one form. `modifier`: of the column it is written into. Undefined: it cannot be told. Never throws. */
 export function storedText(value: Scalar, type: string, timeZone?: string | null, modifier = -1): string | null | undefined {
   const isJson = type === 'json' || type === 'jsonb';        // the app sees the parsed value, and SQL's null looks like the one of JSON
   if (value === null || isJson) return isJson ? undefined : null;
-  const text = String(value);
+  const text = String(LOOSE.has(type) && typeof value === 'boolean' ? Number(value) : value);
   // Postgres makes another number of a negative oid.
   if (WHOLE.has(type)) return isWhole(text) && !(type === 'oid' && text.includes('-')) ? decimal(text) : undefined;
   switch (type) {
@@ -58,6 +63,8 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
     case 'uuid': return uuid(text);
     case 'date': case 'timestamp': case 'timestamptz': return moment(text, type, timeZone ?? null, modifier);
     case 'time': return clockTime(text, modifier);
+    case 'any': return loose(text);
+    case 'blob': return typeof value === 'number' ? loose(text) : text;
     default: return text;
   }
 }
@@ -75,6 +82,8 @@ function decimal(text: string): string | undefined {
   const plain = right ? `${left}.${right}` : left;
   return sign === '-' && plain !== '0' ? `-${plain}` : plain;
 }
+
+const loose = (text: string): string => /\d/.test(text) ? decimal(text) ?? text : text;
 
 /** Rounds what `decimal` gives to so many places, the half away from zero. Below zero: to tens, hundreds and so on. */
 function toScale(plain: string | undefined, scale: number): string | undefined {

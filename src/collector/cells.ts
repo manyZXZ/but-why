@@ -113,12 +113,14 @@ class SqlCells {
   private readonly timeZone: string | null;
   private readonly fields: Field[];                          // the result columns that are a column of a table
   private readonly named: Set<Table | null>;                 // the tables that the text names with their schema
+  private count: number | null;                              // of the rows a write changed
 
   constructor(private readonly event: SqlEvent, query: Query | null, catalog: Catalog) {
     const tables = tablesOf(catalog);
     this.seen = { requestId: event.requestId, site: event.site, at: event.at };
     this.tables = tables;
     this.timeZone = catalog.timeZone;
+    this.count = event.rowCount;
     this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from }, index) => {
       const table = from ? tables.find(from) : tables.withId(tableId), column = from ? tables.column(table, from.column) : table?.columns.find((one) => one.columnId === columnId);
       return table && column ? [{ index, table, column, codeName: codeName ?? name }] : [];
@@ -148,7 +150,7 @@ class SqlCells {
   statement(statement: Statement): CellChanges {
     this.read(statement);
     if (!isWrite(statement)) return this.changes;
-    const table = this.target(statement), count = this.event.rowCount;
+    const table = this.target(statement), count = this.count ??= this.onlyOne(statement, table);
     if (!table || !count || statement.verb === 'other') {
       this.toTable(statement, table, count);
       // A trigger can keep the row that should go, and change it.
@@ -158,6 +160,12 @@ class SqlCells {
     else if (statement.verb === 'update') this.update(statement, table, count);
     else this.remove(statement, table, count);
     return this.changes;
+  }
+
+  /** `get()` of better-sqlite3 gives the first row of a write and no count. Another one there cannot be when the query names this one. */
+  private onlyOne(write: Write, table: Table | null): 1 | null {
+    if (this.event.dialect !== 'sqlite' || this.event.rows.length !== 1) return null;
+    return write.lists?.length === 1 || table?.key.length && table.key.every((column) => this.equality(write, table, column)) ? 1 : null;
   }
 
   /** A write whose number of rows is not known. */
@@ -221,7 +229,7 @@ class SqlCells {
 
   /** What VALUES gives a column of its row `index`. When a conflict left rows out, it is not known which. */
   private inserted(write: Write, table: Table, column: string, index: number): Term {
-    if (write.lists?.length !== this.event.rowCount) return 'computed';
+    if (write.lists?.length !== this.count) return 'computed';
     const place = write.columns ? write.columns.indexOf(column) : table.columns.findIndex((one) => one.column === column);
     const term = write.lists?.[index]?.[place], { newId, dialect } = this.event;
     const isLeftOut = !term || isGiven(term) && (term.value === null || term.value === 0 && dialect === 'mysql');
@@ -295,11 +303,11 @@ class SqlCells {
 
   private write(cell: Cell, column: CatalogColumn, term: Term, row: Stored[] | null, write: Write): void {
     const field = row && this.fields.find((one) => one.column === column && !this.isOther(write, one));
-    const back = field ? row[field.index] : undefined;
+    const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
+    // What a trigger made of it, only the result can tell. In SQLite it comes too late for the result.
+    const back = field && !(this.event.dialect === 'sqlite' && isTriggered(column, ...events)) ? row[field.index] : undefined;
     const given = isGiven(term) ? term : undefined;
     const value = isKept(back) ? back : given?.value;
-    // What a trigger made of it, only the result can tell.
-    const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
     const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
     // A row that an INSERT meets may as well be new.
     const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && write.verb === 'update' && !isTriggered(column, 'update') && isExact(term.added, column);
@@ -395,6 +403,8 @@ class SqlCells {
 
   /** Whether the rows of this table stand in the result only once. After a self-join nobody can tell whose value it is. */
   private once(table: Table, statement: Statement): boolean {
+    // SQLite names the tables behind a view, but not how often it joins them.
+    if (this.event.dialect === 'sqlite' && statement.sources.some((ref) => this.find(ref)?.view)) return false;
     return statement.sources.filter((ref) => {
       const found = this.find(ref);
       return found ? found === table : ref.table === table.name.table;
@@ -445,6 +455,7 @@ class SqlCells {
   private held(term: Term, { type, modifier }: CatalogColumn, asked = modifier): Text {
     if (!isGiven(term) || term.value === undefined) return undefined;
     const { value, casts } = term;
+    if (this.event.dialect === 'sqlite' && typeof value === 'number' && isText(type)) return undefined;                       // 5 from the driver is a float there, so '5.0'
     return casts.every((cast, index) => isPlainCast(cast, value, casts[index + 1] ?? type)) ? heldText(value, { type, modifier: asked }, this.timeZone) : undefined;
   }
 }
@@ -453,7 +464,8 @@ class SqlCells {
 export function isOtherState(is: boolean, asked: Text, wanted: Text, type: string): boolean {
   if (asked === undefined) return false;
   if (!is) return asked === wanted;
-  return asked === null ? wanted !== null : type === 'bool' && typeof wanted === 'string' && asked !== wanted;
+  const isFlag = type === 'bool' || type === 'any' && [asked, wanted].every((text) => text === '0' || text === '1');
+  return asked === null ? wanted !== null : isFlag && typeof wanted === 'string' && asked !== wanted;
 }
 
 /** The conflict is one of the primary key, so the row of VALUES has the key of the row in the table. */
