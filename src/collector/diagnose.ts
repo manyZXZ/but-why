@@ -3,6 +3,7 @@ import { isNotFound, onlyReads } from '../shared/rules.js';
 import { sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
+import { inForm } from './stored.js';
 
 export type Diagnosis =
   | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back';
@@ -50,7 +51,7 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
 }
 
 /** "It is already there" is an ordinary answer. */
-export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || isNotFound(code);
+export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || /^SQLITE_CONSTRAINT_(?:UNIQUE|PRIMARYKEY|ROWID)$/.test(code ?? '') || isNotFound(code);
 
 function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-saved' }>['reason'] | null {
   if (request.status! >= 400) return 'error';
@@ -137,7 +138,8 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed }: Found):
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
-  const isShown = (stored: string | null): boolean => stored === read.stored || sameValue(shown.text, stored, shown.locales);
+  const seen = (stored: string | null): Scalar => inForm(stored, read.as) ?? stored;
+  const isShown = (stored: string | null): boolean => stored === read.stored || sameValue(shown.text, seen(stored), shown.locales);
   const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !(holds(stored, read.stored) || isSameMoment(stored, read));
   // What a page does by itself is no surprise to it: the request that read the value changes it too, or an effect counts the visit.
   const quiet = new Set([store.outermost(read.requestId!), ...page.requests.filter(({ clickId }) => clickId === null).map(({ id }) => id)]);
@@ -154,7 +156,7 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
 
   // The page took over a newer value, or the code wrote a list with this item in it. Then the text is a button, a tab or a step of a scale.
   const isHeld = (stored: string | null | undefined): boolean => stored !== undefined && shown.held.some((value) =>
-    (value === null || stored === null ? value === stored : sameValue(String(value), stored, shown.locales)));
+    (value === null || stored === null ? value === stored : sameValue(String(value), seen(stored), shown.locales)));
   if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
 
   // Nothing on the page is this row, so the text may be the name of a filter that the row has left.

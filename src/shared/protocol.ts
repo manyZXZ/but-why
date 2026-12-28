@@ -1,5 +1,7 @@
 export type Scalar = string | number | boolean | null;     // dates are ISO text: with the local offset for `pg`, with Z for Prisma; bigint and decimal are text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
+/** What the code makes of the number in the database: flag: `true` of 1. The others: the date that is so long after 1970. */
+export type ValueForm = 'flag' | 'seconds' | 'ms';
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
@@ -14,6 +16,7 @@ export interface CellRead extends Seen { cell: Cell;
   codeName: string; keyNames: Record<string, string>;        // what the code calls the column and the key columns
   value: Scalar; stored: string | null;                      // what the app saw; what the database holds (storedText)
   fromWrite: boolean;                                        // the value came back from a write, or the request itself wrote it
+  as?: ValueForm;                                            // `value` is in this form, `stored` is not
   no?: number }                                              // sequence number in the history; the page picks a candidate by it
 export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number;    // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
@@ -44,7 +47,7 @@ export type Models = Record<string, { schema: string | null; table: string;
 export interface ColumnName { schema: string | null; table: string; column: string }
 export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: Dialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
-  fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
+  fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
@@ -73,6 +76,7 @@ export type Answer = { id: string } & ({ value: string | null } | { gone: true }
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
+  sqlite(db: object, native: object, options: object): void;                                      // a database of better-sqlite3 was opened. native: the addon's object in it
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
   prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries

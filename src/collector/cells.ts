@@ -1,7 +1,7 @@
-import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, Dialect, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
+import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, Dialect, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
 import type { Equality, Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
-import { heldText, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
+import { heldText, inForm, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
 export const MOST_ROWS = 200;
@@ -121,7 +121,7 @@ const isKept = (value: Stored | undefined): value is Scalar => value === null ||
 /** With IGNORE, MySQL makes the largest number of one that is too large. */
 const LARGEST: Record<string, number> = { int2: 2 ** 15, int4: 2 ** 31, int8: 2 ** 63 };
 
-interface Field { index: number; table: Table; column: CatalogColumn; codeName: string }
+interface Field { index: number; table: Table; column: CatalogColumn; codeName: string; as?: ValueForm }
 export type Text = string | null | undefined;                  // undefined: it cannot be told
 
 class SqlCells {
@@ -143,9 +143,9 @@ class SqlCells {
     this.newId = event.newId === '0' ? undefined : event.newId;
     this.tables = tables;
     this.timeZone = catalog.timeZone;
-    this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from }, index) => {
+    this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from, as }, index) => {
       const table = from ? tables.find(from) : tables.withId(tableId), column = from ? tables.column(table, from.column) : table?.columns.find((one) => one.columnId === columnId);
-      return table && column ? [{ index, table, column, codeName: codeName ?? name }] : [];
+      return table && column ? [{ index, table, column, codeName: codeName ?? name, ...(as && { as }) }] : [];
     });
     const sources = [...query?.statements ?? [], ...query?.inWith ?? []].flatMap((statement) => statement.sources);
     this.named = new Set(sources.filter(({ schema }) => schema !== null).map((ref) => tables.find(ref)));
@@ -253,13 +253,13 @@ class SqlCells {
       for (const [index, row] of this.event.rows.entries()) {
         const rowKey = keyOf(row, index);
         for (const field of fields) {
-          const { column, codeName } = field, value = row[field.index], stored = this.back(value, column), isOther = this.isOther(statement, field);
+          const { column, codeName, as } = field, raw = row[field.index], stored = this.back(raw, column), value = isKept(raw) ? inForm(raw, as) : raw, isOther = this.isOther(statement, field);
           // Without the form Postgres holds, every comparison with this value would be wrong.
           if (!isKept(value) || stored === undefined) continue;
           // There is no `new.column` of a row that is gone, and no `old.column` of a new one.
           if (isOther && value === null && write?.verb !== 'update') continue;
           const key = isOther && isMoved ? null : rowKey;                                        // the old values had the old key
-          this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames: key ? names : {}, value, stored, fromWrite });
+          this.changes.reads.push({ ...this.seen, cell: { ...table.name, key, column: column.column }, codeName, keyNames: key ? names : {}, value, stored, fromWrite, ...(as && { as }) });
         }
       }
     }
@@ -400,13 +400,12 @@ class SqlCells {
 
   private write(cell: Cell, column: CatalogColumn, term: Term, row: Stored[] | null, write: Write): void {
     const field = row && this.fields.find((one) => one.column === column && !this.isOther(write, one));
-    const back = field ? row[field.index] : undefined;
+    const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
+    // What a trigger made of it, only the result can tell. In SQLite not even that: it answers before a trigger changes the row again.
+    const back = field && !(this.dialect === 'sqlite' && isTriggered(column, ...events)) ? row[field.index] : undefined;
     const given = isGiven(term) ? term : undefined;
     const value = isKept(back) ? back : given?.value;
-    // What a trigger made of it, only the result can tell.
-    const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
-    // In SQLite not even that: it answers before a trigger changes the row again.
-    const stored = isKept(back) && !(this.dialect === 'sqlite' && isTriggered(column, ...events)) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
+    const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
     // A row that an INSERT meets may as well be new.
     const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && (write.verb === 'update' || this.hasMet(write)) && !isTriggered(column, 'update') && isExact(term.added, column);
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at, ...(isAdded && { added: term.added }) });

@@ -9,6 +9,7 @@ import { watchClient, watchPool } from './pg.js';
 import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
 import { watchConnection } from './reader.js';
 import { hot, keepSource } from './site.js';
+import { watchSqlite, type Database } from './sqlite.js';
 import { DRIVERS } from './transform.js';
 
 declare global {
@@ -54,6 +55,7 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
       if (Connection) quietly(() => watchConnection(Connection));
     },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
+    sqlite: (db, native, options) => { quietly(() => watchSqlite(db as Database, native as { inTransaction: boolean }, options)); },
     born, run, prismaBorn, prismaMade, prisma: watchPrisma,
     hot: (code) => quietly(() => hot(code)) ?? code,
   };

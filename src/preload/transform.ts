@@ -17,7 +17,7 @@ const queryCreated = patch(/(\[ Symbol \. toStringTag \] = )("QueryPromise")(?= 
   '$1(globalThis.__BUT_WHY__?.born(this), $2)');
 const queryRuns = patch(/(then \( onFulfilled , onRejected \) \{ return\s+)(this \. execute \( \))(?= \. then \()/,
   '$1(globalThis.__BUT_WHY__?.run(this, () => this.execute()) ?? $2)');
-const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "PgSelect" ;)/,
+const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(?:Pg|SQLite)Select" ;)/,
   '$1 #butWhy = globalThis.__BUT_WHY__?.born(this);');
 const drizzleSession = patch(/static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(\w+)Session"/, '').find;
 // In a block of its own: the rest of this minified function may use the name `bw` for something else.
@@ -29,12 +29,16 @@ const prismaCreated = patch(creator, '$1$2=globalThis.__BUT_WHY__?.prismaBorn($2
 // Around it is a function that every client calls in its constructor. Only 5 and 6 may read their address from a variable.
 const prismaMade = patch(new RegExp(`(?<=\\{ )${creator.source}(?=[^]*inlineDatasources)`),
   'const butWhy=globalThis.__BUT_WHY__?.prismaMade?.();$1$2=globalThis.__BUT_WHY__?.prismaBorn($2,butWhy)??$2;');
+// The end of the constructor.
+const sqliteOpened = patch(/(\[ ([\w$]+) \. cppdb \] : \{ value : new\s+[\w$]+ \. Database \([^;]*?\) \} , \. \. \. [\w$]+ \. getters ,? \} \))(?= [;}])/,
+  '$1;globalThis.__BUT_WHY__?.sqlite(this,this[$2.cppdb],options)');
 const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` \) \( require \))/,
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
 const anywhere: [library: string, patch: Patch][] = [
   ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
   ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
+  ['better-sqlite3', sqliteOpened],
 ];
 
 const atEnd: [path: string, code: string][] = [
@@ -46,7 +50,8 @@ const atEnd: [path: string, code: string][] = [
 const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/@prisma\/client\/runtime\/(?:library|binary|client)\.m?js$/, name: 'Prisma', needs: [prismaRuns, prismaCreated] },
   { file: /\/drizzle-orm\/query-promise\.c?js$/, name: 'Drizzle', needs: [queryCreated, queryRuns] },
-  { file: /\/drizzle-orm\/pg-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  { file: /\/drizzle-orm\/(?:pg|sqlite)-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  { file: /\/better-sqlite3\/lib\/database\.js$/, name: 'better-sqlite3', needs: [sqliteOpened] },
 ];
 
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');

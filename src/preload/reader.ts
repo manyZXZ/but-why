@@ -128,7 +128,7 @@ export function tryAgain(db: string): void {
 
 const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
 const sayNoReader = (reason: string): void => say(systemTexts().tool.noReader(reason));
-const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
+export const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
 
 const said = new Set<string>();
 

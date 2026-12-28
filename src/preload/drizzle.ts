@@ -1,18 +1,19 @@
 import { isDeepStrictEqual, types } from 'node:util';
-import type { Models, Stored } from '../shared/protocol.js';
+import type { Models, Stored, ValueForm } from '../shared/protocol.js';
 import { current, isOpen, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
 import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
+import { callFor, dbOfSqlite, preparesFor } from './sqlite.js';
 
 // What this file reads from Drizzle's objects. Drizzle's own types leave most of it out.
-interface Column { name: string; enum?: unknown; getSQLType(): string }
+interface Column { name: string; enum?: unknown; mode?: unknown; getSQLType(): string }
 interface Table { schema: string | undefined; dbName: string; columns: Record<string, Column>;
   relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
 type Send = (...args: unknown[]) => unknown;
 type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]);           // a function: for `pg-proxy`
 interface Session { client: Client; prepareQuery(...args: unknown[]): Prepared }
-interface Prepared { client: Client; fields?: { path: string[] }[]; customResultMapper?: Mapper }
+interface Prepared { client: Client; stmt?: object; fields?: { path: string[]; field: object }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
 interface RelationalQuery { mode: 'many' | 'first'; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
   tableConfig: { tsName: string }; dialect: { casing?: { getColumnCasing(column: Column): string } }; session: Session }
@@ -28,7 +29,7 @@ const kindOf = (value: object): string => (value.constructor as unknown as Recor
 export function born(query: object): undefined {
   quietly(() => {
     const kind = kindOf(query);
-    if (!kind.startsWith('Pg')) return;                      // for another database
+    if (!/^(?:Pg|SQLite)/.test(kind)) return;                // for another database
     calls.set(query, takeCall());
     const prototype = Object.getPrototypeOf(query);
     if (kind === 'PgRaw' || watched.has(prototype) || !prototype._prepare) return;
@@ -88,11 +89,18 @@ function runAs<T>(query: object, fn: () => T): T {
 /** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`. */
 function watchSession(session: Session): void {
   const prototype = Object.getPrototypeOf(session) as Session;
-  if (watched.has(prototype) || !/^(?:NodePg|PgRemote)Session$/.test(kindOf(session))) return;
+  if (watched.has(prototype) || !/^(?:NodePg|PgRemote|BetterSQLite)Session$/.test(kindOf(session))) return;
   watched.add(prototype);
-  const { prepareQuery } = prototype;
+  const { prepareQuery } = prototype, isSqlite = kindOf(session) === 'BetterSQLiteSession';
   prototype.prepareQuery = function (this: Session, ...args) {
-    const prepared = prepareQuery.apply(this, args);
+    const next = args[3] ? preparing : null;
+    let prepared: Prepared;
+    if (isSqlite) preparesFor(() => (next ? callOf(next) : undefined));
+    try {
+      prepared = prepareQuery.apply(this, args);
+    } finally {
+      if (isSqlite) preparesFor(null);
+    }
     quietly(() => {
       const query = preparing;
       preparing = null;
@@ -106,14 +114,19 @@ function watchSession(session: Session): void {
 function watchPrepared(query: object, prepared: Prepared): void {
   const call = calls.get(query);
   if (!call) return;
-  const { client, fields, customResultMapper: mapper } = prepared;
-  prepared.client = typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
+  const { client, stmt, fields, customResultMapper: mapper } = prepared;
+  if (stmt) callFor(stmt, () => callOf(query));
+  else prepared.client = typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
     : { query: (...args) => runAs(query, () => client.query(...args)) };
-  if (fields) call.names = fields.map(({ path }) => path.at(-1)!);
+  if (fields) {
+    call.names = fields.map(({ path }) => path.at(-1)!);
+    if (stmt) call.forms = fields.map(({ field }) => formOf(field));
+  }
   if (!mapper) return;
   const relational = query as RelationalQuery;
   const [row = {}] = [mapper([nothing], () => null)].flat();
   call.names = Object.keys(row as object);
+  if (stmt) call.forms = call.names.map((name) => formOf(relational.schema[relational.tableConfig.tsName]?.columns[name!] ?? {}));
   prepared.customResultMapper = (...args) => {
     const result = mapper(...args);
     quietly(() => sendObjects(relational, result, hasOwnPath(args[0])));
@@ -121,13 +134,25 @@ function watchPrepared(query: object, prepared: Prepared): void {
   };
 }
 
+/** SQLite has neither booleans nor dates, and Drizzle makes them out of numbers. */
+function formOf(column: object): ValueForm | undefined {
+  switch (kindOf(column)) {
+    case 'SQLiteBoolean': return 'flag';
+    case 'SQLiteTimestamp': return (column as Column).mode === 'timestamp' ? 'seconds' : 'ms';
+    default: return undefined;
+  }
+}
+
+/** 'json': nobody can tell from the value of the app what the database holds. */
+const typeOf = (column: Column): string => formOf(column) ?? (/^SQLite(?:TextJson|BlobJson|BlobBuffer|BigInt|CustomColumn)$/.test(kindOf(column)) ? 'json' : column.getSQLType());
+
 // A row without values: whatever is read from it is the same again, and as a list it is empty. Drizzle turns it into the names alone.
 const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
 
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
 function sendObjects(query: RelationalQuery, rows: unknown, ownPath: boolean): void {
   const { client } = query.session;
-  const db = 'connectionParameters' in client ? dbOf(client) : dbOfPool(client);
+  const db = dbOfSqlite(client) ?? ('connectionParameters' in client ? dbOf(client) : dbOfPool(client));
   if (!db) return;                                           // not of `pg`, but an object of the app that only has `query`
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
@@ -155,7 +180,7 @@ function sendModels(db: string, query: RelationalQuery): Models {
 function modelsOf({ schema, tableNamesMap, dialect }: RelationalQuery): Models {
   return Object.fromEntries(Object.entries(schema).map(([name, table]) => [name, { schema: table.schema ?? null, table: table.dbName, fields: [
     ...Object.entries(table.columns).map(([name, column]) => ({ name, column: dialect.casing?.getColumnCasing(column) ?? column.name,
-      kind: column.enum ? 'enum' as const : 'scalar' as const, type: column.getSQLType(), labels: null })),
+      kind: column.enum ? 'enum' as const : 'scalar' as const, type: typeOf(column), labels: null })),
     ...Object.entries(table.relations).flatMap(([name, { referencedTable }]) => {
       const type = tableNamesMap[`${referencedTable[Symbol.for('drizzle:Schema')] ?? 'public'}.${referencedTable[Symbol.for('drizzle:Name')]}`];
       return type ? [{ name, column: name, kind: 'object' as const, type, labels: null }] : [];
