@@ -49,7 +49,7 @@ const postgresOpens = patch(/(function\s+[\w$]+ \( \) \{ )(setTimeout \( ([\w$]+
   '$1globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => $2) : $2', 'CONNECTION_CLOSED');
 const postgresLease = patch(/([\w$]+ \. lease \( (?:'(?:reserve|transaction)'|"(?:reserve|transaction)") , [\w$]+ \))/,
   '(globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => $1) : $1)', 'no_subscribe');
-const postgresClosed = patch(/(([\w$]+) \. closed = [\w$]+ = )([\w$]+)(?= \. connection \()/,
+const postgresClosed = patch(/(([\w$]+) \. closed = [\w$]+ = )([\w$."'\[\]]+)(?= \. connection \()/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.closed($2.backend), $3)', 'CONNECTION_CLOSED');
 const postgresClosed3 = patch(/([\w$]+ = )([\w$."'\[\]]+ \. now \( \))(?= [;,]? [\w$]+ && [\w$]+ \. shared \. retries \+\+)(?<=\b([\w$]+) = \{ pid : null , secret : null \}[^]*?)/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.closed($3), $2)', 'CONNECTION_CLOSED');

@@ -44,7 +44,7 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
 
   test('the app sees the same with and without the tool', async () => {
     const run = async (options) => {
-      await runSql('drop table if exists things; create table things (id int primary key, name text); delete from notes');
+      await runSql('drop table if exists things; create table things (id int primary key, name text); delete from notes; drop publication if exists alltables; create publication alltables for all tables');
       return runScript('postgres-js-behaviour.mjs', { env, ...options });
     };
     const events = [];
@@ -57,7 +57,10 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
     const inserts = events.filter(({ text }) => /^insert into "?things/.test(text));
     assert.deepEqual(inserts.map(({ text }) => text).filter((text) => text.includes('never run')), [], 'what the app never runs does not run');
     assert.deepEqual(inserts.map(({ rowCount, error }) => rowCount ?? error?.code ?? 'several').join(' '),
-      `1 1 1 1 1 2 1 1 1 1 5 5 1 several ${isOld ? '' : '1 '}23505 23505 23505 UNDEFINED_VALUE 08P01 1 1 1 1 1 23505 1 1`, 'each insert once');
+      `1 1 1 1 1 2 1 1 1 1 5 5 1 several ${isOld ? '' : '1 '}23505 23505 23505 UNDEFINED_VALUE 08P01 1 1 1 1 1 23505 1 1 1`, 'each insert once');
+    assert.ok(events.filter(({ t }) => t === 'sql').every(({ text }) => !/replication|publication|pg_type/i.test(text)), 'what the library asks for itself');
+    // The folder of the old version has another name here, so its number cannot be read.
+    assert.deepEqual(events.filter(({ t, name }) => t === 'watching' && name.startsWith('postgres')).map(({ name, known }) => [name, known]), [[isOld ? 'postgres.js' : 'postgres.js 4.4.0', true]]);
   });
 
   test('every way to run a query: its text and values as Postgres gets them, its rows, and the line where it was created', async () => {

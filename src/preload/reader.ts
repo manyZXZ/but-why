@@ -25,7 +25,7 @@ interface Reader { ask: Ask; questions: Questions;
 export interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
 
 export const LIMIT = 2_000;                                  // ms for one query
-export const CONNECT = 5_000;                                // a database far away needs about ten round trips
+const CONNECT = 5_000;                                       // a database far away needs about ten round trips
 const KEEP = 500;                                            // for the other values of a card. No longer: `drop database` waits for it
 const MOST = 3;                                              // connections of our own at once in this process: an app's user is often allowed only a few
 const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm

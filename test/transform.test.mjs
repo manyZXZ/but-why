@@ -105,6 +105,12 @@ const table = [
   ['the text of a file, postgres.js 3', chunk,
     'query.strings = [string]; handler(query) // no_subscribe',
     'query.strings = [string], globalThis.__BUT_WHY__?.postgresJs.file(query, handler); handler(query) // no_subscribe'],
+  ['the end of a connection of postgres.js 3', chunk,
+    'const backend = { pid: null, secret: null }; function closed() { closedTime = performance.now(); hadError && options.shared.retries++ } // CONNECTION_CLOSED',
+    'const backend = { pid: null, secret: null }; function closed() { closedTime = (globalThis.__BUT_WHY__?.postgresJs.closed(backend), performance.now()); hadError && options.shared.retries++ } // CONNECTION_CLOSED'],
+  ['the end of a connection of postgres.js 4', chunk,
+    'connection.closed = closed = Errors.connection("CONNECTION_CLOSED")',
+    'connection.closed = closed = (globalThis.__BUT_WHY__?.postgresJs.closed(connection.backend), Errors).connection("CONNECTION_CLOSED")'],
   ['a hot update of Next.js', runtime,
     'return (0, eval)(`(require) => ${code}`)(require);',
     'return (0, eval)(`(require) => ${globalThis.__BUT_WHY__?.hot(code) ?? code}`)(require);'],
@@ -113,7 +119,7 @@ const table = [
 for (const [name, file, before, after] of table) test(`added text: ${name}`, () => assert.equal(transformSource(file, before), after));
 
 for (const [name, file, before] of table) test(`white space does not matter: ${name}`, () => {
-  const tokens = before.match(/"[^"]*"|`[^`]*`|===|\|\||&&|\?\.|\.{3}|=>|[\w$]+|\S/g);
+  const tokens = before.match(/"[^"]*"|`[^`]*`|===|\+\+|\|\||&&|\?\.|\.{3}|=>|[\w$]+|\S/g);
   const spread = tokens.join('\n\t').replaceAll('return\n\t', 'return  ');
   const tight = tokens.join(' ').replace(/(?<![\w$]) | (?![\w$])/g, '');
   for (const text of [spread, tight]) {
@@ -168,6 +174,16 @@ for (const name of ['postgres', 'postgres-3']) for (const format of ['esm', 'cjs
 test('found in the form Next.js bundles it', () => {
   const chunk = 'class A { static [__TURBOPACK__m__["entityKind"]] = "PgSelect"; }\nclass B { _request(n) {\n  n.otelParentCtx = this._tracingHelper.getActiveContext();\n} }';
   assert.equal(places(transformSource('/p/.next/dev/server/chunks/a.js', chunk)), 2);
+});
+
+test('connections of postgres.js in the form Next.js bundles them', () => {
+  const open = (what) => `globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => ${what}) : ${what}`;
+  const lease = 'pool.lease("transaction", handle)', wait = 'setTimeout(connect, closedTime ? Math.max(0, closedTime + delay - $a__["performance"].now()) : 0)';
+  for (const [before, after] of [[`${lease} // no_subscribe`, `(${open(lease)}) // no_subscribe`],
+    [`function reconnect() { ${wait} } // CONNECTION_CLOSED`, `function reconnect() { ${open(wait)} } // CONNECTION_CLOSED`],
+    ['a.closed = b = $a__["Errors"].connection("CONNECTION_CLOSED")', 'a.closed = b = (globalThis.__BUT_WHY__?.postgresJs.closed(a.backend), $a__["Errors"]).connection("CONNECTION_CLOSED")'],
+    ['c = { pid: null, secret: null }; t = $a__["performance"].now(); e && o.shared.retries++ // CONNECTION_CLOSED',
+      'c = { pid: null, secret: null }; t = (globalThis.__BUT_WHY__?.postgresJs.closed(c), $a__["performance"].now()); e && o.shared.retries++ // CONNECTION_CLOSED']]) assert.equal(transformSource(chunk, before), after);
 });
 
 test('the hot update text passes through hot()', () => {

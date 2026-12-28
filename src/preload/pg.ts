@@ -195,8 +195,7 @@ function askInPool(given: Asked, args: unknown[]): Asked | null {
 }
 
 function answered(client: Client, asked: Asked, error: unknown, result: Result | Result[] | undefined): void {
-  const connection = connectionOf(client);
-  const { db, path } = connection;
+  const connection = connectionOf(client), { db } = connection;
   const { text, params, claim } = asked;
   const { options = '' } = client.connectionParameters;
   if (!error || typeof (error as { severity?: unknown }).severity === 'string') {      // only now is it sure that somebody listens at that address

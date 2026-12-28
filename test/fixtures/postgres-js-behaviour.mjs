@@ -1,5 +1,5 @@
 // Uses postgres.js in every way apps do and prints all they can see of it. The test compares a run with the tool to one without.
-// It needs an empty table: things (id int primary key, name text).
+// It needs the empty tables things and notes (id int primary key, name text), and a publication "alltables".
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { Writable } from 'node:stream';
@@ -175,8 +175,16 @@ await until(() => news.length === 1);
 await unlisten();
 await sql.notify('news', 'two');
 seen.news = news;
-// Without `wal_level = logical` it cannot be had. The error is the same.
-seen.subscribed = await sql.subscribe('*', () => {}).then(({ unsubscribe }) => typeof unsubscribe, ({ message, code }) => [message, code]);
+const changes = [];
+const { unsubscribe } = await sql.subscribe('insert:things', (row, { command, relation }) => changes.push([row, command, relation.table, context.getStore() ?? null]));
+await insert('seen by a subscriber', async (n, name) => shown(await sql`insert into things values (${n}, ${name})`));
+// Postgres itself sometimes sends a change only 10 seconds later, with the tool or without it. The next commit wakes it.
+while (!changes.length) {
+  await sql`select pg_logical_emit_message(true, 'wake', '')`;
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+}
+await unsubscribe();
+seen.changes = changes;
 
 const nowhere = postgres(url.replace(/[^/]*$/, 'nowhere'), { ...options, max: 1 });
 seen['no such database'] = await failed(nowhere`select 1`);

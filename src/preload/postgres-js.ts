@@ -7,7 +7,7 @@ import { bindContext, callNow, current, originOf, runInRequest, takeCall, tick, 
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { beginsElsewhere, failureOf, follow, introduced, MAX_ROWS, statementsOf, stored, tableOf, txWord, zoneOf, type Session } from './pg.js';
-import { addReader, CONNECT, inTime, isFree, LIMIT, noWay, overOneLine, sayNothing, tryAgain, wayThrough, type Ask } from './reader.js';
+import { addReader, inTime, isFree, LIMIT, noWay, overOneLine, sayNothing, tryAgain, wayThrough, type Ask } from './reader.js';
 import { SearchPath } from './search-path.js';
 
 // What this file reads from the objects of postgres.js. In version 3 the text and the types stand in `string` and `statement`, in version 4 in `built`.
