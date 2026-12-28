@@ -1,9 +1,9 @@
 /** Packages that talk to a database in a way the tool cannot see. */
-export const UNWATCHED: readonly string[] = ['pg-native', 'mongodb', 'mongoose', 'ioredis', 'redis',
+export const UNWATCHED: readonly string[] = ['pg-native', 'ioredis', 'redis',
   '@neondatabase/serverless', '@libsql/client', '@supabase/supabase-js'];
 
 /** Libraries that talk to a database for the app and are watched themselves: the name the tool shows, and the package. */
-export const DRIVERS: ReadonlyMap<string, string> = new Map([['pg', 'pg'], ['postgres.js', 'postgres'], ['mysql2', 'mysql2'], ['better-sqlite3', 'better-sqlite3']]);
+export const DRIVERS: ReadonlyMap<string, string> = new Map([['pg', 'pg'], ['postgres.js', 'postgres'], ['mysql2', 'mysql2'], ['better-sqlite3', 'better-sqlite3'], ['MongoDB', 'mongodb']]);
 /** The sessions of Drizzle on them, without the word `Session`. */
 const WATCHED_SESSIONS = /^(?:NodePg|PostgresJs|MySql2|BetterSQLite)$/;
 
@@ -32,6 +32,21 @@ const prismaMade = patch(new RegExp(`(?<=\\{ )${creator.source}(?=[^]*inlineData
 const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` \) \( require \))/,
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
+/** The places in the driver `mongodb`, by the end of the path. An app can have the package under another name, so that does not count. */
+const mongoRuns = patch(/(async\s+function\s+executeOperation \( client , operation , timeoutContext \) \{)([^]*?return\s+await\s+)((?:tryOperation|executeOperationWithRetries) \( operation , \{[^{}]*\} \))( ; \} finally \{ if \([^{}]*\{ await\s+session \. endSession \( \) ; \} \})( \})/,
+  '$1const bw=globalThis.__BUT_WHY__?.mongo(client,operation,require);try{$2[bw?.enter(),$3,bw?.leave()][1]$4}catch(error){bw?.failed(error);throw error;}finally{bw?.done();}$5');
+const mongoSends = patch(/(this \. makeSections \( buffers , command \)[^]*?)(return\s+buffers ;)/, '$1globalThis.__BUT_WHY__?.mongoSent(this.requestId,buffers);$2');
+const mongoGets = patch(/(class\s+OpMsgResponse[^]*?const\s+bin = this \. data \. subarray \([^()]*\) ;)/, '$1globalThis.__BUT_WHY__?.mongoGot(this.responseTo,bin);');
+const mongoCursorMade = patch(/(constructor \( client , namespace , options = \{ \} \) \{ super \( \) ;)/, '$1globalThis.__BUT_WHY__?.mongoCursor(this);');
+const mongoCursorOpens = patch(/(= await\s+)(this \. _initialize \( this \. cursorSession \))/, '$1(globalThis.__BUT_WHY__?.mongoOpens(this),$2)');
+const mongoCursorGoesOn = patch(/(executeOperation \) \( )(this \. cursorClient , getMoreOperation)/, '$1(globalThis.__BUT_WHY__?.mongoMore(this,getMoreOperation),this.cursorClient),getMoreOperation');
+
+const inFiles: { file: RegExp; name: string; needs: Patch[] }[] = [
+  { file: /\/lib\/operations\/execute_operation\.js$/, name: 'MongoDB', needs: [mongoRuns] },
+  { file: /\/lib\/cmap\/commands\.js$/, name: 'MongoDB', needs: [mongoSends, mongoGets] },
+  { file: /\/lib\/cursor\/abstract_cursor\.js$/, name: 'MongoDB', needs: [mongoCursorMade, mongoCursorOpens, mongoCursorGoesOn] },
+];
+
 const anywhere: [library: string, patch: Patch][] = [
   ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
   ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
@@ -47,6 +62,7 @@ const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/@prisma\/client\/runtime\/(?:library|binary|client)\.m?js$/, name: 'Prisma', needs: [prismaRuns, prismaCreated] },
   { file: /\/drizzle-orm\/query-promise\.c?js$/, name: 'Drizzle', needs: [queryCreated, queryRuns] },
   { file: /\/drizzle-orm\/pg-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  ...inFiles,
 ];
 
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');
@@ -66,6 +82,10 @@ export function patchSource(file: string, source: string): { text: string; libra
     const before = text;
     text = text.replace(find, put);
     if (text !== before) libraries.add(library);
+  }
+  for (const { find, put } of inFiles.find(({ file }) => file.test(path))?.needs ?? []) {
+    text = text.replace(find, put);
+    libraries.add('MongoDB');
   }
   if (path.endsWith('/[turbopack]_runtime.js')) text = text.replace(hotUpdate.find, hotUpdate.put);
   const end = atEnd.find(([name]) => path.endsWith(name));

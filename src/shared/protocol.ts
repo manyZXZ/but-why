@@ -70,6 +70,8 @@ export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id:
 /** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. */
 export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
 
+/** One operation of the driver `mongodb`. It runs between `enter` and `leave`. */
+export interface MongoWatch { enter(): void; leave(): void; failed(error: unknown): void; done(): void }
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
@@ -78,5 +80,11 @@ export interface ButWhyGlobal {                             // globalThis.__BUT_
   prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries
   prismaBorn(execute: Function, made?: Record<string, string>): Function;  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;
+  mongo(client: object, operation: object, require: NodeJS.Require): MongoWatch | undefined;        // an operation of the driver `mongodb` begins. require: of the driver's own file
+  mongoSent(id: number, buffers: Uint8Array[]): void;       // the driver has made this message
+  mongoGot(id: number, bytes: Uint8Array): void;            // the document in the answer to the message `id`
+  mongoCursor(cursor: object): void;                        // a cursor was made
+  mongoOpens(cursor: object): void;                         // the operation that begins in this moment opens it
+  mongoMore(cursor: object, operation: object): void;       // this operation gets its next documents
   hot(code: string): string;                                // the text of a module that Next.js replaces while it runs
 }

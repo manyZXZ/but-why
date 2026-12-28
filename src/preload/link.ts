@@ -60,6 +60,17 @@ export function send(event: AppEvent): void {
   deliver();
 }
 
+/** The same for an event about which the tool still asks something. It goes out in its place, and so do all that come after it. `better` must come to an end by itself. */
+export function sendLater(event: AppEvent, better: Promise<AppEvent>): void {
+  if (!target || !isOn()) return;
+  const settle = waiting.hold(event);
+  const end = (known?: AppEvent): void => {
+    settle(known);
+    if (target && isOn()) deliver();
+  };
+  beforeEnd(better.then(end, () => end()));
+}
+
 function lastingKey(event: AppEvent): string | null {
   return event.t === 'catalog' || event.t === 'models' || event.t === 'gone' ? `${event.t} ${event.db}` : event.t === 'watching' ? `watching ${event.name}` : null;
 }
@@ -121,7 +132,7 @@ function deliver(): void {
 
 /** Whether everything that was sent so far has arrived. Waits for it, but not without a collector, and never longer than `HASTE`. */
 export async function delivered(): Promise<boolean> {
-  if (!delivery || lost) return !lost;
+  if ((!delivery && !waiting.isHeld) || lost) return !lost;
   return new Promise<boolean>((resolve) => {
     waiting.push(() => resolve(true));
     setTimeout(() => resolve(false), HASTE).unref();
@@ -212,6 +223,7 @@ export async function askCollector(to: Target, path: string, options: http.Reque
 /** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
 function lastWords(): void {
   if (!target || !eventLine.isOpen(target)) return;
+  waiting.release();
   waiting.dropReads(LAST);
   const parts: Buffer[] = [];
   while (waiting.length) {

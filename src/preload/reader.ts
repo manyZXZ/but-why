@@ -22,7 +22,7 @@ export interface Questions {
 interface Reader { ask: Ask; questions: Questions;
   told: Promise<void> }                                      // the last catalog that was asked for
 /** A connection of our own. `close(true)`: at once, also in the middle of a question. `isOwed`: the last question has no answer yet, and until then nobody can close it. */
-interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
+export interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
 
 const LIMIT = 2_000;                                         // ms for one query
 const CONNECT = 5_000;                                       // a database far away needs about ten round trips
@@ -128,7 +128,7 @@ export function tryAgain(db: string): void {
 
 const say = (line: string): void => { process.stderr.write(`but-why: ${line}\n`); };
 const sayNoReader = (reason: string): void => say(systemTexts().tool.noReader(reason));
-const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
+export const noWay = (reason: string): Error => Object.assign(new Error(reason), { code: NO_WAY });
 
 const said = new Set<string>();
 
@@ -353,7 +353,7 @@ function silenceOf(db: string): Silence {
 }
 
 /** One question after the other over one connection. It opens when it is needed, and closes after an error or when nobody asks for `keep` ms. `holds`: it keeps the app alive. */
-function overOneLine(open: () => Line, holds = false, silence: Silence = { questions: 0, rests: false }): Ask {
+export function overOneLine(open: () => Line, holds = false, silence: Silence = { questions: 0, rests: false }): Ask {
   let line: ReturnType<typeof inTurn> | undefined;
   let quiet: NodeJS.Timeout | undefined;
   let last: Promise<unknown> = Promise.resolve();

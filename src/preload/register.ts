@@ -5,6 +5,7 @@ import { quietly } from './guard.js';
 import { watchHttp } from './http.js';
 import { send } from './link.js';
 import { installLoader, type Loaded } from './loader.js';
+import { cursorGoesOn, cursorMade, cursorOpens, messageGot, messageSent, watchOperation } from './mongo.js';
 import { watchClient, watchPool } from './pg.js';
 import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
 import { watchConnection } from './reader.js';
@@ -39,7 +40,7 @@ function loaded({ file, libraries, unwatched }: Loaded): void {
 /** "pg 8.23.1". A library inside a compiled file has no version that could be read. */
 function withVersion(library: string, file: string): string {
   // `pg-pool` has a version of its own; the one that counts is that of `pg` beside it.
-  const [folder] = /^.*[\\/]node_modules[\\/](?:pg(?=(?:-pool)?[\\/])|(?:drizzle-orm|postgres|mysql2|better-sqlite3)(?=[\\/]))/.exec(file) ?? [];
+  const [folder] = /^.*[\\/]node_modules[\\/](?:pg(?=(?:-pool)?[\\/])|(?:drizzle-orm|postgres|mysql2|better-sqlite3|mongodb|mongoose)(?=[\\/]))/.exec(file) ?? [];
   try {
     return folder ? `${library} ${JSON.parse(readFileSync(`${folder}/package.json`, 'utf8')).version}` : library;
   } catch {
@@ -55,6 +56,12 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
     },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
     born, run, prismaBorn, prismaMade, prisma: watchPrisma,
+    mongo: (client, operation, require) => quietly(() => watchOperation(client, operation, require)),
+    mongoSent: (id, buffers) => { quietly(() => messageSent(id, buffers)); },
+    mongoGot: (id, bytes) => { quietly(() => messageGot(id, bytes)); },
+    mongoCursor: (cursor) => { quietly(() => cursorMade(cursor)); },
+    mongoOpens: (cursor) => { quietly(() => cursorOpens(cursor)); },
+    mongoMore: (cursor, operation) => { quietly(() => cursorGoesOn(cursor, operation)); },
     hot: (code) => quietly(() => hot(code)) ?? code,
   };
   watchHttp();
