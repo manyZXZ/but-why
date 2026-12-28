@@ -22,6 +22,7 @@ const KEEP = 500;                                            // for the other va
 const MOST = 3;                                              // connections of our own at once in this process: an app's user is often allowed only a few
 const NO_WAY = 'no way';                                     // the code of an error that comes again each time: a second connection cannot be had, or does harm
 const LATE = 'late';                                         // of an error that is no answer: the time was up
+const RESTS = 'rests';                                       // of the same error when nobody was asked, so it is no attempt
 const PATIENCE = 5;                                          // attempts without an answer
 const AGAIN = 7_000;                                         // ms until a connection that owes an answer is asked again. Longer than all of them together, two seconds each, can hold an app
 const REST = 120_000;                                        // ms after five questions without an answer. PgBouncer lets nobody wait longer, unless it is told to
@@ -352,7 +353,7 @@ function overOneLine(open: () => Line, holds = false, silence: Silence = { quest
       kept.delete(giveUp);
       if (silence.rests) {
         hangUp(true);
-        throw late(LIMIT);
+        throw Object.assign(late(LIMIT), { code: RESTS });
       }
       if (line && !line.isOpen()) hangUp(true);
       const wasOpen = line !== undefined;

@@ -232,10 +232,25 @@ describe('the reader', { concurrency: 3 }, () => {
       const app = await start(t, await startPooler(t, (await database(t)).url), { NODE_OPTIONS: `${FAST_CLOCK} ${NODE_OPTIONS}` });
       await app.get('/coins');
       const waits = [10_000, 20_000, 40_000];                // the first one is 5000
-      assert.deepEqual(await waitsUntil(app, 40_000), waits);
-      await app.get('/disconnect');
-      await app.get('/coins');
-      assert.deepEqual(await waitsUntil(app, 60_000), [...waits, ...waits, 60_000]);
+      if (version === 7) {
+        assert.deepEqual(await waitsUntil(app, 40_000), waits);
+        await app.get('/disconnect');
+        await app.get('/coins');
+        assert.deepEqual(await waitsUntil(app, 60_000), [...waits, ...waits, 60_000]);
+        return;
+      }
+      // With 5 and 6 the tool rests after five questions, and what it does not ask while it rests is no attempt. Only after the fifth one does a new connection begin anew.
+      await waitsUntil(app, 40_000);
+      const all = () => [...app.output.join('').matchAll(/^waits (\d+)$/gm)].map(([, ms]) => Number(ms));
+      await until(async () => {
+        await app.get('/disconnect');
+        await app.get('/coins');
+        return all().lastIndexOf(10_000) > 0;
+      }, 'the first new attempt');
+      const before = all().slice(0, all().lastIndexOf(10_000)), rests = before.filter((ms) => ms === 120_000);
+      assert.ok(rests.length > 1 && rests.length <= 5, `${rests.length} rests`);
+      const attempts = before.filter((ms) => ms !== 120_000);
+      assert.deepEqual(attempts, [...waits, ...attempts.slice(3).fill(60_000)]);
     });
 
     test('a locked table keeps neither a question in the database nor the app alive', async (t) => {

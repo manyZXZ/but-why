@@ -42,7 +42,9 @@ const SOON = `--import "data:text/javascript,${`
   import { syncBuiltinESMExports } from 'node:module';
   const { setTimeout } = timers;
   globalThis.later = [];
-  timers.setTimeout = (run, ms, ...rest) => ms === 120000 ? setTimeout(() => later.push(run), 0) : setTimeout(run, ms > 5000 ? ms / 50 : ms, ...rest);
+  globalThis.waited = [];
+  timers.setTimeout = (run, ms, ...rest) => ms === 120000 ? setTimeout(() => later.push(run), 0)
+    : setTimeout(() => { waited.push(ms); run(...rest); }, ms > 5000 ? ms / 50 : ms);
   syncBuiltinESMExports();`.replaceAll(/\s+/g, '%20')}"`;
 
 /** Another way to this Postgres, open only to those who ask for TLS. */
@@ -224,6 +226,17 @@ describe('many clients', { concurrency: 3 }, () => {
       await call('later');
       assert.deepEqual(await known.now(), { stored: '100' });
       await until(() => !gate.open, 'the end of our connections');
+    });
+
+    if (version !== 7) test('a database that is silent from the start of the app and wakes up while the tool rests: its values have a source, without a new connection of the app', async (t) => {
+      const { gate, coins, call } = await start(t, (gate) => [urlOf(0, gate.url)], { NODE_OPTIONS: `${watchedEnv({}, folder).NODE_OPTIONS} ${SOON}` });
+      gate.mute = 'questions';
+      await call('coins', { client: 'one', to: 0 });
+      await until(async () => await call('resting') === '1', 'the end of the questions', 60_000);
+      await until(async () => JSON.parse(await call('waited')).includes(40_000), 'the wait before the fifth attempt');
+      gate.answer();
+      await call('later');
+      assert.deepEqual(await (await coins('one')).now(), { stored: '100' });
     });
 
     // The engine of 5 and 6 cannot let go of a connection that owes an answer, also when it says that it has disconnected.

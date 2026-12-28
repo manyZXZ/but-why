@@ -48,7 +48,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Nothing is shown of a database on PGlite, such as the one `prisma dev` starts: a second connection can make queries of your app fail there. The terminal says so.
 - A database that does not answer the tool is asked five times, then not again until your app has a new connection to it.
 - The tool has at most three connections of its own in a process, plus those a silent database never answers: Prisma 5 and 6 cannot close them.
-- With Prisma 5 and 6, a database that let the tool in and left five questions unanswered is asked at most once every two minutes. Until then its cards say that it did not answer.
+- With Prisma 5 and 6, a database that let the tool in and left five questions unanswered is asked at most once every two minutes. Until then its cards say that it did not answer. If it was silent from the start of your app, its values can have no source for up to three minutes after it wakes up.
 - `select f()` where `f` writes leaves no trace.
 - A change of a foreign key by `connect`, `disconnect` or `connectOrCreate` is not tied to its column.
 - With Prisma, a many-to-many relation with a name of its own says "maybe" for both rows. Connecting a one-to-one from the child's side does not name the child that loses its parent. A relation that points at a unique column other than the key can name the wrong foreign key as "maybe".
