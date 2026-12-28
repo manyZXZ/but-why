@@ -12,7 +12,7 @@ export const isText = (type: string): boolean => TEXTS.has(type) || type === 'bp
 const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
 
 const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
-const digitsOf = (value: Scalar) => String(value).replace(/e.*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
+const digitsOf = (value: Scalar) => String(value).replace(/e[^]*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
 /** SQLite keeps whole numbers of 64 bits, and 15 digits of any other number that it reads from a text. */
 const isCut = (text: string) => digitsOf(text) > 15 && decimal(text) !== undefined && !(isWhole(text) && BigInt.asIntN(64, BigInt(text)) === BigInt(text));
 
@@ -87,7 +87,7 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
 /** Plain digits, without an exponent and without zeros at the ends. */
 function decimal(text: string): string | undefined {
   if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
-  const [, sign, whole = '', rest = '', exponent = '0'] = /^\s*([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d+))?\s*$/i.exec(text) ?? [];
+  const [, sign, whole = '', rest = '', exponent = '0'] = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?\s*$/i.exec(text) ?? [];
   const shift = Number(exponent), digits = whole + rest;
   if (!digits || Math.abs(shift) > 1000) return undefined;
   const point = whole.length + shift;
@@ -113,7 +113,7 @@ const special = (text: string) => /nan/i.test(text) ? 'NaN' : text.includes('-')
 
 function float(text: string, single: boolean): string | undefined {
   if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
-  if (!/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
+  if (!/^\s*[+-]?(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
   // Prisma 5 and 6 keep only so many digits, when they read and when they write.
   return String(single ? rounded(Math.fround(Number(text)), 7) : rounded(Number(text), 16));
 }

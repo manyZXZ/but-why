@@ -6,8 +6,8 @@ import { otherCatalog } from './support/truth.mjs';
 
 const ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const mysql = otherCatalog('mysql', { 'users+': 'id varchar(36)*~, name text~, coins int4, active bool, updated_at timestamp(3)^', items: 'id int4*!, name text~, n int4', 'members+': 'team_id int4*, user_id int4*, role text~',
-  kinds: 'id int4*, kind enum~, code varchar(3)~, day date' });
-const sqlite = marked(otherCatalog('sqlite', { 'users+': 'id text*, name text, coins int8, active int8', items: 'id int8*!, name text, n int8, twice int8=n', logs: 'note text', codes: 'id text*, n int8', everything: 'n int8' }), 'everything', 'view');
+  kinds: 'id int4*, kind enum~, code varchar(3)~, day date', wide: 'id int8*, big int8, note text~, price float8, at timestamp' });
+const sqlite = marked(otherCatalog('sqlite', { 'users+': 'id text*, name text, coins int8, active int8', items: 'id int8*!, name text, n int8, twice int8=n', logs: 'note text', codes: 'id text*, n int8', loose: 'id int8*!, whole any, plain blob, ö int8, Ö int8', everything: 'n int8' }), 'everything', 'view');
 
 /** The event of a statement that worked. `columns`: 'users.coins, count' in result order, a name without a table is computed. */
 function eventOf(dialect, text, params, { columns = '', rows = [], count = rows.length, ...more } = {}) {
@@ -120,4 +120,13 @@ test('a table that the catalog does not have yet', async () => {
   assert.equal(await known('mysql', 'update ITEMS set n = 1', mysql), true);
   assert.equal(await known('mysql', 'update things set n = 1', mysql), false);
   assert.equal(await known('sqlite', 'delete from [Items]', sqlite), true);
+});
+
+test('a long constant in the text takes no time', async () => {
+  const long = 40_000, constants = [`${'1'.repeat(long)}x`, `${'e'.repeat(long)}\n1`, `1.${'1'.repeat(long)}x`, `${' '.repeat(long)}x`, `${'1e'.repeat(long)}\n`];
+  for (const constant of constants) for (const [dialect, table, column, from] of [['sqlite', 'loose', 'whole', sqlite], ['mysql', 'wide', 'price', mysql], ['mysql', 'wide', 'big', mysql], ['mysql', 'wide', 'at', mysql]]) {
+    const start = performance.now();
+    await sqlCells(eventOf(dialect, `update ${table} set ${column} = '${constant}' where id = 1`, [], { count: 1 }), from);
+    assert.ok(performance.now() - start < 300, `${dialect} ${column}: ${(performance.now() - start).toFixed()} ms for ${JSON.stringify(constant.slice(0, 5))}`);
+  }
 });
