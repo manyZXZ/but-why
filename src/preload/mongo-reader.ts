@@ -111,6 +111,7 @@ function openLine(way: Way): Line {
       ...(autoSelectFamily !== undefined && { autoSelectFamily }), ...(localAddress && { localAddress }) });
     socket = own.unref();
     await once(own, 'connect');
+    own.unref();                                             // Node tries each address of a name with a new handle
     connection = await driver.connect({ ...options, existingSocket: own, id: 'but-why', generation: 0, cancellationToken: undefined, mongoLogger: undefined, monitorCommands: false,
       compressors: undefined, connectionType: undefined, socketTimeoutMS: 0 });
     if (isClosed) connection.destroy();

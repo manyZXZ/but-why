@@ -256,11 +256,13 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
     assert.ok(tries <= 3, `${tries} connections for ${count} writes`);
   });
 
-  for (const MONGODB of ['mongodb', 'mongodb-8']) test(`a script ends as soon as without the tool, and all that it did is told: ${MONGODB}`, async () => {
+  // `localhost` has two addresses, and the first one may lead nowhere.
+  for (const [MONGODB, host] of [['mongodb', '127.0.0.1'], ['mongodb', 'localhost'], ['mongodb-8', '127.0.0.1']]) test(`a script ends as soon as without the tool, and all that it did is told: ${MONGODB}, ${host}`, async () => {
+    await mongo.db(`short-${MONGODB}`).dropDatabase();
     const users = mongo.db(`short-${MONGODB}`).collection('users');
     await users.createIndex({ name: 1 }, { unique: true });
     await users.insertOne({ _id: 1, name: 'a', coins: 0 });
-    const run = async (options) => { const { coins, end } = await runScript('mongo-short.mjs', { env: { MONGODB, DATABASE_URL: mongo.url(`short-${MONGODB}`) }, ...options }); return { coins, ms: Date.now() - end }; };
+    const run = async (options) => { const { coins, end } = await runScript('mongo-short.mjs', { env: { MONGODB, DATABASE_URL: mongo.url(`short-${MONGODB}`).replace('127.0.0.1', host) }, ...options }); return { coins, ms: Date.now() - end }; };
     assert.equal((await run({})).coins, 1);
     let best = Infinity;                                      // a busy machine can be slow by itself
     for (let n = 0; n < 6 && best > 400; n++) {
