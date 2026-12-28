@@ -12,9 +12,12 @@ export const isText = (type: string): boolean => TEXTS.has(type) || type === 'bp
 const PLAIN_ADDRESS = /^(0|[1-9]\d*)(\.(0|[1-9]\d*)){3}(\/[1-9]?\d)?$/;
 
 const isWhole = (value: Scalar) => /^\s*[+-]?\d+\s*$/.test(String(value));
-const digitsOf = (value: Scalar) => String(value).replace(/e.*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
+const digitsOf = (value: Scalar) => String(value).replace(/e[^]*$/i, '').replace(/^[^1-9]+|\D/g, '').length;
 /** SQLite keeps whole numbers of 64 bits, and 15 digits of any other number that it reads from a text. */
 const isCut = (text: string) => digitsOf(text) > 15 && decimal(text) !== undefined && !(isWhole(text) && BigInt.asIntN(64, BigInt(text)) === BigInt(text));
+
+/** SQLite makes 0 or infinity of most of them. */
+const HAS_LONG_EXPONENT = /^\s*[+-]?[\d.]+e[+-]?\d{3,}\s*$/i;
 
 /** What `models` calls these forms, where a type would stand. */
 export const formOf = (type: string): ValueForm | undefined => (type === 'flag' || type === 'seconds' || type === 'ms' ? type : undefined);
@@ -36,7 +39,7 @@ export function heldText(value: Scalar, { type, modifier = -1 }: Pick<CatalogCol
   if (value !== null && (!HAS_ONE_FORM.has(type) || type === 'inet' && !PLAIN_ADDRESS.test(String(value)))) return undefined;
   // MySQL makes 2005 of 5, and rounds in a way of its own for a FLOAT(7, 3).
   if (value !== null && (type === 'year' && !(Number(value) > 1900) || /^float8?$/.test(type) && modifier >= 0)) return undefined;
-  if (type === 'any' && typeof value === 'string' && isCut(value)) return undefined;
+  if (type === 'any' && typeof value === 'string' && (isCut(value) || HAS_LONG_EXPONENT.test(value))) return undefined;
   return storedText(value, type, timeZone, modifier);
 }
 
@@ -90,7 +93,7 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
 /** Plain digits, without an exponent and without zeros at the ends. */
 function decimal(text: string): string | undefined {
   if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
-  const [, sign, whole = '', rest = '', exponent = '0'] = /^\s*([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d+))?\s*$/i.exec(text) ?? [];
+  const [, sign, whole = '', rest = '', exponent = '0'] = /^\s*([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?\s*$/i.exec(text) ?? [];
   const shift = Number(exponent), digits = whole + rest;
   if (!digits || Math.abs(shift) > 1000) return undefined;
   const point = whole.length + shift;
@@ -116,7 +119,7 @@ const special = (text: string) => /nan/i.test(text) ? 'NaN' : text.includes('-')
 
 function float(text: string, type: string): string | undefined {
   if (/^\s*(nan|[+-]?inf(inity)?)\s*$/i.test(text)) return special(text);
-  if (!/^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
+  if (!/^\s*[+-]?(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?\s*$/i.test(text)) return undefined;
   // Prisma 5 and 6 keep only so many digits, when they read and when they write.
   return String(type === 'float8' ? rounded(Number(text), 16) : rounded(Math.fround(Number(text)), type === 'float' ? 6 : 7));
 }

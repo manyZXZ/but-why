@@ -573,10 +573,10 @@ class Reader {
 
   private number(text: string): Given {
     if (text.length > 100) return { value: undefined, casts: [] };
-    const isWhole = /^-?\d+$/.test(text), plain = isWhole ? String(BigInt(text)) : text;
+    const isWhole = /^-?\d+$/.test(text), plain = plainNumber(text), short = Number(plain);
     // SQLite makes a float of what is not whole, and both do with an exponent. As a text it looks different then.
     const isFloat = /e/i.test(text) || !this.isMysql && (!isWhole || BigInt(text) !== BigInt.asIntN(64, BigInt(text)));
-    return { value: String(Number(plain)) === plain ? Number(plain) : plain, casts: isFloat ? ['float8'] : [] };
+    return { value: String(short) === plain && !(isWhole && !Number.isSafeInteger(short)) ? short : plain, casts: isFloat ? ['float8'] : [] };
   }
 
   /** The type of Postgres that does the same to a value. With `()`: one that can cut it. */
@@ -664,12 +664,18 @@ class Reader {
 
 const isGiven = (term: Term): term is Given => typeof term === 'object' && 'casts' in term;
 
-/** At most two of each. */
-function fewer(sources: Source[]): Source[] {
+/** A number without an exponent as MySQL writes it into a text: `.5` is 0.5, `5.` is 5, and `1.50` stays. */
+function plainNumber(text: string): string {
+  const [all, sign, whole, rest] = /^(-?)0*(\d*)(?:\.(\d*))?$/.exec(text) ?? [];
+  return all === undefined ? text : `${/[1-9]/.test(all) ? sign : ''}${whole || '0'}${rest ? `.${rest}` : ''}`;
+}
+
+/** At most two of each: a query can use another one twice, that one a third one twice, and so on. */
+export function fewer(sources: Source[]): Source[] {
   const seen = new Map<string, number>();
   if (sources.length < 3) return sources;
-  return sources.filter(({ schema, table, mixed }) => {
-    const name = JSON.stringify([schema, table, mixed]), count = (seen.get(name) ?? 0) + 1;
+  return sources.filter(({ schema, table, written, mixed }) => {
+    const name = JSON.stringify([schema, table, written, mixed]), count = (seen.get(name) ?? 0) + 1;
     seen.set(name, count);
     return count <= 2;
   });

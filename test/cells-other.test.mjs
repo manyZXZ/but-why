@@ -6,8 +6,8 @@ import { otherCatalog } from './support/truth.mjs';
 
 const ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const mysql = otherCatalog('mysql', { 'users+': 'id varchar(36)*~, name text~, coins int4, active bool, updated_at timestamp(3)^', items: 'id int4*!, name text~, n int4', 'members+': 'team_id int4*, user_id int4*, role text~',
-  kinds: 'id int4*, kind enum~, code varchar(3)~, day date' });
-const sqlite = marked(otherCatalog('sqlite', { 'users+': 'id text*, name text, coins int8, active int8', items: 'id int8*!, name text, n int8, twice int8=n', logs: 'note text', codes: 'id text*, n int8', everything: 'n int8' }), 'everything', 'view');
+  kinds: 'id int4*, kind enum~, code varchar(3)~, day date', wide: 'id int8*, big int8, note text~, price float8, at timestamp' });
+const sqlite = marked(otherCatalog('sqlite', { 'users+': 'id text*, name text, coins int8, active int8', items: 'id int8*!, name text, n int8, twice int8=n', logs: 'note text', codes: 'id text*, n int8', loose: 'id int8*!, whole any, plain blob, ö int8, Ö int8', everything: 'n int8' }), 'everything', 'view');
 
 /** The event of a statement that worked. `columns`: 'users.coins, count' in result order, a name without a table is computed. */
 function eventOf(dialect, text, params, { columns = '', rows = [], count = rows.length, ...more } = {}) {
@@ -72,6 +72,18 @@ check('mysql', mysql, [
   // What the column makes of it
   ['update kinds set code = ?, kind = 2, day = ? where id = 1', [12, '2026-12-28'], { count: 1 }, { writes: ['kinds.1.code 12', 'kinds.1.kind ? 2', 'kinds.1.day 2026-12-28'] }],
   ['update users set active = 1 where id = ?', [ID], { count: 1, catalog: marked(mysql, 'users', 'onUpdate', false) }, { writes: [`users.${ID}.active true`] }],
+  // A UUID in capitals finds the one in small letters
+  ['update users set coins = 5 where id = ?', [ID.toUpperCase()], { count: 1 }, { tables: ['change users coins,updated_at 1'] }],
+  // JavaScript shows 2 ** 60 as 1152921504606847000. A prepared statement sends the number itself, and MySQL writes one from 1e15 on with an exponent into a text
+  ['update wide set big = ?, note = ?, price = ? where id = 1', [2 ** 60, 1e15, 2 ** 60], { count: 1 }, { writes: ['wide.1.big ? 1152921504606847000', 'wide.1.note ? 1000000000000000', 'wide.1.price 1152921504606847000'] }],
+  ['update wide set price = 1 where id = ?', [2 ** 60], { count: 1 }, { tables: ['change wide price 1'] }],
+  ['update wide set big = 1152921504606847000, note = 1e15 where id = 9007199254740993', [], { count: 1 }, { writes: ['wide.9007199254740993.big 1152921504606847000', 'wide.9007199254740993.note ? 1e15'] }],
+  // MySQL writes a constant into a text in a way of its own
+  ...[['.5', '0.5'], ['-.5', '-0.5'], ['5.', '5'], ['00.50', '0.50'], ['-0.0', '0.0'], ['1.50', '1.50'], ['007', '7'], ['0', '0'], ['-0', '0'], ['12345678901234567890', '12345678901234567890']]
+    .map(([number, text]) => [`update wide set note = ${number} where id = 1`, [], { count: 1 }, { writes: [`wide.1.note ${text}`] }]),
+  // It moves a time with an offset into the time zone of the session. A date of the app comes with one too, and goes without it
+  ['update wide set at = ? where id = 1', ['2026-12-28 10:00:00+05:00'], { count: 1 }, { writes: ['wide.1.at ? 2026-12-28 10:00:00+05:00'] }],
+  ['update wide set at = ? where id = 1', ['2026-12-28T10:00:00.000+03:00'], { count: 1 }, { writes: ['wide.1.at 2026-12-28 10:00:00.000'] }],
   ['truncate table items', [], { count: 0 }, { tables: ['change items * ?'] }],
   ['call pay(1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
   ['select n from items where id = 1 union select user_id from members', [], { columns: 'n', rows: [[1]] }, {}],
@@ -84,6 +96,15 @@ check('sqlite', sqlite, [
   ['update users set coins = :coins where id = :id', [5, 'u1'], { count: 1, names: ['coins', 'id'] }, { writes: ['users.u1.coins 5'] }],
   ['update users set name = ? where id = ?', [5, 'u1'], { count: 1 }, { writes: ['users.u1.name ? 5'] }],
   ['update users set coins = 1 where id = ?', [5], { count: 1 }, { tables: ['change users coins 1'] }],
+  // better-sqlite3 hands over the number itself, and JavaScript shows 2 ** 60 as 1152921504606847000
+  ['update loose set whole = ?, plain = ? where id = 1', [2 ** 60, 2 ** 60], { count: 1 }, { writes: ['loose.1.whole ? 1152921504606847000', 'loose.1.plain ? 1152921504606847000'] }],
+  ['update loose set whole = 1 where id = ?', [2 ** 60], { count: 1 }, { tables: ['change loose whole 1'] }],
+  ['update loose set whole = 1152921504606847000, plain = .5 where id = 9007199254740993', [], { count: 1 }, { writes: ['loose.9007199254740993.whole 1152921504606847000', 'loose.9007199254740993.plain 0.5'] }],
+  // A text that looks like a number becomes one, and one like this is too large or too small for any
+  ['update loose set whole = ?, plain = ? where id = 1', ['12e4567', '12e4567'], { count: 1 }, { writes: ['loose.1.whole ? 12e4567', 'loose.1.plain 12e4567'] }],
+  ['update loose set whole = ? where id = 1', ['1e-400'], { count: 1 }, { writes: ['loose.1.whole ? 1e-400'] }],
+  // Only letters from A to Z are the same in any case
+  ['update loose set "Ö" = 5 where id = 1', [], { count: 1 }, { writes: ['loose.1.Ö 5'] }],
   // get() of better-sqlite3 gives one row and no count
   ['update users set coins = 5 where id = ? returning coins', ['u1'], { columns: 'users.coins', rows: [[5]], count: null }, { writes: ['users.u1.coins 5'], reads: ['users.u1.coins 5'] }],
   ['update users set coins = 5 returning coins', [], { columns: 'users.coins', rows: [[5]], count: null }, { reads: ['users.null.coins 5'], tables: ['change users coins ?'] }],
@@ -122,4 +143,13 @@ test('a table that the catalog does not have yet', async () => {
   assert.equal(await known('mysql', 'update ITEMS set n = 1', mysql), true);
   assert.equal(await known('mysql', 'update things set n = 1', mysql), false);
   assert.equal(await known('sqlite', 'delete from [Items]', sqlite), true);
+});
+
+test('a long constant in the text takes no time', async () => {
+  const long = 40_000, constants = [`${'1'.repeat(long)}x`, `${'e'.repeat(long)}\n1`, `1.${'1'.repeat(long)}x`, `${' '.repeat(long)}x`, `${'1e'.repeat(long)}\n`];
+  for (const constant of constants) for (const [dialect, table, column, from] of [['sqlite', 'loose', 'whole', sqlite], ['mysql', 'wide', 'price', mysql], ['mysql', 'wide', 'big', mysql], ['mysql', 'wide', 'at', mysql]]) {
+    const start = performance.now();
+    await sqlCells(eventOf(dialect, `update ${table} set ${column} = '${constant}' where id = 1`, [], { count: 1 }), from);
+    assert.ok(performance.now() - start < 300, `${dialect} ${column}: ${(performance.now() - start).toFixed()} ms for ${JSON.stringify(constant.slice(0, 5))}`);
+  }
 });

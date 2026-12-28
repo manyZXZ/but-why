@@ -46,7 +46,7 @@ export class Tables {
 
   /** The column with this name. Only Postgres tells `Name` from `name`. */
   column(table: Table | null | undefined, name: string): CatalogColumn | undefined {
-    return table?.columns.find(({ column }) => column === name || this.catalog.dialect !== undefined && column.toLowerCase() === name.toLowerCase());
+    return table?.columns.find(({ column }) => column === name) ?? (this.catalog.dialect && table?.columns.find(({ column }) => column.toLowerCase() === name.toLowerCase()));
   }
 
   /** Whether a text means this table by this name. */
@@ -111,13 +111,15 @@ const FIRST_OWN_ID = 16_384;
 const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
 
 const looksLikeWrite = (text: string) => /^(?:\s|--.*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(insert|update|delete|merge|replace)\b/i.test(text);
-/** A text that nobody writes in other letters: it has none, or a program made it, as it makes a UUID, a CUID or a Nano ID. */
-const hasOneSpelling = (text: string) => /^[!-@[-`{-~]*$/.test(text) || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(text) || /^(?=.*\d)[a-z\d]{20,}$/i.test(text) || /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w-]{21}$/.test(text);
+/** A text that nobody writes in other letters: it has none, or a program made it, as it makes a UUID, a CUID or a Nano ID. Some programs write a UUID in capitals, and others then make small ones of them. */
+const hasOneSpelling = (text: string) => /^[!-@[-`{-~]*$/.test(text) || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(text) || /^(?=.*\d)[a-z\d]{20,}$/i.test(text) || /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w-]{21}$/.test(text);
 /** Whether a column that is equal to this value holds it in the same letters. To `citext` others are equal too, and in MySQL to nearly every text. */
 export const isSpelled = ({ type, anyCase, labels }: CatalogColumn, value: unknown): boolean => type !== 'citext' && (!anyCase || labels !== undefined || hasOneSpelling(String(value)));
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
 const isKept = (value: Stored | undefined): value is Scalar => value === null || value !== undefined && typeof value !== 'object';
 
+/** MySQL takes a time with an offset for one of that zone. A date of the app is noted in this form too, but the driver sends it without the offset. */
+const HAS_OFFSET = /^(?!\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$).*[+-]\d\d:\d\d\s*$/;
 /** With IGNORE, MySQL makes the largest number of one that is too large. */
 const LARGEST: Record<string, number> = { int2: 2 ** 15, int4: 2 ** 31, int8: 2 ** 63 };
 
@@ -557,6 +559,9 @@ class SqlCells {
   private isUsual(value: Scalar, type: string, isCompared: boolean): boolean {
     const isMysql = this.dialect === 'mysql', isNumber = typeof value === 'number';
     if (!this.dialect || value === null) return true;
+    // JavaScript shows zeros for the last digits of such a number, and the database gets the number itself. MySQL writes one from 1e15 on with an exponent into a text.
+    if (isNumber && (Number.isInteger(value) && !Number.isSafeInteger(value) && !type.startsWith('float') || isText(type) && Math.abs(value) >= 1e15)) return false;
+    if (isMysql && /^(?:date|time)/.test(type) && HAS_OFFSET.test(String(value))) return false;
     // SQLite can write 5 as 5.0. MySQL finds '5', '05' and '5a' when it looks for the number 5, and in many a collation 'a ' where it looks for 'a'.
     if (isText(type)) return isNumber ? isMysql && !isCompared && !String(value).includes('e') : !(isMysql && (isCompared && /\s$/.test(String(value)) || IS_DATE.test(String(value))));
     if (isMysql && /^(?:date|timestamp)/.test(type) && HAS_OFFSET.test(String(value)) && !IS_DATE.test(String(value))) return false;       // it moves such a text into the time zone of the session
