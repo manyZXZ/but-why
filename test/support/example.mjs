@@ -17,17 +17,17 @@ const windows = process.platform === 'win32';
 /**
  * The example app fixtures/<name>/ with the packages of this set, in a folder and a database of its own. `start` runs a
  * command in it as a person does, with the tool in front of it unless `tool` is false. A program that does not read PORT
- * gets its command from a function of the port.
+ * gets its command from a function of the port. With `folder` it is the app that is already there, and stays.
  */
-export async function prepareExample(name, set, postgres) {
+export async function prepareExample(name, set, postgres, { folder: own } = {}) {
   const undo = [];
   const stop = async () => {
     for (const step of undo.splice(0).reverse()) await step();
   };
   try {
-    const folder = await makeFixture(name, set);
+    const folder = own ?? await makeFixture(name, set);
     const remove = (what) => rm(what, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
-    undo.push(() => remove(folder));
+    if (!own) undo.push(() => remove(folder));
     // The commands of one project find each other through a file in here, and no others.
     const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-example-'));
     undo.push(() => remove(temp));

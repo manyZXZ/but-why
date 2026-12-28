@@ -18,7 +18,7 @@ Oyuncunun 50 coini vardı. 30'luk bir alışveriş yaparken günlük ödül 100 
 
 ## Neden var
 
-Kodu AI yazıyorsa ve ekrandaki sayı yanlışsa, ona diyebileceğin tek şey "bu yanlış, düzelt" olur. AI o sayının hangi kayıttan geldiğini, kimin yazdığını, son isteğin hata verip vermediğini görmez. Tahmin yürütür.
+Kodu AI yazıyorsa ve ekrandaki sayı yanlışsa, ona diyebileceğin tek şey "bu yanlış, düzelt" olur. AI o sayının hangi kayıttan geldiğini, kimin yazdığını, son isteğin hata verip vermediğini görmez. Bunları koddan çıkarması gerekir.
 
 But Why bunları çalışan uygulamandan öğrenir ve kanıtı sana metin olarak verir.
 
@@ -95,6 +95,7 @@ Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda.
 - **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Sağlam sayfaların hiçbirinde sebep yazılmadı. Prisma 7, 6 ve 5 ile de sonuç aynıydı.
 - **Uygulaman.** 9 uygulamanın 87 testi araçla da araçsız da aynı sonucu verdi.
 - **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
+- **Metinle ve metinsiz.** Claude Code (Opus 5.6) 12 hatanın her birini iki kez tek cümleyle ("/wallet sayfasında 20 yanlış, düzelt"), iki kez de kopyalanan metinle aldı. İki yolda da hepsini ilk turda düzeltti, yani bu küçük uygulamada hatanın düzelip düzelmeyeceğini metin belirlemedi. Metinle hata başına %20 daha az token (çoğu önbellekten) ve 31 yerine 25 saniye harcadı. Büyük uygulamada denenmedi ([ayrıntılar](comparison.md), İngilizce).
 - **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono.
 - **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta tek ölçümde 4,0 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
 - **Paket.** Sıkıştırılmış hâli 216 KB, 47 dosya.

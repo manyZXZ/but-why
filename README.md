@@ -18,7 +18,7 @@ The player had 50 coins, bought for 30 while the daily reward added 100, and sho
 
 ## Why
 
-When your AI writes the code and a number on the screen is wrong, you can only tell it "this is wrong, fix it". It does not see which record the number came from, who wrote it or whether the last request failed. So it guesses.
+When your AI writes the code and a number on the screen is wrong, you can only tell it "this is wrong, fix it". It does not see which record the number came from, who wrote it or whether the last request failed. It has to work that out from the code.
 
 But Why finds that out from your running app and gives you the evidence as text.
 
@@ -95,6 +95,7 @@ On Windows 11 with a Ryzen 7 9700X.
 - **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. No healthy page got a cause. With Prisma 7, 6 and 5 it was the same.
 - **Your app.** 87 tests of 9 apps gave the same result with the tool and without it.
 - **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
+- **With and without the text.** Claude Code (Opus 5.6) got the 12 bugs, twice as one sentence ("20 on /wallet is wrong, fix it") and twice as the copied text. It fixed all of them in the first turn both ways, so in this small app the text did not decide whether a bug got fixed. With it the AI used 20% fewer tokens, most of them from the cache, and 25 instead of 31 seconds per bug. Large apps were not tried ([details](docs/comparison.md)).
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono.
 - **First card.** 4.0 seconds in one run from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
 - **Package.** 216 KB packed, 47 files.
