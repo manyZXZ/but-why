@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { stopTree, until } from '../support/app.mjs';
@@ -60,7 +61,7 @@ async function startPanel(set, { watched = true } = {}) {
       return found[0];
     };
     const db = mongo.db(name);
-    return { site, stop, child, port, web, db, lines, page: `http://localhost:${web}`,
+    return { site, stop, child, folder, env, port, web, db, lines, page: `http://localhost:${web}`,
       idOf: async (collection, filter) => String((await db.collection(collection).findOne(filter))._id),
       /** An event of Discord. What it writes belongs to no request. */
       event: (event, payload) => fetch(`http://127.0.0.1:${port}/gateway`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: event, payload }) }) };
@@ -302,7 +303,6 @@ const bugs = {
     });
   },
 
-  // The tool names no lost write here, because the other write belongs to no request. Both lines are on the card.
   async 'a member who joins while Remove bots waits is lost'(t, app) {
     const page = await open(t, app, '/?guild=g14'), [remove, joined, seed] = ['WRITE:remove-bots', 'WRITE:guildMemberAdd', 'WRITE:seed-guilds'].map(app.site);
     await shows(page, 'members', '120');
@@ -313,8 +313,21 @@ const bugs = {
     await answered;
     await shows(page, 'members', '115');
     const card = await ask(page, value(page, 'members'));
-    assert.deepEqual([card.lines.slice(2), card.causes], [[['Written', `"Remove bots", ${remove}`], ['Before', `value not seen, outside a request, ${joined}`]], []]);
-    assert.ok(card.prompt.includes(table(['115', 'POST /api/guild/remove-bots', remove], ['value not seen', 'outside a request', joined], ['120', 'outside a request', seed]).join('\n')), card.prompt);
+    assert.deepEqual([card.lines.slice(2), card.causes], [[['Written', `"Remove bots", ${remove}`], ['Before', `value not seen, outside a request, ${joined}`]],
+      [['Likely cause: lost write', '"Remove bots" read 120, then code outside a request wrote another value.', '"Remove bots" wrote 115 without seeing it.']]]);
+    assert.deepEqual(card.prompt.split('\n').slice(3), ['History, newest first:', ...table(['115', 'POST /api/guild/remove-bots', remove, `(had read 120: ${path.basename(app.site('READ:remove-bots'))})`],
+      ['value not seen', 'outside a request', joined], ['120', 'outside a request', seed]), 
+      'Likely cause: lost write. /api/guild/remove-bots overwrote the value written by code outside a request without seeing it.', CONFIRM]);
+  },
+
+  async 'a stale screen: the bot has left the server, and its document is gone'(t, app) {
+    const page = await open(t, app, '/?guild=g15');
+    await shows(page, 'members', '120');
+    await app.event('guildDelete', { id: 'g15' });
+    await until(async () => !(await app.db.collection('guilds').findOne({ guildId: 'g15' })), 'the event');
+    const card = await ask(page, value(page, 'members'));
+    assert.deepEqual([card.lines.at(-1), card.notes, card.causes], [['Then', `deleted, outside a request, ${app.site('WRITE:guildDelete')}`], [],
+      [['Likely cause: stale screen', 'The record was deleted after the page read this value. The screen still shows the old value.']]]);
   },
 
   // Which element stood in that place nobody can tell for sure, so the card says no more than that there was a write.
@@ -417,6 +430,40 @@ const healthy = {
     await change('u3', 'Forgive', 'forgive');
     await check(2, 'u3', '1', `"Forgive", ${forgive}`, `41, ${seeded}`);
     await check(1, 'u2', '42', `"Warn", ${warn}`, `41, ${seeded}`);
+  },
+
+  async 'a date'(t, app) {
+    const page = await open(t, app, '/?guild=g16'), id = await app.idOf('guilds', { guildId: 'g16' }), [extend, seed] = ['WRITE:extend', 'WRITE:seed-guilds'].map(app.site);
+    const source = `guilds collection, _id = ${id}, premiumUntil field (strong match)`, first = await ask(page, value(page, 'premium'));
+    noCause(first, 'the date');
+    assert.deepEqual([first.lines[0][1], first.lines[2]], [source, ['Written', `outside a request, ${seed}`]]);
+    await press(page, 'Extend', ['POST /api/guild/extend', 'GET /api/guild']);
+    const card = await ask(page, value(page, 'premium'));
+    noCause(card, 'the date after Extend');
+    assert.deepEqual([card.lines[0][1], ...card.lines.slice(2)], [source, ['Written', `"Extend", ${extend}`], ['Before', `2027-03-01T12:30:00.000Z, outside a request, ${seed}`]]);
+  },
+
+  async 'a document that an event of the bot has made with an upsert, with the defaults of the model'(t, app) {
+    await app.event('guildCreate', { id: 'g99', name: 'New server' });
+    await until(() => app.db.collection('guilds').findOne({ guildId: 'g99' }), 'the event');
+    const page = await open(t, app, '/?guild=g99'), id = await app.idOf('guilds', { guildId: 'g99' });
+    for (const [name, field] of [['members', 'memberCount'], ['prefix', 'settings.prefix']]) {
+      const card = await ask(page, value(page, name));
+      noCause(card, name);
+      assert.deepEqual([card.lines[0][1], ...card.lines.slice(2)], [`guilds collection, _id = ${id}, ${field} field (strong match)`, ['Written', `outside a request, ${app.site('WRITE:guildCreate')}`]]);
+    }
+  },
+
+  async 'a write from a command of its own, which ends when it is done'(t, app) {
+    const page = await open(t, app, '/user?user=u17');
+    await shows(page, 'coins', '50');
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli, 'npm', 'run', 'bonus', 'u17'], { cwd: app.folder, env: app.env, timeout: 30_000 });
+    assert.ok(stdout.includes('Player 17 has 60 coins'), stdout + stderr);
+    await page.reload();
+    await shows(page, 'coins', '60');
+    const card = await ask(page, value(page, 'coins'));
+    noCause(card, 'the bonus');
+    assert.deepEqual(card.lines.slice(2), [['Written', `outside a request, ${app.site('WRITE:bonus')}`], ['Before', `50, outside a request, ${app.site('WRITE:seed-users')}`]]);
   },
 
   async 'a sum from aggregate, which is computed'(t, app) {
