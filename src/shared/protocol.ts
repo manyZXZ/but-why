@@ -5,7 +5,7 @@ export interface Site { file: string; line: number }        // relative to the p
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
 export interface Place extends Site { block: string; spot: string; wrote?: true }
 /** What is not said is Postgres. */
-export type Dialect = 'mysql' | 'sqlite';
+export type Dialect = 'mysql' | 'sqlite' | 'mongodb';
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
