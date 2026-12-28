@@ -49,7 +49,7 @@ export function storedText(value: Scalar, type: string, timeZone?: string | null
   if (value === null || isJson) return isJson ? undefined : null;
   const text = String(value);
   // Postgres makes another number of a negative oid.
-  if (WHOLE.has(type)) return isWhole(text) && !(type === 'oid' && text.includes('-')) ? decimal(text) : undefined;
+  if (WHOLE.has(type)) return typeof value === 'boolean' ? String(Number(value)) : isWhole(text) && !(type === 'oid' && text.includes('-')) ? decimal(text) : undefined;
   switch (type) {
     case 'numeric': return modifier < 0 ? decimal(text) : toScale(decimal(text), modifier - 4 << 21 >> 21);
     case 'float4': case 'float8': case 'float': return float(text, type);

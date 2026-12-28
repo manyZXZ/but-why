@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Site, SqlEvent } from '../shared/protocol.js';
+import type { Site, SqlEvent, ValueForm } from '../shared/protocol.js';
 import { framesOf, projectRoot, siteFromFrames, stackOf, type Frame } from './site.js';
 
-/** names: what Drizzle calls the columns of the result. db: the name of the Prisma client. */
-export interface Call { requestId: string | null; site: Site | null; names?: (string | null)[]; db?: string }
+/** names: what Drizzle calls the columns of the result. forms: what it makes of their values. db: the name of the Prisma client. */
+export interface Call { requestId: string | null; site: Site | null; names?: (string | null)[]; forms?: (ValueForm | undefined)[]; db?: string }
 export type Owner = 'drizzle' | 'prisma' | 'tool' | null;
 interface Context { requestId: string | null; call: Call | null; owner: Owner }
 

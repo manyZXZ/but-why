@@ -16,7 +16,7 @@ const AROUND = 300;                                          // bytes of an even
 const LONG = 4_096;                                          // characters. A Buffer of a shorter text would hold on to 8 KB that Node shares out, to the app too
 
 // The words of a query that may write. A read that has one of them in a name or a text only stays longer.
-const WRITES = /\b(?:insert|update|delete|merge|truncate|copy|call|do|execute|create|alter|drop)\b/i;
+const WRITES = /\b(?:insert|update|delete|replace|load|merge|truncate|copy|call|do|execute|create|alter|drop)\b/i;
 
 const long = (text: string): Text => (text.length < LONG ? text : Buffer.from(text));
 const sizeOf = (text: Text): number => (typeof text === 'string' ? text.length * 2 : text.length);

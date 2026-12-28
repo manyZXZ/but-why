@@ -50,7 +50,7 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
 }
 
 /** "It is already there" is an ordinary answer. */
-export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || isNotFound(code);
+export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || /^ER_DUP_ENTRY/.test(code ?? '') || isNotFound(code);
 
 function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-saved' }>['reason'] | null {
   if (request.status! >= 400) return 'error';

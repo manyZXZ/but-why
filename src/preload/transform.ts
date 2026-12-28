@@ -17,7 +17,7 @@ const queryCreated = patch(/(\[ Symbol \. toStringTag \] = )("QueryPromise")(?= 
   '$1(globalThis.__BUT_WHY__?.born(this), $2)');
 const queryRuns = patch(/(then \( onFulfilled , onRejected \) \{ return\s+)(this \. execute \( \))(?= \. then \()/,
   '$1(globalThis.__BUT_WHY__?.run(this, () => this.execute()) ?? $2)');
-const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "PgSelect" ;)/,
+const selectCreated = patch(/(static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(?:Pg|MySql)Select" ;)/,
   '$1 #butWhy = globalThis.__BUT_WHY__?.born(this);');
 const drizzleSession = patch(/static \[ (?:entityKind|[\w$]+ \. entityKind|[\w$]+ \[ "entityKind" \]) \] = "(\w+)Session"/, '').find;
 // `mysql2` is often bundled into the app, so its files are known by what is in them. Older versions call the first two classes `Connection` and `Pool`.
@@ -56,7 +56,7 @@ const atEnd: [path: string, code: string][] = [
 const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/@prisma\/client\/runtime\/(?:library|binary|client)\.m?js$/, name: 'Prisma', needs: [prismaRuns, prismaCreated] },
   { file: /\/drizzle-orm\/query-promise\.c?js$/, name: 'Drizzle', needs: [queryCreated, queryRuns] },
-  { file: /\/drizzle-orm\/pg-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
+  { file: /\/drizzle-orm\/(?:pg|mysql)-core\/query-builders\/select\.c?js$/, name: 'Drizzle', needs: [selectCreated] },
   { file: /\/mysql2\/lib\/base\/connection\.js$/, name: 'mysql2', needs: [mysqlConnection] },
   { file: /\/mysql2\/lib\/base\/pool\.js$/, name: 'mysql2', needs: [mysqlPool] },
   { file: /\/mysql2\/lib\/connection\.js$/, name: 'mysql2', needs: [mysqlOlder(mysqlConnection)] },

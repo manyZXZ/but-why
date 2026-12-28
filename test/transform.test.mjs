@@ -32,6 +32,7 @@ async function assertParses(file, source) {
 
 const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-promise.js': 2, 'drizzle-orm/query-promise.cjs': 2,
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
+  'drizzle-orm/mysql-core/query-builders/select.js': 1, 'drizzle-orm/mysql-core/query-builders/select.cjs': 1,
   'mysql2/lib/base/connection.js': 1, 'mysql2/lib/base/pool.js': 1, 'mysql2/lib/pool_cluster.js': 1, 'mysql2/lib/commands/prepare.js': 1, 'mysql2/lib/connection.js': 0, 'mysql2/lib/pool.js': 0,
   'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
 for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
@@ -184,7 +185,7 @@ test('a similar text is left alone', () => {
   for (const text of [
     'class A { [Symbol.toStringTag] = "Promise"; }',
     'class A { static [entityKind] = "PgSelectBuilder"; }',
-    'class A { static [entityKind] = "MySqlSelect"; }',
+    'class A { static [entityKind] = "SingleStoreSelect"; }',
     'class A { then(onFulfilled, onRejected) { return this.run().then(onFulfilled, onRejected); } }',
     'class A { _request(n) { n.otelParentCtx = 1; } }',
     'class A { _request(n) { m.otelParentCtx = this._tracingHelper.getActiveContext(); } }',
@@ -278,6 +279,7 @@ test('a known file is named and stays as it is when any text it should hold is m
     const selectFile = `C:\\p\\node_modules\\drizzle-orm\\pg-core\\query-builders\\select.${end}`;
     assert.equal(unwatched(selectFile, select), null);
     refused(selectFile, select.replace('"PgSelect"', '"Other"'), 'Drizzle');
+    refused(selectFile.replace('pg-core', 'mysql-core'), select.replace('"PgSelect"', '"Other"'), 'Drizzle');
   }
   for (const [name, needed] of [['base/connection', 'createQuery'], ['base/pool', '_connectionQueue'], ['pool_cluster', 'PoolNamespace'], ['commands/prepare', 'PreparedStatementInfo'], ['connection', './base/connection'], ['pool', './base/pool']]) {
     const file = `C:\\p\\node_modules\\mysql2\\lib\\${name.replace('/', '\\')}.js`, text = read(`mysql2/lib/${name}.js`);
@@ -286,6 +288,6 @@ test('a known file is named and stays as it is when any text it should hold is m
   }
   assert.equal(unwatched('/p/node_modules/mysql2/lib/base/pool_connection.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/pg-core/query-builders/insert.js', ''), null);
-  assert.equal(unwatched('/p/node_modules/drizzle-orm/mysql-core/query-builders/select.js', ''), null);
+  assert.equal(unwatched('/p/node_modules/drizzle-orm/singlestore-core/query-builders/select.js', ''), null);
   assert.equal(unwatched('/p/node_modules/drizzle-orm/query-promise.d.ts', ''), null);
 });

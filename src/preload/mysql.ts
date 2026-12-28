@@ -42,6 +42,7 @@ const sessions = new WeakMap<object, Session>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
 const places = new WeakMap<object, Pick<SqlEvent, 'db' | 'ownPath'>>();                // of the rows that the app got
 const introduced = new Set<string>();
+const callsOf = new WeakMap<object, () => Call | undefined>();                         // of Drizzle's queries, by the `typeCast` that it makes for each
 
 // A pool runs a waiting query from the code that gave the connection back. As in `pg.ts` the call goes from its `query` to `getConnection`,
 // and from there to `query` of the connection. Both steps are synchronous.
@@ -50,6 +51,14 @@ let toConnection: { connection: unknown; asked: Asked } | null = null;
 
 /** Where these rows, the very list that `mysql2` gave, come from. */
 export const placeOfRows = (rows: object): Pick<SqlEvent, 'db' | 'ownPath'> | undefined => places.get(rows);
+
+/**
+ * Drizzle sends these options for a query, and `callOf` knows its line: an awaited query runs when nothing of the app is on the stack.
+ * Nothing is put around `query`, because the errors of `mysql2/promise` would show that.
+ */
+export function callFor({ typeCast }: { typeCast?: unknown }, callOf: () => Call | undefined): void {
+  if (typeof typeCast === 'function') callsOf.set(typeCast, callOf);
+}
 
 /** `kind`: the part of the library that this class is. A cluster gets its connections from pools. */
 export function watchMysql(kind: 'connection' | 'pool' | 'cluster' | 'statement', Class: Function): void {
@@ -90,7 +99,7 @@ function watchPool(prototype: Record<string, Method>, opens: boolean): void {
 
 function askPool([sql]: unknown[], isPrepared: boolean): Asked | null {
   const text = textOf(sql);
-  return text === null ? null : ask(text, isPrepared);
+  return text === null ? null : ask(text, isPrepared, sql);
 }
 
 /** The pool has a connection for the app, or none. `asked`: for a query of the pool. */
@@ -160,10 +169,11 @@ function watchStatement(method: Method): Method {
 }
 
 /** Null: not a query to report. */
-function ask(sql: string, isPrepared: boolean): Asked | null {
+function ask(sql: string, isPrepared: boolean, options?: unknown): Asked | null {
   const { call, owner } = current();
   if (owner === 'tool') return null;
-  return { sql, text: sql, params: [], call: call ?? takeCall(), via: owner === 'drizzle' ? 'drizzle' : null, isPrepared };
+  const { typeCast } = Object(options) as { typeCast?: unknown }, built = typeof typeCast === 'function' ? callsOf.get(typeCast)?.() : undefined;
+  return { sql, text: sql, params: [], call: built ?? call ?? takeCall(), via: built || owner === 'drizzle' ? 'drizzle' : null, isPrepared };
 }
 
 function askConnection(connection: Connection, args: unknown[], isPrepared: boolean): Asked | null {
@@ -171,7 +181,7 @@ function askConnection(connection: Connection, args: unknown[], isPrepared: bool
   toConnection = null;                                       // what the app asks in a callback inside is its own
   const [sql, second] = args, text = textOf(sql);
   if (text === null) return null;
-  const asked = given ?? ask(text, isPrepared);
+  const asked = given ?? ask(text, isPrepared, sql);
   const own = typeof sql === 'string' ? undefined : (sql as Named).values;
   // `query` takes the values beside an object, `execute` those inside.
   const values = typeof second === 'function' || second === undefined || (isPrepared && own) ? own : second;
@@ -461,7 +471,7 @@ function countOf({ header, count }: Result, [verb = '']: string[], isUpsert: boo
 const LEFT_OUT = new Set([16, 242, 245, 255]), MAY_BE_BYTES = new Set([15, 249, 250, 251, 252, 253, 254]), BYTES = 63;
 const isLeftOut = ({ columnType = 0, characterSet }: Field): boolean => LEFT_OUT.has(columnType) || (characterSet === BYTES && MAY_BE_BYTES.has(columnType));
 
-function tableOf(result: Result | null, { call: { names }, command, timezone }: Asked, originOfField: (field: Field) => SqlEvent['fields'][number]['from']): Pick<SqlEvent, 'fields' | 'rows' | 'truncated'> {
+function tableOf(result: Result | null, { call: { names, forms = [] }, command, timezone }: Asked, originOfField: (field: Field) => SqlEvent['fields'][number]['from']): Pick<SqlEvent, 'fields' | 'rows' | 'truncated'> {
   const nestTables = command?.options?.nestTables;
   const all = result?.fields ?? [], rows = result?.rows ?? [], inOrder = Array.isArray(rows[0]);
   const pathOf = ({ name, table = '' }: Field): string[] => (nestTables === true ? [table, name] : typeof nestTables === 'string' ? [table + nestTables + name] : [name]);
@@ -472,7 +482,8 @@ function tableOf(result: Result | null, { call: { names }, command, timezone }: 
   return {
     fields: columns.map(({ field, i }) => {
       const from = originOfField(field);
-      return { name: field.name, codeName: codeNames[i] ?? null, tableId: 0, columnId: 0, ...(from && { from }) };
+      const as = codeNames.length ? forms[i] : undefined;
+      return { name: field.name, codeName: codeNames[i] ?? null, tableId: 0, columnId: 0, ...(from && { from }), ...(as && { as }) };
     }),
     rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ field, i, path }): Stored => {
       const value = inOrder ? (row as unknown[])[i] : path.reduce<unknown>((part, name) => (part as Record<string, unknown> | null | undefined)?.[name], row);

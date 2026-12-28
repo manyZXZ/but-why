@@ -28,6 +28,7 @@ const actions = [
   ['200, the write failed with 23502', () => verdict(save().fail('save', '23502', missingName)), 'save: rejected'],
   ['200, a Prisma call refused without a code', () => verdict(save().fail('save', null, 'Argument `name` is missing.')), 'save: rejected'],
   ['200, the name was taken: 23505', () => verdict(save().fail('save', '23505', 'duplicate key value')), null],
+  ['200, the name was taken, on MySQL', () => verdict(save().fail('save', 'ER_DUP_ENTRY', "Duplicate entry 'ada' for key 'users.name'")), null],
   ['200, the name was taken: P2002', () => verdict(save().fail('save', 'P2002', 'Unique constraint failed')), null],
   ['200, a query that reads failed', () => verdict(save().fail('save', '42P01', 'relation "x" does not exist', { write: false })), null],
   ['rolled back, 400', () => verdict(save({ status: 400 }).rollBack('save', 'app/api/buy/route.ts:9')), 'save: error'],

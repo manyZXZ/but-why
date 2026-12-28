@@ -1,5 +1,7 @@
 export type Scalar = string | number | boolean | null;     // dates are ISO text: with the local offset for `pg`, with Z for Prisma; bigint and decimal are text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
+/** What the code makes of the number in the database: flag: `true` of 1. The others: the date that is so long after 1970. */
+export type ValueForm = 'flag' | 'seconds' | 'ms';
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
@@ -45,7 +47,7 @@ export type Models = Record<string, { schema: string | null; table: string;
 export interface ColumnName { schema: string | null; table: string; column: string }
 export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: Dialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
-  fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
+  fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
