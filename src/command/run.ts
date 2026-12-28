@@ -57,8 +57,9 @@ function isBatch(name: string, env: NodeJS.ProcessEnv): boolean {
  * running a batch file. Ends it as soon as nothing runs under it any more. An app that goes on after Ctrl+C is left alone.
  */
 function endShell(shell: ChildProcess): void {
-  const children = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${shell.pid} AND Name<>'conhost.exe'"`;
-  const script = `for ($i = 0; $i -lt 100; $i++) { if (-not (${children})) { 'none'; break }; Start-Sleep -Milliseconds 100 }`;
+  // Windows uses the numbers of ended processes again: a program that is older than this shell was started by another process of the same number.
+  const children = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${shell.pid} AND Name<>'conhost.exe'" | Where-Object { $_.CreationDate -ge $shell.CreationDate }`;
+  const script = `$shell = Get-CimInstance Win32_Process -Filter "ProcessId=${shell.pid}"; for ($i = 0; $i -lt 100; $i++) { if (-not (${children})) { 'none'; break }; Start-Sleep -Milliseconds 100 }`;
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true }, (_error, output) => {
     if (!output.includes('none') || shell.exitCode !== null) return;
     shell.kill();

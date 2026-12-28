@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 import pg from 'pg';
 import { chromium } from 'playwright';
@@ -15,6 +13,7 @@ import { nodeBinary } from '../../scripts/with-node.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMysql, startMysql } from '../support/mysql.mjs';
+import { isAlive, processesUnder } from '../support/processes.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
@@ -35,23 +34,6 @@ after(async () => {
   await browser?.close();
   await postgres?.stop();
 });
-
-const isAlive = (pid) => {
-  try {
-    return process.kill(pid, 0);
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-/** Every process that this one has started, and those that they have. */
-async function processesUnder(pid) {
-  const [program, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }']] : ['ps', ['-A', '-o', 'pid=,ppid=']];
-  const all = (await promisify(execFile)(program, args, { windowsHide: true, maxBuffer: 1 << 24 })).stdout.trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-  const found = [pid];
-  for (const one of found) found.push(...all.filter(([child, parent]) => parent === one && !found.includes(child)).map(([child]) => child));
-  return found;
-}
 
 /** A copy of an example with a database and a temp folder of its own, started in a terminal of its own with the tool in front of its dev command. */
 async function start(t, name, driver, version) {

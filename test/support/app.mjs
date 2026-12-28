@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { giveProof } from '../../dist/shared/proof.js';
 import { freePort } from './postgres.mjs';
+import { endAll } from './processes.mjs';
 
 const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
 const fixtures = fileURLToPath(new URL('../fixtures', import.meta.url));
@@ -56,7 +57,7 @@ export async function until(condition, what = 'the condition', ms = 20_000) {
 export async function stopTree(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const gone = new Promise((resolve) => child.once('exit', resolve));
-  if (windows) await promisify(execFile)('taskkill', ['/PID', String(child.pid), '/T', '/F']).catch(() => {});
+  if (windows) await endAll(child.pid);
   else process.kill(-child.pid, 'SIGKILL');
   await gone;
 }
