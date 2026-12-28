@@ -101,6 +101,9 @@ const MORE = {
   'closed in the middle': 'find people | 0 whole',
 };
 
+/** What is said of calls that ran at the same time, in an order of its own. '2 x' is told only of neighbours. */
+const inOrder = (all) => all.split('; ').flatMap((one) => { const [, times, what] = /^(?:(\d+) x )?(.*)$/.exec(one); return Array(Number(times ?? 1)).fill(what); }).sort();
+
 describe('Mongoose', { skip: noMongo }, () => {
   before(async () => { mongo = await startMongo(); });
   after(() => mongo?.stop());
@@ -115,7 +118,7 @@ describe('Mongoose', { skip: noMongo }, () => {
       assert.deepEqual(watched, plain);
       assert.equal(plain.unhandled.length, 3);
       assert.match(plain['save that is refused'].value[0].stack, /mongoose[^\\/]*[\\/]lib/);
-      const said = byStep('mongoose-behaviour.mjs', events), inOrder = (all) => all.split('; ').sort().join('; ');
+      const said = byStep('mongoose-behaviour.mjs', events);
       const expected = { ...SAID, ...(MONGOOSE === 'mongoose-8' && { 'save of nothing new': '2 x find guilds | 1 whole' }) };
       assert.deepEqual({ ...said, early: inOrder(said.early) }, { ...expected, early: inOrder(expected.early) });
       assert.deepEqual(events.filter(({ t }) => t === 'tx').map(({ state }) => state), ['commit', 'rollback']);
@@ -133,7 +136,7 @@ describe('Mongoose', { skip: noMongo }, () => {
       assert.deepEqual(watched, plain);
       // `populate` asks for several at once: `2 x …` is two of them in a row.
       const eachOnce = (all) => all.replace(/(\d) x ([^;]*)/g, (_, times, one) => Array(Number(times)).fill(one).join('; '));
-      const said = byStep('mongoose-more.mjs', events), inOrder = (all) => all.split('; ').sort().join('; ');
+      const said = byStep('mongoose-more.mjs', events);
       assert.deepEqual(Object.fromEntries(Object.keys(MORE).map((name) => [name, name === 'populate, deep' ? inOrder(eachOnce(said[name])) : said[name]])), { ...MORE, 'populate, deep': inOrder(eachOnce(MORE['populate, deep'])) });
       assert.deepEqual(events.filter(({ t }) => t === 'tx').map(({ state }) => state), ['rollback', 'rollback', 'commit', 'rollback', 'commit', 'rollback', 'commit']);
     });

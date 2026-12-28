@@ -1,6 +1,5 @@
 // A shop with the mistakes that the tool explains. LIBRARY: 'plain' for better-sqlite3 alone, or 'drizzle'. "// <library> <name>" marks a line.
 import http from 'node:http';
-import { setTimeout } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -36,14 +35,18 @@ const withDrizzle = {
 };
 const use = LIBRARY === 'drizzle' ? withDrizzle : plain;
 
+const read = Promise.withResolvers(), paid = Promise.withResolvers();
 const routes = {
   'GET /me': () => use.me(),
   'POST /daily': async () => { await use.add(100); },
   'POST /buy': async () => {
     const coins = await use.coins();
-    await setTimeout(900);                                   // the payment
+    read.resolve();
+    await paid.promise;
     await use.set(coins - 30);
   },
+  'GET /has-read': () => read.promise,
+  'POST /paid': () => paid.resolve(),
   'POST /nobody': () => use.setNobody(),
   'POST /email': () => use.email(),
   'POST /back': () => { try { use.back(); } catch {} },

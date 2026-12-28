@@ -48,9 +48,11 @@ for (const library of ['plain', 'drizzle']) describe(library, { concurrency: tru
   test('a lost write', async (t) => {
     const { send, click, card, at } = await start(t, library);
     const buy = click('POST /buy');
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await send('GET /has-read');
     const daily = await click('POST /daily');
     assert.equal((await send('GET /me')).body.coins, 150);
+    await new Promise((resolve) => setTimeout(resolve, 600));                // two writes at about the same time have no order for the tool
+    await send('POST /paid');
     const bought = await buy, me = await send('GET /me');
     assert.equal(me.body.coins, 20);
     const { diagnoses, prompt, writes, now } = await card(me, 'coins', [me.requestId]);
