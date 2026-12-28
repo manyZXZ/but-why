@@ -235,6 +235,8 @@ async function visit(t, driver, mode, db, watched) {
     assert.match(await html.text(), /Mug \(blue\)/);
     await shows(cell(page, 4, 'stock'), '44');
     if (watched) cards.server = await ask(cell(page, 4, 'stock'));
+    await shows(cell(page, 8, 'stock'), '5');
+    if (watched) cards.vase = await ask(cell(page, 8, 'stock'));
     const [change] = await Promise.all([page.waitForResponse('**/api/take*'), inRow(page, 4).getByRole('button', { name: 'Take one' }).click()]);
     assert.deepEqual(await change.json(), { id: 4, stock: 43 });
     await shows(cell(page, 4, 'stock'), '44');
@@ -270,6 +272,7 @@ function checkCards({ source }, { cards, lines, edited }) {
     list: product(3, 'weak', `GET /api/products, ${lines['READ:products']}`),
     action: [`Not saved: the request returned 200 and its write was rolled back (${lines['WRITE:failing']}).`],
     server: product(4, 'strong', `GET /server, ${lines['READ:products']}`),
+    vase: product(8, 'weak', `GET /server, ${lines['READ:products']}`),
     edit: product(8, 'strong', `GET /api/products, ${edited}`),
   });
 }

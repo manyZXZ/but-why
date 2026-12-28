@@ -372,6 +372,9 @@ test('of several reads of a cell: the request that answered with the value, then
 test('at most 8 candidates', () => {
   const many = Array.from({ length: 200 }, (_, i) => row('users', i, { level: 1 })).flat();
   assert.equal(ask(show(1), many).reads.length, 8);
+  const partial = show(1, [], { origin: 'server', cut: true });
+  is('missing', partial, many);
+  assert.equal(ask(partial, many.slice(0, 8)).reads.length, 8);
   assert.equal(ask(show(1), many.map((r) => ({ ...r, requestId: 'before' }))).reads.length, 8);
 });
 

@@ -45,7 +45,7 @@ interface Walk { start: object; places: Map<Scalar, Place[]>; children: Set<Scal
   lacking: Map<string, Held[]>;                              // those of them without a certain field
   fields: Map<string, Map<object, Set<string>>>;             // by a text, then by the array: the fields of its objects that hold this text
   records: Map<string, object[]>;                            // by the name of an id and its value
-  lengths: Set<string>; cut: boolean; found: Map<string, Found> }
+  lengths: Set<string>; omitted?: true; cut: boolean; found: Map<string, Found> }
 /** The places of one value in a walk, sorted once for all texts: a column of zeros has as many as the table has rows. */
 interface Found { direct: Place[]; inRows: Place[];          // direct: reached without an array
   byId: Map<string, Map<string, Place[]>>;                   // those in rows, by the `ids` of the innermost one, then by the name of the field
@@ -485,7 +485,9 @@ class Search {
         if (Array.isArray(object)) {
           walk.lengths.add(String(object.length));
           for (const index of Object.keys(object)) {         // by its keys: an array can be long and nearly empty
-            const value = read(object, index), single = object.length > ITEMS ? undefined : scalar(value);
+            const item = Object.getOwnPropertyDescriptor(object, index);
+            if (item?.get) walk.omitted = true;              // React puts getters in place of rows it left out of server props
+            const value: unknown = item?.value, single = object.length > ITEMS ? undefined : scalar(value);
             if (single !== undefined) this.keep(single, walk.items);
             else if (isPlain(value)) next.push([value, [...path, { list: object, index: Number(index), object: value, ids: [], own: [] }], outer]);
           }
@@ -625,7 +627,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   const keys = search.keysAbove(fiber), proven = new Set<Key>(), denied = new Set<Key>();   // proven: a row with this value is tied to it; denied: it is no id
 
   const groups: Group[] = [];
-  let cut = false, checks = CHECKS;
+  let cut = false, omitted = false, checks = CHECKS;
   const look = (walks: Walk[]): Found[] => {
     const found = walks.map((walk) => search.find(walk, shown, locales));
     cut ||= walks.some((walk) => walk.cut) || found.some(({ deep }) => deep);
@@ -635,6 +637,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
   const makers = fiber ? search.makers(fiber) : [];
   for (const [i, maker] of makers.entries()) {
     const { walks, bare } = search.holding(maker), found = look(walks), roots = found.flatMap(({ direct }) => direct.filter(({ held }) => held.root));
+    if (maker.tag === undefined) omitted ||= walks.some((walk) => walk.omitted);
     const handed = roots.length > 0 || walks.some(({ children }) => isIn(children)), isState = isIn(bare);
     if (!handed && !isState && !found.some(({ direct, inRows }) => direct.length || inRows.length)) break;
     groups.push({ from: 'react', answer: null, distance: i + 1, walks, found, handed, isState,
@@ -731,7 +734,10 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     const last = makers[at - 1];
     return last?.tag !== undefined && search.isGiven(last) ? 'server' : null;
   };
-  const literal = fiber !== null && isWritten(node, shown, locales, fiber, search), origin = originOf(), all = [...evidence, ...loose];
+  const literal = fiber !== null && isWritten(node, shown, locales, fiber, search), origin = originOf();
+  // Only the first few rows survived. Loose matches there say nothing about a row React left out.
+  const partial = omitted && origin === 'server' && !evidence.length;
+  const all = partial ? [] : [...evidence, ...loose];
   const identity = (siblings: Record<string, Scalar>): [string, Scalar] | undefined => Object.entries(siblings).find(([field]) => isOwnId(field));
   /** What stands on the page by now in place of this value. */
   const instead = (): Scalar[] => {
@@ -808,9 +814,9 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  const lists = start ? [] : search.rows.around(node);
+  const lists = start && !partial ? [] : search.rows.around(node);
   const called = start || !/^\d$/.test(shown) ? [] : namesOf(node, shown);
-  return { ...(called.length && { called }), ...(lists.length && { beside: lists.map(({ beside }) => beside), row: lists.map(({ row }) => row) }), evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
+  return { ...(called.length && { called }), ...(lists.length && { beside: lists.map(({ beside }) => beside), row: lists.map(({ row }) => row) }), evidence: all, rowHints: partial ? [] : keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut: cut || partial, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();

@@ -115,6 +115,38 @@ test('a list drawn in place: the row of the text is bound to its key, the other 
   assert.deepEqual(two.evidence[0], { from: 'react', requestId: null, key: 'coins', siblings: { id: 'u2', name: 'Bo', coins: 20 }, distance: 1, row: 'bound', passed: false, asProp: false, itemKey: null });
   assert.deepEqual([two.rowHints, two.rival, two.literal, two.cut], [['u2'], false, false, false]);
 });
+test('a server list with rows omitted by React: use the row words instead of the surviving loose matches', async () => {
+  const [full, partial, same] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
+    const item = document.querySelector('[data-t="u2"]'), first = { id: 'u1', name: 'Ada', coins: 20 };
+    const ask = (last) => {
+      const owner = { name: 'List', env: 'Server', props: { users: [first, last] } };
+      if (!last) Object.defineProperty(owner.props.users, 1, { enumerable: true, get() { throw new Error('React omitted this row'); } });
+      own(fiberOf(item), owner);
+      own(fiberOf(item.closest('li')), owner);
+      collector.beginSearch();
+      return window.ask('u2');
+    };
+    const full = ask({ id: 'u2', name: 'Bo', coins: 20 }), partial = ask();
+    item.closest('li').firstChild.data = 'Ada';
+    return [full, partial, ask()];
+  }));
+  assert.equal(full.beside, undefined);
+  assert.equal(full.evidence[0].row, 'bound');
+  assert.deepEqual(partial.beside, [['Bo']]);
+  const check = async (shown, second) => {
+    const reads = ['Ada', second].flatMap((name, i) => {
+      const key = { id: `u${i + 1}` };
+      return Object.entries({ ...key, name, coins: 20 }).map(([column, value]) => ({ requestId: 'GET /list', table: 'users', key, column, value }));
+    });
+    const { ids, store } = await historyOf({ reads, data: {} }), { fed, older } = store.find('20', LOCALES, ids);
+    const source = findSource(shown, fed, older, ids, store);
+    return [source.kind, ...(source.reads ?? [source.read]).map((read) => read.cell.key.id)];
+  };
+  assert.deepEqual(await check(full, 'Bo'), ['strong', 'u2']);
+  assert.deepEqual(await check(partial, 'Bo'), ['weak', 'u2']);
+  assert.deepEqual(await check(same, 'Ada'), ['candidates', 'u1', 'u2']);
+});
+
 test('a row component gets the whole record: no array on the way', async () => {
   const [two] = await askBoth('Rows', ['u2']);
   assert.deepEqual(brief(two), ['u2.coins at 1: none', 'u2.coins at 2: bound', 'u1.coins at 2: loose']);

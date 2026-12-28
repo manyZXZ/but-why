@@ -394,6 +394,8 @@ class Match {
   private candidates(fits: Fit[], cells: Fit[]): Source | null {
     const offered = fits.filter((fit) => this.isOffered(fit));
     if (!offered.length) return null;
+    // After React left rows out, another partial list can hide the right choice again.
+    if (this.shown.cut && this.shown.origin === 'server' && !this.holders.length && offered.length > MOST_CANDIDATES) return { kind: 'missing' };
     const proven = cells.filter((fit) => isOwnKey(fit.cell) && !this.isOffered(fit) && this.provenAt(fit) < Infinity).slice(0, MOST_CANDIDATES / 2);
     return { kind: 'candidates', reads: [...offered.slice(0, MOST_CANDIDATES - proven.length), ...proven].map((fit) => this.best(fit)) };
   }

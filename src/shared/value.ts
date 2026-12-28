@@ -32,7 +32,7 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
    * too or may say it in other words.
    */
   held: Scalar[];
-  /** Only where React did not make the text and it stands in a list: the texts that no other row of that list has, for each list around it, from the inside out. */
+  /** Where React did not make the text or left out rows of the server list: the texts that no other row of that list has, for each list around it, from the inside out. */
   beside?: string[][];
   row?: string[][];                                          // all texts of these rows, in their order
   /** Only for a single digit that React did not make: its label, and the names that the code gives the element around it. */
