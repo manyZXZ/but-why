@@ -61,7 +61,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A cell cannot be read if it needs a collation or an extension that only the app's connection has.
 - What comes through a view or a UNION is not tied to a row or a cell.
 - `get()` on a write with RETURNING does not tell how many rows changed, unless the statement names one row.
-- A primary key with a collation other than BINARY or NOCASE is not used to name a row. With NOCASE it is used only for texts that nobody writes in other letters, like a UUID.
+- A primary key with a collation other than BINARY or NOCASE is not used to name a row. With NOCASE it is used for texts that nobody writes in other letters, like a UUID, and for a row that was met before in the same letters.
 - `UPDATE OR …`, and several `DO UPDATE` clauses in one INSERT, only say that the table may have changed. `ON CONFLICT REPLACE` inside CREATE TABLE is not seen.
 - Relational queries of Drizzle leave out json, custom and blob columns. A Drizzle boolean shown as `false` can be any number other than 1.
 - An error that the app does not catch: Node prints a file and line of the tool above the stack. The stack itself is right. The stack of an error inside a function that SQL calls (`db.function`) has one line of the tool.
@@ -71,7 +71,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 ### MySQL
 
 - The modes ANSI_QUOTES, PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and NO_AUTO_VALUE_ON_ZERO are not known to the tool.
-- In a column that ignores case, a row that only WHERE names is known only if the text has no letters or looks made by a program (UUID, CUID, Nano ID). Otherwise the write counts for the table, not for the row.
+- In a column that ignores case, which is the default, a row that only WHERE names is known if the text has no letters, looks made by a program (UUID, CUID, Nano ID), or is the primary key of a row that was read or written before in the same letters. Otherwise the write counts for the table, not for the row.
 - A date given as a text with its own offset is not told until the row is read again.
 - INSERT IGNORE can change a value on the way in (`'77x'` becomes 77, a long text is cut). Not every such case is seen.
 - A statement with a version comment above 5.7 (`/*!80000 … */`), or MariaDB's `/*M! … */`, is not read.

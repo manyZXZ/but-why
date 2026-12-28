@@ -17,6 +17,8 @@ const next = (prisma, extra = {}) => ({
 });
 const vite = (react, extra) => ({ vite: '8.4.6', '@vitejs/plugin-react': '6.4.0', react, 'react-dom': react, pg: '8.23.1', tsx: '4.23.16', ...extra });
 
+const web = { pg: '8.23.1', postgres: '4.4.0', 'better-sqlite3': '13.2.0', mysql2: '3.27.0' };
+
 const mongo = (mongoose, mongodb) => ({
   mongoose, mongodb, fastify: '5.12.10', typescript: '5.9.3', 'ts-node': '10.9.2', 'tsconfig-paths': '4.2.0', '@types/node': '22.19.0', concurrently: '10.1.0',
   vite: '8.4.6', svelte: '5.63.0', '@sveltejs/vite-plugin-svelte': '7.4.0', react: '19.3.1', 'react-dom': '19.3.1', '@vitejs/plugin-react': '6.4.0',
@@ -29,10 +31,10 @@ export const sets = {
   vite18: vite('18.3.1', { express: '5.3.0', typescript: '5.9.3', 'ts-node': '10.9.2',
     '@types/express': '5.0.3', '@types/node': '22.19.0', '@types/pg': '8.15.0' }),
   vite19: vite('19.3.1', { fastify: '5.12.10', hono: '5.0.6', '@hono/node-server': '2.2.0' }),
-  express: { express: '5.3.0', pg: '8.23.1' },
-  sveltekit: { '@sveltejs/kit': '3.7.0', '@sveltejs/vite-plugin-svelte': '7.4.0', svelte: '5.63.0', vite: '8.4.6', pg: '8.23.1' },
-  nuxt: { nuxt: '4.7.1', vue: '3.5.48', pg: '8.23.1' },
-  astro: { astro: '7.5.3', '@astrojs/node': '11.2.2', pg: '8.23.1' },
+  express: { express: '5.3.0', ...web },
+  sveltekit: { '@sveltejs/kit': '3.7.0', '@sveltejs/vite-plugin-svelte': '7.4.0', svelte: '5.63.0', vite: '8.4.6', ...web },
+  nuxt: { nuxt: '4.7.1', vue: '3.5.48', ...web },
+  astro: { astro: '7.5.3', '@astrojs/node': '11.2.2', ...web },
   mongoose9: mongo('9.13.7', '7.9.0'),
   mongoose8: mongo('8.24.15', '6.20.0'),
 };
@@ -82,7 +84,7 @@ async function install(folder, dependencies) {
   if ((await readFile(done, 'utf8').catch(() => '')) === wanted) return;
   await rm(folder, { recursive: true, force: true, maxRetries: 5 });
   await mkdir(folder, { recursive: true });
-  await writeFile(path.join(folder, 'package.json'), JSON.stringify({ private: true, dependencies }, null, 2));
+  await writeFile(path.join(folder, 'package.json'), JSON.stringify({ private: true, dependencies, allowScripts: { 'better-sqlite3': false } }, null, 2));
   // npm is a .cmd file on Windows and needs a shell there.
   await run('npm install --no-audit --no-fund', [], { cwd: folder, shell: true,
     env: { ...process.env, CHECKPOINT_DISABLE: '1', NEXT_TELEMETRY_DISABLED: '1' } });
