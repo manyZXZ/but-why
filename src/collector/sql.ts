@@ -5,11 +5,11 @@ import { readOther } from './sql-other.js';
 import { amountOf } from './stored.js';
 
 export interface TableRef { schema: string | null; table: string }                     // schema null: the search path decides
-export interface Source extends TableRef { written: boolean }                          // written: its rows come out of a write in WITH
+export interface Source extends TableRef { written: boolean; mixed?: true }            // written: its rows come out of a write in WITH. mixed: UNION puts them under those of other tables
 /** A parameter or a constant. */
 export interface Given { value: Scalar | undefined; casts: string[] }                  // undefined: the value was not kept; casts: from the inside out
-/** What a column is set to. 'kept': `COALESCE(null, column)` writes nothing. excluded: what VALUES gave this column. added: `column + 1`, `column - 1`. */
-export type Term = Given | 'computed' | 'kept' | { excluded: string; orKept: boolean } | { added: number };
+/** What a column is set to. 'kept': `COALESCE(null, column)` writes nothing. 'default': the word DEFAULT, not told for Postgres. excluded: what VALUES gave this column. added: `column + 1`, `column - 1`. */
+export type Term = Given | 'computed' | 'default' | 'kept' | { excluded: string; orKept: boolean } | { added: number };
 export interface Named { schema: string | null; name: string | null; column: string }  // a column and the name in front of it
 export interface Equality extends Named { given: Given }
 export interface Asked extends Named { is: boolean; given: Given }                     // WHERE wants rows where the column is (or is not) this
@@ -29,7 +29,8 @@ export interface Write extends Statement {
   columns: string[] | null;                                                            // as listed; null: not listed
   sets: Assignment[];                                                                  // of UPDATE, or of DO UPDATE
   lists: Term[][] | null;                                                              // the rows of VALUES; null: they come from a SELECT
-  conflict: { update: boolean; on: string[]; constraint: string | null } | null;       // ON CONFLICT
+  conflict: { update: boolean; on: string[]; constraint: string | null; replaces?: true } | null;                       // ON CONFLICT. replaces: the rows it meets are deleted
+  hasOwnNumber?: true;                                                                 // of MySQL: LAST_INSERT_ID(…) in it gives the driver a number of its own
   asked: Asked[];
   ifMissing: boolean;                                                                  // INSERT … SELECT … WHERE NOT EXISTS (…)
   isOther: (index: number, count: number) => boolean;                                  // the result column, one of `count`, is not of the row as the write left it
