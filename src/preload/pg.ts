@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
-import type { Failure, SqlEvent, Stored } from '../shared/protocol.js';
+import type { AppEvent, Failure, SqlEvent, Stored } from '../shared/protocol.js';
 import { bindContext, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
@@ -20,16 +20,20 @@ export type Claimer = (text: string, values: unknown[], frames: Frame[]) => Clai
 interface Target { host?: string; port?: number; database?: string; user?: string; options?: string }
 interface Client extends EventEmitter { connectionParameters: Target }
 interface Config { text?: unknown; values?: unknown; callback?: unknown; submit?: unknown }
-interface Field { name: string; tableID?: number; columnID?: number; dataTypeID?: number }
+/** codeName: the name in a row, where the library gives a column another one. */
+interface Field { name: string; tableID?: number; columnID?: number; dataTypeID?: number; codeName?: string | undefined }
 type Parser = (text: string) => unknown;
-interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[]; _parsers?: Parser[] }
+export interface Result { command?: string | null; rowCount?: number | null; fields?: Field[]; rows?: unknown[]; _parsers?: (Parser | undefined)[] }
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 
 /** What is known when the app calls `pg`, before Postgres has answered. */
 interface Asked { text: string; params: Stored[]; call: Call; via: SqlEvent['via']; claim: Claim | 'hidden' | null }
-interface Connection { db: string; tx: string | null; heard: boolean; answered: boolean; path: SearchPath }
+/** What is known of a connection to Postgres, whatever library made it: its open transaction and its search path. */
+export interface Session { tx: string | null; path: SearchPath }
+interface Connection extends Session { db: string; heard: boolean; answered: boolean }
+type Change = Pick<Extract<AppEvent, { t: 'tx' }>, 'tx' | 'state' | 'savepoint'>;
 
-const MAX_ROWS = 200;
+export const MAX_ROWS = 200;
 const MAX_TEXT = 2_000;
 
 let claimer: Claimer | null = null;
@@ -37,7 +41,7 @@ let settings: { parseInputDatesAsUTC?: boolean } = {};
 const connections = new WeakMap<object, Connection>();
 const databases = new WeakMap<object, string>();             // of the pools that had a connection
 const astray = new WeakSet<object>();                        // the rows of queries that ran with a search path of their own
-const introduced = new Map<string, string>();                // by database: the options of the client whose settings the catalog comes from
+export const introduced = new Map<string, string>();         // by database: the options of the client whose settings the catalog comes from
 
 // `pg-pool` runs a waiting query from the code that gave the connection back. So the pool's `query` takes the call,
 // and these two hand it over: first to `connect`, then to `query` of the client. Both steps are synchronous.
@@ -191,8 +195,7 @@ function askInPool(given: Asked, args: unknown[]): Asked | null {
 }
 
 function answered(client: Client, asked: Asked, error: unknown, result: Result | Result[] | undefined): void {
-  const connection = connectionOf(client);
-  const { db, path } = connection;
+  const connection = connectionOf(client), { db } = connection;
   const { text, params, claim } = asked;
   const { options = '' } = client.connectionParameters;
   if (!error || typeof (error as { severity?: unknown }).severity === 'string') {      // only now is it sure that somebody listens at that address
@@ -209,50 +212,84 @@ function answered(client: Client, asked: Asked, error: unknown, result: Result |
   }
 
   const results = Array.isArray(result) ? result : result ? [result] : [];
-  const moves = mayChangePath(text);
-  const statements = results.length > 1 || (error && txWord(text)) || moves ? statementsOf(text) : [text];
-  let words = statements.map(txWord);
+  const statements = results.length > 1 || (error && txWord(text)) || mayChangePath(text) ? statementsOf(text) : [text];
+  const { tx, ownPath, onlyWords, changes } = follow(connection, text, params, error, statements, results.map(({ command }) => command));
+  if (connection.tx) hearEnd(client, connection);
+
+  // What these words did is told by their `tx` events.
+  if (claim !== 'hidden' && !onlyWords && !(claim && isMixed(claim.db))) report(asked, claim?.db ?? db, tx, error, results, ownPath || beginsElsewhere(db, options));
+  for (const change of changes) send({ t: 'tx', ...change, at: tick() });
+}
+
+/** Whether a connection that began with these options has another search path than the one whose settings the catalog comes from. */
+export function beginsElsewhere(db: string, options: string): boolean {
+  const seen = introduced.get(db) ?? options;
+  return seen !== options && /search_path/i.test(seen + options);
+}
+
+/**
+ * A text of these statements was answered on this connection. Says in which transaction it ran, whether with a search path of its own, and which
+ * `tx` events come after its own. `commands`: what Postgres called its results. `onlyWords`: it did nothing but begin and end transactions.
+ */
+export function follow(session: Session, text: string, params: Stored[], error: unknown, statements: string[], commands: Result['command'][]):
+{ tx: string | null; ownPath: boolean; onlyWords: boolean; changes: Change[] } {
+  const { path } = session, moves = mayChangePath(text);
+  let words = statements.map(txWord), ownPath = path.own, { tx } = session;
   if (error && words.length > 1) {                           // how far it came is not known
     if (words.some((word) => word && word.state !== 'begin')) path.lose(moves);
     words = [];
   }
-  const seen = introduced.get(db) ?? options;
-  let ownPath = path.own || (seen !== options && /search_path/i.test(seen + options));
 
   // `ROLLBACK TO` answers with `ROLLBACK` as well.
-  const ends = results.map(({ command }) => command).filter((command) => command === 'COMMIT' || command === 'ROLLBACK');
-  const changes: { tx: string; state: Exclude<TxWord['state'], 'begin'>; savepoint: string | null }[] = [];
-  let { tx } = connection;
+  const ends = commands.filter((command) => command === 'COMMIT' || command === 'ROLLBACK');
+  const changes: Change[] = [];
   for (const [i, word] of words.entries()) {
     if (moves && !error) path.follow(statements[i]!, params);
     ownPath ||= path.own;
     if (!word) continue;
     if (word.state === 'begin') {
-      if (!error) open(client, connection);
-      tx ??= connection.tx;
+      if (!error) session.tx ??= randomUUID();
+      tx ??= session.tx;
       continue;
     }
     const { state, savepoint } = word;
     const end = state === 'savepoint' || state === 'release' ? null : ends.shift();
-    if (!connection.tx) continue;
+    if (!session.tx) continue;
     if (state === 'commit' || state === 'rollback') {
-      changes.push({ tx: connection.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
+      changes.push({ tx: session.tx, state: end === 'COMMIT' ? 'commit' : 'rollback', savepoint });
       path.end(end === 'COMMIT');
-      connection.tx = word.chain && !error ? randomUUID() : null;
+      session.tx = word.chain && !error ? randomUUID() : null;
       continue;
     }
     if (error) continue;
     if (state === 'savepoint') path.savepoint(savepoint);
     else if (state === 'release') path.release(savepoint);
     else path.rollbackTo(savepoint);
-    changes.push({ tx: connection.tx, state, savepoint });
+    changes.push({ tx: session.tx, state, savepoint });
   }
-  if (!connection.tx) path.end(!error);
+  const isPrepared = words.length === 1 && followPrepared(session, text, error, commands[0], changes);
+  if (!session.tx) path.end(!error);
+  return { tx, ownPath, onlyWords: !error && (isPrepared || words.every((word) => word)), changes };
+}
 
-  // What these words did is told by their `tx` events.
-  const onlyWords = !error && words.every((word) => word);
-  if (claim !== 'hidden' && !onlyWords && !(claim && isMixed(claim.db))) report(asked, claim?.db ?? db, tx, error, results, ownPath);
-  for (const change of changes) send({ t: 'tx', ...change, at: tick() });
+const prepared = new Map<string, string>();                  // by the name the app gave: transactions that wait for `COMMIT PREPARED`, on any connection
+
+/** `PREPARE TRANSACTION` lets go of a transaction that is not saved yet. False: this text is about something else. */
+function followPrepared(session: Session, text: string, error: unknown, command: Result['command'], changes: Change[]): boolean {
+  const [, how, name] = twoPhase.exec(text) ?? [];
+  if (!how || name === undefined) return false;
+  if (/^p/i.test(how)) {
+    const isKept = !error && command !== 'ROLLBACK';
+    if (session.tx && isKept) prepared.set(name, session.tx);
+    else if (session.tx) changes.push({ tx: session.tx, state: 'rollback', savepoint: null });
+    session.path.end(isKept);
+    session.tx = null;
+  } else if (!error) {
+    const tx = prepared.get(name);
+    prepared.delete(name);
+    if (tx) changes.push({ tx, state: /^c/i.test(how) ? 'commit' : 'rollback', savepoint: null });
+  }
+  return true;
 }
 
 function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[], ownPath = false): void {
@@ -264,19 +301,19 @@ function report({ text, params, call, via }: Asked, db: string, tx: string | nul
   });
 }
 
-function tableOf(result: Result | undefined, names: Call['names']): Pick<SqlEvent, 'fields' | 'rows' | 'truncated'> {
+export function tableOf(result: Result | undefined, names?: Call['names']): Pick<SqlEvent, 'fields' | 'rows' | 'truncated'> {
   const all = result?.fields ?? [];
   const rows = result?.rows ?? [];
   const inOrder = Array.isArray(rows[0]);
   // A row that is an object has lost all but the last of the columns with one name.
-  const last = new Map(all.map(({ name }, i) => [name, i]));
-  const columns = all.map((field, i) => ({ ...field, name: field.name, i, utc: readsUtc(field.dataTypeID, result?._parsers?.[i]) }))
-    .filter(({ name, i }) => inOrder || last.get(name) === i);
+  const last = new Map(all.map(({ name, codeName = name }, i) => [codeName, i]));
+  const columns = all.map((field, i) => ({ ...field, name: field.name, inRow: field.codeName ?? field.name, i, utc: readsUtc(field.dataTypeID, result?._parsers?.[i]) }))
+    .filter(({ inRow, i }) => inOrder || last.get(inRow) === i);
   const codeNames = names?.length === all.length ? names : [];
   return {
-    fields: columns.map(({ name, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? null, tableId: tableID, columnId: columnID })),
-    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ name, i, dataTypeID, utc }) =>
-      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[name], dataTypeID, utc))),
+    fields: columns.map(({ name, codeName, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? codeName ?? null, tableId: tableID, columnId: columnID })),
+    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ inRow, i, dataTypeID, utc }) =>
+      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[inRow], dataTypeID, utc))),
     truncated: rows.length > MAX_ROWS,
   };
 }
@@ -287,8 +324,8 @@ function connectionOf(client: Client): Connection {
   return connection;
 }
 
-function open(client: Client, connection: Connection): void {
-  connection.tx ??= randomUUID();
+/** A connection that is gone takes its open transaction back. */
+function hearEnd(client: Client, connection: Connection): void {
   if (connection.heard) return;
   connection.heard = true;
   client.once('end', () => quietly(() => {
@@ -312,6 +349,8 @@ const START = String.raw`^(?:\s|--.*\n|/\*(?:[^*]|\*(?!/))*\*/)*`;
 const mark = new RegExp(String.raw`${START}(savepoint|(?:rollback\s+(?:(?:work|transaction)\s+)?to|release)(?:\s+savepoint)?)\s+("(?:[^"]|"")+"|[^\s;]+)`, 'i');
 const block = new RegExp(String.raw`${START}(begin|start\s+transaction|commit|end|rollback|abort)\b(?!\s+prepared\b)`, 'i');
 
+const twoPhase = new RegExp(String.raw`${START}(prepare\s+transaction|commit\s+prepared|rollback\s+prepared)\s+'((?:[^']|'')*)'`, 'i');
+
 /** What this statement does to the transaction. Null: it is none of the words for that. */
 export function txWord(text: string): TxWord | null {
   const [, how, name] = mark.exec(text) ?? [];
@@ -326,7 +365,7 @@ export function txWord(text: string): TxWord | null {
 }
 
 /** The statements of a text that holds several. */
-function statementsOf(text: string): string[] {
+export function statementsOf(text: string): string[] {
   const statements = [''];
   for (const [piece] of text.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$\w*\$)[\s\S]*?\1|--.*|\/\*(?:[^*]|\*(?!\/))*\*\/|[^'"$;/-]+|[\s\S]/g)) {
     if (piece === ';') statements.push('');
@@ -383,7 +422,7 @@ export function stored(value: unknown, type = 0, utc = false): Stored {
 const two = (number: number): string => (number < 10 ? `0${number}` : `${number}`);
 const zones = new Map<number, string>();                     // by the offset in minutes
 
-function zoneOf(offset: number): string {
+export function zoneOf(offset: number): string {
   let zone = zones.get(offset);
   if (zone === undefined) {
     const minutes = Math.trunc(Math.abs(offset));

@@ -1,0 +1,11 @@
+---
+const { title } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>{title}</title></head>
+  <body>
+    <nav><a href="/">Home</a> <a href="/shop">Shop</a> <a href="/server">Server</a></nav>
+    <main><slot /></main>
+  </body>
+</html>

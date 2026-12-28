@@ -10,7 +10,7 @@ const { MYSQL_URL: uri, LIBRARY, PORT } = process.env, pool = mysqlPromise.creat
 const users = mysqlTable('users', { id: int().primaryKey(), email: varchar({ length: 40 }), coins: int().notNull(), vip: boolean().notNull(), joined: datetime({ mode: 'string' }).notNull() });
 const items = mysqlTable('items', { id: varchar({ length: 36 }).primaryKey(), left: int().notNull() });
 const orders = mysqlTable('orders', { id: int().primaryKey().autoincrement(), item: varchar({ length: 20 }).notNull() });
-const db = drizzle(pool);
+const db = drizzle(pool, { schema: { users }, mode: 'default' });
 
 const answer = (resolve, reject) => (error, result) => (error ? reject(error) : resolve(result));
 const callbacks = {
@@ -57,6 +57,8 @@ const withDrizzle = {
   me: async () => (await db.select().from(users).where(eq(users.id, 1)))[0], // drizzle me
   coins: async () => (await db.select({ coins: users.coins }).from(users).where(eq(users.id, 1)))[0].coins, // drizzle coins
   set: async (coins) => { await db.update(users).set({ coins }).where(eq(users.id, 1)); }, // drizzle set
+  found: () => db.query.users.findFirst({ where: eq(users.id, 1) }), // drizzle found
+  vip: async () => { await db.update(users).set({ vip: true }).where(eq(users.id, 1)); }, // drizzle vip
   add: (n) => pool.query('update users set coins = coins + ? where id = ?', [n, 1]), // drizzle add
   setNobody: async () => { await db.update(users).set({ coins: 5 }).where(eq(users.id, 404)); }, // drizzle setNobody
   email: async () => { await db.update(users).set({ email: 'bob@x.y' }).where(eq(users.id, 1)); }, // drizzle email
@@ -74,6 +76,8 @@ const use = { callbacks, promises, drizzle: withDrizzle }[LIBRARY];
 
 const routes = {
   'GET /me': () => use.me(),
+  'GET /found': () => use.found(),
+  'POST /vip': () => use.vip(),
   'GET /orders': async () => (await use.orders()).at(-1),
   'POST /daily': async () => { await use.add(100); },
   'POST /buy': async () => {

@@ -103,6 +103,14 @@ describe('the card of an app on MySQL', { skip: noMysql }, () => {
       assert.deepEqual([word.later, word.now], [[], { stored: '2' }]);
     });
 
+    if (library === 'drizzle') for (const [route, name] of [['GET /me', 'me'], ['GET /found', 'found']]) test(`a boolean stands on the card as the page shows it: ${route}`, async (t) => {
+      const { send, click, card, at } = await start(t, library), me = await send(route);
+      assert.equal(me.body.vip, false);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const vip = await click('POST /vip'), { read, now, later } = await card(me, 'vip', [me.requestId, vip.requestId], (found) => found.later.length);
+      assert.deepEqual([read.value, read.site, now, later.map(({ value, site }) => [value, site])], [false, at(name), { stored: 'true' }, [[true, at('vip')]]]);
+    });
+
     test('an action that saved nothing: no row, a rule of the database, a transaction that was taken back', async (t) => {
       const { click, send, at } = await start(t, library);
       await send('GET /me');

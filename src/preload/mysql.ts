@@ -56,7 +56,7 @@ export const placeOfRows = (rows: object): Pick<SqlEvent, 'db' | 'ownPath'> | un
  * Drizzle sends these options for a query, and `callOf` knows its line: an awaited query runs when nothing of the app is on the stack.
  * Nothing is put around `query`, because the errors of `mysql2/promise` would show that.
  */
-export function callFor({ typeCast }: { typeCast?: unknown }, callOf: () => Call | undefined): void {
+export function callForOptions({ typeCast }: { typeCast?: unknown }, callOf: () => Call | undefined): void {
   if (typeof typeCast === 'function') callsOf.set(typeCast, callOf);
 }
 

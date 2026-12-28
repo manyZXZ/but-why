@@ -502,6 +502,22 @@ test('what the development servers ask for themselves is not in the list', async
   await close();
 });
 
+test('what SvelteKit and Nuxt load behind a link is a request of the page, and its values are read from their places', async () => {
+  const { page, close } = await open();
+  const list = [{ products: 1, me: 6, at: 8, none: -1, tags: 9 }, [2, 5], { id: 3, name: 4, stock: 3 }, 5, 'Bowl', { id: 4, self: 5 }, ['Ref', 7], { coins: 3 }, ['Date', '2026-12-28T09:00:00.000Z'], ['Set', 4, 3]];
+  const answers = { '/__data.json': { type: 'data', nodes: [null, { type: 'data', data: list }, { type: 'skip' }] }, '/shop/_payload.json': list, '/shop/__data.json': { type: 'redirect', location: '/' }, '/api/data.json': list };
+  await page.route(/\.json$/, async (route) => route.fulfill({ response: await route.fetch(), status: 200, json: answers[new URL(route.request().url()).pathname] }));
+  await page.evaluate(async (all) => { for (const address of all) await (await fetch(address)).text(); }, Object.keys(answers));
+  await withJson(page, '/api/data.json');
+  const values = await page.evaluate(() => window.__BUT_WHY_PAGE__.requests.slice(1).map(({ id, json }) => {
+    const seen = new Set();
+    return [typeof id, JSON.stringify(json, (_, value) => (typeof value !== 'object' || value === null ? value : seen.has(value) ? 'again' : (seen.add(value), value)))];
+  }));
+  const opened = { products: [{ id: 5, name: 'Bowl', stock: 5 }, { id: 'Bowl', self: 'again' }], me: { coins: 5 }, at: '2026-12-28T09:00:00.000Z', none: null, tags: ['Bowl', 5] };
+  assert.deepEqual(values.map(([id, json]) => [id, JSON.parse(json)]), [['string', [null, opened, null]], ['string', opened], ['string', null], ['string', list]]);
+  await close();
+});
+
 test('nothing of a request\'s body, and no query, reaches the collector', async () => {
   const { page, close } = await open();
   await page.evaluate(async (secret) => {
@@ -593,7 +609,7 @@ test('a strict policy lets the script run, and a page without <head> keeps its l
   await close();
 });
 
-const STOPPED = ['But Why cannot ask anything on this page.', 'Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server.'];
+const STOPPED = ['But Why cannot ask anything on this page.', "Its security rule (Content-Security-Policy, connect-src) does not allow requests to its own server. If its values come from a database, add connect-src 'self' to the rule while you develop. A demo or a page of fixed content has nothing to trace."];
 const under = (header, ...metas) => `${app.url}/policy?${new URLSearchParams([...(header ? [['header', header]] : []), ...metas.map((policy) => ['meta', policy])])}`;
 
 for (const [name, header, ...metas] of [
@@ -614,7 +630,7 @@ for (const [name, header, ...metas] of [
 
 test('the same in Turkish', async () => {
   const { page, close } = await open(under(null, "connect-src 'none'"), await browser.newContext({ locale: 'tr-TR' }));
-  await askFor(page, 'But Why bu sayfada bir şey soramıyor.', 'Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor.');
+  await askFor(page, 'But Why bu sayfada bir şey soramıyor.', "Sayfanın güvenlik kuralı (Content-Security-Policy, connect-src) kendi sunucusuna istek göndermesine izin vermiyor. Değerler bir veritabanından geliyorsa geliştirirken kurala connect-src 'self' ekle. Demo ya da sabit içerikli bir sayfada izlenecek bir şey yoktur.");
   await close();
 });
 

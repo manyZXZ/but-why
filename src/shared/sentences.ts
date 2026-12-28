@@ -35,7 +35,7 @@ const valueText = (value: Scalar, longest?: number): string => (value === '' ? '
 /** On the card a long value would push the cause out of sight. */
 const ON_CARD = 60;
 const shortText = (value: Scalar): string => valueText(value, ON_CARD);
-const tableText = ({ schema, table }: TableName): string => (schema === 'public' ? table : `${schema}.${table}`);
+const tableText = ({ schema, table }: TableName): string => (schema === 'public' || schema === 'main' ? table : `${schema}.${table}`);
 const route = ({ method, path }: Pick<RequestInfo, 'method' | 'path'>): string => `${method} ${path}`;
 
 function writeText({ how, value }: CellWrite, t: Texts, longest?: number): string {

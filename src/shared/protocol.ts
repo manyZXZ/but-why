@@ -7,7 +7,9 @@ export interface Site { file: string; line: number }        // relative to the p
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
 export interface Place extends Site { block: string; spot: string; wrote?: true }
 /** What is not said is Postgres. */
-export type Dialect = 'mysql' | 'sqlite';
+export type Dialect = 'mysql' | 'sqlite' | 'mongodb';
+/** Those that speak SQL. */
+export type SqlDialect = Exclude<Dialect, 'mongodb'>;
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
@@ -16,6 +18,7 @@ export interface CellRead extends Seen { cell: Cell;
   codeName: string; keyNames: Record<string, string>;        // what the code calls the column and the key columns
   value: Scalar; stored: string | null;                      // what the app saw; what the database holds (storedText)
   fromWrite: boolean;                                        // the value came back from a write, or the request itself wrote it
+  as?: ValueForm;                                            // `value` is in this form, `stored` is not
   no?: number }                                              // sequence number in the history; the page picks a candidate by it
 export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
   how: 'literal' | 'computed' | 'deleted'; ranAt: number;    // at: the moment of COMMIT inside a transaction; ranAt: the query's own moment
@@ -45,7 +48,7 @@ export type Models = Record<string, { schema: string | null; table: string;
 
 /** Where a column of a result comes from. schema null: the first one on the search path that has the table. */
 export interface ColumnName { schema: string | null; table: string; column: string }
-export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: Dialect; text: string; params: Stored[];
+export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
@@ -73,12 +76,23 @@ export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id:
 /** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. */
 export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
 
+export interface PostgresJsHooks {
+  born(query: object): void;                                // a query of postgres.js was created in the code, or a part of one
+  made(Postgres: Function, options: object): void;          // a client is being made by this function
+  sql(handler: object, options: object): void;              // the queries that this function sends belong to the client with these options
+  file(query: object, handler: object): void;               // the text of a query was read from a file
+  open<T>(open: () => T): T;                                // opens a connection
+  closed(backend: object): void;                            // a connection has ended
+}
+
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
   mysql(kind: 'connection' | 'pool' | 'cluster' | 'statement', Class: Function): void;
+  sqlite(db: object, native: object, options: object): void;                                      // a database of better-sqlite3 was opened. native: the addon's object in it
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
+  postgresJs: PostgresJsHooks;
   prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries
   prismaBorn(execute: Function, made?: Record<string, string>): Function;  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;

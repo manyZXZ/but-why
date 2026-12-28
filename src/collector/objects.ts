@@ -2,7 +2,7 @@ import type { Catalog, CatalogColumn, CellChanges, Models, ObjectsEvent, RowKey,
 import { isNotFound } from '../shared/rules.js';
 import { computedFrom, isOtherState, isSpelled, isTriggered, MOST_ROWS, tablesOf } from './cells.js';
 import type { RowEvent, Table, Text } from './cells.js';
-import { amountOf, heldText, isExact, isRounded, isText, storedText } from './stored.js';
+import { amountOf, formOf, heldText, isExact, isRounded, isText, outOfForm, storedText } from './stored.js';
 
 type Row = Record<string, unknown>;
 type Field = Models[string]['fields'][number];
@@ -288,10 +288,10 @@ class ObjectCells {
       const key = this.key(place, row, args, rounded);
       const keyNames = key ? Object.fromEntries(place.columns.filter(({ column }) => column.primaryKey).map(({ field, column }) => [column.column, field.name])) : {};
       for (const { field, column } of place.table ? place.columns : []) {
-        const value = row[field.name];
+        const value = row[field.name], as = this.event.via === 'drizzle' ? formOf(field.type) : undefined;
         const stored = isScalar(value) ? this.back(value, field, column, rounded) : undefined;
         if (!isScalar(value) || stored === undefined) continue;
-        this.changes.reads.push({ ...this.seen, cell: { ...place.table!.name, key, column: column.column }, codeName: field.name, keyNames, value, stored, fromWrite });
+        this.changes.reads.push({ ...this.seen, cell: { ...place.table!.name, key, column: column.column }, codeName: field.name, keyNames, value, stored, fromWrite, ...(as && { as }) });
       }
       for (const field of place.relations) {
         if (row[field.name]) this.read(this.place(field.type), row[field.name], {}, fromWrite, this.event.via === 'drizzle');
@@ -347,7 +347,7 @@ class ObjectCells {
     const { timeZone } = this.catalog;
     if (value === null) return inForm(null, type);
     if (type === 'enum') return labels?.[String(value)] ?? String(value);
-    if (this.event.via === 'drizzle') return inForm(value, type, timeZone);
+    if (this.event.via === 'drizzle') return inForm(outOfForm(value, kind), type, timeZone);
     // Prisma gives money without its sign and a `timetz` without its zone.
     if (type === 'money' || type === 'timetz') return undefined;
     const at = kind === 'DateTime' ? Date.parse(String(value)) : null;

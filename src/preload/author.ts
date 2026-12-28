@@ -425,6 +425,21 @@ function withoutBodies(source: Source, { from, to }: Range): Range[] {
   return [...found, { from: start, to }];
 }
 
+const RUNS = /(?:run|get|all|iterate)\b/y;
+
+/** Where a call with this name starts that stands behind others: `prepare` in `db.prepare('…').run(id)`. And `one` in `one.get(id)`: a prepared statement brings its text along. */
+function startOfChain({ code, pairs }: Source, call: number): number {
+  RUNS.lastIndex = call;
+  const hasNames = RUNS.test(code);
+  let start = call;
+  for (;;) {
+    const dot = lastBefore(code, start), last = lastBefore(code, dot), isCall = code[last] === ')' && pairs[last]! >= 0;
+    const end = (isCall ? lastBefore(code, pairs[last]!) : last) + 1, name = wordBefore(code, end);
+    if (code[dot] !== '.' || name === end || !isCall && !hasNames) return start;
+    start = name;
+  }
+}
+
 /** The texts that a call is made of, each in its parts. `own`: in the call itself. `named`: in the constants and functions around it that it names. */
 export interface Texts { own: string[][]; named: string[][] }
 
@@ -437,10 +452,10 @@ export function textsAt(source: Source, call: number): Texts {
     if (own && (at < own.from || at > own.to)) return false;
     return opener < 0 || (opener < call && pairs[opener]! > call) || (own?.from === opener && code[opener] === '(');
   };
-  const starts = [call], seen = new Set<string>(), own = new Set<Literal>(), named = new Set<Literal>();
+  const first = startOfChain(source, call), starts = [first], seen = new Set<string>(), own = new Set<Literal>(), named = new Set<Literal>();
   let left = MOST_READ;
   for (const from of starts) {
-    const range = { from, to: endOf(source, from) }, isOwn = from === call;
+    const range = { from, to: endOf(source, from) }, isOwn = from === first;
     for (const part of isOwn ? withoutBodies(source, range) : [range]) {
       for (let i = indexFrom(literals.length, (index) => literals[index]!.at, part.from); i < literals.length && literals[i]!.at < part.to; i++) {
         if (!own.has(literals[i]!)) (isOwn ? own : named).add(literals[i]!);

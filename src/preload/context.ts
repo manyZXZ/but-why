@@ -43,6 +43,15 @@ export function takeCall(frames: Frame[] = framesOf()): Call {
   return { requestId: current().requestId, site: siteFromFrames(frames, projectRoot) };
 }
 
+/**
+ * The call of a query that is only created in the code and runs later. The line is where it was created. The request is the one that runs it: a query at
+ * module level serves many. A job outside of any request may run it for the one that created it, but only while that one still waits.
+ */
+export function callNow(call: Call): Call {
+  const { requestId } = call;
+  return { ...call, requestId: current().requestId ?? (requestId && isOpen(requestId) ? requestId : null) };
+}
+
 /** What an event says about where it comes from. `query`: its text, if the app may have written it. */
 export function originOf({ requestId, site }: Call, query?: string): Pick<SqlEvent, 'requestId' | 'site' | 'stack'> {
   return { requestId, site, stack: stackOf(site, query) };

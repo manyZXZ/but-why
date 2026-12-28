@@ -6,6 +6,7 @@ import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { build } from 'esbuild';
 import { UNWATCHED, patchSource, transformSource, unwatched } from '../dist/preload/transform.js';
 
 const places = (s) => s.split('__BUT_WHY__').length - 1;
@@ -34,6 +35,10 @@ const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-
   'drizzle-orm/pg-core/query-builders/select.js': 1, 'drizzle-orm/pg-core/query-builders/select.cjs': 1,
   'drizzle-orm/mysql-core/query-builders/select.js': 1, 'drizzle-orm/mysql-core/query-builders/select.cjs': 1,
   'mysql2/lib/base/connection.js': 1, 'mysql2/lib/base/pool.js': 1, 'mysql2/lib/pool_cluster.js': 1, 'mysql2/lib/commands/prepare.js': 1, 'mysql2/lib/connection.js': 0, 'mysql2/lib/pool.js': 0,
+  'drizzle-orm/sqlite-core/query-builders/select.js': 1, 'drizzle-orm/sqlite-core/query-builders/select.cjs': 1,
+  'better-sqlite3/lib/database.js': 1,
+  ...Object.fromEntries(['postgres-3/src', 'postgres-3/cjs/src'].flatMap((folder) => [['query', 1], ['index', 3], ['connection', 3]].map(([name, count]) => [`${folder}/${name}.js`, count]))),
+  'postgres/src/query.js': 1, 'postgres/src/index.js': 6, 'postgres/src/connection.js': 1,
   'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
 for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
   const file = path.resolve('node_modules', name), source = readFileSync(file, 'utf8');
@@ -86,6 +91,33 @@ const table = [
   ['a new Prisma query, Prisma 6 and 7', chunk,
     'function f(e){return function($r,n){let i,o=(s=e)=>{try{return s===void 0||s?.kind==="itx"?1:2}catch{}}}}',
     'function f(e){return function($r,n){$r=globalThis.__BUT_WHY__?.prismaBorn($r)??$r;let i,o=(s=e)=>{try{return s===void 0||s?.kind==="itx"?1:2}catch{}}}}'],
+  ['a database of better-sqlite3', '/p/node_modules/better-sqlite3/lib/database.js',
+    'function Database(name, options) { Object.defineProperties(this, { [util.cppdb]: { value: new addon.Database(name, verbose || null) }, ...wrappers.getters }); }',
+    'function Database(name, options) { Object.defineProperties(this, { [util.cppdb]: { value: new addon.Database(name, verbose || null) }, ...wrappers.getters });globalThis.__BUT_WHY__?.sqlite(this,this[util.cppdb],options); }'],
+  ['a new query of postgres.js', chunk,
+    'this.tagged = Array.isArray(strings) && Array.isArray(strings.raw)',
+    'this.tagged = (globalThis.__BUT_WHY__?.postgresJs.born(this), Array.isArray(strings) && Array.isArray(strings.raw))'],
+  ['a new client of postgres.js', chunk,
+    'let subscribe = options.no_subscribe || Subscribe(Postgres, { ...options })',
+    'let subscribe = (globalThis.__BUT_WHY__?.postgresJs.made(Postgres, options), options.no_subscribe) || Subscribe(Postgres, { ...options })'],
+  ['a new client of postgres.js, bundled', chunk,
+    'let subscribe = options.no_subscribe || (0, $a__["default"])(Postgres, { ...options })',
+    'let subscribe = (globalThis.__BUT_WHY__?.postgresJs.made(Postgres, options), options.no_subscribe) || (0, $a__["default"])(Postgres, { ...options })'],
+  ['a handler of postgres.js 3', chunk,
+    'function Sql(handler) { handler.debug = options.debug; Object.entries(options.types) } // no_subscribe',
+    'function Sql(handler) { handler.debug = (globalThis.__BUT_WHY__?.postgresJs.sql(handler, options), options.debug); Object.entries(options.types) } // no_subscribe'],
+  ['a handler of postgres.js 4', chunk,
+    'function Sql(handler) { handler.debug = options.debug; handler.options = options } // no_subscribe',
+    'function Sql(handler) { handler.debug = (globalThis.__BUT_WHY__?.postgresJs.sql(handler, options), options.debug); handler.options = options } // no_subscribe'],
+  ['the text of a file, postgres.js 3', chunk,
+    'query.strings = [string]; handler(query) // no_subscribe',
+    'query.strings = [string], globalThis.__BUT_WHY__?.postgresJs.file(query, handler); handler(query) // no_subscribe'],
+  ['the end of a connection of postgres.js 3', chunk,
+    'const backend = { pid: null, secret: null }; function closed() { closedTime = performance.now(); hadError && options.shared.retries++ } // CONNECTION_CLOSED',
+    'const backend = { pid: null, secret: null }; function closed() { closedTime = (globalThis.__BUT_WHY__?.postgresJs.closed(backend), performance.now()); hadError && options.shared.retries++ } // CONNECTION_CLOSED'],
+  ['the end of a connection of postgres.js 4', chunk,
+    'connection.closed = closed = Errors.connection("CONNECTION_CLOSED")',
+    'connection.closed = closed = (globalThis.__BUT_WHY__?.postgresJs.closed(connection.backend), Errors).connection("CONNECTION_CLOSED")'],
   ['a hot update of Next.js', runtime,
     'return (0, eval)(`(require) => ${code}`)(require);',
     'return (0, eval)(`(require) => ${globalThis.__BUT_WHY__?.hot(code) ?? code}`)(require);'],
@@ -94,7 +126,7 @@ const table = [
 for (const [name, file, before, after] of table) test(`added text: ${name}`, () => assert.equal(transformSource(file, before), after));
 
 for (const [name, file, before] of table) test(`white space does not matter: ${name}`, () => {
-  const tokens = before.match(/"[^"]*"|`[^`]*`|===|\|\||\?\.|=>|[\w$]+|\S/g);
+  const tokens = before.match(/"[^"]*"|`[^`]*`|===|\+\+|\|\||&&|\?\.|\.{3}|=>|[\w$]+|\S/g);
   const spread = tokens.join('\n\t').replaceAll('return\n\t', 'return  ');
   const tight = tokens.join(' ').replace(/(?<![\w$]) | (?![\w$])/g, '');
   for (const text of [spread, tight]) {
@@ -105,13 +137,13 @@ for (const [name, file, before] of table) test(`white space does not matter: ${n
 });
 
 for (const [name, file, before] of table) test(`the library is named: ${name}`, () => {
-  const library = ['pg', 'Drizzle', 'Prisma'].filter((word) => name.includes(word));
+  const library = ['pg', 'Drizzle', 'Prisma', 'better-sqlite3', 'postgres.js', 'mysql2'].filter((word) => name.includes(word));
   assert.deepEqual(patchSource(file, before), { text: transformSource(file, before), libraries: library });
 });
 
 test('a chunk can hold several libraries, and each is named once', () => {
   const all = table.filter(([, file]) => file === chunk).map(([, , before]) => before).join('\n');
-  assert.deepEqual(patchSource(chunk, all).libraries, ['Drizzle', 'Prisma']);
+  assert.deepEqual(patchSource(chunk, all).libraries, ['Drizzle', 'Prisma', 'postgres.js']);
   assert.deepEqual(patchSource(chunk, 'let a = 1').libraries, []);
   assert.deepEqual(patchSource(chunk, transformSource(chunk, all)).libraries, []);
 });
@@ -160,9 +192,25 @@ test('code at the end does not become part of a comment there', () => {
   assert.equal(transformSource('/p/node_modules/pg/lib/client.js', `${compiled}\n`), patched);
 });
 
+for (const name of ['postgres', 'postgres-3']) for (const format of ['esm', 'cjs']) for (const minify of [false, true]) test(`${name} in a bundle of esbuild, ${format}${minify ? ', minified' : ''}: no place is missing`, async () => {
+  const { outputFiles: [{ text }] } = await build({ stdin: { contents: `import postgres from '${name}'; export default postgres`, resolveDir: path.resolve('.') }, bundle: true, write: false, platform: 'node', format, minify });
+  const hooks = [...transformSource('/p/dist/server.js', text).matchAll(/postgresJs\.(\w+)/g)].map(([, hook]) => hook).sort();
+  assert.deepEqual(hooks, name === 'postgres' ? ['born', 'closed', 'made', 'open', 'open', 'sql'] : ['born', 'closed', 'file', 'made', 'open', 'sql']);
+});
+
 test('found in the form Next.js bundles it', () => {
   const chunk = 'class A { static [__TURBOPACK__m__["entityKind"]] = "PgSelect"; }\nclass B { _request(n) {\n  n.otelParentCtx = this._tracingHelper.getActiveContext();\n} }';
   assert.equal(places(transformSource('/p/.next/dev/server/chunks/a.js', chunk)), 2);
+});
+
+test('connections of postgres.js in the form Next.js bundles them', () => {
+  const open = (what) => `globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => ${what}) : ${what}`;
+  const lease = 'pool.lease("transaction", handle)', wait = 'setTimeout(connect, closedTime ? Math.max(0, closedTime + delay - $a__["performance"].now()) : 0)';
+  for (const [before, after] of [[`${lease} // no_subscribe`, `(${open(lease)}) // no_subscribe`],
+    [`function reconnect() { ${wait} } // CONNECTION_CLOSED`, `function reconnect() { ${open(wait)} } // CONNECTION_CLOSED`],
+    ['a.closed = b = $a__["Errors"].connection("CONNECTION_CLOSED")', 'a.closed = b = (globalThis.__BUT_WHY__?.postgresJs.closed(a.backend), $a__["Errors"]).connection("CONNECTION_CLOSED")'],
+    ['c = { pid: null, secret: null }; t = $a__["performance"].now(); e && o.shared.retries++ // CONNECTION_CLOSED',
+      'c = { pid: null, secret: null }; t = (globalThis.__BUT_WHY__?.postgresJs.closed(c), $a__["performance"].now()); e && o.shared.retries++ // CONNECTION_CLOSED']]) assert.equal(transformSource(chunk, before), after);
 });
 
 test('the hot update text passes through hot()', () => {
@@ -280,6 +328,16 @@ test('a known file is named and stays as it is when any text it should hold is m
     assert.equal(unwatched(selectFile, select), null);
     refused(selectFile, select.replace('"PgSelect"', '"Other"'), 'Drizzle');
     refused(selectFile.replace('pg-core', 'mysql-core'), select.replace('"PgSelect"', '"Other"'), 'Drizzle');
+    refused(selectFile.replace('pg-core', 'sqlite-core'), select.replace('"PgSelect"', '"Other"'), 'Drizzle');
+  }
+  const sqliteFile = '/p/node_modules/better-sqlite3/lib/database.js', sqlite = read('better-sqlite3/lib/database.js');
+  assert.equal(unwatched(sqliteFile, sqlite), null);
+  refused(sqliteFile, sqlite.replaceAll('cppdb', 'other'), 'better-sqlite3');
+  for (const [real, folder] of [['postgres', 'src'], ['postgres-3', 'src'], ['postgres-3', 'cjs/src']]) for (const [name, texts] of [['query', ['strings.raw']], ['index', ['no_subscribe', 'handler.debug', real === 'postgres' ? 'Object.assign(' : '.strings = ']]]) {
+    const file = `/p/node_modules/postgres/${folder}/${name}.js`, source = read(`${real}/${folder}/${name}.js`);
+    assert.equal(unwatched(file, source), null);
+    assert.equal(unwatched(file, transformSource(file, source)), null, 'a text that is already patched');
+    for (const text of texts) refused(file, source.replaceAll(text, 'other'), 'postgres.js');
   }
   for (const [name, needed] of [['base/connection', 'createQuery'], ['base/pool', '_connectionQueue'], ['pool_cluster', 'PoolNamespace'], ['commands/prepare', 'PreparedStatementInfo'], ['connection', './base/connection'], ['pool', './base/pool']]) {
     const file = `C:\\p\\node_modules\\mysql2\\lib\\${name.replace('/', '\\')}.js`, text = read(`mysql2/lib/${name}.js`);

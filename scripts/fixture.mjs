@@ -24,6 +24,10 @@ export const sets = {
   vite18: vite('18.3.1', { express: '5.3.0', typescript: '5.9.3', 'ts-node': '10.9.2',
     '@types/express': '5.0.3', '@types/node': '22.19.0', '@types/pg': '8.15.0' }),
   vite19: vite('19.3.1', { fastify: '5.12.10', hono: '5.0.6', '@hono/node-server': '2.2.0' }),
+  express: { express: '5.3.0', pg: '8.23.1' },
+  sveltekit: { '@sveltejs/kit': '3.7.0', '@sveltejs/vite-plugin-svelte': '7.4.0', svelte: '5.63.0', vite: '8.4.6', pg: '8.23.1' },
+  nuxt: { nuxt: '4.7.1', vue: '3.5.48', pg: '8.23.1' },
+  astro: { astro: '7.5.3', '@astrojs/node': '11.2.2', pg: '8.23.1' },
 };
 
 const run = (command, args, options) => promisify(execFile)(command, args, { maxBuffer: 1 << 26, ...options }).catch((error) => {

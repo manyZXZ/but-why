@@ -1,19 +1,21 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import type { Models, Stored, ValueForm } from '../shared/protocol.js';
-import { current, isOpen, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
+import { callNow, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
-import { callFor, placeOfRows } from './mysql.js';
+import { callForOptions, placeOfRows } from './mysql.js';
 import { dbOf, dbOfPool, hasOwnPath } from './pg.js';
+import { sourceOf } from './postgres-js.js';
+import { callFor, dbOfSqlite, preparesFor } from './sqlite.js';
 
 // What this file reads from Drizzle's objects. Drizzle's own types leave most of it out.
-interface Column { name: string; enum?: unknown; getSQLType(): string }
+interface Column { name: string; enum?: unknown; mode?: unknown; getSQLType(): string }
 interface Table { schema: string | undefined; dbName: string; columns: Record<string, Column>;
   relations: Record<string, { referencedTable: Record<symbol, string | undefined> }> }
 type Send = (...args: unknown[]) => unknown;
-type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]);           // a function: for `pg-proxy`
+type Client = Send | { query: Send } | ({ query: Send } & Parameters<typeof dbOf>[0]) | { unsafe: Send };           // a function: for `pg-proxy`; unsafe: postgres.js
 interface Session { client: Client; prepareQuery(...args: unknown[]): Prepared }
-interface Prepared { client: Client; query?: object; rawQuery?: object; fields?: { path: string[]; field: object }[]; customResultMapper?: Mapper }
+interface Prepared { client: Client; query?: object; rawQuery?: object; stmt?: object; fields?: { path: string[]; field: object }[]; customResultMapper?: Mapper }
 type Mapper = (rows: unknown[], mapValue?: (value: unknown) => unknown) => unknown;
 interface RelationalQuery { mode: string; queryMode?: string; schema: Record<string, Table>; tableNamesMap: Record<string, string>;
   tableConfig: { tsName: string }; dialect: { casing?: { getColumnCasing(column: Column): string } }; session: Session }
@@ -29,9 +31,9 @@ const kindOf = (value: object): string => (value.constructor as unknown as Recor
 export function born(query: object): undefined {
   quietly(() => {
     const kind = kindOf(query);
-    if (!/^(?:Pg|MySql)/.test(kind)) return;                 // for another database
+    if (!/^(?:Pg|MySql|SQLite)/.test(kind)) return;          // for another database
     calls.set(query, takeCall());
-    const prototype = Object.getPrototypeOf(query), name = kind.startsWith('Pg') ? '_prepare' : 'prepare';
+    const prototype = Object.getPrototypeOf(query), name = kind.startsWith('MySql') ? 'prepare' : '_prepare';
     if (kind === 'PgRaw' || watched.has(prototype) || !prototype[name]) return;
     watched.add(prototype);
     whenTaken(prototype, name, (query) => {
@@ -75,15 +77,9 @@ export function run<T>(query: object, execute: () => T): T | undefined {
   }
 }
 
-/**
- * The line is where the query was created. The request is the one that runs it: a query at module level serves many.
- * A job outside of any request may run it for the one that created it, but only while that one still waits.
- */
 function callOf(query: object): Call | undefined {
   const call = calls.get(query);
-  if (!call) return undefined;
-  const { requestId } = call;
-  return { ...call, requestId: current().requestId ?? (requestId && isOpen(requestId) ? requestId : null) };
+  return call && callNow(call);
 }
 
 function runAs<T>(query: object, fn: () => T): T {
@@ -94,13 +90,20 @@ function runAs<T>(query: object, fn: () => T): T {
 /** `await query`, `query.execute()` and `query.prepare()` all come here right after `_prepare`, or `prepare` for MySQL. */
 function watchSession(session: Session): void {
   const prototype = Object.getPrototypeOf(session) as Session;
-  if (watched.has(prototype) || !/^(?:NodePg|PgRemote|MySql2)Session$/.test(kindOf(session))) return;
+  if (watched.has(prototype) || !/^(?:NodePg|PgRemote|PostgresJs|MySql2|BetterSQLite)Session$/.test(kindOf(session))) return;
   watched.add(prototype);
-  const { prepareQuery } = prototype, isMysql = kindOf(session) === 'MySql2Session';
+  const { prepareQuery } = prototype, isMysql = kindOf(session) === 'MySql2Session', isSqlite = kindOf(session) === 'BetterSQLiteSession';
   // Raw SQL comes through here first, and `preparing` can be left over from a query that failed.
   if (isMysql) whenTaken(prototype as unknown as Record<string, unknown>, 'execute', () => { preparing = null; });
   prototype.prepareQuery = function (this: Session, ...args) {
-    const prepared = prepareQuery.apply(this, args);
+    const next = args[3] ? preparing : null;
+    let prepared: Prepared;
+    if (isSqlite) preparesFor(() => (next ? callOf(next) : undefined));
+    try {
+      prepared = prepareQuery.apply(this, args);
+    } finally {
+      if (isSqlite) preparesFor(null);
+    }
     quietly(() => {
       const query = preparing;
       preparing = null;
@@ -114,27 +117,32 @@ function watchSession(session: Session): void {
 function watchPrepared(query: object, prepared: Prepared): void {
   const call = calls.get(query);
   if (!call) return;
-  const { client, query: options, rawQuery, fields, customResultMapper: mapper } = prepared;
-  const isMysql = kindOf(query).startsWith('MySql');
-  if (isMysql) for (const sent of [options, rawQuery]) callFor(sent ?? {}, () => callOf(query));
-  else prepared.client = typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
+  const { client, query: options, rawQuery, stmt, fields, customResultMapper: mapper } = prepared, isMysql = kindOf(query).startsWith('MySql');
+  if (stmt) callFor(stmt, () => callOf(query));
+  else if (isMysql) for (const sent of [options, rawQuery]) callForOptions(sent ?? {}, () => callOf(query));
+  else prepared.client = 'unsafe' in client ? { unsafe: (...args) => runAs(query, () => client.unsafe(...args)) }
+    : typeof client === 'function' ? (...args) => runAs(query, () => client(...args))
     : { query: (...args) => runAs(query, () => client.query(...args)) };
+  const hasForms = isMysql || !!stmt;
   if (fields) {
     call.names = fields.map(({ path }) => path.at(-1)!);
-    if (isMysql) call.forms = fields.map(({ field }) => formOf(field));
+    if (hasForms) call.forms = fields.map(({ field }) => formOf(field));
   }
   if (!mapper) return;
   const relational = query as RelationalQuery;
-  if (isMysql) {
-    call.names = namesOf(mapper);
-    call.forms = call.names?.map((name) => formOf(relational.schema[relational.tableConfig.tsName]?.columns[name!] ?? {}));
-  } else {
+  if (isMysql) call.names = namesOf(mapper);
+  else {
     const [row = {}] = [mapper([nothing], () => null)].flat();
     call.names = Object.keys(row as object);
   }
+  if (hasForms) call.forms = call.names?.map((name) => formOf(relational.schema[relational.tableConfig.tsName]?.columns[name!] ?? {}));
   prepared.customResultMapper = (...args) => {
     const result = mapper(...args);
-    quietly(() => sendObjects(relational, result, hasOwnPath(args[0]), placeOfRows(args[0])));
+    quietly(() => {
+      const { client: used } = relational.session, source = sourceOf(args[0]) ?? placeOfRows(args[0]);
+      const db = source?.db ?? dbOfSqlite(used) ?? ('unsafe' in used ? null : 'connectionParameters' in used ? dbOf(used) : dbOfPool(used));
+      if (db) sendObjects(relational, result, db, source?.ownPath ?? hasOwnPath(args[0]));             // null: an object of the app that only has `query`
+    });
     return result;
   };
 }
@@ -158,20 +166,23 @@ function namesOf(mapper: Mapper): string[] | undefined {
   }
 }
 
-/** MySQL has no booleans, and Drizzle makes them out of numbers. */
-const formOf = (column: object): ValueForm | undefined => (kindOf(column) === 'MySqlBoolean' ? 'flag' : undefined);
+/** SQLite has neither booleans nor dates, and MySQL no booleans: Drizzle makes them out of numbers. */
+function formOf(column: object): ValueForm | undefined {
+  switch (kindOf(column)) {
+    case 'SQLiteBoolean': case 'MySqlBoolean': return 'flag';
+    case 'SQLiteTimestamp': return (column as Column).mode === 'timestamp' ? 'seconds' : 'ms';
+    default: return undefined;
+  }
+}
 
 /** 'json': nobody can tell from the value of the app what the database holds. */
-const typeOf = (column: Column): string => formOf(column) ?? (/^MySql(?:Json|Binary|VarBinary|CustomColumn)$/.test(kindOf(column)) ? 'json' : column.getSQLType());
+const typeOf = (column: Column): string => formOf(column) ?? (/^(?:SQLite(?:TextJson|BlobJson|BlobBuffer|BigInt|CustomColumn)|MySql(?:Json|Binary|VarBinary|CustomColumn))$/.test(kindOf(column)) ? 'json' : column.getSQLType());
 
 // A row without values: whatever is read from it is the same again, and as a list it is empty. Drizzle turns it into the names alone.
 const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
 
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
-function sendObjects(query: RelationalQuery, rows: unknown, isOwnPath: boolean, place?: ReturnType<typeof placeOfRows>): void {
-  const { client } = query.session;
-  const db = place?.db ?? ('connectionParameters' in client ? dbOf(client) : dbOfPool(client)), ownPath = place?.ownPath ?? isOwnPath;
-  if (!db) return;                                           // not of `pg`, but an object of the app that only has `query`
+function sendObjects(query: RelationalQuery, rows: unknown, db: string, ownPath: boolean): void {
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);

@@ -111,6 +111,17 @@ const no = {
   'a helper that gets the name of the text': ["const Q = { rich: 'select id from players' };\nconst run = (key) => pool.§query(Q[key]);", 'select id from players'],
   'a query without a table': ["§run('select 1')", 'select 1'],
 };
+Object.assign(yes, {
+  'a statement is prepared and run in one go': ["const one = (id) => db.prepare('" + BY_ID + "').pluck().§get(id);", BY_ID],
+  'the same in several lines': ["const one = (id) => db\n  .prepare('" + BY_ID + "')\n  .§get(id);", BY_ID],
+  'a statement that was prepared before': ["const byId = db.prepare('" + BY_ID + "');\nconst one = (id) => byId.§get(id);", BY_ID],
+  'a statement of an object': ["const statements = { byId: db.prepare('" + BY_ID + "') };\nconst one = (id) => statements.byId.§get(id);", BY_ID],
+});
+Object.assign(no, {
+  'a helper that prepares what it gets': ["const one = (sql, id) => db.prepare(sql).§get(id);\none('" + BY_ID + "', 1);", BY_ID],
+  'a helper whose own object has the name of a constant': ["const db = open('" + BY_ID + "');\nconst one = (db, sql) => db.§get(sql);", BY_ID],
+  'a function in a call before this one sends it': ["later(async () => { await run('" + BY_ID + "'); }).§get(1);", BY_ID],
+});
 for (const [cases, expected] of [[yes, true], [no, false]]) for (const [name, [code, query]] of Object.entries(cases)) {
   test(`${expected ? 'wrote it' : 'did not write it'}: ${name}`, () => assert.equal(wrote(code, query), expected));
 }

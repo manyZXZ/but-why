@@ -1,11 +1,11 @@
-import type { Dialect, Scalar, Stored } from '../shared/protocol.js';
+import type { SqlDialect, Scalar, Stored } from '../shared/protocol.js';
 import { fail, tokenize, understood } from './sql-tokens.js';
 import type { Token } from './sql-tokens.js';
 import type { Asked, Assignment, Equality, Given, Named, Query, Source, Statement, TableRef, Term, Write } from './sql.js';
 import { amountOf } from './stored.js';
 
 /** The same as `readSql` for a database that is not Postgres. Never throws. */
-export function readOther(text: string, params: Stored[], dialect: Dialect, names?: string[]): Query | null {
+export function readOther(text: string, params: Stored[], dialect: SqlDialect, names?: string[]): Query | null {
   return understood(() => ({ statements: new Reader(tokenize(text, dialect, params, names), params, dialect).statements(), inWith: [] }));
 }
 
@@ -42,7 +42,7 @@ class Reader {
   private readonly isMysql: boolean;
   private depth = 0;
 
-  constructor(private readonly tokens: Token[], private readonly params: Stored[], dialect: Dialect) {
+  constructor(private readonly tokens: Token[], private readonly params: Stored[], dialect: SqlDialect) {
     this.isMysql = dialect === 'mysql';
   }
 
