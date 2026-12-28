@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import mongoose from 'mongoose';
-import { arrives } from '@/bot/gateway';
+import { arrives, settled } from '@/bot/gateway';
 import '@/bot/events';
 import { guildRoutes } from '@/routes/guild';
 import { itemRoutes } from '@/routes/items';
@@ -14,6 +14,7 @@ async function start(): Promise<void> {
   const app = Fastify();
   for (const routes of [guildRoutes, userRoutes, itemRoutes, pollRoutes]) app.register(routes, { prefix: '/api' });
   app.post<{ Body: { name: string; payload: unknown } }>('/gateway', async ({ body }) => { arrives(body.name, body.payload); return { ok: true }; });
+  app.get('/gateway/settled', async () => { await settled(); return { ok: true }; });
   await app.listen({ port: Number(process.env.PORT ?? 3001), host: '127.0.0.1' });
   console.log('API is ready');
 }

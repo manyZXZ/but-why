@@ -72,7 +72,11 @@ async function startPanel(set, { watched = true, on = mongo } = {}) {
       },
       idOf: async (collection, filter) => String((await db.collection(collection).findOne(filter))._id),
       /** An event of Discord. What it writes belongs to no request. */
-      event: (event, payload) => fetch(`http://127.0.0.1:${port}/gateway`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: event, payload }) }) };
+      async event(event, payload) {
+        const gateway = `http://127.0.0.1:${port}/gateway`;
+        await fetch(gateway, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: event, payload }) });
+        await fetch(`${gateway}/settled`);
+      } };
   } catch (error) {
     await stop();
     throw error;
