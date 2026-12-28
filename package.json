@@ -11,7 +11,7 @@
   "publishConfig": { "access": "public" },
   "engines": { "node": ">=22.15.0" },
   "packageManager": "npm@11.21.3",
-  "bin": { "but-why": "./dist/cli.js" },
+  "bin": { "but-why": "dist/cli.js" },
   "files": ["dist", "!dist/**/*.map", "!dist/**/*.d.ts", "!dist/**/*.d.cts", "!dist/overlay", "docs/README.tr.md"],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-overlay.mjs",
