@@ -2,13 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { docCells, isDocWrite } from '../dist/collector/docs.js';
 import { covers, isPlaced, lastName, listOf } from '../dist/shared/docs.js';
+import { doc, NOTHING, oid } from './support/docs.mjs';
 
 const catalog = { identity: 'mongo:1' };
-/** Documents as they are written here: a plain object is a document, an array a list. `{ is, as }`, `{ omitted }` stay. */
-export const doc = (value) => (Array.isArray(value) ? { list: value.map(doc) }
-  : value && typeof value === 'object' && !('as' in value) && !('omitted' in value) ? { doc: Object.fromEntries(Object.entries(value).map(([name, one]) => [name, doc(one)])) } : value);
 
-const NOTHING = { row: null, rowIsNew: null, filter: null, change: null, many: false, upsert: false, matched: null, changed: null, removed: null, returned: null };
 const eventOf = (does, writes, docs = [], more = {}) => ({ t: 'docs', db: 'local', tx: null, database: 'bot', collection: 'guilds', does, truncated: false, shape: 'whole', error: null,
   requestId: 'r1', site: { file: 'src/routes/guild.ts', line: 36 }, at: 7, writes, docs: docs.map(doc), ...more });
 const cells = (event, shapeOf) => docCells(event, catalog, shapeOf);
@@ -22,7 +19,6 @@ const read = ({ reads }) => reads.map(({ cell, value }) => [nameOf(cell), value]
 const written = ({ writes }) => writes.map(({ cell, value, how, added }) => [nameOf(cell), value, how, ...(added === undefined ? [] : [added])]);
 const unknown = ({ tableWrites }) => tableWrites.map(({ key, columns, rows, zeroIsFine }) => [key?._id ?? '?', columns, rows, ...(zeroIsFine ? ['fine'] : [])]);
 const wiped = ({ wipes }) => wipes.map(({ cell, how }) => [cell.column, how]);
-const oid = (hex) => ({ is: 'ObjectId', as: hex });
 const A = 'a'.repeat(24), B = 'b'.repeat(24), G = '6'.repeat(24);
 
 test('a read: every scalar of the document with its path', () => {
