@@ -17,6 +17,8 @@ const routes = {
   '/made': async (id) => { const cursor = numbers.find({ _id: 1 }).comment(id); await users.countDocuments({ name: id }); return later(() => cursor.toArray()); }, // made
   '/bulk': (id) => users.bulkWrite([{ insertOne: { document: { name: id } } }, { updateOne: { filter: { name: id }, update: { $inc: { n: 1 } } } }, { deleteOne: { filter: { name: id } } }]).then(({ deletedCount }) => deletedCount), // bulk
   '/chain': async (id) => { await users.updateOne({ name: id }, { $set: { a: 1 } }, { upsert: true }); await users.updateOne({ name: id }, { $set: { a: 2 } }); return (await users.deleteOne({ name: id })).deletedCount; }, // chain
+  '/coins': async (id) => (await users.updateOne({ name: id }, { $inc: { coins: 1 } })).modifiedCount,
+  '/new': async (id) => (await users.insertOne({ _id: `the id of ${id}`, name: id, coins: 0 })).acknowledged,
   '/many': async () => (await numbers.find().toArray()).length,
   '/more than 200 writes': async () => (await db.collection('many').insertMany(Array.from({ length: 201 }, (_, n) => ({ _id: n })))).insertedCount,
 
