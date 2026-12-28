@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import mysql from 'mysql2/promise';
 import { sqlCells } from '../dist/collector/cells.js';
 import { readOther } from '../dist/collector/sql-other.js';
+import { triggered } from './support/catalog.mjs';
 import { schemaOf, statementsFor, tablesOf } from './support/statements.mjs';
 import { dice, everything, otherCatalog, untrue } from './support/truth.mjs';
 
@@ -48,11 +49,15 @@ async function check(statements, { connection, catalog }) {
   return { problems, known };
 }
 
-for (const isExact of [true, false]) test(`generated statements on a real MySQL, texts ${isExact ? 'in their own' : 'in any'} letters: whatever is said is true, and no change goes without a word`, { skip }, async () => {
+const TRIGGERS = `create trigger small before insert on things for each row set new.label = lower(new.label), new.n = coalesce(new.n, 0) + 1; create trigger large before update on things for each row set new.label = upper(new.label);
+  create trigger other before insert on users for each row set new.coins = 7;`;
+
+for (const [isExact, hasTriggers] of [[true, false], [false, false], [true, true]]) test(`generated statements on a real MySQL${hasTriggers ? ' with triggers' : ''}, texts ${isExact ? 'in their own' : 'in any'} letters: whatever is said is true, and no change goes without a word`, { skip }, async () => {
   const setup = await mysql.createConnection({ host: '127.0.0.1', port: server.port, user: 'root', multipleStatements: true });
-  await setup.query(`drop database if exists shop; create database shop; use shop; ${schemaOf('mysql', isExact)}`);
+  await setup.query(`drop database if exists shop; create database shop; use shop; ${schemaOf('mysql', isExact)}${hasTriggers ? TRIGGERS : ''}`);
+  const plain = otherCatalog('mysql', tablesOf('mysql', isExact)), catalog = hasTriggers ? triggered(triggered(plain, 'things', 'insert', 'update'), 'users', 'insert') : plain;
   const connection = await mysql.createConnection({ host: '127.0.0.1', port: server.port, user: 'root', database: 'shop', dateStrings: true });
-  const { problems, known } = await check(statementsFor('mysql', COUNT, SEED), { connection, catalog: otherCatalog('mysql', tablesOf('mysql', isExact)) });
+  const { problems, known } = await check(statementsFor('mysql', COUNT, SEED), { connection, catalog });
   await Promise.all([setup.end(), connection.end()]);
   assert.equal(problems.length, 0, `${problems.length} problems\n${problems.slice(0, 12).join('\n')}`);
   assert.deepEqual(known.unread, []);

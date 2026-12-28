@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sqlCells, sqlIsKnown } from '../dist/collector/cells.js';
+import { marked, triggered } from './support/catalog.mjs';
+import { otherCatalog } from './support/truth.mjs';
+
+const ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+const mysql = otherCatalog('mysql', { 'users+': 'id varchar(36)*~, name text~, coins int4, active bool, updated_at timestamp(3)^', items: 'id int4*!, name text~, n int4', 'members+': 'team_id int4*, user_id int4*, role text~',
+  kinds: 'id int4*, kind enum~, code varchar(3)~, day date' });
+const sqlite = marked(otherCatalog('sqlite', { 'users+': 'id text*, name text, coins int8, active int8', items: 'id int8*!, name text, n int8, twice int8=n', logs: 'note text', codes: 'id text*, n int8', everything: 'n int8' }), 'everything', 'view');
+
+/** The event of a statement that worked. `columns`: 'users.coins, count' in result order, a name without a table is computed. */
+function eventOf(dialect, text, params, { columns = '', rows = [], count = rows.length, ...more } = {}) {
+  const schema = dialect === 'mysql' ? 'shop' : 'main', fields = columns.split(', ').filter(Boolean).map((source) => {
+    const [table, column] = source.split('.');
+    return { name: column ?? table, codeName: null, tableId: 0, columnId: 0, ...(column && { from: { schema, table, column } }) };
+  });
+  return { t: 'sql', via: null, db: 'local', tx: null, dialect, text, params, fields, rows, truncated: false, rowCount: count, error: null, requestId: 'r1', site: null, at: 7, ...more };
+}
+
+const keyText = (key) => key && Object.values(key).join('+');
+/** What is said, in short: `users.u1.coins = 20`, `? 20` when the value is known but not what the column holds, `+ 5`, `…` for a computed one. Then the rows and columns that may have changed. */
+function told({ writes, reads, tableWrites }) {
+  const valueOf = ({ stored, value, added, how }) => (how === 'deleted' ? 'deleted' : added !== undefined ? `+ ${added}` : stored !== undefined ? stored : value !== undefined ? `? ${value}` : '…');
+  return { writes: writes.map((write) => `${write.cell.table}.${keyText(write.cell.key)}.${write.cell.column} ${valueOf(write)}`), reads: reads.map(({ cell, stored }) => `${cell.table}.${keyText(cell.key)}.${cell.column} ${stored}`),
+    tables: tableWrites.map(({ table, key, columns, rows, how }) => `${how} ${table?.table ?? '?'}${key ? `.${keyText(key)}` : ''} ${columns ?? '*'} ${rows ?? '?'}`) };
+}
+
+/** A line: the text, its parameters, more of the event, and what is to be said. What is left out has to be empty. */
+function check(dialect, from, lines) {
+  for (const [text, params, more, expected] of lines) {
+    test(`${dialect}: ${text} ${JSON.stringify(params)}${more.count === undefined ? '' : `, ${more.count} rows`}`, async () => {
+      const event = eventOf(dialect, text, params, more);
+      assert.deepEqual(told(await sqlCells(event, more.catalog ?? from)), { writes: [], reads: [], tables: [], ...expected });
+    });
+  }
+}
+
+check('mysql', mysql, [
+  // Names in any letters
+  ['UPDATE `Members` SET ROLE = ? WHERE Team_Id = ? AND `USER_ID` = ?', ['admin', 1, 2], { count: 1 }, { writes: ['members.1+2.role admin'] }],
+  ['update SHOP.items as I set i.N = I.n - ? where I.ID = ?', [2, 5], { count: 1 }, { writes: ['items.5.n + -2'] }],
+  ['update other.items set n = 1 where id = 5', [], { count: 1 }, { tables: ['change ? n 1'] }],
+  // Texts that are equal in any letters
+  ['update users set coins = 5 where id = ?', ['u1'], { count: 1 }, { tables: ['change users coins,updated_at 1'] }],
+  ['update users set coins = 5 where id = ?', [ID], { count: 1 }, { writes: [`users.${ID}.coins 5`], tables: [`change users.${ID} updated_at ?`] }],
+  ['update users set coins = 5, updated_at = ? where id = ?', ['2026-12-28 10:00:00.5', ID], { count: 1 }, { writes: [`users.${ID}.coins 5`, `users.${ID}.updated_at 2026-12-28 10:00:00.500`] }],
+  ['select coins from users where id = ?', ['u1'], { columns: 'users.coins', rows: [[5]] }, { reads: ['users.null.coins 5'] }],
+  ['select id, coins from users where id = ?', ['u1'], { columns: 'users.id, users.coins', rows: [['U1', 5]] }, { reads: ['users.U1.id U1', 'users.U1.coins 5'] }],
+  // A number finds '5', '05' and '5a'
+  ['update users set coins = 5 where id = 5', [], { count: 1 }, { tables: ['change users coins,updated_at 1'] }],
+  // New numbers
+  ['insert into items (name, n) values (?, ?), (?, ?)', ['Mug', 1, 'Cup', 2], { count: 2, newId: '7' }, { writes: ['items.7.id 7', 'items.7.name Mug', 'items.7.n 1', 'items.8.id 8', 'items.8.name Cup', 'items.8.n 2'] }],
+  ['insert into items values (0, ?, 1), (null, ?, 2), (default, ?, 3)', ['Mug', 'Cup', 'Hat'], { count: 3, newId: '7' }, { writes: ['items.7.id 7', 'items.7.name Mug', 'items.7.n 1', 'items.8.id 8', 'items.8.name Cup', 'items.8.n 2', 'items.9.id 9', 'items.9.name Hat', 'items.9.n 3'] }],
+  ['insert into items (id, n) values (3, 1)', [], { count: 1, newId: '3' }, { writes: ['items.3.id 3', 'items.3.name …', 'items.3.n 1'] }],
+  ['insert into items (name) select name from items where id = 1', [], { count: 1, newId: '7' }, { writes: ['items.7.id 7', 'items.7.name …', 'items.7.n …'] }],
+  ['insert ignore into items (id, n) values (1, 1), (9, 2)', [], { count: 1, newId: '9' }, { tables: ['insert items id,name,n 1'] }],
+  // The numbers of the driver for a row that met another one: 1 is new or the same, 2 is changed, 0 is the same
+  ['insert into items (id, n) values (3, 1) on duplicate key update n = n + 1', [], { count: 2 }, { writes: ['items.3.n + 1'] }],
+  ['insert into items (id, n) values (3, 1) on duplicate key update n = values(n)', [], { count: 1 }, { writes: ['items.3.n 1'], tables: ['change items.3 id,name ?'] }],
+  ['insert into items (id, n) values (3, 1) on duplicate key update n = values(n)', [], { count: 0 }, { tables: ['change items id,name,n 0'] }],
+  ['insert into items (name) values (?) as new on duplicate key update id = last_insert_id(items.id), n = new.n', ['Mug'], { count: 2, newId: '4' }, { writes: ['items.4.n …'] }],
+  ['insert into members values (1, 2, ?) on duplicate key update role = ?', ['admin', 'guest'], { count: 2 }, { tables: ['change members role 1'] }],
+  // REPLACE takes the old row away, and with it every column that is not in the text
+  ['replace into items (id, n) values (3, 1)', [], { count: 2, newId: '3' }, { writes: ['items.3.id 3', 'items.3.name …', 'items.3.n 1'] }],
+  ['replace into members values (1, 2, ?)', ['admin'], { count: 2 }, { writes: ['members.1+2.team_id 1', 'members.1+2.user_id 2', 'members.1+2.role admin'], tables: ['delete members * ?'] }],
+  // Several tables
+  ['update items i join members m on m.user_id = i.id set i.n = 1, m.role = ? where i.id = 3', ['guest'], { count: 2 }, { tables: ['change items.3 n ?', 'change members role ?'] }],
+  ['delete i, m from items i join members m on m.user_id = i.id where i.id = 3', [], { count: 2 }, { tables: ['delete items.3 * ?', 'delete members * ?'] }],
+  // What the column makes of it
+  ['update kinds set code = ?, kind = 2, day = ? where id = 1', [12, '2026-12-28'], { count: 1 }, { writes: ['kinds.1.code 12', 'kinds.1.kind ? 2', 'kinds.1.day 2026-12-28'] }],
+  ['update users set active = 1 where id = ?', [ID], { count: 1, catalog: marked(mysql, 'users', 'onUpdate', false) }, { writes: [`users.${ID}.active true`] }],
+  ['truncate table items', [], { count: 0 }, { tables: ['change items * ?'] }],
+  ['call pay(1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
+  ['select n from items where id = 1 union select user_id from members', [], { columns: 'n', rows: [[1]] }, {}],
+]);
+
+check('sqlite', sqlite, [
+  ['UPDATE [Items] SET "N" = `n` + 1 WHERE ROWID = ?', [3], { count: 1 }, { writes: ['items.3.n + 1', 'items.3.twice …'] }],
+  ['update items set n = 1 where main.items.oid = 3', [], { count: 1 }, { writes: ['items.3.n 1', 'items.3.twice …'] }],
+  ['update codes set n = 1 where rowid = 3', [], { count: 1 }, { tables: ['change codes n 1'] }],
+  ['update users set coins = :coins where id = :id', [5, 'u1'], { count: 1, names: ['coins', 'id'] }, { writes: ['users.u1.coins 5'] }],
+  ['update users set name = ? where id = ?', [5, 'u1'], { count: 1 }, { writes: ['users.u1.name ? 5'] }],
+  ['update users set coins = 1 where id = ?', [5], { count: 1 }, { tables: ['change users coins 1'] }],
+  // get() of better-sqlite3 gives one row and no count
+  ['update users set coins = 5 where id = ? returning coins', ['u1'], { columns: 'users.coins', rows: [[5]], count: null }, { writes: ['users.u1.coins 5'], reads: ['users.u1.coins 5'] }],
+  ['update users set coins = 5 returning coins', [], { columns: 'users.coins', rows: [[5]], count: null }, { reads: ['users.null.coins 5'], tables: ['change users coins ?'] }],
+  // New numbers
+  ['insert into items (name) values (?)', ['Mug'], { count: 1, newId: '7' }, { writes: ['items.7.id 7', 'items.7.name Mug', 'items.7.n …', 'items.7.twice …'] }],
+  ['insert into items values (null, ?, 2)', ['Mug'], { count: 1, newId: '7' }, { writes: ['items.7.id 7', 'items.7.name Mug', 'items.7.n 2', 'items.7.twice …'] }],
+  ['insert into items (rowid, n) values (3, 1)', [], { count: 1 }, { writes: ['items.3.id 3', 'items.3.name …', 'items.3.n 1', 'items.3.twice …'] }],
+  ['insert into items default values', [], { count: 1, newId: '7' }, { writes: ['items.7.id 7', 'items.7.name …', 'items.7.n …', 'items.7.twice …'] }],
+  // Conflicts
+  ['insert into items (id, n) values (3, 1) on conflict (rowid) do update set n = excluded.n', [], { count: 1 }, { writes: ['items.3.n 1', 'items.3.twice …'], tables: ['change items.3 id,name ?'] }],
+  ['insert into users (id, coins) values (?, 1) on conflict (name) do update set coins = 1', ['u1'], { count: 1 }, { tables: ['change users coins 1', 'change users id,name,active ?'] }],
+  ['insert or replace into items (id, n) values (3, 1)', [], { count: 1 }, { writes: ['items.3.id 3', 'items.3.name …', 'items.3.n 1', 'items.3.twice …'] }],
+  ['insert or replace into users (id, coins) values (?, 1)', ['u1'], { count: 1 }, { writes: ['users.u1.id u1', 'users.u1.name …', 'users.u1.coins 1', 'users.u1.active …'], tables: ['delete users * ?'] }],
+  // One half of a UNION gives its names to the rows of both
+  ['select id, n from items where id = 3 union all select id, coins from users', [], { columns: 'items.id, items.n', rows: [[3, 1]] }, {}],
+  ['select id, n from items where id = 3', [], { columns: 'items.id, items.n', rows: [[3, 1]] }, { reads: ['items.3.id 3', 'items.3.n 1'] }],
+  ['select n from everything where id = 3', [], { columns: 'items.n', rows: [[1]] }, {}],
+  // A trigger comes after the answer
+  ['update users set name = ? where id = ? returning name', ['Ada', 'u1'], { columns: 'users.name', rows: [['Ada']], catalog: triggered(sqlite, 'users', 'update') },
+    { writes: ['users.u1.name ? Ada'], reads: ['users.u1.name Ada'], tables: ['change users.u1 id,coins,active ?'] }],
+  // What a trigger of a view does is not counted
+  ['insert into everything values (1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
+  ['pragma foreign_keys = on', [], { count: 0 }, {}],
+  ['begin immediate', [], { count: null }, {}],
+]);
+
+test('whether 0 rows are no surprise, with 1 and 0 for yes and no', async () => {
+  const isFine = async (text) => (await sqlCells(eventOf('sqlite', text, ['u1'], { count: 0 }), sqlite)).tableWrites.map(({ zeroIsFine }) => zeroIsFine);
+  assert.deepEqual(await isFine('update users set active = 0 where id = ? and active = 1'), [true]);
+  assert.deepEqual(await isFine('update users set active = 5 where id = ? and active = 1'), [false]);
+  assert.deepEqual(await isFine('update users set active = 0 where id = ?'), [false]);
+});
+
+test('a table that the catalog does not have yet', async () => {
+  const known = (dialect, text, from) => sqlIsKnown(eventOf(dialect, text, []), from);
+  assert.equal(await known('mysql', 'update ITEMS set n = 1', mysql), true);
+  assert.equal(await known('mysql', 'update things set n = 1', mysql), false);
+  assert.equal(await known('sqlite', 'delete from [Items]', sqlite), true);
+});

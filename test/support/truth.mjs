@@ -65,7 +65,8 @@ export function untrue(catalog, { text, rowCount: count }, { reads, writes, tabl
   for (const { cell, stored } of shown.values()) {
     const places = isDelete ? before : after, all = () => [...before, ...after].some(([name, value]) => name.startsWith(`${cell.table}.`) && endOf(name) === cell.column && value === stored);
     if (stored === null && !cell.key || cell.key && mayBeGone && !places.has(nameOf(cell))) continue;                // a join without a match, or a row that a later one replaced
-    // Who asks for one row of several sees it before a later one meets it again.
+    // The app has seen it so, and a trigger of SQLite changed it afterwards. And who asks for one row of several sees it before a later one meets it again.
+    if (word !== 'select' && columnOf(catalog, cell).triggered) continue;
     if (cell.key && word !== 'select' && tableWrites.some(({ rows, how }) => rows === null && how === 'change')) continue;
     if (cell.key ? places.get(nameOf(cell)) !== stored : !all()) problems.push(`${cell.key ? nameOf(cell) : `a ${cell.table}.${cell.column}`} was read as ${stored}, and it is ${cell.key ? places.get(nameOf(cell)) : 'nowhere'}`);
   }

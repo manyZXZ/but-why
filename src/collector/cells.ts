@@ -337,7 +337,8 @@ class SqlCells {
     const set = write.sets.find((one) => one.column === column.column)?.term ?? 'kept';
     const fromValues = typeof set === 'object' && 'excluded' in set ? set : null;
     const updated = fromValues ? this.inserted(write, table, fromValues.excluded, index) : set;
-    if (updated === 'kept' || fromValues?.orKept && isGiven(updated) && updated.value === null) return 'kept';
+    // A trigger before the INSERT may have put something in the place of the null.
+    if (updated === 'kept' || fromValues?.orKept && isGiven(updated) && updated.value === null) return updated !== 'kept' && isTriggered(table, 'insert') ? 'computed' : 'kept';
     if (updated === inserted || !isGiven(updated) || this.hasMet(write)) return updated;
     if (!isGiven(inserted)) return 'computed';
     const [one, other] = [this.held(updated, column), this.held(inserted, column)];
