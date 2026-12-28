@@ -1,6 +1,6 @@
-import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
+import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, Dialect, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
-import type { Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
+import type { Equality, Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
 import { heldText, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
@@ -8,7 +8,7 @@ export const MOST_ROWS = 200;
 /** Of a write of more rows than this, what it may have changed beside the named columns is one write to the table too: a card carries every one of them. */
 const MOST_NAMED = 20;
 
-export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: number }
+export interface Table { name: TableName; columns: CatalogColumn[]; key: CatalogColumn[]; view: boolean; triggered: number; onlyKey: boolean }
 
 export type RowEvent = 'insert' | 'delete' | 'update';
 const BITS: Record<RowEvent, number> = { insert: 4, delete: 8, update: 16 };
@@ -24,8 +24,8 @@ export class Tables {
   constructor(private readonly catalog: Catalog) {
     for (const column of catalog.columns) {
       const name = JSON.stringify([column.schema, column.table]);
-      const { view = false, triggered = 0 } = column;
-      const table = this.byName.get(name) ?? { name: { db: catalog.identity, schema: column.schema, table: column.table }, columns: [], key: [], view, triggered };
+      const { view = false, triggered = 0, onlyKey = false } = column;
+      const table = this.byName.get(name) ?? { name: { db: catalog.identity, schema: column.schema, table: column.table }, columns: [], key: [], view, triggered, onlyKey };
       table.columns.push(column);
       if (column.primaryKey) table.key.push(column);
       this.byName.set(name, table);
@@ -49,6 +49,17 @@ export class Tables {
     return table?.columns.find(({ column }) => column === name || this.catalog.dialect !== undefined && column.toLowerCase() === name.toLowerCase());
   }
 
+  /** Whether a text means this table by this name. */
+  isCalled({ name: { schema, table } }: Table, name: string): boolean {
+    return table === name || table.toLowerCase() === name.toLowerCase() && Boolean(this.inAnyCase.get(JSON.stringify([schema, table]).toLowerCase()));
+  }
+
+  /** A column as the catalog spells it. SQLite has three more names for the number of a row. */
+  spelled(table: Table | null, name: string): string {
+    const isNumber = this.catalog.dialect === 'sqlite' && table?.key.length === 1 && table.key[0]!.auto && /^(?:rowid|_rowid_|oid)$/i.test(name);
+    return this.column(table, name)?.column ?? (isNumber ? table.key[0]!.column : name);
+  }
+
   withId(tableId: number): Table | undefined {
     return this.byId.get(tableId);
   }
@@ -70,7 +81,7 @@ export function tablesOf(catalog: Catalog): Tables {
 /** What a query read and wrote, cell by cell. */
 export async function sqlCells(event: SqlEvent, catalog: Catalog): Promise<CellChanges> {
   if (event.error) return { reads: [], writes: [], tableWrites: [] };
-  const query = await readSql(event), cells = new SqlCells(event, query, catalog);
+  const cells = new SqlCells(event, await readSql(event), catalog), { query } = cells;
   if (!query) return cells.unreadable();
   const { statements: [first, ...more], inWith } = query;
   for (const write of inWith) cells.uncounted(write);
@@ -90,8 +101,8 @@ export async function isSqlWrite(sent: Sent): Promise<boolean> {
 /** Whether the catalog has every table and column that the query brings values from or writes to. If not, it is older than they are. */
 export async function sqlIsKnown(event: SqlEvent, catalog: Catalog): Promise<boolean> {
   if (event.error) return true;
-  const query = await readSql(event);
-  return new SqlCells(event, query, catalog).isKnown(query ? [...query.inWith, ...query.statements.filter(isWrite)] : []);
+  const cells = new SqlCells(event, await readSql(event), catalog), { query } = cells;
+  return cells.isKnown(query ? [...query.inWith, ...query.statements.filter(isWrite)] : []);
 }
 
 /** Postgres gives its own tables smaller ids; the catalog does not have them. */
@@ -99,24 +110,37 @@ const FIRST_OWN_ID = 16_384;
 /** Where MySQL and SQLite keep theirs. */
 const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
 
-const looksLikeWrite = (text: string) => /^\s*(insert|update|delete|merge|replace)\b/i.test(text);
+const looksLikeWrite = (text: string) => /^(?:\s|--.*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(insert|update|delete|merge|replace)\b/i.test(text);
+/** A text that nobody writes in other letters: it has none, or a program made it, as it makes a UUID, a CUID or a Nano ID. */
+const hasOneSpelling = (text: string) => /^[!-@[-`{-~]*$/.test(text) || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(text) || /^(?=.*\d)[a-z\d]{20,}$/i.test(text) || /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w-]{21}$/.test(text);
+/** Whether a column that is equal to this value holds it in the same letters. To `citext` others are equal too, and in MySQL to nearly every text. */
+export const isSpelled = ({ type, anyCase }: CatalogColumn, value: unknown): boolean => type !== 'citext' && (!anyCase || hasOneSpelling(String(value)));
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
 const isKept = (value: Stored | undefined): value is Scalar => value === null || value !== undefined && typeof value !== 'object';
+
+/** With IGNORE, MySQL makes the largest number of one that is too large. */
+const LARGEST: Record<string, number> = { int2: 2 ** 15, int4: 2 ** 31, int8: 2 ** 63 };
 
 interface Field { index: number; table: Table; column: CatalogColumn; codeName: string }
 export type Text = string | null | undefined;                  // undefined: it cannot be told
 
 class SqlCells {
   readonly changes: CellChanges = { reads: [], writes: [], tableWrites: [] };
+  readonly query: Query | null;                              // with every name as the catalog spells it
+  private readonly dialect: Dialect | undefined;
+  private readonly newId: string | undefined;                // MySQL says 0 when there is none
   private readonly seen: Seen;
   private readonly tables: Tables;
   private readonly timeZone: string | null;
   private readonly fields: Field[];                          // the result columns that are a column of a table
   private readonly named: Set<Table | null>;                 // the tables that the text names with their schema
+  private readonly leftOut = new Map<Write, boolean>();      // whether every row of an INSERT leaves its number to the database
 
   constructor(private readonly event: SqlEvent, query: Query | null, catalog: Catalog) {
     const tables = tablesOf(catalog);
     this.seen = { requestId: event.requestId, site: event.site, at: event.at };
+    this.dialect = catalog.dialect;
+    this.newId = event.newId === '0' ? undefined : event.newId;
     this.tables = tables;
     this.timeZone = catalog.timeZone;
     this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from }, index) => {
@@ -125,6 +149,26 @@ class SqlCells {
     });
     const sources = [...query?.statements ?? [], ...query?.inWith ?? []].flatMap((statement) => statement.sources);
     this.named = new Set(sources.filter(({ schema }) => schema !== null).map((ref) => tables.find(ref)));
+    this.query = query && this.dialect ? { statements: query.statements.map((statement) => this.spelled(statement)), inWith: query.inWith.map((write) => this.spelled(write)) } : query;
+  }
+
+  /** MySQL and SQLite find a name in any letters. From here on it is the one of the catalog. */
+  private spelled<One extends Statement>(statement: One): One {
+    const ref = <Ref extends TableRef>(one: Ref): Ref => {
+      const table = this.find(one);
+      return table ? { ...one, schema: one.schema && table.name.schema, table: table.name.table } : one;
+    };
+    const named = ({ schema, name, ...rest }: Equality): Equality => {
+      const from = name === null ? statement.only : statement.tables.get(name), table = from ? this.find(from) : null, isOwn = schema?.toLowerCase() === table?.name.schema.toLowerCase();
+      return { ...rest, name, schema: schema && isOwn ? table!.name.schema : schema, column: this.tables.spelled(table, rest.column) };
+    };
+    const all = { ...statement, tables: new Map([...statement.tables].map(([name, one]) => [name, ref(one)])), only: statement.only && ref(statement.only),
+      sources: statement.sources.map(ref), equalities: statement.equalities.map(named) };
+    if (!isWrite(statement)) return all;
+    const { target, columns, sets, conflict, asked } = statement, table = target && this.find(target), column = (name: string) => this.tables.spelled(table, name);
+    return { ...all, target: target && ref(target), columns: columns && columns.map(column), conflict: conflict && { ...conflict, on: conflict.on.map(column) },
+      sets: sets.map(({ column: name, term }) => ({ column: column(name), term: typeof term === 'object' && 'excluded' in term ? { ...term, excluded: column(term.excluded) } : term })),
+      asked: asked.map((one) => ({ ...one, column: column(one.column) })) };
   }
 
   isKnown(writes: Write[]): boolean {
@@ -148,7 +192,7 @@ class SqlCells {
   statement(statement: Statement): CellChanges {
     this.read(statement);
     if (!isWrite(statement)) return this.changes;
-    const table = this.target(statement), count = this.event.rowCount;
+    const table = this.target(statement), count = this.countOf(statement, table);
     if (!table || !count || statement.verb === 'other') {
       this.toTable(statement, table, count);
       // A trigger can keep the row that should go, and change it.
@@ -160,6 +204,24 @@ class SqlCells {
     return this.changes;
   }
 
+  /** How many rows a write changed, or an INSERT left in the table. Null: not known. */
+  private countOf(write: Write, table: Table | null): number | null {
+    const { event: { rowCount, rows }, dialect } = this, { verb, conflict, lists } = write;
+    // Who asks for one row does not hear of more.
+    const isSingle = verb === 'insert' ? lists?.length === 1 : table !== null && table.key.length > 0 && table.key.every((column) => this.equality(write, table, column));
+    if (rowCount === null) return isSingle && rows.length === 1 ? 1 : null;
+    // SQLite does not count what a trigger does in the place of a write to a view, MySQL not what TRUNCATE and CALL do.
+    if (!rowCount && (dialect === 'sqlite' && !table || dialect !== undefined && verb === 'other')) return null;
+    // For a new row that met another one, MySQL counts 2: if it changed that one, or took its place. For one that stayed as it was: 0 or 1.
+    if (rowCount && dialect === 'mysql' && (conflict?.update || conflict?.replaces)) return lists?.length ?? (rowCount === 1 ? 1 : null);
+    return rowCount;
+  }
+
+  /** Whether each row of an INSERT met one that was there, and changed it. */
+  private hasMet({ conflict, lists }: Write): boolean {
+    return this.dialect === 'mysql' && conflict?.update === true && lists !== null && this.event.rowCount === 2 * lists.length;
+  }
+
   /** A write whose number of rows is not known. */
   uncounted(write: Write): void {
     this.toTable(write, this.target(write), null);
@@ -168,7 +230,7 @@ class SqlCells {
   /** The table behind a name. The result says it for sure. Once the connection has changed its search path, nothing else does. */
   private find(ref: TableRef): Table | null {
     if (ref.schema !== null) return this.tables.find(ref);
-    const said = new Set(this.fields.map((field) => field.table).filter((table) => table.name.table === ref.table && !this.named.has(table)));
+    const said = new Set(this.fields.map((field) => field.table).filter((table) => this.tables.isCalled(table, ref.table) && !this.named.has(table)));
     if (said.size === 1) return [...said][0]!;
     return this.event.ownPath ? null : this.tables.find(ref);
   }
@@ -182,6 +244,7 @@ class SqlCells {
   private read(statement: Statement | null): void {
     const write = statement !== null && isWrite(statement) ? statement : null;
     for (const table of new Set(this.fields.map((field) => field.table))) {
+      if (!this.isSourceOf(statement, table)) continue;
       const fields = this.fields.filter((field) => field.table === table), keyOf = this.keyOf(table, statement);
       const fromWrite = write !== null || statement?.sources.find((ref) => this.find(ref) === table)?.written === true;
       const nameOf = (column: CatalogColumn) => fields.find((field) => field.column === column && !this.isOther(statement, field))?.codeName ?? column.column;
@@ -202,32 +265,67 @@ class SqlCells {
     }
   }
 
+  /** SQLite names the columns of one half of a UNION for the rows of both, and those behind a view, which can have such halves too. */
+  private isSourceOf(statement: Statement | null, table: Table): boolean {
+    if (this.dialect !== 'sqlite') return true;
+    const own = statement?.sources.filter((ref) => this.find(ref) === table) ?? [];
+    return own.length > 0 && !own.some(({ mixed }) => mixed);
+  }
+
   private insert(write: Write, table: Table, count: number): void {
-    const updates = write.conflict?.update === true, sets = this.sets(write, table).map((set) => set.column), left = new Set<string>(), isMoved = this.isMoved(write, table);
-    const keys = this.eachRow(write, table, count, write.lists?.length === count, updates && !isMoved ? sets : this.columnsOf(write, table), (key, row, index) => {
+    const updates = write.conflict?.update === true, sets = this.sets(write, table).map((set) => set.column), left = new Set<string>(), isMoved = this.isMoved(write, table), hasMet = this.hasMet(write);
+    const isNamed = write.lists?.length === count || count === 1 && this.numberOf(write, count) !== undefined;
+    const keys = this.eachRow(write, table, count, isNamed, updates && !isMoved ? sets : this.columnsOf(write, table), (key, row, index) => {
       for (const column of table.columns) {
         const inserted = this.inserted(write, table, column.column, index);
         const term = updates ? this.eitherWay(write, table, column, inserted, index) : inserted;
-        if (term === 'kept') left.add(column.column);
-        else this.write({ ...table.name, key, column: column.column }, column, term, row, write);
+        if (term !== 'kept') this.write({ ...table.name, key, column: column.column }, column, term, row, write);
+        else if (!hasMet) left.add(column.column);
       }
     });
+    // The rows it met are gone, and it does not name them. One with its own key can have had that in other letters.
+    const isSameRow = table.onlyKey && keys.every((key) => table.key.every((column) => isSpelled(column, key[column.column])));
+    if (write.conflict?.replaces && keys.length === count && !isSameRow) this.toTable(write, table, null, null, null, 'delete');
     if (!updates) return;
     // The row may be new, then these columns were written too.
-    for (const { column } of table.columns) if (!sets.includes(column)) left.add(column);
+    for (const column of hasMet ? this.besides(write, table) : table.columns.map(({ column }) => column)) if (!sets.includes(column)) left.add(column);
     if (keys.length === count) this.others(write, table, keys, [...left], isMoved);
     else if (!isMoved && left.size) this.toTable(write, table, null, [...left], null);
   }
 
   /** What VALUES gives a column of its row `index`. When a conflict left rows out, it is not known which. */
   private inserted(write: Write, table: Table, column: string, index: number): Term {
-    if (write.lists?.length !== this.event.rowCount) return 'computed';
-    const place = write.columns ? write.columns.indexOf(column) : table.columns.findIndex((one) => one.column === column);
-    const term = write.lists?.[index]?.[place], { newId, dialect } = this.event;
-    const isLeftOut = !term || isGiven(term) && (term.value === null || term.value === 0 && dialect === 'mysql');
-    // Several new rows of one statement are numbered without a gap.
-    if (newId !== undefined && isLeftOut && !write.conflict && this.tables.column(table, column)?.auto) return { value: String(BigInt(newId) + BigInt(index)), casts: [] };
-    return term ?? 'computed';
+    const count = this.countOf(write, table), isWhole = write.lists?.length === count, term = isWhole ? this.listed(write, table, column, index) : 'computed';
+    if (!this.dialect || !table.columns.some((one) => one.column === column && one.auto)) return term ?? 'computed';
+    const newId = this.numberOf(write, count), isNew = newId !== undefined && !write.conflict?.update && !write.hasOwnNumber;
+    if (count === 1 ? isGiven(term) && !this.isLeftOut(term) : !this.isLeftOut(term)) return term!;
+    // The one new row has this number, also when a query gave it. Several are numbered without a gap, if none of them came with a number of its own.
+    const isSure = isNew && (count === 1 || isWhole && !(this.dialect === 'sqlite' && isTriggered(table, 'insert')) && this.areLeftOut(write, table, column));
+    return isSure ? { value: String(BigInt(newId) + BigInt(index)), casts: [] } : 'computed';
+  }
+
+  /** The number of the first new row. After INSERT IGNORE, MySQL can name one that it left out. */
+  private numberOf({ conflict, lists }: Write, count: number | null): string | undefined {
+    return this.dialect === 'mysql' && conflict && !conflict.update && lists?.length !== count ? undefined : this.newId;
+  }
+
+  private listed(write: Write, table: Table, column: string, index: number): Term | undefined {
+    const list = write.lists?.[index];
+    if (write.columns) return list?.[write.columns.indexOf(column)];
+    // SQLite expects no value for a computed column. A list of another length is one for a table with invisible columns.
+    const own = this.dialect === 'sqlite' ? table.columns.filter(({ generated }) => !generated) : table.columns;
+    return this.dialect && list?.length && list.length !== own.length ? 'computed' : list?.[own.findIndex((one) => one.column === column)];
+  }
+
+  /** Whether the database numbers the row itself. */
+  private isLeftOut(term: Term | undefined): boolean {
+    return !term || term === 'default' || isGiven(term) && (term.value === null || this.dialect === 'mysql' && term.value !== undefined && Number(term.value) === 0);
+  }
+
+  private areLeftOut(write: Write, table: Table, column: string): boolean {
+    const known = this.leftOut.get(write) ?? write.lists!.every((_, index) => this.isLeftOut(this.listed(write, table, column, index)));
+    this.leftOut.set(write, known);
+    return known;
   }
 
   /** What DO UPDATE leaves in a column, whether the row was there before or not. 'kept': perhaps nothing was written. */
@@ -240,7 +338,7 @@ class SqlCells {
     const fromValues = typeof set === 'object' && 'excluded' in set ? set : null;
     const updated = fromValues ? this.inserted(write, table, fromValues.excluded, index) : set;
     if (updated === 'kept' || fromValues?.orKept && isGiven(updated) && updated.value === null) return 'kept';
-    if (updated === inserted || !isGiven(updated)) return updated;
+    if (updated === inserted || !isGiven(updated) || this.hasMet(write)) return updated;
     if (!isGiven(inserted)) return 'computed';
     const [one, other] = [this.held(updated, column), this.held(inserted, column)];
     return one === other && (one !== undefined || updated.value === inserted.value) ? updated : { value: undefined, casts: [] };
@@ -257,8 +355,14 @@ class SqlCells {
     });
     if (keys.length < count) return;                         // the write to the table says all of it
     const isLost = this.isMoved(write, table) && !this.rowKey(table, (column) => this.equal(write, table, column));
-    const others = isLost || hasTrigger ? table.columns.map(({ column }) => column).filter((name) => !sets.some((set) => set.column === name)) : [];
+    const others = (isLost ? table.columns.map(({ column }) => column) : this.besides(write, table)).filter((name) => !sets.some((set) => set.column === name));
     this.others(write, table, keys, others, isLost);
+  }
+
+  /** The columns that change in an updated row without a word in the text. */
+  private besides(write: Write, table: Table): string[] {
+    if (isTriggered(table, 'update')) return table.columns.map(({ column }) => column);
+    return table.columns.filter(({ column, onUpdate }) => onUpdate && !write.sets.some((set) => set.column === column)).map(({ column }) => column);
   }
 
   /**
@@ -300,9 +404,10 @@ class SqlCells {
     const value = isKept(back) ? back : given?.value;
     // What a trigger made of it, only the result can tell.
     const events: RowEvent[] = write.verb === 'insert' ? write.conflict?.update ? ['insert', 'update'] : ['insert'] : ['update'];
-    const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
+    // In SQLite not even that: it answers before a trigger changes the row again.
+    const stored = isKept(back) && !(this.dialect === 'sqlite' && isTriggered(column, ...events)) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
     // A row that an INSERT meets may as well be new.
-    const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && write.verb === 'update' && !isTriggered(column, 'update') && isExact(term.added, column);
+    const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && (write.verb === 'update' || this.hasMet(write)) && !isTriggered(column, 'update') && isExact(term.added, column);
     this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at, ...(isAdded && { added: term.added }) });
   }
 
@@ -312,7 +417,7 @@ class SqlCells {
 
   /** Only a DELETE, and an INSERT that leaves alone the rows it meets, change no row that stays. Instead of a write to a view a trigger can do anything. */
   private howOf({ verb, target, conflict }: Write): TableWrite['how'] {
-    if (conflict?.update || target && this.find(target)?.view) return 'change';
+    if (conflict?.update || conflict?.replaces || target && this.find(target)?.view) return 'change';
     return verb === 'insert' || verb === 'delete' ? verb : 'change';
   }
 
@@ -330,8 +435,8 @@ class SqlCells {
       if (term === undefined) return false;
       if (!write.conflict) return !this.isAsked(write, table, column, term);
       // The row that a new one met on its primary key had the key of the new one, unless that is a text in other letters.
-      const isSame = typeof term === 'object' && 'excluded' in term ? term.excluded === column.column : write.lists?.length === 1 && this.said(write, table, column, 0) !== undefined;
-      return !isSame || column.type === 'citext' || !isPrimaryKey(write.conflict, table);
+      const isSame = typeof term === 'object' && 'excluded' in term ? term.excluded === column.column : write.lists?.length === 1 && typeof this.said(write, table, column, 0) === 'string';
+      return !isSame || column.type === 'citext' || column.anyCase || !isPrimaryKey(write.conflict, table);
     });
   }
 
@@ -353,9 +458,9 @@ class SqlCells {
    * Null: not known, as behind a view with names of its own, or the row can be gone: after a DELETE, or because it has another key now.
    */
   private columnsOf(write: Write, table: Table | null, rows: number | null = null): string[] | null {
-    if (table && rows !== 0 && this.isMoved(write, table) || write.target && this.find(write.target)?.view) return null;
+    if (table && rows !== 0 && this.isMoved(write, table) || write.conflict?.replaces || write.target && this.find(write.target)?.view) return null;
     if (table && (write.verb === 'insert' || write.verb === 'update' && isTriggered(table, 'update') && rows !== 0)) return table.columns.map(({ column }) => column);
-    if (write.verb === 'update') return this.sets(write, table).map(({ column }) => column);
+    if (write.verb === 'update') return [...new Set([...this.sets(write, table).map(({ column }) => column), ...table && rows !== 0 ? this.besides(write, table) : []])];
     return write.verb === 'insert' ? write.columns : null;
   }
 
@@ -365,7 +470,10 @@ class SqlCells {
     return write.verb === 'other' || write.asked.some(({ column: name, is, given }) => {
       const set = write.sets.find((one) => one.column === name), column = table?.columns.find((one) => one.column === name);
       if (!set || !column) return false;
-      return isOtherState(is, this.held(given, column, -1), this.held(set.term, column), column.type);
+      const asked = this.held(given, column, true), wanted = this.held(set.term, column);
+      // Neither of them has a type of its own for yes and no.
+      const isYesOrNo = this.dialect !== undefined && [asked, wanted].every((text) => text === '0' || text === '1');
+      return isOtherState(is, asked, wanted, isYesOrNo ? 'bool' : column.type);
     });
   }
 
@@ -395,6 +503,8 @@ class SqlCells {
 
   /** Whether the rows of this table stand in the result only once. After a self-join nobody can tell whose value it is. */
   private once(table: Table, statement: Statement): boolean {
+    // SQLite sees through a view, and it can hold them twice.
+    if (this.dialect === 'sqlite' && statement.sources.some((ref) => !isOfDatabase(ref) && this.find(ref)?.view !== false)) return false;
     return statement.sources.filter((ref) => {
       const found = this.find(ref);
       return found ? found === table : ref.table === table.name.table;
@@ -407,10 +517,12 @@ class SqlCells {
     if (write?.verb === 'insert') {
       // A trigger may have written another text.
       if (isTriggered(table, 'insert') && isText(column.type)) return undefined;
-      const inserted = this.inserted(write, table, column.column, index);
+      const inserted = this.inserted(write, table, column.column, index), { newId } = this;
       if (!write.conflict?.update) return this.held(inserted, column);
+      // MySQL says which row it is, whether that is new or was there before.
+      if (this.dialect === 'mysql' && column.auto && newId !== undefined && !write.hasOwnNumber && write.lists?.length === 1) return newId;
       const term = this.eitherWay(write, table, column, inserted, index);
-      if (isPrimaryKey(write.conflict, table) && column.type !== 'citext') return this.held(term === 'kept' ? inserted : term, column);
+      if (isPrimaryKey(write.conflict, table) && isSpelled(column, isGiven(inserted) ? inserted.value : null)) return this.held(term === 'kept' ? inserted : term, column);
       // After a conflict on something else the row in the table may have another key than the one in VALUES, or the same one in other letters. Only SET can make it that one.
       // A trigger before the INSERT can give the new row, and so `excluded`, any other key, also a number.
       return term === 'kept' || isTriggered(table, 'insert') || isTriggered(table, 'update') && isText(column.type) ? undefined : this.held(term, column);
@@ -420,10 +532,10 @@ class SqlCells {
     return isTriggered(table, 'update') && isText(column.type) ? undefined : this.held(set.term, column);
   }
 
-  /** What WHERE says a column of this table is equal to. To `citext` other letters are equal too. */
+  /** What WHERE says a column of this table is equal to. */
   private equal(statement: Statement, table: Table, column: CatalogColumn): Text {
     const equality = this.equality(statement, table, column);
-    return equality && column.type !== 'citext' ? this.held(equality.given, column, -1) : undefined;
+    return equality && isSpelled(column, equality.given.value) ? this.held(equality.given, column, true) : undefined;
   }
 
   private equality(statement: Statement, table: Table, column: CatalogColumn) {
@@ -441,10 +553,20 @@ class SqlCells {
     return !isKept(value) || typeof value === 'number' && isRounded(value, type) ? undefined : storedText(value, type, this.timeZone);
   }
 
-  /** A parameter or a constant as the column holds it after it was written there. `modifier` -1: it is only compared with the column. */
-  private held(term: Term, { type, modifier }: CatalogColumn, asked = modifier): Text {
-    if (!isGiven(term) || term.value === undefined) return undefined;
-    const { value, casts } = term;
+  /** Whether MySQL and SQLite do the same with this value as Postgres. */
+  private isUsual(value: Scalar, type: string, isCompared: boolean): boolean {
+    const isMysql = this.dialect === 'mysql', isNumber = typeof value === 'number';
+    if (!this.dialect || value === null) return true;
+    // SQLite can write 5 as 5.0. MySQL finds '5', '05' and '5a' when it looks for the number 5, and in many a collation 'a ' where it looks for 'a'.
+    if (isText(type)) return isNumber ? isMysql && !isCompared && !String(value).includes('e') : !(isMysql && isCompared && /\s$/.test(String(value)));
+    if (isMysql && type === 'enum') return !/^\d*$/.test(String(value));                                          // the place of a label
+    return !(Math.abs(Number(value)) > (LARGEST[type] ?? Infinity));
+  }
+
+  /** A parameter or a constant as the column holds it after it was written there. */
+  private held(term: Term, { type, modifier }: CatalogColumn, isCompared = false): Text {
+    if (!isGiven(term) || term.value === undefined || !this.isUsual(term.value, type, isCompared)) return undefined;
+    const { value, casts } = term, asked = isCompared || this.dialect === 'sqlite' ? -1 : modifier;                 // SQLite does not cut or round
     return casts.every((cast, index) => isPlainCast(cast, value, casts[index + 1] ?? type)) ? heldText(value, { type, modifier: asked }, this.timeZone) : undefined;
   }
 }
@@ -458,6 +580,7 @@ export function isOtherState(is: boolean, asked: Text, wanted: Text, type: strin
 
 /** The conflict is one of the primary key, so the row of VALUES has the key of the row in the table. */
 function isPrimaryKey(conflict: NonNullable<Write['conflict']>, table: Table): boolean {
+  if (table.onlyKey && !conflict.on.length) return true;
   if (conflict.constraint !== null) return conflict.constraint === `${table.name.table}_pkey`;
   return conflict.on.length === table.key.length && table.key.every((column) => conflict.on.includes(column.column));
 }
