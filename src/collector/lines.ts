@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto';
 import type { ObjectsEvent, Place, Site, SqlEvent } from '../shared/protocol.js';
-import { isWrite, readSql } from './sql.js';
+import { isWrite, readSql, type Sent } from './sql.js';
 
 type Query = SqlEvent | ObjectsEvent;
 
@@ -75,10 +75,10 @@ export class Lines {
   private async kindOf(event: Query): Promise<string | null> {
     // A relational query of Drizzle comes as SQL too. What raw SQL does in Prisma 5 and 6 is not in the event.
     if (event.t === 'objects') return event.via === 'prisma' && event.model !== null ? `${event.action} ${event.model}` : null;
-    const id = hash('sha256', event.text.slice(0, HEAD));
+    const id = hash('sha256', (event.dialect ?? '') + event.text.slice(0, HEAD));
     let kind = this.kinds.get(id);
     if (kind === undefined) {
-      kind = await kindOfSql(event.text);
+      kind = await kindOfSql(event);
       if (this.kinds.size === MOST_TEXTS) this.kinds.clear();
       this.kinds.set(id, kind);
     }
@@ -95,8 +95,8 @@ function choose({ calls, pairs, places, site }: Stack): void {
 }
 
 /** Null: no table, as in `BEGIN`, `SET` or `select 1`. */
-async function kindOfSql(text: string): Promise<string | null> {
-  const query = await readSql(text, []);
+async function kindOfSql(sent: Sent): Promise<string | null> {
+  const query = await readSql({ ...sent, params: [] });
   const kinds = [...query?.inWith ?? [], ...query?.statements ?? []].flatMap((statement) => {
     const table = isWrite(statement) ? statement.target?.table ?? '' : statement.sources[0]?.table;
     return table === undefined ? [] : [`${statement.verb} ${table}`];

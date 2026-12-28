@@ -380,7 +380,7 @@ export class HistoryStore implements History {
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event.text) : isObjectWrite(event) });
+        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event) : isObjectWrite(event) });
       }
     }
   }

@@ -1,6 +1,11 @@
 /** Packages that talk to a database in a way the tool cannot see. */
-export const UNWATCHED: readonly string[] = ['pg-native', 'mongodb', 'mongoose', 'postgres', 'mysql2', 'better-sqlite3', 'ioredis', 'redis',
+export const UNWATCHED: readonly string[] = ['pg-native', 'mongodb', 'mongoose', 'ioredis', 'redis',
   '@neondatabase/serverless', '@libsql/client', '@supabase/supabase-js'];
+
+/** Libraries that talk to a database for the app and are watched themselves: the name the tool shows, and the package. */
+export const DRIVERS: ReadonlyMap<string, string> = new Map([['pg', 'pg'], ['postgres.js', 'postgres'], ['mysql2', 'mysql2'], ['better-sqlite3', 'better-sqlite3']]);
+/** The sessions of Drizzle on them, without the word `Session`. */
+const WATCHED_SESSIONS = /^(?:NodePg|PostgresJs|MySql2|BetterSQLite)$/;
 
 interface Patch { find: RegExp; put: string }
 
@@ -49,7 +54,7 @@ const slashes = (file: string): string => file.replaceAll('\\', '/');
 
 /**
  * The source with the tool's calls added, and the libraries they watch. The same text when there is nothing to add. Also what Drizzle runs
- * its queries with: 'Drizzle on pg' and 'Drizzle without pg', not for `pg-proxy`, where a function of the app does it.
+ * its queries with: 'Drizzle on a driver' that is watched and 'Drizzle on another driver', not for `pg-proxy`, where a function of the app does it.
  */
 export function patchSource(file: string, source: string): { text: string; libraries: string[] } {
   // Half a patch would miss queries without a word, so a library that cannot be watched stays as it is.
@@ -65,7 +70,7 @@ export function patchSource(file: string, source: string): { text: string; libra
   if (path.endsWith('/[turbopack]_runtime.js')) text = text.replace(hotUpdate.find, hotUpdate.put);
   const end = atEnd.find(([name]) => path.endsWith(name));
   for (const [, driver = ''] of source.matchAll(drizzleSession)) {
-    if (!/^(?:Pg|MySql|SQLite|SingleStore|Gel|PgRemote)$/.test(driver)) libraries.add(driver === 'NodePg' ? 'Drizzle on pg' : 'Drizzle without pg');
+    if (!/^(?:Pg|MySql|SQLite|SingleStore|Gel|PgRemote)$/.test(driver)) libraries.add(WATCHED_SESSIONS.test(driver) ? 'Drizzle on a driver' : 'Drizzle on another driver');
   }
   // An ES module at such a path is not the library, and has no `module`.
   if (end && /\bmodule\s*\.\s*exports\b/.test(source)) {

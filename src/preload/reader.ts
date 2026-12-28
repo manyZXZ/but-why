@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
-import type { Cell, Scalar } from '../shared/protocol.js';
+import type { Catalog, Cell, Scalar } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
 import { current, runWithCall } from './context.js';
 import { isOn, quietly } from './guard.js';
@@ -10,8 +10,16 @@ import { beforeEnd, forget, listen, outside, send } from './link.js';
 
 /** `keep`: how many ms the connection stays for the next question. */
 export type Ask = (sql: string, params: Scalar[], keep?: number) => Promise<Scalar[][]>;
-interface Reader { ask: Ask; shifted: boolean;
-  keyTypes: Map<string, string>;                             // only columns of primary keys, as SQL writes the type
+/** What the tool asks a kind of database. One for each name: it may keep what it learns. */
+export interface Questions {
+  /** `keep` is for `ask`. */
+  catalog(ask: Ask, keep: number): Promise<Omit<Catalog, 'db'>>;
+  /** What the database holds in this cell now, as a text that `storedText` reads. Undefined: the row is gone. */
+  cell(ask: Ask, cell: Cell): Promise<string | null | undefined>;
+  /** False: the last catalog lacks something that `cell` needs. */
+  knows?(cell: Cell): boolean;
+}
+interface Reader { ask: Ask; questions: Questions;
   told: Promise<void> }                                      // the last catalog that was asked for
 /** A connection of our own. `close(true)`: at once, also in the middle of a question. `isOwed`: the last question has no answer yet, and until then nobody can close it. */
 interface Line { ready: Promise<unknown>; ask(sql: string, params: Scalar[]): Promise<Scalar[][]>; isOpen(): boolean; isOwed?(): Promise<boolean>; close(now: boolean): Promise<unknown> }
@@ -61,12 +69,11 @@ type CatalogRow = [tableId: number, schema: string, table: string, columnId: num
 
 /**
  * Tells the tool how to ask this database on a connection of its own. The first time it also sends the catalog.
- * `shifted`: the app sees `timestamptz` moved by the session's time zone, so the catalog names that zone.
  */
-export function addReader(db: string, query: Ask, shifted = false): void {
+export function addReader(db: string, query: Ask, questions: Questions = new Postgres()): void {
   if (readers.has(db)) return;
   readers.set(db, { ask: (sql, params, keep) => outside(() => runWithCall({ requestId: null, site: null }, 'tool', () => query(sql, params, keep))),
-    shifted, keyTypes: new Map(), told: Promise.resolve() });
+    questions, told: Promise.resolve() });
   listen({ knows: (name) => readers.has(name), read: readCell, catalog: refreshCatalog });
   outside(() => introduce(db));
 }
@@ -142,41 +149,62 @@ export async function refreshCatalog(db: string, keep = KEEP): Promise<void> {
   await (reader.told = tellCatalog(db, reader, keep));
 }
 
-async function tellCatalog(db: string, reader: Reader, keep: number): Promise<void> {
-  const [row] = await reader.ask(CATALOG, [], keep);
-  const { version, identity, name, searchPath, timeZone, columns } = JSON.parse(String(row![0])) as
-    { version: string; identity: string; name: string; searchPath: string[]; timeZone: string; columns: CatalogRow[] };
-  if (version.includes('emcc')) throw noWay(systemTexts().tool.pglite);                // PGlite again, where nothing told it before
-  reader.keyTypes = new Map(columns.flatMap(([, schema, table, , column, , keyType]) =>
-    keyType === null ? [] : [[JSON.stringify([schema, table, column]), keyType] as const]));
-  send({ t: 'catalog', db, identity, name, searchPath, timeZone: reader.shifted ? timeZone : null,
-    columns: columns.map(([tableId, schema, table, columnId, column, type, keyType, modifier, generated, view, triggered]) =>
-      ({ tableId, schema, table, columnId, column, type, primaryKey: keyType !== null, modifier, generated, view, triggered })) });
+async function tellCatalog(db: string, { ask, questions }: Reader, keep: number): Promise<void> {
+  send({ t: 'catalog', db, ...await questions.catalog(ask, keep) });
+}
+
+/** What the database holds in this cell now, as text. Undefined: the row is gone. */
+export async function readCell(cell: Cell, db: string): Promise<string | null | undefined> {
+  const { ask, questions } = readerOf(db);
+  if (!Object.keys(cell.key ?? {}).length) throw new Error('The row of this cell is not known');
+  if (questions.knows?.(cell) === false) await refreshCatalog(db);                     // the table is newer than our catalog
+  return questions.cell(ask, cell);
 }
 
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
-/** What Postgres holds in this cell now, as text. Undefined: the row is gone. */
-export async function readCell(cell: Cell, db: string): Promise<string | null | undefined> {
-  const reader = readerOf(db);
-  const key = Object.entries(cell.key ?? {});
-  if (!key.length) throw new Error('The row of this cell is not known');
-  const typeOf = (column: string): string | undefined => reader.keyTypes.get(JSON.stringify([cell.schema, cell.table, column]));
-  if (!key.every(([column]) => typeOf(column))) await refreshCatalog(db);              // the table is newer than our catalog
-  const table = `${quote(cell.schema)}.${quote(cell.table)}`;
-  const where = key.map(([column, ], i) => {
-    const type = typeOf(column);
-    if (!type) throw Object.assign(new Error(`${column} is not in the primary key of ${table}`), { code: '42703' });
-    // Compared as its own type: only so can Postgres use the index. The key of a moment is cut to the millisecond, the row holds more.
-    const given = `$${i + 1}::${type}`;
-    return type.startsWith('timestamp') ? `${quote(column)} >= ${given} and ${quote(column)} < ${given} + interval '1 millisecond'` : `${quote(column)} = ${given}`;
-  });
-  const rows = await reader.ask(`select ${quote(cell.column)}::text from ${table} where ${where.join(' and ')} limit 2`, key.map(([, value]) => value), KEEP);
-  if (rows.length > 1) throw new Error('More than one row has this key');
-  if (rows[0]) return rows[0][0] as string | null;
-  const [hidden] = await reader.ask('select row_security_active($1::text)::text', [table], KEEP);
-  if (hidden![0] === 'true') throw new Error('Row security may hide this row');
-  return undefined;
+/** `shifted`: the app sees `timestamptz` moved by the session's time zone, so the catalog names that zone. */
+class Postgres implements Questions {
+  private keyTypes = new Map<string, string>();              // only columns of primary keys, as SQL writes the type
+
+  constructor(private readonly shifted = false) {}
+
+  async catalog(ask: Ask, keep: number): Promise<Omit<Catalog, 'db'>> {
+    const [row] = await ask(CATALOG, [], keep);
+    const { version, identity, name, searchPath, timeZone, columns } = JSON.parse(String(row![0])) as
+      { version: string; identity: string; name: string; searchPath: string[]; timeZone: string; columns: CatalogRow[] };
+    if (version.includes('emcc')) throw noWay(systemTexts().tool.pglite);              // PGlite again, where nothing told it before
+    this.keyTypes = new Map(columns.flatMap(([, schema, table, , column, , keyType]) =>
+      keyType === null ? [] : [[JSON.stringify([schema, table, column]), keyType] as const]));
+    return { identity, name, searchPath, timeZone: this.shifted ? timeZone : null,
+      columns: columns.map(([tableId, schema, table, columnId, column, type, keyType, modifier, generated, view, triggered]) =>
+        ({ tableId, schema, table, columnId, column, type, primaryKey: keyType !== null, modifier, generated, view, triggered })) };
+  }
+
+  private typeOf({ schema, table }: Cell, column: string): string | undefined {
+    return this.keyTypes.get(JSON.stringify([schema, table, column]));
+  }
+
+  knows(cell: Cell): boolean {
+    return Object.keys(cell.key ?? {}).every((column) => this.typeOf(cell, column));
+  }
+
+  async cell(ask: Ask, cell: Cell): Promise<string | null | undefined> {
+    const key = Object.entries(cell.key ?? {}), table = `${quote(cell.schema)}.${quote(cell.table)}`;
+    const where = key.map(([column, ], i) => {
+      const type = this.typeOf(cell, column);
+      if (!type) throw Object.assign(new Error(`${column} is not in the primary key of ${table}`), { code: '42703' });
+      // Compared as its own type: only so can Postgres use the index. The key of a moment is cut to the millisecond, the row holds more.
+      const given = `$${i + 1}::${type}`;
+      return type.startsWith('timestamp') ? `${quote(column)} >= ${given} and ${quote(column)} < ${given} + interval '1 millisecond'` : `${quote(column)} = ${given}`;
+    });
+    const rows = await ask(`select ${quote(cell.column)}::text from ${table} where ${where.join(' and ')} limit 2`, key.map(([, value]) => value), KEEP);
+    if (rows.length > 1) throw new Error('More than one row has this key');
+    if (rows[0]) return rows[0][0] as string | null;
+    const [hidden] = await ask('select row_security_active($1::text)::text', [table], KEEP);
+    if (hidden![0] === 'true') throw new Error('Row security may hide this row');
+    return undefined;
+  }
 }
 
 /**
@@ -219,7 +247,7 @@ export const isMixed = (db: string): boolean => mixed.has(db);
 export function readWithPrisma(db: string, client: object, address: Address, reasonOf: (error: Error) => string): void {
   const app = (client as PrismaClient)._originalClient;
   const askWith = askPrisma(app, address, reasonOf, silenceOf(db));
-  if (app._engineConfig.adapter) waiting.set(db, (own) => addReader(db, askWith(own), true));
+  if (app._engineConfig.adapter) waiting.set(db, (own) => addReader(db, askWith(own), new Postgres(true)));
   else addReader(db, askWith());
 }
 

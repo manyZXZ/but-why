@@ -4,13 +4,15 @@ export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
 export interface Place extends Site { block: string; spot: string; wrote?: true }
+/** What is not said is Postgres. */
+export type Dialect = 'mysql' | 'sqlite';
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
 export interface Seen { requestId: string | null; site: Site | null; at: number }  // at: when the result or the error arrived, from tick()
 export interface CellRead extends Seen { cell: Cell;
   codeName: string; keyNames: Record<string, string>;        // what the code calls the column and the key columns
-  value: Scalar; stored: string | null;                      // what the app saw; what Postgres holds (storedText)
+  value: Scalar; stored: string | null;                      // what the app saw; what the database holds (storedText)
   fromWrite: boolean;                                        // the value came back from a write, or the request itself wrote it
   no?: number }                                              // sequence number in the history; the page picks a candidate by it
 export interface CellWrite extends Seen { cell: Cell; value: Scalar | undefined; stored: string | null | undefined;
@@ -23,18 +25,24 @@ export interface TableWrite extends Seen { table: TableName | null; columns: str
   ranAt?: number }                                           // as in CellWrite, from the COMMIT on
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
-export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum
+export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum. Other databases take the name of the type in Postgres that holds the same
   modifier: number;                                          // atttypmod: the length or the precision of the type; -1: none
   generated: string[] | null;                                // GENERATED ALWAYS AS (…): the columns it is computed from
   view: boolean;                                             // of the table: it is a view
-  triggered: number }                                        // of the table: what a trigger can change or stop before it happens to a row, added up: 4 insert, 8 delete, 16 update
+  triggered: number;                                         // of the table: what a trigger can change or stop before it happens to a row, added up: 4 insert, 8 delete, 16 update
+  auto?: true }                                              // MySQL and SQLite number new rows by this column, see `newId` of an SqlEvent
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
+  dialect?: Dialect;
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
 export type Models = Record<string, { schema: string | null; table: string;
   fields: { name: string; column: string; kind: 'scalar' | 'enum' | 'object'; type: string; labels: Record<string, string> | null }[] }>;  // labels: enum name -> its name in the database
 
-export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; text: string; params: Stored[];
-  fields: { name: string; codeName: string | null; tableId: number; columnId: number }[]; rows: Stored[][];
+/** Where a column of a result comes from. schema null: the first one on the search path that has the table. */
+export interface ColumnName { schema: string | null; table: string; column: string }
+export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: Dialect; text: string; params: Stored[];
+  names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
+  fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
+  newId?: string;                                            // the number that the database gave to the first row an INSERT added
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing

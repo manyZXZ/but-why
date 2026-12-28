@@ -1,10 +1,12 @@
+import { DRIVERS } from '../preload/transform.js';
 import type { texts } from '../shared/text.js';
 import type { Watching } from './shared-collector.js';
 
 /** Libraries the tool watches: package name, shown name. */
-const LIBRARIES = [['pg', 'pg'], ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
+const LIBRARIES = [...[...DRIVERS].map(([shown, name]) => [name, shown] as const), ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
 /** Drizzle can run its queries with these packages too, where the tool does not see them. */
-const OTHER_DRIVERS = ['postgres', 'mysql2', 'better-sqlite3', '@neondatabase/serverless', '@libsql/client'];
+const OTHER_DRIVERS = ['@neondatabase/serverless', '@libsql/client'];
+const LIBRARY = new RegExp(`^(?:${LIBRARIES.map(([, shown]) => shown.replaceAll('.', '\\.')).join('|')})(?![\\w.-])`);
 const PATIENCE = 30_000;                                     // ms until it says what it did not see
 const SOON = 4_000;                                          // ms after the first answer: by then the app has loaded what this page needs
 const TOGETHER = 1_000;                                      // ms: what is loaded in this time shares a line
@@ -30,7 +32,7 @@ export class Lines {
 
   /** `packages`: the dependencies of the project. */
   start(packages: string[], unwatched: readonly string[]): void {
-    const has = (name: string): boolean => packages.includes(name), onOther = !has('pg') && OTHER_DRIVERS.some(has);
+    const has = (name: string): boolean => packages.includes(name), onOther = ![...DRIVERS.values()].some(has) && OTHER_DRIVERS.some(has);
     this.libraries = LIBRARIES.filter(([name]) => has(name) && !(name === 'drizzle-orm' && onOther)).map(([, shown]) => shown);
     this.list(this.text.willWatch, this.libraries, unwatched.filter(has));
     this.later(() => {
@@ -53,12 +55,12 @@ export class Lines {
       case 'production': return isFirst ? this.explain(text.production) : undefined;       // else a helper next to the app
       case 'http2': return this.explain(text.http2);
       case 'Next.js (webpack)': return this.explain(text.webpack);
-      case 'Drizzle without pg':
-        return this.later(() => {                            // an app may load several drivers, and use the one for `pg` here
+      case 'Drizzle on another driver':
+        return this.later(() => {                            // an app may load several drivers, and use one that is watched here
           if (![...this.named].some((one) => one.startsWith('Drizzle'))) this.explain(text.drizzle, 'Drizzle');
         }, TOGETHER);
     }
-    const [, node] = /^Node (.+)/.exec(name) ?? [], [library] = /^(?:pg|Drizzle|Prisma)\b(?!-)/.exec(name) ?? [];
+    const [, node] = /^Node (.+)/.exec(name) ?? [], [library] = LIBRARY.exec(name) ?? [];
     if (node) this.explain(isNew(node) ? text.switchedOut(node) : text.oldNode(node));
     else if (library && !known) this.explain(name === library ? text.unknownVersion(name) : text.prisma, library);
     else this.gather({ name, known });

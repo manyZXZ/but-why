@@ -115,14 +115,15 @@ test('a chunk can hold several libraries, and each is named once', () => {
 });
 
 test('what Drizzle runs its queries with is named, without a change', () => {
-  const session = (name, key = 'entityKind') => `class A { static [${key}] = "${name}"; }`, pg = ['Drizzle on pg'], other = ['Drizzle without pg'];
-  for (const [text, libraries] of [[session('NodePgSession'), pg], [session('NodePgSession', 'import_entity.entityKind'), pg], [session('NodePgSession', '$a__["entityKind"]'), pg],
-    ...['PostgresJsSession', 'BetterSQLiteSession', 'NeonHttpSession', 'MySqlRemoteSession'].map((name) => [session(name), other]),
+  const session = (name, key = 'entityKind') => `class A { static [${key}] = "${name}"; }`, on = ['Drizzle on a driver'], other = ['Drizzle on another driver'];
+  for (const [text, libraries] of [[session('NodePgSession'), on], [session('NodePgSession', 'import_entity.entityKind'), on], [session('NodePgSession', '$a__["entityKind"]'), on],
+    ...['PostgresJsSession', 'MySql2Session', 'BetterSQLiteSession'].map((name) => [session(name), on]),
+    ...['LibSQLSession', 'NeonHttpSession', 'MySqlRemoteSession'].map((name) => [session(name), other]),
     ...['PgSession', 'MySqlSession', 'SQLiteSession', 'SingleStoreSession', 'GelSession', 'PgRemoteSession', 'NodePgPreparedQuery'].map((name) => [session(name), []]), ['const type = "NodePgSession"; a[kind] = "UserSession";', []]]) {
     assert.deepEqual(patchSource(chunk, text), { text, libraries });
   }
   const [, , before, after] = table.find(([name]) => name === 'a new Drizzle query'), both = [session('NodePgSession'), session('NeonHttpSession')].join('\n');
-  assert.deepEqual(patchSource(chunk, before + both), { text: after + both, libraries: ['Drizzle', ...pg, ...other] });
+  assert.deepEqual(patchSource(chunk, before + both), { text: after + both, libraries: ['Drizzle', ...on, ...other] });
 });
 
 test('two copies in one file both get the text', () => {
@@ -221,8 +222,8 @@ test('a library that cannot be watched is named', () => {
 });
 
 test('the packages that cannot be watched', () => {
-  assert.deepEqual([...UNWATCHED].sort(), ['@libsql/client', '@neondatabase/serverless', '@supabase/supabase-js', 'better-sqlite3',
-    'ioredis', 'mongodb', 'mongoose', 'mysql2', 'pg-native', 'postgres', 'redis']);
+  assert.deepEqual([...UNWATCHED].sort(), ['@libsql/client', '@neondatabase/serverless', '@supabase/supabase-js',
+    'ioredis', 'mongodb', 'mongoose', 'pg-native', 'redis']);
   for (const name of UNWATCHED) {
     assert.equal(unwatched(`/p/node_modules/${name}/lib/index.js`, ''), name);
     assert.equal(unwatched(`/p/node_modules/.pnpm/${name.replace('/', '+')}@1.0.0/node_modules/${name}/index.js`, ''), name);

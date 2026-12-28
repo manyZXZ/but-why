@@ -4,13 +4,13 @@ import { Lines } from '../dist/command/lines.js';
 import { UNWATCHED } from '../dist/preload/transform.js';
 import { texts } from '../dist/shared/text.js';
 
-const NOTHING = 'I have not seen your app use pg, Drizzle or Prisma yet; I can only explain values that these read from Postgres';
+const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres';
 const NO_SERVER = 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself';
 const READY = 'ready: hold Alt on the page and click a value';
 const ELSEWHERE = 'the data comes from a server that runs without But Why; put npx but-why in front of that command too';
 const NO_PAGE = 'I see requests but no page; put npx but-why in front of the command that opens the page too';
 const PRODUCTION = 'NODE_ENV is production, so I watch nothing; start your app with its dev command, such as npm run dev';
-const ON_PG = 'Drizzle is only watched on top of pg';
+const ON_ONE = 'Drizzle is only watched on top of pg, postgres.js, mysql2 or better-sqlite3';
 
 /** What stands in the terminal after these steps: a name that the command hears, or seconds that pass. */
 function terminal(t, { packages = [], lang = 'en' } = {}) {
@@ -57,10 +57,10 @@ test('the same in Turkish', (t) => {
     'izlenecek: pg, Drizzle; izlemediğim paketler: ioredis',
     "henüz bir Node sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, container dışında ve NODE_OPTIONS'ı kendi yazan bir script olmadan başlat",
     'izleniyor: pg 8.23.1, Drizzle 0.45.4', "hazır: sayfada Alt'ı basılı tutup bir değere tıkla", 'Drizzle projede var, henüz bir sorgusunu görmedim']);
-  assert.deepEqual(tr(['postgres'], 'http', ...page, 5, 'Drizzle without pg (no)', 2, 'Prisma 6.19.3 (no)', 'Prisma (no)'), [
-    'izlemediğim paketler: postgres',
-    "uygulamanın pg, Drizzle ya da Prisma kullandığını henüz görmedim; yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim",
-    "Drizzle'ı yalnız pg ile kullanıldığında izleyebilirim",
+  assert.deepEqual(tr(['@libsql/client'], 'http', ...page, 5, 'Drizzle on another driver (no)', 2, 'Prisma 6.19.3 (no)', 'Prisma (no)'), [
+    'izlemediğim paketler: @libsql/client',
+    "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle ya da Postgres'te Prisma",
+    "Drizzle'ı yalnız pg, postgres.js, mysql2 ya da better-sqlite3 ile kullanıldığında izleyebilirim",
     "Prisma'yı yalnız Postgres'te, kendi motoruyla ya da @prisma/adapter-pg ile kullanıldığında izleyebilirim", 'bu Prisma sürümü izlenmiyor']);
   assert.deepEqual(tr([], 'elsewhere', 5), ['veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx but-why ekle']);
   assert.deepEqual(tr([], 'call', 'library', 5), ['istek görüyorum ama sayfa görmüyorum; sayfayı açan komutun başına da npx but-why ekle']);
@@ -72,15 +72,19 @@ test('the same in Turkish', (t) => {
     'Node 24.24.0 izlenmiyor, çünkü --no-experimental-require-module ya da --no-require-module verilmiş; onu kaldır']);
 });
 
-test('Drizzle: only announced where it can run on `pg`, and said once where it does not', (t) => {
-  for (const driver of ['postgres', 'mysql2', 'better-sqlite3', '@neondatabase/serverless', '@libsql/client']) {
-    const said = after(t, { packages: ['drizzle-orm', driver] }, `${driver} (no)`, 'http', 'Drizzle without pg (no)', ...page, 'Drizzle without pg (no)', 60);
-    assert.deepEqual(said, [`packages I do not watch: ${driver}`, ON_PG]);
+test('Drizzle: only announced where it can run on a driver that is watched, and said once where it does not', (t) => {
+  for (const [driver, shown] of [['postgres', 'postgres.js'], ['mysql2', 'mysql2'], ['better-sqlite3', 'better-sqlite3']]) {
+    const said = after(t, { packages: ['drizzle-orm', driver] }, `${shown} 4.0.0`, 'Drizzle 0.45.4', 'library', 'http', ...page, 'query', 'Drizzle query', 60);
+    assert.deepEqual(said, [`will watch: ${shown}, Drizzle`, `watching: ${shown} 4.0.0, Drizzle 0.45.4`, READY]);
+  }
+  for (const driver of ['@neondatabase/serverless', '@libsql/client']) {
+    const said = after(t, { packages: ['drizzle-orm', driver] }, `${driver} (no)`, 'http', 'Drizzle on another driver (no)', ...page, 'Drizzle on another driver (no)', 60);
+    assert.deepEqual(said, [`packages I do not watch: ${driver}`, ON_ONE]);
   }
   assert.deepEqual(after(t, { packages: ['drizzle-orm', 'redis'] }), ['will watch: Drizzle; packages I do not watch: redis'], '`pg` can stand in the package.json of another folder');
   const both = { packages: ['drizzle-orm', 'pg', '@neondatabase/serverless'] }, start = 'will watch: pg, Drizzle; packages I do not watch: @neondatabase/serverless';
-  assert.deepEqual(after(t, both, 'Drizzle without pg (no)', 'pg 8.23.1', 'Drizzle 0.45.4', 10), [start, 'watching: pg 8.23.1, Drizzle 0.45.4'], 'another driver in production');
-  assert.deepEqual(after(t, both, 'pg 8.23.1', 'Drizzle without pg (no)', 10), [start, 'watching: pg 8.23.1', ON_PG]);
+  assert.deepEqual(after(t, both, 'Drizzle on another driver (no)', 'pg 8.23.1', 'Drizzle 0.45.4', 10), [start, 'watching: pg 8.23.1, Drizzle 0.45.4'], 'another driver in production');
+  assert.deepEqual(after(t, both, 'pg 8.23.1', 'Drizzle on another driver (no)', 10), [start, 'watching: pg 8.23.1', ON_ONE]);
 });
 
 test('nothing of the app is watched: one line soon after its first answer, also when the packages that are not watched have one', (t) => {
@@ -88,7 +92,7 @@ test('nothing of the app is watched: one line soon after its first answer, also 
   assert.deepEqual(after(t, {}, ...opened, 5), [NOTHING]);
   assert.deepEqual(after(t, {}, ...opened, 5, ...opened, 40), [NOTHING], 'once');
   assert.deepEqual(after(t, {}, 31, ...opened, 5), [NO_SERVER, NOTHING], 'the app was built first');
-  for (const name of ['mongoose', 'better-sqlite3', 'postgres']) {
+  for (const name of ['mongoose', 'redis', '@libsql/client']) {
     assert.deepEqual(after(t, { packages: [name] }, `${name} (no)`, ...opened, 40), [`packages I do not watch: ${name}`, NOTHING]);
     assert.deepEqual(after(t, {}, `${name} (no)`, ...opened, 40), [`packages I do not watch: ${name}`, NOTHING]);
   }
@@ -97,7 +101,7 @@ test('nothing of the app is watched: one line soon after its first answer, also 
   assert.deepEqual(after(t, {}, 'http', 'response', 2, 'pg 8.23.1', 'library', 40), ['watching: pg 8.23.1']);
   assert.deepEqual(after(t, {}, 'other library', ...opened, 40), [], 'another terminal has one, the page may get its data from there');
   // What another line has said explains it.
-  for (const [name, line] of [['http2', 'the HTTPS (HTTP/2) server is not watched'], ['Node 20.19.4', 'Node 20.19.4 is not watched; I need 22.15 or newer'], ['Drizzle without pg', ON_PG],
+  for (const [name, line] of [['http2', 'the HTTPS (HTTP/2) server is not watched'], ['Node 20.19.4', 'Node 20.19.4 is not watched; I need 22.15 or newer'], ['Drizzle on another driver', ON_ONE],
     ['Drizzle', 'this version of Drizzle is not watched'], ['Prisma 6.19.3', 'Prisma is only watched on Postgres, with its own engine or @prisma/adapter-pg'],
     ['Next.js (webpack)', 'Next.js runs with webpack, where I may miss queries; start it with next dev --turbopack']]) {
     assert.deepEqual(after(t, {}, `${name} (no)`, ...opened, 40), [line]);
@@ -142,7 +146,7 @@ test('a library of the project whose queries do not show up while others do', (t
   assert.deepEqual(after30('query'), [unseen('Drizzle'), unseen('Prisma')]);
   assert.deepEqual(after30('query', 'Drizzle query'), [unseen('Prisma')]);
   assert.deepEqual(after30('query', 'Drizzle query', 20, 'Prisma query'), []);
-  assert.deepEqual(after30('query', 'Drizzle without pg (no)', 2, 'Prisma (no)'), [ON_PG, 'this version of Prisma is not watched']);
+  assert.deepEqual(after30('query', 'Drizzle on another driver (no)', 2, 'Prisma (no)'), [ON_ONE, 'this version of Prisma is not watched']);
   assert.deepEqual(after30('page'), [READY], 'no page has needed data so far');
   const webpack = 'Next.js runs with webpack, where I may miss queries; start it with next dev --turbopack';
   assert.deepEqual(after30('Next.js (webpack) (no)', 'query'), [webpack], 'there they come through `pg`, and the card shows them');

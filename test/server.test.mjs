@@ -362,9 +362,9 @@ const response = (id) => ({ t: 'response', id, status: 200, at: 2 });
 test('what every command hears: its first answer, and that a library was loaded in its project, whichever terminal was first', async (t) => {
   const { tell, since } = await listeners(t);
   await tell('page', 'shop', watching('http'), opened('p'));
-  await tell('api', 'shop', watching('http2', false), watching('Node 20.19.4', false), watching('page'), watching('Drizzle without pg', false), watching('mongodb', false));
+  await tell('api', 'shop', watching('http2', false), watching('Node 20.19.4', false), watching('page'), watching('Drizzle on another driver', false), watching('mongodb', false));
   await tell('blog', 'blog', watching('http'));
-  assert.deepEqual(since(), { page: ['http'], api: ['http2', 'Node 20.19.4', 'page', 'Drizzle without pg', 'mongodb'], blog: ['http'] });
+  assert.deepEqual(since(), { page: ['http'], api: ['http2', 'Node 20.19.4', 'page', 'Drizzle on another driver', 'mongodb'], blog: ['http'] });
   await tell('api', 'shop', watching('pg 8.23.1'));
   assert.deepEqual(since(), { page: ['library', 'other library'], api: ['pg 8.23.1', 'library', 'other library'], blog: ['other library'] });
   await tell('page', 'shop', response('p'), opened('q'), response('q'));

@@ -490,8 +490,8 @@ test('no single source: the text for the AI names every request and line that re
 test('missing, and nothing that is watched has asked the database yet: that is what the card says, by name', async () => {
   const store = Object.assign(story().send('page', 'GET /'), { queried: () => false });
   for (const [lang, name, sentence, text] of [
-    ['en', 'Source', 'I have not seen this app use pg, Drizzle on pg or Prisma yet. I can only explain values that these read from Postgres.', `Value on screen: 90 (page /profile, next to "Coins")
-Source: I have not seen this app use pg, Drizzle on pg or Prisma yet. I can only explain values that these read from Postgres.
+    ['en', 'Source', 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres.', `Value on screen: 90 (page /profile, next to "Coins")
+Source: I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres.
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`],
     ['tr', 'Kaynak', "Bu uygulamanın pg, pg üzerinde Drizzle ya da Prisma kullandığını henüz görmedim. Yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
 Kaynak: Bu uygulamanın pg, pg üzerinde Drizzle ya da Prisma kullandığını henüz görmedim. Yalnız bunların Postgres'ten okuduğu değerleri açıklayabilirim.

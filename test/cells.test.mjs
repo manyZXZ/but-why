@@ -749,8 +749,8 @@ test('null in a column of JSON: SQL and JSON have one each, and the app sees no 
 
 test('isSqlWrite: also for a query that failed', async () => {
   for (const sql of ['insert into users values ($1)', 'WITH x AS (DELETE FROM users) SELECT 1', 'SELECT 1; UPDATE users SET coins = 1', 'update users sett coins = 1'])
-    assert.equal(await isSqlWrite(sql), true, sql);
-  for (const sql of ['select * from users for update', 'begin', '', 'selec 1']) assert.equal(await isSqlWrite(sql), false, sql);
+    assert.equal(await isSqlWrite({ text: sql, params: [] }), true, sql);
+  for (const sql of ['select * from users for update', 'begin', '', 'selec 1']) assert.equal(await isSqlWrite({ text: sql, params: [] }), false, sql);
 });
 test('sqlIsKnown: a table or a column that is newer than the catalog', async () => {
   const known = (text, options) => sqlIsKnown(eventOf(text, [], options), catalog);

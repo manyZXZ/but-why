@@ -1,6 +1,7 @@
 import { parse } from 'libpg-query';
 import type { ColumnRef, DeleteStmt, InsertStmt, Node, RangeVar, ReturningClause, SelectStmt, UpdateStmt, WithClause } from 'libpg-query';
-import type { Scalar, Stored } from '../shared/protocol.js';
+import type { Scalar, SqlEvent, Stored } from '../shared/protocol.js';
+import { readOther } from './sql-other.js';
 import { amountOf } from './stored.js';
 
 export interface TableRef { schema: string | null; table: string }                     // schema null: the search path decides
@@ -48,8 +49,12 @@ const refTo = (table: RangeVar | undefined): TableRef => ({ schema: table?.schem
 const callName = (table: RangeVar | undefined) => table?.alias?.aliasname ?? table?.relname ?? '';
 export const isWrite = (statement: Statement): statement is Write => statement.verb !== 'select';
 
+/** The part of an event that says what was sent. */
+export type Sent = Pick<SqlEvent, 'text' | 'params' | 'dialect' | 'names'>;
+
 /** What the text reads and writes, as far as the text alone can tell. Null: the parser does not know this syntax. */
-export async function readSql(text: string, params: Stored[]): Promise<Query | null> {
+export async function readSql({ text, params, dialect, names }: Sent): Promise<Query | null> {
+  if (dialect) return readOther(text, params, dialect, names);
   const tree = await parse(text).catch(() => null);
   if (!tree) return null;
   const reader = new Reader(params);

@@ -1,6 +1,6 @@
-import type { Catalog, CatalogColumn, Cell, CellChanges, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
+import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { isWrite, readSql } from './sql.js';
-import type { Given, Named, Query, Statement, TableRef, Term, Write } from './sql.js';
+import type { Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
 import { heldText, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
 
 /** A write of more rows than this is not taken apart: the rest is one write to the table. */
@@ -19,6 +19,7 @@ export const isTriggered = (of: { triggered: number } | null | undefined, ...eve
 export class Tables {
   private readonly byId = new Map<number, Table>();
   private readonly byName = new Map<string, Table>();
+  private readonly inAnyCase = new Map<string, Table | null>();                        // of MySQL and SQLite. Null: two names differ only in it
 
   constructor(private readonly catalog: Catalog) {
     for (const column of catalog.columns) {
@@ -31,15 +32,21 @@ export class Tables {
       this.byId.set(column.tableId, table);
     }
     for (const { columns } of this.byName.values()) columns.sort((a, b) => a.columnId - b.columnId);
+    if (catalog.dialect) for (const [name, table] of this.byName) this.inAnyCase.set(name.toLowerCase(), this.inAnyCase.has(name.toLowerCase()) ? null : table);
   }
 
   /** Without a schema: the first one on the search path that has the table. */
   find({ schema, table }: TableRef): Table | null {
     for (const place of schema === null ? this.catalog.searchPath : [schema]) {
-      const found = this.byName.get(JSON.stringify([place, table]));
+      const name = JSON.stringify([place, table]), found = this.byName.get(name) ?? this.inAnyCase.get(name.toLowerCase());
       if (found) return found;
     }
     return null;
+  }
+
+  /** The column with this name. Only Postgres tells `Name` from `name`. */
+  column(table: Table | null | undefined, name: string): CatalogColumn | undefined {
+    return table?.columns.find(({ column }) => column === name || this.catalog.dialect !== undefined && column.toLowerCase() === name.toLowerCase());
   }
 
   withId(tableId: number): Table | undefined {
@@ -63,7 +70,7 @@ export function tablesOf(catalog: Catalog): Tables {
 /** What a query read and wrote, cell by cell. */
 export async function sqlCells(event: SqlEvent, catalog: Catalog): Promise<CellChanges> {
   if (event.error) return { reads: [], writes: [], tableWrites: [] };
-  const query = await readSql(event.text, event.params), cells = new SqlCells(event, query, catalog);
+  const query = await readSql(event), cells = new SqlCells(event, query, catalog);
   if (!query) return cells.unreadable();
   const { statements: [first, ...more], inWith } = query;
   for (const write of inWith) cells.uncounted(write);
@@ -74,23 +81,25 @@ export async function sqlCells(event: SqlEvent, catalog: Catalog): Promise<CellC
     sources: query.statements.flatMap((statement) => statement.sources.map((source) => ({ ...source, written: isWrite(statement) }))) });
 }
 
-/** Whether the query writes, also when Postgres refused it. */
-export async function isSqlWrite(text: string): Promise<boolean> {
-  const query = await readSql(text, []);
-  return query ? query.inWith.length > 0 || query.statements.some(isWrite) : looksLikeWrite(text);
+/** Whether the query writes, also when the database refused it. */
+export async function isSqlWrite(sent: Sent): Promise<boolean> {
+  const query = await readSql(sent);
+  return query ? query.inWith.length > 0 || query.statements.some(isWrite) : looksLikeWrite(sent.text);
 }
 
 /** Whether the catalog has every table and column that the query brings values from or writes to. If not, it is older than they are. */
 export async function sqlIsKnown(event: SqlEvent, catalog: Catalog): Promise<boolean> {
   if (event.error) return true;
-  const query = await readSql(event.text, event.params);
+  const query = await readSql(event);
   return new SqlCells(event, query, catalog).isKnown(query ? [...query.inWith, ...query.statements.filter(isWrite)] : []);
 }
 
 /** Postgres gives its own tables smaller ids; the catalog does not have them. */
 const FIRST_OWN_ID = 16_384;
+/** Where MySQL and SQLite keep theirs. */
+const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
 
-const looksLikeWrite = (text: string) => /^\s*(insert|update|delete|merge)\b/i.test(text);
+const looksLikeWrite = (text: string) => /^\s*(insert|update|delete|merge|replace)\b/i.test(text);
 const isGiven = (term: Term | undefined): term is Given => typeof term === 'object' && 'casts' in term;
 const isKept = (value: Stored | undefined): value is Scalar => value === null || value !== undefined && typeof value !== 'object';
 
@@ -110,8 +119,8 @@ class SqlCells {
     this.seen = { requestId: event.requestId, site: event.site, at: event.at };
     this.tables = tables;
     this.timeZone = catalog.timeZone;
-    this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId }, index) => {
-      const table = tables.withId(tableId), column = table?.columns.find((one) => one.columnId === columnId);
+    this.fields = event.fields.flatMap(({ name, codeName, tableId, columnId, from }, index) => {
+      const table = from ? tables.find(from) : tables.withId(tableId), column = from ? tables.column(table, from.column) : table?.columns.find((one) => one.columnId === columnId);
       return table && column ? [{ index, table, column, codeName: codeName ?? name }] : [];
     });
     const sources = [...query?.statements ?? [], ...query?.inWith ?? []].flatMap((statement) => statement.sources);
@@ -119,11 +128,12 @@ class SqlCells {
   }
 
   isKnown(writes: Write[]): boolean {
-    return this.event.fields.every(({ tableId, columnId }) => tableId < FIRST_OWN_ID || this.tables.withId(tableId)?.columns.some((one) => one.columnId === columnId))
+    const has = (from: ColumnName): boolean => isOfDatabase(from) || this.tables.column(this.tables.find(from), from.column) !== undefined;
+    return this.event.fields.every(({ tableId, columnId, from }) => from ? has(from) : tableId < FIRST_OWN_ID || this.tables.withId(tableId)?.columns.some((one) => one.columnId === columnId))
       && writes.every(({ target, columns, sets }) => {
         const table = target && this.find(target);
         if (!target || !table) return !target || target.schema === null && this.event.ownPath === true;           // there a newer catalog says no more
-        return [...columns ?? [], ...sets.map((set) => set.column)].every((name) => table.columns.some((one) => one.column === name));
+        return [...columns ?? [], ...sets.map((set) => set.column)].every((name) => this.tables.column(table, name));
       });
   }
 
@@ -213,7 +223,11 @@ class SqlCells {
   private inserted(write: Write, table: Table, column: string, index: number): Term {
     if (write.lists?.length !== this.event.rowCount) return 'computed';
     const place = write.columns ? write.columns.indexOf(column) : table.columns.findIndex((one) => one.column === column);
-    return write.lists?.[index]?.[place] ?? 'computed';
+    const term = write.lists?.[index]?.[place], { newId, dialect } = this.event;
+    const isLeftOut = !term || isGiven(term) && (term.value === null || term.value === 0 && dialect === 'mysql');
+    // Several new rows of one statement are numbered without a gap.
+    if (newId !== undefined && isLeftOut && !write.conflict && this.tables.column(table, column)?.auto) return { value: String(BigInt(newId) + BigInt(index)), casts: [] };
+    return term ?? 'computed';
   }
 
   /** What DO UPDATE leaves in a column, whether the row was there before or not. 'kept': perhaps nothing was written. */

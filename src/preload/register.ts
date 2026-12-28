@@ -9,6 +9,7 @@ import { watchClient, watchPool } from './pg.js';
 import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
 import { watchConnection } from './reader.js';
 import { hot, keepSource } from './site.js';
+import { DRIVERS } from './transform.js';
 
 declare global {
   var __BUT_WHY__: ButWhyGlobal | undefined;
@@ -27,18 +28,18 @@ const parts = new Set<string>();                             // of Drizzle, that
 
 function loaded({ file, libraries, unwatched }: Loaded): void {
   if (unwatched) tell(unwatched, false, file);
-  if (libraries.includes('pg')) tell('pg', true, file);
+  for (const driver of DRIVERS.keys()) if (libraries.includes(driver)) tell(driver, true, file);
   // Prisma says so itself, once it knows the database.
-  const drizzle = libraries.filter((library) => library === 'Drizzle' || library === 'Drizzle on pg');
+  const drizzle = libraries.filter((library) => library === 'Drizzle' || library === 'Drizzle on a driver');
   for (const part of drizzle) parts.add(part);
   if (drizzle.length && parts.size === 2) tell('Drizzle', true, file);
-  if (libraries.includes('Drizzle without pg')) tell('Drizzle without pg', false, file);
+  if (libraries.includes('Drizzle on another driver')) tell('Drizzle on another driver', false, file);
 }
 
 /** "pg 8.23.1". A library inside a compiled file has no version that could be read. */
 function withVersion(library: string, file: string): string {
   // `pg-pool` has a version of its own; the one that counts is that of `pg` beside it.
-  const [folder] = /^.*[\\/]node_modules[\\/](?:pg(?=(?:-pool)?[\\/])|drizzle-orm(?=[\\/]))/.exec(file) ?? [];
+  const [folder] = /^.*[\\/]node_modules[\\/](?:pg(?=(?:-pool)?[\\/])|(?:drizzle-orm|postgres|mysql2|better-sqlite3)(?=[\\/]))/.exec(file) ?? [];
   try {
     return folder ? `${library} ${JSON.parse(readFileSync(`${folder}/package.json`, 'utf8')).version}` : library;
   } catch {
