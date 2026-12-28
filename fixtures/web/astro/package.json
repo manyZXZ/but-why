@@ -1,0 +1,1 @@
+{ "name": "web-astro", "private": true, "type": "module", "scripts": { "dev": "astro dev" }, "dependencies": { "@astrojs/node": "11.2.2", "astro": "7.5.3", "pg": "8.23.1" } }

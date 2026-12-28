@@ -1,0 +1,41 @@
+---
+import Page from '../layouts/Page.astro';
+---
+<Page title="Shop">
+  <h1>Shop</h1>
+  <button id="sort">Cheapest first</button>
+  <div id="products"></div>
+  <template>
+    <article><h2></h2><p>Price <b class="price"></b></p><p>Stock <b class="stock"></b></p><button data-post="take">Take one</button> <button data-post="failing">Reserve</button></article>
+  </template>
+</Page>
+
+<script>
+  const list = document.getElementById('products'), template = document.querySelector('template');
+  let products = [];
+
+  function draw() {
+    list.replaceChildren(...products.map((product) => {
+      const card = template.content.cloneNode(true).firstElementChild;
+      card.dataset.product = product.id;
+      card.querySelector('h2').textContent = product.name;
+      card.querySelector('.price').textContent = product.price;
+      card.querySelector('.stock').textContent = product.stock;
+      return card;
+    }));
+  }
+  async function load() {
+    products = await (await fetch('/api/products')).json();
+    draw();
+  }
+  document.getElementById('sort').addEventListener('click', () => {
+    products.sort((a, b) => a.price - b.price);
+    draw();
+  });
+  list.addEventListener('click', async ({ target }) => {
+    if (!target.dataset.post) return;
+    await fetch(`/api/${target.dataset.post}?id=${target.closest('article').dataset.product}`, { method: 'POST' });
+    await load();
+  });
+  load();
+</script>

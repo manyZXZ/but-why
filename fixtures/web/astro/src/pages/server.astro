@@ -1,0 +1,26 @@
+---
+import { products } from '../../server/utils/db.mjs';
+import Page from '../layouts/Page.astro';
+
+const list = await products();
+---
+<Page title="Server">
+  <h1>From the server</h1>
+  <div id="products">
+    {list.map(({ id, name, price, stock }) => (
+      <article data-product={id}>
+        <h2>{name}</h2>
+        <p>Price <b class="price">{price}</b></p>
+        <p>Stock <b class="stock">{stock}</b></p>
+        <button data-post="take">Take one</button> <button data-post="failing">Reserve</button>
+      </article>
+    ))}
+  </div>
+</Page>
+
+<script>
+  // After a click the page still shows what it showed before.
+  document.getElementById('products').addEventListener('click', ({ target }) => {
+    if (target.dataset.post) fetch(`/api/${target.dataset.post}?id=${target.closest('article').dataset.product}`, { method: 'POST' });
+  });
+</script>

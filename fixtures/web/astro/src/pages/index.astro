@@ -1,0 +1,21 @@
+---
+import Page from '../layouts/Page.astro';
+---
+<Page title="Home">
+  <h1 id="name"></h1>
+  <p>Coins <strong id="coins"></strong></p>
+  <button data-post="buy">Buy</button> <button data-post="daily">Daily reward</button>
+</Page>
+
+<script>
+  async function load() {
+    const user = await (await fetch('/api/me')).json();
+    document.getElementById('name').textContent = user.name;
+    document.getElementById('coins').textContent = user.coins;
+  }
+  for (const button of document.querySelectorAll('button')) button.addEventListener('click', async () => {
+    await fetch(`/api/${button.dataset.post}`, { method: 'POST' });
+    await load();
+  });
+  load();
+</script>
