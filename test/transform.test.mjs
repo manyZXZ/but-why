@@ -39,7 +39,11 @@ const real = { 'pg/lib/client.js': 1, 'pg-pool/index.js': 1, 'drizzle-orm/query-
   'better-sqlite3/lib/database.js': 1,
   ...Object.fromEntries(['postgres-3/src', 'postgres-3/cjs/src'].flatMap((folder) => [['query', 1], ['index', 3], ['connection', 3]].map(([name, count]) => [`${folder}/${name}.js`, count]))),
   'postgres/src/query.js': 1, 'postgres/src/index.js': 6, 'postgres/src/connection.js': 1,
-  'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2 };
+  'prisma-5/runtime/library.js': 3, 'prisma-6/runtime/library.js': 3, 'prisma-7/runtime/client.js': 2, 'prisma-7/runtime/client.mjs': 2,
+  ...Object.fromEntries(['mongodb', 'mongodb-8', 'mongoose-8/node_modules/mongodb'].flatMap((name) => Object.entries({ 'operations/execute_operation': 1, 'cmap/commands': 2, 'cursor/abstract_cursor': 3, 'bulk/common': 5, collection: 3, mongo_client: 2 })
+    .map(([file, places]) => [`${name}/lib/${file}.js`, places]))),
+  'mongoose/lib/query.js': 4, 'mongoose/lib/aggregate.js': 5, 'mongoose/lib/cursor/queryCursor.js': 2, 'mongoose/lib/cursor/aggregationCursor.js': 2, 'mongoose/lib/model.js': 28, 'mongoose/lib/collection.js': 3, 'mongoose/lib/drivers/node-mongodb-native/collection.js': 3,
+  'mongoose-8/lib/query.js': 4, 'mongoose-8/lib/aggregate.js': 5, 'mongoose-8/lib/cursor/queryCursor.js': 2, 'mongoose-8/lib/cursor/aggregationCursor.js': 4, 'mongoose-8/lib/model.js': 22, 'mongoose-8/lib/collection.js': 3, 'mongoose-8/lib/drivers/node-mongodb-native/collection.js': 1 };
 for (const [name, expected] of Object.entries(real)) test(`${name}: ${expected} places`, async () => {
   const file = path.resolve('node_modules', name), source = readFileSync(file, 'utf8');
   const out = transformSource(file, source);
@@ -287,13 +291,16 @@ test('Prisma asks the tool first and goes on alone when it has no answer', () =>
 test('a library that cannot be watched is named', () => {
   assert.equal(unwatched('/p/node_modules/@prisma/client/runtime/client.js', 'class A {}'), 'Prisma');
   assert.equal(unwatched('/p/node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.js', ''), null);
-  assert.equal(unwatched('C:\\p\\node_modules\\mongodb\\lib\\index.js', ''), 'mongodb');
+  assert.equal(unwatched('C:\\p\\node_modules\\redis\\lib\\index.js', ''), 'redis');
   assert.equal(unwatched('/p/node_modules/pg/lib/client.js', ''), null);
+  // A version of these that looks different is named as the library, a file of another package never is.
+  for (const [file, name] of [['mongodb/lib/operations/execute_operation.js', 'MongoDB'], ['mongodb/lib/collection.js', 'MongoDB'], ['mongoose/lib/query.js', 'Mongoose'], ['mongoose/lib/collection.js', 'Mongoose'], ['.pnpm/mongoose@8.1.0_x/node_modules/mongoose/lib/model.js', 'Mongoose'],
+    ['mongodb/lib/db.js', null], ['mongoose/lib/schema.js', null], ['waterline/lib/collection.js', null], ['waterline/lib/query.js', null], ['connect-mongo/lib/mongo_client.js', null]]) assert.equal(unwatched(`/p/node_modules/${file}`, 'exports.a = 1;'), name, file);
 });
 
 test('the packages that cannot be watched', () => {
   assert.deepEqual([...UNWATCHED].sort(), ['@libsql/client', '@neondatabase/serverless', '@supabase/supabase-js',
-    'ioredis', 'mongodb', 'mongoose', 'pg-native', 'redis']);
+    'ioredis', 'pg-native', 'redis']);
   for (const name of UNWATCHED) {
     assert.equal(unwatched(`/p/node_modules/${name}/lib/index.js`, ''), name);
     assert.equal(unwatched(`/p/node_modules/.pnpm/${name.replace('/', '+')}@1.0.0/node_modules/${name}/index.js`, ''), name);

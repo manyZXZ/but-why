@@ -1,3 +1,4 @@
+import { namesOn } from './docs.js';
 import type { Scalar } from './protocol.js';
 
 /** An object that carries the value on screen: found by the page, read by the collector. */
@@ -12,7 +13,9 @@ export interface Evidence { from: 'json' | 'react'; requestId: string | null;
    * as in `<li key={pack.id}><Price amount={pack.price} /></li>`, or that a kit took from what the same component gave it. Null: there is none, it only
    * counts the places, it is the address of a page, or nobody knows who wrote it.
    */
-  itemKey: string | null }
+  itemKey: string | null;
+  /** The objects that this one is inside of, from the inside out: the name of the field that holds the inner one, through any lists, and what the object calls itself. */
+  outer?: { key: string; id: Scalar }[] }
 export interface Shown { text: string; locales: string[]; evidence: Evidence[]; rowHints: string[];   // rowHints: the React keys above, from the inside out
   rival: boolean; literal: boolean; cut: boolean;            // rival: something else has the same value; literal: React got the number as a string of plain digits; cut: the search hit its limit
   sentence: boolean;                                         // literal, and the number stands in the middle of a sentence: "Payment due within 30 days"
@@ -60,6 +63,12 @@ export function isSecret(column: string): boolean {
   // `signature_date` is a date, `password_for_order` still a password: the word right before one of these does not count.
   const rest = name.replace(/(?:^|_)[^_]+_(?:date|count|type|order|status)$/, '');
   return SECRET.test(rest.replaceAll('_', '')) || SECRET_WORDS.test(rest);
+}
+
+/** The same for a field in a document: `settings.token`, but also anything in `passwords`, and the `url` of a `webhook`. */
+export function isSecretPath(path: string): boolean {
+  const names = namesOn(path);
+  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && !HARMLESS.test(name) && isSecret(`${names[i - 1]}_${name}`)));
 }
 
 /** What a text on screen can mean. */

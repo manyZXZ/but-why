@@ -4,7 +4,8 @@ type Step = () => void;                                      // called once ever
 type Text = string | Buffer;                                 // JSON. Long ones lie outside of the heap, whose limit may be small
 
 /** An event as JSON in two parts. `short`: what a read gets in place of its rows, which are the second part. `kind`: what goes first when there is too much, in this order. */
-interface Kept { kind: 'read' | 'query' | 'request' | 'dropped' | 'never'; requestId: string | null; start: Text; end: Text; short: string | null }
+interface Kept { kind: 'read' | 'query' | 'request' | 'dropped' | 'never'; requestId: string | null; start: Text; end: Text; short: string | null;
+  isOpen?: true }                                            // something better may still take its place, so it stays here, and all behind it
 /** What a new collector needs first. Somebody else keeps it too, so it becomes JSON only when it goes out. */
 interface Lasting { event: AppEvent }
 export type Item = Step | Kept | Lasting;
@@ -20,6 +21,7 @@ const WRITES = /\b(?:insert|update|delete|replace|load|merge|truncate|copy|call|
 
 const long = (text: string): Text => (text.length < LONG ? text : Buffer.from(text));
 const sizeOf = (text: Text): number => (typeof text === 'string' ? text.length * 2 : text.length);
+const isOpen = (item: Item): boolean => 'isOpen' in item;
 const weightOf = (item: Item): number => ('start' in item ? sizeOf(item.start) + sizeOf(item.end) + AROUND : AROUND);
 
 function keep(event: AppEvent): Kept {
@@ -34,6 +36,11 @@ function keep(event: AppEvent): Kept {
       return { kind: 'read', requestId, start: long(JSON.stringify({ ...event, [name]: undefined }).slice(0, -1)), end: long(`,"${name}":${JSON.stringify(rows)}}`),
         short: `,"${name}":${none},"truncated":true}` };
     }
+    case 'docs': {
+      const { requestId, error, writes, docs } = event;
+      if (error || writes.length) return whole('query', requestId);
+      return { kind: 'read', requestId, start: long(JSON.stringify({ ...event, docs: undefined }).slice(0, -1)), end: long(`,"docs":${JSON.stringify(docs)}}`), short: ',"docs":[],"truncated":true}' };
+    }
     default: return whole('query');
   }
 }
@@ -42,11 +49,42 @@ function keep(event: AppEvent): Kept {
 export class Queue {
   private items: Item[] = [];
   private size = 0;
+  private held = 0;                                          // open ones
 
   constructor(private readonly most = MOST) {}
 
+  /** Of what can go out now. */
   get length(): number {
-    return this.items.length;
+    const open = this.held ? this.items.findIndex(isOpen) : -1; // none: it was dropped, for there was too much
+    return open < 0 ? this.items.length : open;
+  }
+
+  /** Whether something waits that cannot go out yet. */
+  get isHeld(): boolean {
+    return this.held > 0;
+  }
+
+  /** Keeps the place of an event until the returned function is called, with a better one or without. Everything behind it waits. */
+  hold(event: AppEvent): (better?: AppEvent) => void {
+    const item: Kept = { ...keep(event), isOpen: true };
+    this.items.push(this.count(item));
+    this.held++;
+    this.fit();
+    return (better) => {
+      if (!item.isOpen) return;
+      delete item.isOpen;
+      this.held--;
+      const at = this.items.indexOf(item);
+      if (at < 0 || !better) return;
+      this.size -= weightOf(item);
+      this.items[at] = this.count(keep(better));
+    };
+  }
+
+  /** What is there goes out as it is. */
+  release(): void {
+    for (const item of this.items) if ('isOpen' in item) delete item.isOpen;
+    this.held = 0;
   }
 
   /** `lasting`: a new collector needs it, so it is never dropped. */
@@ -70,6 +108,7 @@ export class Queue {
     for (; end < this.items.length; end++) {
       const item = this.items[end]!;
       if (typeof item === 'function') continue;
+      if (isOpen(item)) break;
       if (events === BATCH || bytes >= BATCH_BYTES) break;
       add(events++ ? ',' : '[');
       for (const part of 'event' in item ? [JSON.stringify(item.event)] : [item.start, item.end]) add(part);

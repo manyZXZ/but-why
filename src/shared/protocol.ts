@@ -1,3 +1,5 @@
+import type { DocsEvent } from './docs.js';
+
 export type Scalar = string | number | boolean | null;     // dates are ISO text: with the local offset for `pg`, with Z for Prisma; bigint and decimal are text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 /** What the code makes of the number in the database: flag: `true` of 1. The others: the date that is so long after 1970. */
@@ -10,7 +12,8 @@ export interface Place extends Site { block: string; spot: string; wrote?: true 
 export type Dialect = 'mysql' | 'sqlite' | 'mongodb';
 /** Those that speak SQL. */
 export type SqlDialect = Exclude<Dialect, 'mongodb'>;
-export interface TableName { db: string; schema: string; table: string }
+export interface TableName { db: string; schema: string; table: string;
+  dialect?: 'mongodb' }                                      // it is a collection, `schema` its database, and a column is the path of a field
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
 export interface Seen { requestId: string | null; site: Site | null; at: number }  // at: when the result or the error arrived, from tick()
@@ -58,7 +61,7 @@ export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: st
 export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
   stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
-export type AppEvent = SqlEvent | ObjectsEvent
+export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
   | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
       asset?: true }                                           // the browser wants a script, a picture or the like, so no page learns the id
   | { t: 'response'; id: string; status: number; at: number }
@@ -85,6 +88,8 @@ export interface PostgresJsHooks {
   closed(backend: object): void;                            // a connection has ended
 }
 
+/** One operation of the driver `mongodb`. It runs between `enter` and `leave`. */
+export interface MongoWatch { enter(): void; leave(): void; failed(error: unknown): void; done(): void }
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
@@ -96,5 +101,19 @@ export interface ButWhyGlobal {                             // globalThis.__BUT_
   prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries
   prismaBorn(execute: Function, made?: Record<string, string>): Function;  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;
+  mongo(client: object, operation: object, require: NodeJS.Require): MongoWatch | undefined;        // an operation of the driver `mongodb` begins. require: of the driver's own file
+  mongoSent(id: number, buffers: Uint8Array[]): void;       // the driver has made this message
+  mongoGot(id: number, bytes: Uint8Array): void;            // the document in the answer to the message `id`
+  mongoCursor(cursor: object): void;                        // a cursor was made
+  mongoOpens(cursor: object): void;                         // the operation that begins in this moment opens it
+  mongoMore(cursor: object, operation: object): void;       // this operation gets its next documents
+  mongoMade(object: object): void;                          // a query, an aggregate or the save of a document begins in the code
+  mongoCall(): object | undefined;                          // the line that calls now
+  mongoIn(object?: object): void;                           // the library now works for one of these, until mongoOut
+  mongoOut(): void;
+  mongooseWaits(args: object | undefined): void;            // a call with these arguments waits for the connection
+  mongooseGoesOn(args: object | undefined): void;           // as mongoIn, for that call
+  mongooseRefused(document: object, error: unknown): void;  // Mongoose could not save this document
+  mongooseQueryRefused(query: object, error: unknown): void;
   hot(code: string): string;                                // the text of a module that Next.js replaces while it runs
 }

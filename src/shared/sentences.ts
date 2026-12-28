@@ -1,9 +1,10 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Diagnosis } from '../collector/diagnose.js';
 import type { RequestInfo } from '../collector/store.js';
+import { isPlaced } from './docs.js';
 import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
 import { isNotFound } from './rules.js';
-import { texts, type Lang } from './text.js';
+import { cardTexts, texts, type Lang } from './text.js';
 
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
 
@@ -35,7 +36,7 @@ const valueText = (value: Scalar, longest?: number): string => (value === '' ? '
 /** On the card a long value would push the cause out of sight. */
 const ON_CARD = 60;
 const shortText = (value: Scalar): string => valueText(value, ON_CARD);
-const tableText = ({ schema, table }: TableName): string => (schema === 'public' || schema === 'main' ? table : `${schema}.${table}`);
+const tableText = ({ schema, table, dialect }: TableName): string => (schema === 'public' || schema === 'main' || dialect ? table : `${schema}.${table}`);
 const route = ({ method, path }: Pick<RequestInfo, 'method' | 'path'>): string => `${method} ${path}`;
 
 function writeText({ how, value }: CellWrite, t: Texts, longest?: number): string {
@@ -132,8 +133,8 @@ const keyText = (key: RowKey | null, t: Texts, value: (value: string, column: st
 
 // Nothing tells a text column of digits from a number, so long ones (phone and card numbers) stay out too.
 const NUMBER_OR_DATE = /^(-?(0|[1-9]\d{0,8})(\.\d+)?|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?)?)$/;
-const PLAIN_ID = /^(\d{1,9}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$/i;
-const GENERATED_ID = /^(?=.*\d)(c[\da-z]{24}|[a-z][\da-z]{23}|[0-7][\dA-HJKMNP-TV-Z]{25}|[\w-]{21})$/;       // cuid, cuid2, ulid, nanoid
+const PLAIN_ID = /^(\d{1,9}|[\da-f]{24}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$/i;
+const GENERATED_ID = /^(?=.*\d)(c[\da-z]{24}|[a-z][\da-z]{23}|[0-7][\dA-HJKMNP-TV-Z]{25}|\d{17,20}|[\w-]{21})$/;       // cuid, cuid2, ulid, a snowflake as on Discord, nanoid
 
 /** Of other rows only numbers, dates and true or false leave this computer. */
 const withoutTexts = (value: Scalar): string => (typeof value !== 'string' || value === HIDDEN || NUMBER_OR_DATE.test(value) ? valueText(value) : '…');
@@ -143,9 +144,9 @@ const onlyIds = (value: string, column: string): string => (value === HIDDEN || 
 // ---- The causes
 
 /** The names of the two requests of a lost write. If they are the same, the other one is called "another". */
-function twoNames(card: Card, { winner, overwritten }: LostUpdate, forms: ((id: string) => string)[], another: (name: string) => string): [string, string] {
+function twoNames(card: Card, { winner, overwritten }: LostUpdate, forms: ((id: string) => string)[], another: (name: string) => string, outside: string): [string, string] {
   for (const form of forms) {
-    const names = [form(winner.requestId!), form(overwritten.requestId!)] as [string, string];
+    const names: [string, string] = [form(winner.requestId!), overwritten.requestId === null ? outside : form(overwritten.requestId)];
     if (names[0] !== names[1]) return names;
   }
   const name = forms[0]!(winner.requestId!);
@@ -161,7 +162,7 @@ function staleOnCard({ now, writer }: StaleScreen, t: Texts): string[] {
 }
 
 function lostOnCard(card: Card, lost: LostUpdate, t: Texts): string[] {
-  const [winner, other] = twoNames(card, lost, [(id) => whoText(card, id, t), (id) => requestText(card, id, t)], t.another);
+  const [winner, other] = twoNames(card, lost, [(id) => whoText(card, id, t), (id) => requestText(card, id, t)], t.another, t.outsideOther);
   return [t.readThenOther(winner, shortText(lost.readBefore.value), other, knownValue(lost.overwritten, t, ON_CARD)),
     t.wroteUnseen(winner, writeText(lost.winner, t, ON_CARD))];
 }
@@ -184,7 +185,7 @@ function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): stri
 
 function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
   const path = (id: string): string => card.requests[id]?.path ?? t.unknownRequest;
-  const [winner, other] = twoNames(card, lost, [path, (id) => requestText(card, id, t)], t.anotherRequest);
+  const [winner, other] = twoNames(card, lost, [path, (id) => requestText(card, id, t)], t.anotherRequest, t.outsideOther);
   return `${t.cause(t.lostUpdate)}. ${t.overwrote(winner, other, knownValue(lost.overwritten, t))}`;
 }
 
@@ -200,8 +201,22 @@ const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): stri
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
 
+/** Whether the card speaks of MongoDB. */
+const isInDocuments = ({ source, readRows }: Card): boolean =>
+  [...('read' in source ? [source.read] : 'reads' in source ? source.reads : source.place ? [source.place] : readRows)].some(({ cell }) => cell.dialect !== undefined);
+
+/** Whether the history of this cell means anything: a row that is known, and no element of a list that is only known by its place. */
+export const hasHistory = ({ key, column }: CellRead['cell']): boolean => key !== null && !isPlaced(column);
+
+/** What can be said of an element that is only known by its place. */
+function elementNotes(card: Card, { cell }: CellRead, lang: Lang, now: number | null, t: Texts): string[] {
+  if (cell.key === null || !isPlaced(cell.column)) return [];
+  const { element } = texts[lang], { suspect } = card;
+  return [element.noId, ...(suspect ? [element.listWritten(now === null ? requestText(card, suspect.requestId, t) : agoText(suspect.at, now, t), now === null ? placeText(suspect, card.changedFiles, t) ?? t.notSeen : whoAndWhere(card, suspect, t))] : [])];
+}
+
 export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
-  const t = texts[lang].card;
+  const t = cardTexts(lang, isInDocuments(card));
   const { source } = card;
   const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [];
   let list: CardView['list'] = null;
@@ -211,7 +226,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     const { cell } = source.read;
     line(t.source, `${t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column)} (${t[source.kind]})`);
     if (card.read) line(t.read, agoText(card.read.at, now, t), readText(card, card.read, card.readAt, t));
-    if (cell.key) {
+    if (hasHistory(cell)) {
       const writer = card.writerSeen ? card.writes[0] : undefined, { before } = card;
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
       else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
@@ -221,6 +236,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
     if (unseen && !said) notes.push(unseen);
+    notes.push(...elementNotes(card, source.read, lang, now, t));
     if (card.hasGaps) notes.push(t.hasGaps);
   } else {
     line(t.source, sourceText(card, t));
@@ -262,7 +278,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 
 /** The text that is copied for an AI. */
 export function cardPrompt(card: Card, lang: Lang): string {
-  const t = texts[lang].card;
+  const t = cardTexts(lang, isInDocuments(card));
   const { source, diagnoses } = card;
   const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, ON_CARD))];
 
@@ -270,13 +286,14 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const { cell } = source.read;
     lines.push(`${t.source}: ${tableText(cell)}.${cell.column}, ${keyText(cell.key, t)} (${t[source.kind]})`);
     if (card.read) lines.push(`${t.read}: ${readText(card, card.read, card.readAt, t)}`);
-    if (cell.key) {
+    if (hasHistory(cell)) {
       if (card.writes.length || card.later.length || card.before) lines.push(t.history, ...historyText(card, source.read, t));
       else lines.push(card.forgotWrites ? t.forgotWrites : t.noHistory);
     }
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
     if (unseen && !said) lines.push(unseen);
+    lines.push(...elementNotes(card, source.read, lang, null, t));
     if (card.hasGaps) lines.push(t.hasGaps);
   } else {
     lines.push(`${t.source}: ${sourceText(card, t)}`);
@@ -299,6 +316,12 @@ export function cardPrompt(card: Card, lang: Lang): string {
 // ---- The last action
 
 type Action = Pick<ActionCard, 'request' | 'others' | 'more' | 'diagnosis' | 'changedFiles' | 'noQuery' | 'hasGaps'>;
+
+/** Whether all that this request wrote, or tried to, stands in MongoDB. */
+function textsOf({ wrote, tableWrites }: RequestInfo, lang: Lang): Texts {
+  const tables = [...wrote, ...tableWrites].map(({ table }) => table);
+  return cardTexts(lang, tables.length > 0 && tables.every((table) => table?.dialect !== undefined));
+}
 
 function actionName(request: Pick<RequestInfo, 'method' | 'path' | 'label'>): string {
   return request.label ? `"${request.label}", ${route(request)}` : route(request);
@@ -324,7 +347,7 @@ function endingText(request: RequestInfo, noQuery: boolean, t: Texts): string {
 
 /** `"Save", POST /api/items, 500, no write seen` */
 export function actionLine(request: RequestInfo, lang: Lang, noQuery = false): string {
-  return [actionName(request), request.status, endingText(request, noQuery, texts[lang].card)].filter((part) => part !== null).join(', ');
+  return [actionName(request), request.status, endingText(request, noQuery, textsOf(request, lang))].filter((part) => part !== null).join(', ');
 }
 
 /** The same for a request without an answer. Only the page knows that its click led to it: `"Save", POST /api/items, still running` */
@@ -351,16 +374,16 @@ function errorText({ request, changedFiles }: Action, t: Texts): string | null {
 }
 
 /** Every table that the action wrote, with the line that did. */
-const wroteTexts = ({ request, changedFiles }: Action, t: Texts): string[] => request.wrote.map(({ table, site }) =>
-  [table ? t.tableNamed(tableText(table)) : t.tableUnknown, placeText({ requestId: request.id, site }, changedFiles, t)].filter((part) => part !== null).join(', '));
+const wroteTexts = ({ request, changedFiles }: Action, lang: Lang, t: Texts): string[] => request.wrote.map(({ table, site }) =>
+  [table ? cardTexts(lang, table.dialect !== undefined).tableNamed(tableText(table)) : t.tableUnknown, placeText({ requestId: request.id, site }, changedFiles, t)].filter((part) => part !== null).join(', '));
 
 /** What the same click sent besides. */
 const otherLine = (request: RequestInfo, noQuery: boolean, lang: Lang): string => actionLine({ ...request, label: null }, lang, noQuery);
 
 /** The last action in the form of the card. */
 export function actionView(action: ActionCard, lang: Lang): CardView {
-  const t = texts[lang].card, error = errorText(action, t);
-  const linesOf = (request: RequestInfo): CardView['lines'] => wroteTexts({ ...action, request }, t).map((text) => ({ name: t.wroteTo, text }));
+  const t = textsOf(action.request, lang), error = errorText(action, t);
+  const linesOf = (request: RequestInfo): CardView['lines'] => wroteTexts({ ...action, request }, lang, t).map((text) => ({ name: t.wroteTo, text }));
   const lines = [...linesOf(action.request), ...action.others.flatMap((other) => [{ name: t.sameClick, text: otherLine(other, action.noQuery, lang) }, ...linesOf(other)])];
   if (action.more) lines.push({ name: t.sameClick, text: t.moreRequests(action.more) });
   const view: CardView = { title: actionLine(action.request, lang, action.noQuery), lines, list: null, notes: [], causes: [] };
@@ -376,10 +399,10 @@ export function actionView(action: ActionCard, lang: Lang): CardView {
 }
 
 export function actionPrompt(action: Action, page: string, lang: Lang): string {
-  const t = texts[lang].card, { request, diagnosis } = action;
+  const { request, diagnosis } = action, t = textsOf(request, lang);
   const factsOf = (one: RequestInfo): string[] => {
     const error = errorText({ ...action, request: one }, t);
-    return [...wroteTexts({ ...action, request: one }, t).map((text) => `${t.wroteTo}: ${text}`), ...(error ? [error] : [])];
+    return [...wroteTexts({ ...action, request: one }, lang, t).map((text) => `${t.wroteTo}: ${text}`), ...(error ? [error] : [])];
   };
   return [t.lastAction(`${actionName(request)}, ${request.status ?? t.running}`, page),
     diagnosis ? notSavedText(action, t) : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),

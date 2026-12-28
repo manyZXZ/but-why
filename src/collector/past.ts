@@ -1,3 +1,4 @@
+import { covers } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Seen, TableWrite } from '../shared/protocol.js';
 import { holds, isSameMoment } from './diagnose.js';
 import type { History, Now } from './store.js';
@@ -27,8 +28,11 @@ const MOST_SUMS = 100;                                       // writes in a row 
 const heldBy = ({ read, since, from }: Look): Held => ({ requestId: read.requestId, since, from, at: read.at, stored: read.stored, value: read.value, isGone: false });
 const valueOf = ({ stored, value, how }: CellWrite): Value | undefined => (stored === undefined || how === 'deleted' ? undefined : { stored, value });
 
-/** Undefined: it is no number. */
-const add = ({ stored, plus = 0 }: Value, added: number): Value | undefined => (stored !== null && Number.isNaN(Number(stored)) ? undefined : { stored, plus: Number((plus + added).toPrecision(15)) });
+/** Undefined: it is no number. `isDocument`: a field that is not there counts from 0. */
+const add = ({ stored: was, plus = 0 }: Value, added: number, isDocument: boolean): Value | undefined => {
+  const stored = was ?? (isDocument ? '0' : null);
+  return stored !== null && Number.isNaN(Number(stored)) ? undefined : { stored, plus: Number((plus + added).toPrecision(15)) };
+};
 
 /** Whether this comes out, but for what JavaScript itself rounds. */
 function isSum({ stored, plus = 0 }: Value, { stored: sum }: Value): boolean {
@@ -65,9 +69,12 @@ export class Timeline {
   private readonly known = new Map<CellWrite, Value | undefined>();
   private readonly starts = new Map<string, number>();
 
+  private readonly isDocument: boolean;
+
   constructor(private readonly store: History, cell: Cell) {
+    this.isDocument = cell.dialect !== undefined;
     this.writes = store.writes(cell);
-    this.changes = store.tableWrites(cell).filter(({ key, columns }) => (columns === null || columns.includes(cell.column))
+    this.changes = store.tableWrites(cell).filter(({ key, columns }) => (columns === null || columns.some((column) => column === cell.column || (cell.dialect && covers(column, cell.column))))
       && (key === null || Object.entries(cell.key!).every(([column, value]) => key[column] === value)));
     this.looks = store.looks(cell);
     this.first = store.firstSeen(cell);
@@ -242,7 +249,7 @@ export class Timeline {
     // The request itself may have looked at what it had done.
     const own = write.requestId === null ? undefined : this.looks.find((look) => look.read.requestId === write.requestId && this.saw(heldBy(look), write));
     if (own && !this.mayBeOver(write, heldBy(own))) return own.read;
-    return before && write.added !== undefined ? add(before, write.added) : undefined;
+    return before && write.added !== undefined ? add(before, write.added, this.isDocument) : undefined;
   }
 
   /** The look or the write that tells what was there when this write came. Undefined: something else may have changed it since, or nothing is known. */
@@ -269,7 +276,7 @@ export class Timeline {
     // A server that hangs tells of its write late. So what others saw since the request began may already be what this write left. Any other value came from somebody else.
     const isNext = !!last && last.requestId === write.requestId, since = isNext || write.requestId === null ? this.startOf(write) : this.store.request(write.requestId)?.at ?? this.startOf(write);
     const base = lastOf(looks, (one) => one.isSure && one.read.at <= since && sees(one))?.read, was = base ?? (last && valueOf(last));
-    const left = valueOf(write) ?? (was && write.added !== undefined ? add(was, write.added) : undefined);
+    const left = valueOf(write) ?? (was && write.added !== undefined ? add(was, write.added, this.isDocument) : undefined);
     const isOther = (one: Look): boolean => one.isSure && one.read.at > since && one.read.at <= write.at && !own(one) && sees(one)
       && !(was && (isSame(was, one.read) || (left && isSame(left, one.read))));
     return looks.some(isOther) ? undefined : base ?? last;

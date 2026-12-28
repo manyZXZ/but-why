@@ -17,6 +17,11 @@ const next = (prisma, extra = {}) => ({
 });
 const vite = (react, extra) => ({ vite: '8.4.6', '@vitejs/plugin-react': '6.4.0', react, 'react-dom': react, pg: '8.23.1', tsx: '4.23.16', ...extra });
 
+const mongo = (mongoose, mongodb) => ({
+  mongoose, mongodb, fastify: '5.12.10', typescript: '5.9.3', 'ts-node': '10.9.2', 'tsconfig-paths': '4.2.0', '@types/node': '22.19.0', concurrently: '10.1.0',
+  vite: '8.4.6', svelte: '5.63.0', '@sveltejs/vite-plugin-svelte': '7.4.0', react: '19.3.1', 'react-dom': '19.3.1', '@vitejs/plugin-react': '6.4.0',
+});
+
 export const sets = {
   next5: next('5.22.0'),
   next6: next('6.19.3'),
@@ -28,6 +33,8 @@ export const sets = {
   sveltekit: { '@sveltejs/kit': '3.7.0', '@sveltejs/vite-plugin-svelte': '7.4.0', svelte: '5.63.0', vite: '8.4.6', pg: '8.23.1' },
   nuxt: { nuxt: '4.7.1', vue: '3.5.48', pg: '8.23.1' },
   astro: { astro: '7.5.3', '@astrojs/node': '11.2.2', pg: '8.23.1' },
+  mongoose9: mongo('9.13.7', '7.9.0'),
+  mongoose8: mongo('8.24.15', '6.20.0'),
 };
 
 const run = (command, args, options) => promisify(execFile)(command, args, { maxBuffer: 1 << 26, ...options }).catch((error) => {

@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
+import { covers, isPlaced, lastName, type DocsEvent } from '../shared/docs.js';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 import { SLOW, type Look } from './past.js';
@@ -37,7 +39,7 @@ export interface History {
   queried(requestIds: string[], root: (run: string) => string | null): boolean;         // whether the projects of these requests have used a database; any project, if none of them is known
 }
 
-type Query = SqlEvent | ObjectsEvent;
+type Query = SqlEvent | ObjectsEvent | DocsEvent;
 type Change = Extract<AppEvent, { t: 'tx' }>;
 
 /** A database under the name that the events of one command give it. */
@@ -54,7 +56,10 @@ export interface Database { run: string; db: string; catalog: Catalog | null; mo
  */
 type Waiting = { asked: boolean; size: number; lines: string[] } & ({ event: Query; database: Database; owner: Owner } | { event: Change; owner: null });
 
-interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place>; first: Pick<Seen, 'requestId' | 'at'> }
+interface Row { id: string; table: TableName; key: RowKey | null; places: Map<string, Place>; first: Pick<Seen, 'requestId' | 'at'>;
+  lists: Map<string, Elements>; movedAt: number }            // of a document. movedAt: the last write after which the elements of a list may stand at other places
+/** The elements of a list, and the requests that have seen them so. */
+interface Elements { ids: Ids; by: Set<string> }
 interface Column { id: string; names: Set<string> }
 interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null; sight: Sight | null }
 /** What the cell held for a read that has seen every write until `saw`, and nothing that did not stay. */
@@ -63,7 +68,7 @@ interface Sight { stored: string | null; saw: number }
 interface KeptRead { read: CellRead; owner: Owner; place: Place; tx: string | null | undefined }
 type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
 /** What one query wrote, before it counts. */
-interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[] }
+interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[]; wipes: Wipe[]; lists: List[] }
 type Step = Unsaved | { mark: string | null };
 interface Transaction { steps: Step[]; cells: number }
 interface Timed { at: number; ranAt?: number }
@@ -108,6 +113,7 @@ const REFRESH = 5_000;                                       // ms between two q
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
 const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
+const MOST_SEEN = 100;                                       // requests that have seen the same elements in a list: one that is still at work is among the last
 const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
 
 /** What the app did, in memory. */
@@ -188,7 +194,8 @@ export class HistoryStore implements History {
 
   rowsWithKey(keyValue: string): KnownRow[] {
     return [...this.rowsByKey.get(keyValue) ?? []].map(({ table, key, places }) => ({ table, key: key!, values: Object.fromEntries(
-      [...places.values()].flatMap(({ column, last }) => last ? [...column.names].map((name) => [name, last.value]) : [])) }));
+      // Of a document its own fields, not those with the same name deeper in it.
+      [...places.values()].sort((a, b) => depthOf(b) - depthOf(a)).flatMap(({ column, last }) => last ? [...column.names].map((name) => [name, last.value]) : [])) }));
   }
 
   writes(cell: Cell): CellWrite[] {
@@ -319,7 +326,7 @@ export class HistoryStore implements History {
   // ---- What comes in
 
   private async take(event: AppEvent, run: string, from: string): Promise<void> {
-    if (event.t === 'sql' || event.t === 'objects') event = await this.lines.place(event);
+    if (event.t === 'sql' || event.t === 'objects' || event.t === 'docs') event = await this.lines.place(event);
     this.changed();
     switch (event.t) {
       case 'request': {
@@ -373,14 +380,14 @@ export class HistoryStore implements History {
       case 'tx':
         this.waiting.push({ event, owner: null, asked: false, size: 0, lines: [event.tx] });
         return;
-      case 'sql': case 'objects': {
+      case 'sql': case 'objects': case 'docs': {
         const { site, at, error, tx } = event, owner = this.ownerOf(event.requestId, run), line = JSON.stringify([event.requestId, run, event.db]);
         this.waiting.push({ event, database: this.databaseOf(run, event.db, from), owner, asked: false, size: 0, lines: tx === null ? [line] : [tx, line] });
         this.keep(owner);
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event) : isObjectWrite(event) });
+        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event) });
       }
     }
   }
@@ -475,7 +482,7 @@ export class HistoryStore implements History {
     const { event, database, owner } = item, { catalog, models } = database;
     if (!catalog || (item.asked && database.answer) || (event.t === 'objects' && event.model !== null && !models)) return false;
     try {
-      if (!item.asked && !(event.t === 'sql' ? await sqlIsKnown(event, catalog) : objectsAreKnown(event, models ?? {}, catalog))) {
+      if (!item.asked && event.t !== 'docs' && !(event.t === 'sql' ? await sqlIsKnown(event, catalog) : objectsAreKnown(event, models ?? {}, catalog))) {
         item.asked = true;
         if (this.refresh(database)) return false;
       }
@@ -489,11 +496,12 @@ export class HistoryStore implements History {
   }
 
   private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
-    const changes = event.t === 'sql' ? await sqlCells(event, catalog) : objectCells(event, database.models ?? {}, catalog);
+    const found = event.t === 'docs' ? docCells(event, catalog, (cell) => this.shapeAt(cell, event)) : null, { wipes, lists } = found ?? { wipes: [], lists: [] };
+    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.
-    const only = !writes.length && !tableWrites.length, tx = only ? event.tx : undefined;
+    const only = !writes.length && !tableWrites.length && !wipes.length, tx = only ? event.tx : undefined;
     // A join gives the same cell in many rows.
     const listed = new Set(isSecondHalf(event) ? [...owner.reads].filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
     for (const read of changes.reads) {
@@ -502,8 +510,11 @@ export class HistoryStore implements History {
       listed.add(id);
     }
     if (owner.id !== null) owner.missed.push(...changes.tableWrites.filter(({ rows }) => rows === 0));            // there is nothing to undo in them
-    if (writes.length || tableWrites.length) {
-      const unsaved: Unsaved = { owner, database, site: event.site, at: event.at, writes, tableWrites, reads: owner.id === null ? [] : ownValues(writes, changes.reads, database) };
+    if (event.t === 'docs') this.rememberLists(lists, event);
+    if (writes.length || tableWrites.length || wipes.length) {
+      // What a write gave back may be what was there before it.
+      const back = event.t === 'docs' && event.writes[0]?.returned === 'before' ? [] : changes.reads;
+      const unsaved: Unsaved = { owner, database, site: event.site, at: event.at, writes, tableWrites, reads: owner.id === null ? [] : ownValues(writes, back, database), wipes, lists };
       if (event.tx === null) this.save(unsaved, event.at);
       else this.addStep(event.tx, unsaved);
     }
@@ -565,8 +576,10 @@ export class HistoryStore implements History {
     }
   }
 
-  private save({ owner, database, site, writes, tableWrites, reads }: Unsaved, at: number): void {
-    const tables = new Map<string, TableName | null>();
+  private save({ owner, database, site, writes: named, tableWrites, reads, wipes, lists }: Unsaved, at: number): void {
+    const writes = [...named, ...this.takenAway(wipes, named, tableWrites)];
+    this.move(lists, at);                                    // until the COMMIT the others saw them where they were
+    const tables = new Map<string, TableName | null>(wipes.map(({ cell: { key: _, column: __, ...table } }) => [`${table.schema}.${table.table}`, table]));
     owner.saved++;
     this.readers.delete(owner);
     this.writers.add(owner);
@@ -579,7 +592,7 @@ export class HistoryStore implements History {
       owner.writes.push({ write, place });
       tables.set(`${write.cell.schema}.${write.cell.table}`, place.row.table);
       if (write.value !== undefined) {
-        place.column.names.add(database.names.get(place.column.id) ?? write.cell.column);
+        place.column.names.add(database.names.get(place.column.id) ?? nameIn(write.cell));
         if (at >= (place.last?.at ?? 0)) place.last = { value: write.value, at };
       }
       settle(place);
@@ -608,8 +621,10 @@ export class HistoryStore implements History {
     read.cell = place.cell;                                  // one object for all reads of the cell
     read.no = ++this.readNo;
     place.uses++;
-    place.column.names.add(read.codeName);
-    database.names.set(place.column.id, read.codeName);
+    if (!read.cell.dialect) {
+      place.column.names.add(read.codeName);
+      database.names.set(place.column.id, read.codeName);
+    }
     if (read.at >= (place.last?.at ?? 0)) place.last = { value: read.value, at: read.at };
     // How long the query took is not known, but it came after the start of its request.
     const saw = owner.request ? timeOf(owner) : read.at - MOMENT, before = place.sight;
@@ -624,11 +639,11 @@ export class HistoryStore implements History {
   }
 
   private placeOf(seen: CellRead | CellWrite): Place {
-    const { cell, requestId } = seen, { db, schema, table, key } = cell, id = rowIdOf(cell), at = 'ranAt' in seen ? seen.ranAt : seen.at;
+    const { cell, requestId } = seen, { db, schema, table, key, dialect } = cell, id = rowIdOf(cell), at = 'ranAt' in seen ? seen.ranAt : seen.at;
     let row = this.rows.get(id);
     if (row && at < row.first.at) row.first = { requestId, at };
     if (!row) {
-      this.rows.set(id, row = { id, table: { db, schema, table }, key, places: new Map(), first: { requestId, at } });
+      this.rows.set(id, row = { id, table: { db, schema, table, ...(dialect && { dialect }) }, key, places: new Map(), first: { requestId, at }, lists: new Map(), movedAt: -Infinity });
       for (const value of Object.values(key ?? {})) {
         const same = this.rowsByKey.get(value);
         if (same) same.add(row);
@@ -638,11 +653,72 @@ export class HistoryStore implements History {
     let place = row.places.get(cell.column);
     if (!place) {
       const columnId = columnIdOf(cell);
-      let column = this.columns.get(columnId);
+      // A path can have an id in it, so there is no end to them.
+      let column = dialect ? { id: columnId, names: new Set([nameIn(cell)]) } : this.columns.get(columnId);
       if (!column) this.columns.set(columnId, column = { id: columnId, names: new Set() });
       row.places.set(cell.column, place = { no: ++this.placeNo, row, cell, column, uses: 0, writes: [], last: null, sight: null });
     }
     return place;
+  }
+
+  // ---- Documents
+
+  /** What a write of a whole document, or of a part of it, took away without a word: the fields that somebody has seen there and that the new value lacks. */
+  private takenAway(wipes: Wipe[], named: CellWrite[], tableWrites: TableWrite[]): CellWrite[] {
+    const written = new Set(named.map(({ cell }) => rowIdOf(cell) + cell.column)), found: CellWrite[] = [];
+    for (const { cell: { column: path, ...document }, how, ...seen } of wipes) {
+      const id = rowIdOf(document), unknown = tableWrites.flatMap(({ columns, key }) => (key?._id === document.key!._id ? columns ?? [] : []));
+      for (const { cell } of this.rows.get(id)?.places.values() ?? []) {
+        const { column } = cell;
+        if (written.has(id + column) || (column === '_id' && how !== 'deleted') || isPlaced(column) || !covers(path, column) || unknown.some((one) => covers(one, column))) continue;
+        written.add(id + column);
+        found.push({ ...seen, cell, how, ...(how === 'deleted' ? { value: undefined, stored: undefined } : { value: null, stored: null }) });
+      }
+    }
+    return found;
+  }
+
+  /** Which element stands at a place of a list only shows if the same request has read that list, and nothing can have moved it since. */
+  private shapeAt(cell: Cell, { requestId }: DocsEvent): Shape {
+    const row = this.rows.get(rowIdOf(cell)), list = row?.lists.get(cell.column), start = requestId === null ? undefined : this.requests.get(requestId)?.request?.at;
+    if (list) {
+      const mayMove = ({ at, how, key, columns }: TableWrite): boolean => at >= start! && key === null && how === 'change' && (columns === null || columns.some((one) => moves(one, cell.column)));
+      return start !== undefined && list.by.has(requestId!) && !this.tableWrites(cell).some(mayMove) ? list.ids : 'list';
+    }
+    if (cell.column.endsWith(']')) return this.hasElement(cell) ? 'doc' : undefined;
+    const inside = [...row?.places.keys() ?? []].find((column) => column.startsWith(`${cell.column}.`) || column.startsWith(`${cell.column}[`));
+    return inside === undefined ? row?.places.has(cell.column) ? 'value' : undefined : inside[cell.column.length] === '.' ? 'doc' : 'list';
+  }
+
+  /** Somebody has seen this element, and nobody has taken it away since. */
+  private hasElement(cell: Cell): boolean {
+    const last = this.rows.get(rowIdOf(cell))?.places.get(`${cell.column}._id`)?.last;
+    if (!last || last.value === null || last.value === undefined) return false;
+    return !this.tableWrites(cell).some((other) => other.at >= last.at && (other.key === null || other.key._id === cell.key?._id) && (other.columns ?? ['']).some((one) => covers(one, cell.column)));
+  }
+
+  private rememberLists(lists: List[], { requestId, tx, at }: DocsEvent): void {
+    const start = requestId === null ? undefined : this.requests.get(requestId)?.request?.at;
+    this.move(lists, at);
+    // In a transaction a request may see what never stays.
+    if (start === undefined || (tx !== null && this.open.get(tx)?.steps.length)) return;
+    for (const { cell, ids } of lists) {
+      const row = this.rows.get(rowIdOf(cell)), known = row?.lists.get(cell.column);
+      if (!row || !ids || row.movedAt >= start) continue;    // this may be from before the move
+      if (known && isDeepStrictEqual(known.ids, ids)) {
+        known.by.add(requestId!);
+        if (known.by.size > MOST_SEEN) known.by.delete(first(known.by)!);
+      } else row.lists.set(cell.column, { ids, by: new Set([requestId!]) });
+    }
+  }
+
+  private move(lists: List[], at: number): void {
+    for (const { cell, ids } of lists) {
+      const row = ids ? undefined : this.rows.get(rowIdOf(cell));
+      if (!row) continue;
+      row.movedAt = Math.max(row.movedAt, at);
+      for (const list of row.lists.keys()) if (moves(cell.column, list)) row.lists.delete(list);
+    }
   }
 
   /** Whether the transaction of this read may have changed the cell before, in a way that did not stay or is not known yet. */
@@ -810,6 +886,11 @@ export class HistoryStore implements History {
 const tableIdOf = ({ db, schema, table }: TableName): string => JSON.stringify([db, schema, table]);
 const columnIdOf = ({ db, schema, table, column }: TableName & { column: string }): string => JSON.stringify([db, schema, table, column]);
 const rowIdOf = (row: TableName & { key: RowKey | null }): string => tableIdOf(row) + (row.key ? JSON.stringify(Object.entries(row.key).sort()) : '');
+const depthOf = ({ cell: { column, dialect } }: Place): number => (dialect ? column.split('.').length : 0);
+/** What the code calls a column that nobody has read yet. */
+const nameIn = ({ column, dialect }: Cell): string => (dialect ? lastName(column) : column);
+/** Whether a write to `path` can move the elements of this list. One to a field of an element does not. */
+const moves = (path: string, list: string): boolean => covers(path.endsWith(']') ? path.slice(0, path.lastIndexOf('[')) : path, list);
 const readIdOf = ({ cell, codeName, stored }: CellRead): string => rowIdOf(cell) + JSON.stringify([cell.column, codeName, stored]);
 const isSameLine = (a: Site | null, b: Site | null): boolean => a?.line === b?.line && a?.file === b?.file;
 const first = <T>(all: Iterable<T>): T | undefined => all[Symbol.iterator]().next().value;
@@ -824,7 +905,7 @@ const hasRead = ({ queries, incomplete, children }: Owner): boolean => queries.l
 /** By time. The writes of one transaction got their time together, at its end. */
 const isAfter = (a: Timed, b: Timed): number => a.at - b.at || (a.ranAt ?? a.at) - (b.ranAt ?? b.at);
 const inOrder = <T extends Timed>(all: T[]): T[] => all.sort(isAfter);
-const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length : 0;
+const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length + step.wipes.length : 0;
 /** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
 const isSecondHalf = (event: Query): boolean => event.t === 'objects' && event.via === 'drizzle';
 
@@ -841,7 +922,7 @@ function repeated<T>(all: T[], nameOf: (one: T) => string): T[] {
 
 /** Whose reads this event has. Nobody's, if it is a write that gave nothing back but a number. */
 function readerOf({ event, owner }: Waiting): Owner[] {
-  const reads = event.t === 'sql' ? event.fields.length : event.t === 'objects' && !/^(?:create|update|delete)Many$|^executeRaw$/.test(event.action);
+  const reads = event.t === 'docs' ? event.docs.length : event.t === 'sql' ? event.fields.length : event.t === 'objects' && !/^(?:create|update|delete)Many$|^executeRaw$/.test(event.action);
   return owner && reads ? [owner] : [];
 }
 
@@ -883,7 +964,7 @@ function learnNames({ catalog, models, names }: Database): void {
 
 /** A request knows what it wrote, also when no query gave it back. */
 function ownValues(writes: CellWrite[], reads: CellRead[], { names }: Database): CellRead[] {
-  const nameOf = (cell: Cell, column: string): string => names.get(columnIdOf({ ...cell, column })) ?? column;
+  const nameOf = (cell: Cell, column: string): string => names.get(columnIdOf({ ...cell, column })) ?? nameIn({ ...cell, column });
   const back = new Set(reads.map(({ cell }) => rowIdOf(cell) + cell.column));
   return writes.flatMap(({ requestId, site, at, cell, value, stored }) => value === undefined || stored === undefined || back.has(rowIdOf(cell) + cell.column) ? [] : [{
     requestId, site, at, cell, value, stored, fromWrite: true, codeName: nameOf(cell, cell.column),

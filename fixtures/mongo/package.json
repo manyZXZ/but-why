@@ -1,0 +1,10 @@
+{
+  "name": "guild-panel",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n bot,web \"node -r ts-node/register -r tsconfig-paths/register src/index.ts\" \"vite web\"",
+    "bonus": "node -r ts-node/register -r tsconfig-paths/register src/bonus.ts",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": { "fastify": "^5.12.0", "mongodb": "*", "mongoose": "*", "react": "^19.3.0", "react-dom": "^19.3.0" }
+}

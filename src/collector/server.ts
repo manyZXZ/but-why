@@ -121,7 +121,7 @@ export async function startCollector(): Promise<Collector> {
         anyLibrary = true;
       }
       if ('via' in event && event.via) names.add(event.via === 'prisma' ? 'Prisma query' : 'Drizzle query');
-      else if (event.t === 'sql' && event.requestId) names.add('query');
+      else if ((event.t === 'sql' || event.t === 'docs') && event.requestId) names.add('query');
     }
     for (const [other, its] of roots) {
       if (its === root) for (const name of names) hear(other, name);

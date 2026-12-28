@@ -31,7 +31,7 @@ const en = {
     ready: 'ready: hold Alt on the page and click a value',
     noServer: 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself',
     noQuery: (library: string) => `${library} is in the project, but I have not seen a query of it yet`,
-    noLibrary: 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres',
+    noLibrary: 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose',
     elsewhere: 'the data comes from a server that runs without But Why; put npx but-why in front of that command too',
     noPage: 'I see requests but no page; put npx but-why in front of the command that opens the page too',
     production: 'NODE_ENV is production, so I watch nothing; start your app with its dev command, such as npm run dev',
@@ -63,7 +63,7 @@ const en = {
     pick: 'Click the right one.',
     pickIt: 'Click it if it is the right one.',
     missing: 'I did not find this value in what the page read.',
-    noQuery: 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres.',
+    noQuery: 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose.',
     startedLater: 'But Why was started after this page was opened. Reload the page.',
     unwatched: 'The data comes from a server that runs without But Why.',
     startToo: 'Put npx but-why in front of that command too.',
@@ -81,6 +81,7 @@ const en = {
     deleted: 'deleted',
     outside: 'outside a request',
     outsideCode: 'Code outside a request',
+    outsideOther: 'code outside a request',
     unknownRequest: 'unknown request',
     fileChanged: '(the file has changed since then)',
     current: (value: string) => `Current value: ${value}.`,
@@ -142,6 +143,30 @@ const en = {
     itsWriteFailed: (who: string, status: number) => `${who} returned ${status} but its write failed.`,
     databaseError: (message: string, place: string | null) => `Database error: ${message}${place ? ` (${place})` : ''}`,
   },
+  /** In place of the same texts of the card where the value stands in MongoDB: collections, documents and fields. */
+  documents: {
+    cell: (collection: string, document: string, field: string) => `${collection} collection, ${document}, ${field} field`,
+    rowUnknown: 'document not known',
+    candidates: 'More than one field holds this value.',
+    candidate: 'This may be the field.',
+    countOr: (row: string, field: string) => `This may be computed, such as a count. It is also the ${field} of ${row}.`,
+    rowsRead: 'Documents that were read',
+    truncated: 'I could only look at the first 200 documents of the list.',
+    gone: 'This document no longer exists.',
+    unknownRow: (place: string | null) => `I saw a write to this collection but do not know which document${place ? `: ${place}` : ''}`,
+    unknownChange: (place: string | null) => `I saw a write to this document but do not know if it changed this value${place ? `: ${place}` : ''}`,
+    noHistory: 'History: I saw no write to this field.',
+    thenDeleted: (request: string) => `${request} then deleted the document.`,
+    goneUnseen: 'The document no longer exists; I did not see this change.',
+    noRows: '0 documents changed',
+    tableNamed: (name: string) => `${name} collection`,
+    itsWriteChangedNothing: (place: string | null) => `the write${place ? ` at ${place}` : ''} changed 0 documents.`,
+  },
+  /** An element of a list that has no `_id`. */
+  element: {
+    noId: 'This element of a list has no _id, so I cannot tell who wrote it.',
+    listWritten: (when: string, by: string) => `Last write to its list: ${when}, ${by}`,
+  },
   /** What only the page shows. */
   page: {
     hint: 'Click a value to see where it came from.',
@@ -191,7 +216,7 @@ const tr: typeof en = {
     ready: "hazır: sayfada Alt'ı basılı tutup bir değere tıkla",
     noServer: "henüz bir Node sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, container dışında ve NODE_OPTIONS'ı kendi yazan bir script olmadan başlat",
     noQuery: (library: string) => `${library} projede var, henüz bir sorgusunu görmedim`,
-    noLibrary: "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle ya da Postgres'te Prisma",
+    noLibrary: "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB",
     elsewhere: 'veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx but-why ekle',
     noPage: 'istek görüyorum ama sayfa görmüyorum; sayfayı açan komutun başına da npx but-why ekle',
     production: 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum; uygulamanı geliştirme komutuyla başlat, örneğin npm run dev',
@@ -222,7 +247,7 @@ const tr: typeof en = {
     pick: 'Doğrusuna tıkla.',
     pickIt: 'Doğruysa tıkla.',
     missing: 'Bu değeri sayfanın okuduklarında bulamadım.',
-    noQuery: "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle ya da Postgres'te Prisma.",
+    noQuery: "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB.",
     startedLater: 'But Why bu sayfa açıldıktan sonra başladı. Sayfayı yenile.',
     unwatched: 'Veri, But Why olmadan çalışan bir sunucudan geliyor.',
     startToo: 'O komutun başına da npx but-why ekle.',
@@ -240,6 +265,7 @@ const tr: typeof en = {
     deleted: 'silindi',
     outside: 'istek dışında',
     outsideCode: 'istek dışındaki kod',
+    outsideOther: 'istek dışındaki kod',
     unknownRequest: 'bilinmeyen istek',
     fileChanged: '(dosya o zamandan beri değişti)',
     current: (value: string) => `Şimdiki değer: ${value}.`,
@@ -301,6 +327,28 @@ const tr: typeof en = {
     itsWriteFailed: (who: string, status: number) => `${who} ${status} döndü ama yazma hata verdi.`,
     databaseError: (message: string, place: string | null) => `Veritabanı hatası: ${message}${place ? ` (${place})` : ''}`,
   },
+  documents: {
+    cell: (collection: string, document: string, field: string) => `${collection} koleksiyonu, ${document}, ${field} alanı`,
+    rowUnknown: 'belgesi bilinmiyor',
+    candidates: 'Birden çok alanda bu değer var.',
+    candidate: 'Bu alan olabilir.',
+    countOr: (row: string, field: string) => `Hesaplanmış olabilir, örneğin bir sayım. Aynı zamanda ${row} belgesinin ${field} değeri.`,
+    rowsRead: 'Okunan belgeler',
+    truncated: 'Listenin yalnız ilk 200 belgesine bakabildim.',
+    gone: 'Bu belge artık yok.',
+    unknownRow: (place: string | null) => `Bu koleksiyona bir yazma gördüm, hangi belge olduğunu bilmiyorum${place ? `: ${place}` : ''}`,
+    unknownChange: (place: string | null) => `Bu belgeye bir yazma gördüm, bu değeri değiştirip değiştirmediğini bilmiyorum${place ? `: ${place}` : ''}`,
+    noHistory: 'Geçmiş: bu alana bir yazma görmedim.',
+    thenDeleted: (request: string) => `Sonra ${request} bu belgeyi sildi.`,
+    goneUnseen: 'Bu belge artık yok; bu değişikliği ben görmedim.',
+    noRows: '0 belge değişti',
+    tableNamed: (name: string) => `${name} koleksiyonu`,
+    itsWriteChangedNothing: (place: string | null) => `yazma 0 belge değiştirdi${place ? ` (${place})` : ''}.`,
+  },
+  element: {
+    noId: "Listenin bu elemanının _id'si yok, bu yüzden onu kimin yazdığını söyleyemem.",
+    listWritten: (when: string, by: string) => `Listesine son yazma: ${when}, ${by}`,
+  },
   page: {
     hint: 'Nereden geldiğini görmek için bir değere tıkla.',
     locked: 'Esc\'e basana kadar tıklamalar kartı açar.',
@@ -321,6 +369,8 @@ const tr: typeof en = {
 };
 
 export const texts: Record<Lang, typeof en> = { en, tr };
+/** The texts of the card. `inDocuments`: what they speak of stands in MongoDB. */
+export const cardTexts = (lang: Lang, inDocuments: boolean): (typeof en)['card'] => (inDocuments ? { ...texts[lang].card, ...texts[lang].documents } : texts[lang].card);
 
 /** The language of the terminal: the first of these variables that is set decides, then the system. */
 export function systemTexts(env: Record<string, string | undefined> = process.env): typeof en {

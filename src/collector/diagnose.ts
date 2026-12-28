@@ -1,3 +1,4 @@
+import { isPlaced } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Site, TableWrite } from '../shared/protocol.js';
 import { isNotFound, onlyReads } from '../shared/rules.js';
 import { sameValue, type Shown } from '../shared/value.js';
@@ -51,7 +52,7 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
 }
 
 /** "It is already there" is an ordinary answer. */
-export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || /^(?:ER_DUP_ENTRY.*|SQLITE_CONSTRAINT_(?:UNIQUE|PRIMARYKEY|ROWID))$/.test(code ?? '') || isNotFound(code);
+export const ordinaryFailure = (code: string | null): boolean => /^(?:23505|P2002|E11000|ER_DUP_ENTRY.*|SQLITE_CONSTRAINT_(?:UNIQUE|PRIMARYKEY|ROWID))$/.test(code ?? '') || isNotFound(code);
 
 function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-saved' }>['reason'] | null {
   if (request.status! >= 400) return 'error';
@@ -197,11 +198,13 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
   const { store } = page, winner = writes[0];
   if (!winner || winner.how !== 'literal' || winner.requestId === null || winner.value === undefined || !holds(winner.stored, read.stored)) return null;
   const place = writes.findIndex(({ requestId }) => requestId !== winner.requestId), overwritten = writes[place], own = writes.slice(1, place);
-  if (!overwritten || overwritten.requestId === null || holds(overwritten.stored, read.stored)) return null;
+  // An application with MongoDB is often a bot, which writes most of its values from events. Nobody may have read it there either.
+  const isOutside = overwritten?.requestId === null, isSeenOutside = isOutside && store.looks(read.cell).some((look) => look.read.requestId === null && look.read.at >= overwritten.ranAt && look.read.at < winner.ranAt);
+  if (!overwritten || (isOutside && (!read.cell.dialect || isSeenOutside)) || holds(overwritten.stored, read.stored)) return null;
   if (own.some(({ how }) => how === 'computed')) return null;                        // built on the other value by the database itself
 
   // What the winner's request got to know about the cell. A value that it chose itself tells it nothing.
-  const readsOf = (id: string): CellRead[] => readsByCell(store.reads([id]))(read.cell);
+  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads([id]))(read.cell));
   const chosen = new Set(writes.filter(({ requestId, how }) => requestId === winner.requestId && how === 'literal').map(({ ranAt }) => ranAt));
   const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
   const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
@@ -220,7 +223,7 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
 
 /** Every cause that fits what was seen, also if the history lacks something. */
 function causesOf(page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] {
-  if (!('read' in source) || source.read.cell.key === null || source.read.requestId === null) return [];
+  if (!('read' in source) || source.read.cell.key === null || isPlaced(source.read.cell.column) || source.read.requestId === null) return [];
   if (source.kind !== 'strong' && isAccident(page, shown, source)) return [];
   const writes = page.store.writes(source.read.cell);
   return [staleScreen(page, shown, source, writes, now), lostUpdate(page, source, writes)].filter((diagnosis) => diagnosis !== null);

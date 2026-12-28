@@ -1,14 +1,16 @@
+import { mongoFiles } from './mongo-patches.js';
+
 /** Packages that talk to a database in a way the tool cannot see. */
-export const UNWATCHED: readonly string[] = ['pg-native', 'mongodb', 'mongoose', 'ioredis', 'redis',
+export const UNWATCHED: readonly string[] = ['pg-native', 'ioredis', 'redis',
   '@neondatabase/serverless', '@libsql/client', '@supabase/supabase-js'];
 
 /** Libraries that talk to a database for the app and are watched themselves: the name the tool shows, and the package. */
-export const DRIVERS: ReadonlyMap<string, string> = new Map([['pg', 'pg'], ['postgres.js', 'postgres'], ['mysql2', 'mysql2'], ['better-sqlite3', 'better-sqlite3']]);
+export const DRIVERS: ReadonlyMap<string, string> = new Map([['pg', 'pg'], ['postgres.js', 'postgres'], ['mysql2', 'mysql2'], ['better-sqlite3', 'better-sqlite3'], ['MongoDB', 'mongodb'], ['Mongoose', 'mongoose']]);
 /** The sessions of Drizzle on them, without the word `Session`. */
 const WATCHED_SESSIONS = /^(?:NodePg|PostgresJs|MySql2|BetterSQLite)$/;
 
 /** word: stands in the same file of the library. A text without it is not searched, because some searches take long. */
-interface Patch { find: RegExp; put: string; word?: string }
+export interface Patch { find: RegExp; put: string; word?: string }
 
 /** A space in the pattern stands for any white space or none: the same code arrives formatted, bundled and minified. */
 const patch = (pattern: RegExp, put: string, word = ''): Patch => ({ find: new RegExp(pattern.source.replaceAll(' ', '\\s*'), 'g'), put, word });
@@ -65,6 +67,7 @@ const postgresClosed = patch(/(([\w$]+) \. closed = [\w$]+ = )([\w$."'\[\]]+)(?=
   '$1(globalThis.__BUT_WHY__?.postgresJs.closed($2.backend), $3)', 'CONNECTION_CLOSED');
 const postgresClosed3 = patch(/([\w$]+ = )([\w$."'\[\]]+ \. now \( \))(?= [;,]? [\w$]+ && [\w$]+ \. shared \. retries \+\+)(?<=\b([\w$]+) = \{ pid : null , secret : null \}[^]*?)/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.closed($3), $2)', 'CONNECTION_CLOSED');
+const mongo = mongoFiles(patch);
 
 const anywhere: [library: string, patch: Patch][] = [
   ['Drizzle', queryCreated], ['Drizzle', queryRuns], ['Drizzle', selectCreated], ['Prisma', prismaRuns],
@@ -93,6 +96,7 @@ const known: { file: RegExp; name: string; needs: Patch[] }[] = [
   { file: /\/better-sqlite3\/lib\/database\.js$/, name: 'better-sqlite3', needs: [sqliteOpened] },
   { file: /\/postgres\/(?:cjs\/)?src\/query\.js$/, name: 'postgres.js', needs: [postgresBorn] },
   { file: /\/postgres\/(?:cjs\/)?src\/index\.js$/, name: 'postgres.js', needs: [postgresMade, postgresSql, postgresFiles] },
+  ...mongo,
 ];
 
 const isPatched = (source: string): boolean => source.includes('__BUT_WHY__');
@@ -113,6 +117,11 @@ export function patchSource(file: string, source: string): { text: string; libra
     const before = text;
     text = text.replace(find, put);
     if (text !== before) libraries.add(library);
+  }
+  const own = mongo.find(({ file }) => file.test(path));
+  if (own) {
+    text = [...own.needs, ...(own.more ?? [])].reduce((all, { find, put }) => all.replace(find, put), text);
+    libraries.add(own.name);
   }
   if (path.endsWith('/[turbopack]_runtime.js')) text = text.replace(hotUpdate.find, hotUpdate.put);
   const end = atEnd.find(([name]) => path.endsWith(name));

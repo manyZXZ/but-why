@@ -1,10 +1,11 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import { covers, lastName, listOf, namesOn, placeOf } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
 import { onlyReads } from '../shared/rules.js';
-import { actionLine, actionPrompt, cardPrompt, fileOfRequest, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
+import { actionLine, actionPrompt, cardPrompt, fileOfRequest, hasHistory, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
-import { isSecret, sameValue, type Shown } from '../shared/value.js';
+import { isSecret, isSecretPath, sameValue, type Shown } from '../shared/value.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import { Timeline } from './past.js';
@@ -57,12 +58,14 @@ function ends<T>(all: T[], what: (one: T) => unknown[]): T[] {
 
 const tableOf = ({ db, schema, table }: TableName): string => JSON.stringify([db, schema, table]);
 /** Without a key all rows of one query count as one. */
-const rowOf = ({ cell, requestId, at }: CellRead): string => tableOf(cell) + JSON.stringify(cell.key ? Object.entries(cell.key).sort() : [requestId, at]);
+const rowOf = ({ cell, requestId, at }: CellRead): string => tableOf(cell) + JSON.stringify(cell.key ? Object.entries(cell.key).sort() : [requestId, at]) + (cell.dialect ? placeOf(cell.column) : '');
+/** Where fields stand side by side: a table, or the documents and elements at the same place of a collection. */
+const groupOf = (table: TableName & { column?: string }): string => tableOf(table) + (table.dialect ? namesOn(placeOf(table.column ?? '')).join('.') : '');
 
 /** Of a table like settings(key, value): these columns hold the name of the value beside them. `api_key` holds a key. */
 const SETTING = /^(?:(?:setting|config|option|ayar)_?)?(?:key|anahtar)$/i;
 const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Set(['value', 'val', 'content', 'data', 'setting', 'deger', 'değer']);
-const lastWord = (column: string): string => column.replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
+const lastWord = (column: string): string => lastName(column).replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
 const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
 const isWords = (name: Scalar): boolean => typeof name === 'string' && name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
 /** In a table with a name like this a column called `key` holds keys, whatever they look like. */
@@ -71,7 +74,7 @@ const OF_KEYS = /invit(?:e|ation)|licen[cs]e|coupon|voucher|credential|session|t
 const PLAIN = /^\p{Ll}{1,15}(?:[_.:/-]\p{Ll}{1,15}){0,2}$/u;
 /** Whether a value in columns that are called like a secret only names something: the setting whose value stands beside it, or else a feature, a page or a right. */
 const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string'
-  && (besideValue ? columns.every((column) => SETTING.test(column)) && isWords(value) : columns.every((column) => /^(?:key|anahtar)$/i.test(column)) && PLAIN.test(value) && !isSecret(value));
+  && (besideValue ? columns.every((column) => SETTING.test(lastName(column))) && isWords(value) : columns.every((column) => /^(?:key|anahtar)$/i.test(lastName(column))) && PLAIN.test(value) && !isSecret(value));
 /** `session_id: 12` and `key: 3` are the number of a row, which stands in many texts by chance. A PIN is in a column of another name. */
 const isRowNumber = (column: string, value: Scalar): boolean => /(?:key|id|anahtar)$/i.test(column) && /^\d{1,3}$/.test(String(value));
 /** Without a value beside it only a name as code writes it counts: "Sea salt" is a product. */
@@ -85,9 +88,11 @@ const decoded = (part: string): string => {
     return part;
   }
 };
+/** The token of a bot and the address of a webhook, as Discord writes them. */
+const OF_DISCORD = /(?<![\w-])[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{27}|discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]{8}/u;
 /** What Stripe, OpenAI, GitHub, GitLab, Slack, AWS and Google begin their keys with, and a JWT. "sk-learn" has no digit. Right behind a word, as in "Copysk-live-…", only what no name in code looks like. */
 const KEY = new RegExp([/(?<![\p{L}\p{N}])(?:[rs]k[_-](?:(?:live|test|proj|ant)[_-]|(?=[\w-]*\d))|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA(?=[\dA-Z]{12})|AIza|eyJ)[\w.-]{8}/u,
-  /(?:[rs]k[_-](?:live|test|proj|ant)[_-]|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA|AIza)(?=[\w-]*\d)[\w.-]{8}|eyJ(?:hbGci|0eXAi|raWQi)/u].map(({ source }) => source).join('|'), 'u');
+  /(?:[rs]k[_-](?:live|test|proj|ant)[_-]|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA|AIza)(?=[\w-]*\d)[\w.-]{8}|eyJ(?:hbGci|0eXAi|raWQi)/u, OF_DISCORD].map(({ source }) => source).join('|'), 'u');
 const KEYS = new RegExp(`(?:${KEY.source})[\\w.-]*`, 'gu');
 const PASSWORD_IN_ADDRESS = /(?<=:\/\/[^\s:/@]*:)[^\s/@]+(?=@)/g;
 const isKey = (value: Scalar): boolean => typeof value === 'string' && KEY.test(value);
@@ -147,7 +152,7 @@ function formsOf(secret: string): Form[] {
 }
 
 /** What the tool, the code or the database calls something. These are no values, whatever a password is called. */
-const NAMES_OF = new Set(['id', 'run', 'tab', 'requestId', 'clickId', 'method', 'kind', 'how', 'unseen', 'reason', 'code', 'db', 'schema', 'table', 'column', 'columns', 'codeName', 'keyNames', 'changedFiles']);
+const NAMES_OF = new Set(['id', 'run', 'tab', 'requestId', 'clickId', 'method', 'kind', 'how', 'unseen', 'reason', 'code', 'db', 'schema', 'table', 'column', 'columns', 'dialect', 'codeName', 'keyNames', 'changedFiles']);
 
 /** A place in the code. The columns of a key may have these names too, but a key holds nothing but texts. */
 const isSite = (part: object): part is Site => 'file' in part && 'line' in part && typeof part.line === 'number';
@@ -168,9 +173,9 @@ class Mask {
 
   constructor(reads: CellRead[], { like = null, writes = [], now = null, tableWrites = [], addresses, texts, evidence = [] }: Met) {
     this.hasReadKeys = reads.some(({ cell }) => this.holdsKeys(cell)) || tableWrites.some(({ table }) => table && this.holdsKeys(table));
-    for (const { cell } of reads) if (isValueColumn(cell.column) || Object.keys(cell.key ?? {}).some(isValueColumn)) this.settings.add(tableOf(cell));
+    for (const { cell } of reads) if (isValueColumn(cell.column) || Object.keys(cell.key ?? {}).some(isValueColumn)) this.settings.add(groupOf(cell));
     for (const read of reads) {
-      const { cell, value } = read, besideValue = this.settings.has(tableOf(cell));
+      const { cell, value } = read, besideValue = this.settings.has(groupOf(cell));
       if ([[cell.column, value] as const, ...Object.entries(cell.key ?? {})].some(([column, name]) => NAMES.has(lastWord(column)) && namesSecret(name, besideValue))) this.secretRows.add(rowOf(read));
     }
     if (like && evidence.some((object) => this.isBesideSecret(object))) this.secretRows.add(rowOf(like));
@@ -195,15 +200,15 @@ class Mask {
       if (isKey(part) || (isRandom(part) && !this.wasRead(part))) learn('', part);
     }
     // The code may have opened a key that the database keeps closed, or got it from another service.
-    for (const { siblings } of evidence) for (const [name, value] of Object.entries(siblings)) {
-      if (value !== null && typeof value !== 'boolean' && this.isNamedSecret(name, value, siblings) && !reads.some((read) => String(read.value) === String(value) && !this.isHidden(read, read.value))) learn(name, value);
+    for (const { siblings, outer } of evidence) for (const [name, value] of Object.entries(siblings)) {
+      if (value !== null && typeof value !== 'boolean' && this.isNamedSecret(name, value, siblings, outer) && !reads.some((read) => String(read.value) === String(value) && !this.isHidden(read, read.value))) learn(name, value);
     }
     this.forms = [...this.secrets].sort((a, b) => b.length - a.length).flatMap(formsOf);
   }
 
   private isSecretColumn(column: string): boolean {
     let secret = this.secretColumns.get(column);
-    if (secret === undefined) this.secretColumns.set(column, secret = isSecret(column));
+    if (secret === undefined) this.secretColumns.set(column, secret = isSecretPath(column));
     return secret;
   }
 
@@ -215,12 +220,12 @@ class Mask {
 
   /** `names`: what the database and the code call the column. The name of a setting stands in a column called `key`, and is no key itself. */
   private isSecretValue(table: TableName, names: string[], value: Scalar): boolean {
-    return isKey(value) || (names.some((name) => this.isSecretColumn(name)) && (this.holdsKeys(table) || !isName(names, value, this.settings.has(tableOf(table)))));
+    return isKey(value) || (names.some((name) => this.isSecretColumn(name)) && (this.holdsKeys(table) || !isName(names, value, this.settings.has(groupOf(table)))));
   }
 
   /** The same for a field of an object on the page. Nobody knows its table: if the page read one of keys, this may be a row of it. */
-  private isNamedSecret(name: string, value: Scalar, siblings: Record<string, Scalar>): boolean {
-    return isSecret(name) && (this.hasReadKeys || !Object.keys(siblings).some(isValueColumn) || !isName([name], value, true));
+  private isNamedSecret(name: string, value: Scalar, siblings: Record<string, Scalar>, outer: Shown['evidence'][number]['outer'] = []): boolean {
+    return isSecretPath([...outer.map(({ key }) => key).reverse(), name].join('.')) && (this.hasReadKeys || !Object.keys(siblings).some(isValueColumn) || !isName([name], value, true));
   }
 
   private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
@@ -297,7 +302,7 @@ class Mask {
   /** The value on screen, before it is cut. Without a single source it is a secret if it has the name or the value of one. */
   text({ text, locales, evidence }: Shown, source: Source): string {
     if ('read' in source) return this.isHidden(source.read, source.read.value) ? HIDDEN : this.hide(text, true);
-    const isSecretItself = isKey(text) || evidence.some((object) => this.isNamedSecret(object.key, text, object.siblings) || this.isBesideSecret(object)) || ('key' in source && isSecret(source.key))
+    const isSecretItself = isKey(text) || evidence.some((object) => this.isNamedSecret(object.key, text, object.siblings, object.outer) || this.isBesideSecret(object)) || ('key' in source && isSecret(source.key))
       || [...this.secrets].some((secret) => sameValue(text, secret, locales));
     return isSecretItself ? HIDDEN : this.hide(text);
   }
@@ -382,6 +387,13 @@ function withValues(diagnosis: Diagnosis, history: CellWrite[]): Diagnosis {
   return diagnosis.kind === 'stale' && diagnosis.writer ? { ...diagnosis, writer: told(diagnosis.writer) } : diagnosis;
 }
 
+/** The last write to the list that holds this element. */
+function lastToList(store: History, { key, column, ...table }: Cell): TableWrite | null {
+  const list = listOf(column);
+  return store.tableWrites(table).find((write) => write.how !== 'delete' && (write.key === null || write.key._id === key!._id)
+    && (write.columns ?? ['']).some((one) => covers(one, list) || covers(list, one))) ?? null;
+}
+
 function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | 'later' | 'readRows' | 'suspect' | 'diagnoses'>, store: History): RequestInfo[] {
   const { source } = card;
   const seen: (Pick<Seen, 'requestId'> | null)[] = [card.read, card.suspect, card.before, ...card.writes, ...card.later, ...card.readRows,
@@ -402,7 +414,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
   if ('read' in source) {
     const { read } = source;
     if (!read.fromWrite) Object.assign(facts, { read, readAt: linesOf(read, store) });
-    if (read.cell.key) {
+    if (hasHistory(read.cell)) {
       const askedAt = Date.now(), now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
       const timeline = new Timeline(store, read.cell);           // only now: a write may have arrived while the database was asked
       const { writer, writes, later, before } = timeline.ofRead(read, { writes: MOST_WRITES, later: MOST_LATER });
@@ -415,7 +427,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
       facts.diagnoses = diagnoseValue(...asked).map((diagnosis) => withValues(diagnosis, [...writes, ...later]));
       facts.hasGaps = !facts.diagnoses.length && isHeldBack(...asked);
-    }
+    } else if (read.cell.key) facts.suspect = lastToList(store, read.cell);
   } else {
     const newest = store.reads(source.kind === 'computed' ? [source.requestId] : requestIds).sort((a, b) => b.at - a.at);
     facts.readRows = 'reads' in source ? source.reads : rowsOf(newest).slice(0, MOST_ROWS).flat();

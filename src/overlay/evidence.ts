@@ -33,6 +33,7 @@ const CLASS = 1, ELEMENT = 5, TEXT = 6, FRAGMENT = 7;
 /** An element of the array `list` on the way to an object. `ids`: the values of its fields that look like an identity; `own`: without those that name something else, like `orderId`. */
 interface Step { list: object; index: number; object: object; ids: string[]; own: string[] }
 interface Held { object: Record<string, unknown>; path: Step[];
+  outer: { held: Held; key: string } | null;                 // the object around it, and which of its fields leads here
   root: boolean; deep: boolean;                              // root: the props themselves; deep: too deep to count
   ids: string[];                                             // the values of its fields that look like an identity
   siblings?: Record<string, Scalar> }
@@ -64,7 +65,7 @@ interface Group { from: Evidence['from']; answer: Answer | null; distance: numbe
 
 const NOTHING: Found = { direct: [], inRows: [], byId: new Map(), positions: new Set(), named: false, deep: false };
 
-const isOwnId = (field: string): boolean => /^(id|key|slug|uuid)$/.test(field);
+const isOwnId = (field: string): boolean => /^(_?id|key|slug|uuid)$/.test(field);
 const looksLikeId = (field: string): boolean => isOwnId(field) || /Id$|_id$/.test(field);
 const plainName = (field: string): string => field.replaceAll('_', '').toLowerCase();
 const isNumber = (key: string | null): boolean => key !== null && String(Number(key)) === key;
@@ -460,7 +461,7 @@ class Search {
   }
 
   /** Props start at depth 0. The first walk is that of the object itself, the others are those of the big lists in it. */
-  private walk(start: object, depth: number): Walk[] {
+  private walk(start: object, depth: number, around: Held['outer'] = null): Walk[] {
     const known = this.walks[depth] ??= new Map<object, Walk[]>(), ready = known.get(start);
     if (ready) return ready;
     const walk: Walk = { start, places: new Map(), children: new Set(), items: new Set(), rows: new Map(), lacking: new Map(), fields: new Map(), records: new Map(), lengths: new Set(), cut: false, found: new Map() };
@@ -469,10 +470,10 @@ class Search {
     const seen = { direct: new Set<object>(), inRows: new Set<object>() };
     known.set(start, walks);
     this.reads++;
-    let level: [object, Step[]][] = [[start, []]];
+    let level: [object, Step[], Held['outer']][] = [[start, [], around]];
     for (; level.length; depth++) {
-      const next: [object, Step[]][] = [];
-      for (const [object, path] of level) {
+      const next: [object, Step[], Held['outer']][] = [];
+      for (const [object, path, outer] of level) {
         const before = path.length ? seen.inRows : seen.direct;
         if (before.has(object)) continue;
         if (this.left === 0) {
@@ -486,12 +487,12 @@ class Search {
           for (const index of Object.keys(object)) {         // by its keys: an array can be long and nearly empty
             const value = read(object, index), single = object.length > ITEMS ? undefined : scalar(value);
             if (single !== undefined) this.keep(single, walk.items);
-            else if (isPlain(value)) next.push([value, [...path, { list: object, index: Number(index), object: value, ids: [], own: [] }]]);
+            else if (isPlain(value)) next.push([value, [...path, { list: object, index: Number(index), object: value, ids: [], own: [] }], outer]);
           }
           continue;
         }
         const root = isProps && object === start, step = path.at(-1), inArray = step?.object === object;
-        const held: Held = { object: object as Record<string, unknown>, path, root, deep: depth > DEPTH, ids: inArray ? step.ids : [] };
+        const held: Held = { object: object as Record<string, unknown>, path, outer, root, deep: depth > DEPTH, ids: inArray ? step.ids : [] };
         for (const field of Object.keys(object)) {
           const value = read(object, field), single = scalar(value);
           // What React shows in a component, or an element of it in an object of the app. A single value in a record is a field: there may be a column of this name.
@@ -504,8 +505,9 @@ class Search {
           }
           if (single === undefined) {
             if (!isPlain(value)) continue;
-            if (!path.length && depth < DEPTH && (Array.isArray(value) ? value : Object.keys(value)).length >= BIG) join(walks, this.walk(value, depth + 1));
-            else next.push([value, path]);
+            const inside = root ? null : { held, key: field };
+            if (!path.length && depth < DEPTH && (Array.isArray(value) ? value : Object.keys(value)).length >= BIG) join(walks, this.walk(value, depth + 1, inside));
+            else next.push([value, path, inside]);
           } else if (single !== null) {
             if (addTo(walk.places, single, { held, key: field })) this.values.add(single, single);
             if (looksLikeId(field)) held.ids.push(String(single));
@@ -547,7 +549,7 @@ function isItself(path: Step[], used: number[], at: number, keys: Key[]): boolea
 
 /** What a record calls itself. */
 function idOf(object: Record<string, unknown>): string | null {
-  for (const field of ['id', 'key', 'slug', 'uuid']) {
+  for (const field of ['_id', 'id', 'key', 'slug', 'uuid']) {
     const id = scalar(read(object, field));
     if (id !== undefined && id !== null) return `${field} ${id}`;
   }
@@ -562,6 +564,13 @@ function siblingsOf(held: Held): Record<string, Scalar> {
     if (single !== undefined && !(typeof single === 'string' && single.length > BESIDE)) held.siblings[field] = single;
   }
   return held.siblings;
+}
+
+/** See `Evidence.outer`. */
+function outerOf(held: Held): NonNullable<Evidence['outer']> {
+  const outer: NonNullable<Evidence['outer']> = [];
+  for (let at = held.outer; at; at = at.held.outer) outer.push({ key: at.key, id: scalar(read(at.held.object, '_id')) ?? scalar(read(at.held.object, 'id')) ?? null });
+  return outer;
 }
 
 function fiberOf(node: Node): Fiber | null {
@@ -684,7 +693,7 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
       }
       if (!passed && row !== 'loose') names.add(plainName(place.key));
       const asProp = handed && place.held.root;
-      list.push({ from, requestId, key: place.key, siblings: siblingsOf(place.held), distance, row, passed, asProp, itemKey: asProp ? search.itemKey(makers[distance - 1]!, fiber) : null });
+      list.push({ from, requestId, key: place.key, siblings: siblingsOf(place.held), distance, row, passed, asProp, ...(place.held.outer && { outer: outerOf(place.held) }), itemKey: asProp ? search.itemKey(makers[distance - 1]!, fiber) : null });
       return true;
     };
     for (const { direct, inRows, byId } of found) {

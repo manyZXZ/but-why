@@ -4,7 +4,7 @@ import { Lines } from '../dist/command/lines.js';
 import { UNWATCHED } from '../dist/preload/transform.js';
 import { texts } from '../dist/shared/text.js';
 
-const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, or Prisma on Postgres';
+const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose';
 const NO_SERVER = 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself';
 const READY = 'ready: hold Alt on the page and click a value';
 const ELSEWHERE = 'the data comes from a server that runs without But Why; put npx but-why in front of that command too';
@@ -45,8 +45,8 @@ test('the way of an ordinary project: four lines at most, whatever comes first',
   assert.deepEqual(slow, [start, NO_SERVER, watching, READY]);
   const prisma = after(t, { packages: ['@prisma/client', '@prisma/adapter-pg', 'pg'] }, 'pg 8.23.1', 'library', 'http', ...page, 40, 'Prisma 7.10.1', 'Prisma query', 60);
   assert.deepEqual(prisma, ['will watch: pg, Prisma', 'watching: pg 8.23.1', READY, 'watching: Prisma 7.10.1'], 'the first page needs no data');
-  const nested = after(t, { packages: ['pg'] }, 'pg 8.23.1', 'library', 'mongodb (no)', 'http', 2, ...page, 60);
-  assert.deepEqual(nested, ['will watch: pg', 'watching: pg 8.23.1; packages I do not watch: mongodb', READY]);
+  const nested = after(t, { packages: ['pg'] }, 'pg 8.23.1', 'library', 'redis (no)', 'http', 2, ...page, 60);
+  assert.deepEqual(nested, ['will watch: pg', 'watching: pg 8.23.1; packages I do not watch: redis', READY]);
   const foreign = after(t, { packages: ['pg'] }, 'pg 8.23.1', 'library', 'http', 2, 'other page', 'response', 60);
   assert.deepEqual(foreign, ['will watch: pg', 'watching: pg 8.23.1'], 'not opened at localhost: another line has said it');
 });
@@ -59,7 +59,7 @@ test('the same in Turkish', (t) => {
     'izleniyor: pg 8.23.1, Drizzle 0.45.4', "hazır: sayfada Alt'ı basılı tutup bir değere tıkla", 'Drizzle projede var, henüz bir sorgusunu görmedim']);
   assert.deepEqual(tr(['@libsql/client'], 'http', ...page, 5, 'Drizzle on another driver (no)', 2, 'Prisma 6.19.3 (no)', 'Prisma (no)'), [
     'izlemediğim paketler: @libsql/client',
-    "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle ya da Postgres'te Prisma",
+    "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB",
     "Drizzle'ı yalnız pg, postgres.js, mysql2 ya da better-sqlite3 ile kullanıldığında izleyebilirim",
     "Prisma'yı yalnız Postgres'te, kendi motoruyla ya da @prisma/adapter-pg ile kullanıldığında izleyebilirim", 'bu Prisma sürümü izlenmiyor']);
   assert.deepEqual(tr([], 'elsewhere', 5), ['veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx but-why ekle']);
@@ -92,7 +92,7 @@ test('nothing of the app is watched: one line soon after its first answer, also 
   assert.deepEqual(after(t, {}, ...opened, 5), [NOTHING]);
   assert.deepEqual(after(t, {}, ...opened, 5, ...opened, 40), [NOTHING], 'once');
   assert.deepEqual(after(t, {}, 31, ...opened, 5), [NO_SERVER, NOTHING], 'the app was built first');
-  for (const name of ['mongoose', 'redis', '@libsql/client']) {
+  for (const name of ['ioredis', 'redis', '@libsql/client']) {
     assert.deepEqual(after(t, { packages: [name] }, `${name} (no)`, ...opened, 40), [`packages I do not watch: ${name}`, NOTHING]);
     assert.deepEqual(after(t, {}, `${name} (no)`, ...opened, 40), [`packages I do not watch: ${name}`, NOTHING]);
   }
