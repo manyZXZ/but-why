@@ -682,10 +682,18 @@ export class HistoryStore implements History {
     const row = this.rows.get(rowIdOf(cell)), list = row?.lists.get(cell.column), start = requestId === null ? undefined : this.requests.get(requestId)?.request?.at;
     if (list) {
       const mayMove = ({ at, how, key, columns }: TableWrite): boolean => at >= start! && key === null && how === 'change' && (columns === null || columns.some((one) => moves(one, cell.column)));
-      return start !== undefined && list.by.has(requestId!) && !this.tableWrites(cell).some(mayMove) ? list.ids : undefined;
+      return start !== undefined && list.by.has(requestId!) && !this.tableWrites(cell).some(mayMove) ? list.ids : 'list';
     }
-    const inside = `${cell.column}.`;
-    return row && [...row.places.keys()].some((column) => column.startsWith(inside)) ? 'doc' : undefined;
+    if (cell.column.endsWith(']')) return this.hasElement(cell) ? 'doc' : undefined;
+    const inside = [...row?.places.keys() ?? []].find((column) => column.startsWith(`${cell.column}.`) || column.startsWith(`${cell.column}[`));
+    return inside === undefined ? row?.places.has(cell.column) ? 'value' : undefined : inside[cell.column.length] === '.' ? 'doc' : 'list';
+  }
+
+  /** Somebody has seen this element, and nobody has taken it away since. */
+  private hasElement(cell: Cell): boolean {
+    const last = this.rows.get(rowIdOf(cell))?.places.get(`${cell.column}._id`)?.last;
+    if (!last || last.value === null || last.value === undefined) return false;
+    return !this.tableWrites(cell).some((other) => other.at >= last.at && (other.key === null || other.key._id === cell.key?._id) && (other.columns ?? ['']).some((one) => covers(one, cell.column)));
   }
 
   private rememberLists(lists: List[], { requestId, tx, at }: DocsEvent): void {

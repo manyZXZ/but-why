@@ -72,7 +72,12 @@ test('an element of a list: only if the write names its _id', () => {
   assert.deepEqual(written(update({ $set: { 'items.$.count': 2 } }, { filter: { items: { $elemMatch: { _id: A } } } })), [[`g1 items[${A}].count`, 2, 'literal']]);
   for (const other of [{ 'items.name': 'x' }, { 'items._id': A, 'items.name': 'x' }, { 'items._id': { $in: [A, B] } }]) assert.deepEqual(unknown(update({ $set: { 'items.$.count': 2 } }, { filter: other })), all);
   assert.deepEqual(unknown(update({ $set: { 'items.$[].count': 2 } })), all);
-  assert.deepEqual(written(update({ $inc: { 'items.$[one].count': 2 } }, { elements: [{ 'one._id': A }] })), [[`g1 items[${A}].count`, undefined, 'computed', 2]]);
+  // Without such an element nothing happens, and nobody says so.
+  assert.deepEqual(unknown(update({ $inc: { 'items.$[one].count': 2 } }, { elements: [{ 'one._id': A }] })), [['g1', [`items[${A}].count`], 1]]);
+  assert.deepEqual(written(update({ $inc: { 'items.$[one].count': 2 } }, { elements: [{ 'one._id': A }] }, { shapeOf: ({ column }) => (column === `items[${A}]` ? 'doc' : undefined) })), [[`g1 items[${A}].count`, undefined, 'computed', 2]]);
+  // A real server takes the place it found in `tags`, if that is a list too.
+  for (const shape of ['list', undefined]) assert.deepEqual(unknown(update({ $set: { 'items.$.count': 2 } }, { filter: { ...filter, tags: 'x' } }, { shapeOf: ({ column }) => (column === 'tags' ? shape : undefined) })), all);
+  assert.deepEqual(written(update({ $set: { 'items.$.count': 2 } }, { filter: { ...filter, guildId: 'x' } }, { shapeOf: ({ column }) => (column === 'guildId' ? 'value' : undefined) })), [[`g1 items[${A}].count`, 2, 'literal']]);
   assert.deepEqual(unknown(update({ $set: { 'items.$[one].count': 2 } }, { elements: [{ 'one.count': { $gt: 5 } }] })), all);
 });
 test('a number in a path: a place only where the list is known, a long one is a name', () => {
@@ -81,6 +86,10 @@ test('a number in a path: a place only where the list is known, a long one is a 
   assert.deepEqual(unknown(update({ $set: { 'items.4.count': 2 } }, {}, { shapeOf: () => [A, B] })), [['g1', ['items[*].count'], 1]]);
   assert.deepEqual(written(update({ $set: { 'members.123456789012345678.xp': 2 } })), [['g1 members.123456789012345678.xp', 2, 'literal']]);
   assert.deepEqual(written(update({ $set: { 'byYear.2026.xp': 2 } }, {}, { shapeOf: () => 'doc' })), [['g1 byYear.2026.xp', 2, 'literal']]);
+});
+test('another element at a place of a list', () => {
+  const other = update({ $set: { 'items.0': { _id: oid(B), n: 1 } } }, {}, { shapeOf: ({ column }) => (column === 'items' ? [A] : undefined) });
+  assert.deepEqual([wiped(other)[0], written(other)], [[`items[${A}]`, 'literal'], [[`g1 items[${B}]._id`, B, 'literal'], [`g1 items[${B}].n`, 1, 'literal']]]);
 });
 test('lists: what comes, what goes, and what nobody can tell', () => {
   const push = update({ $push: { items: { _id: oid(B), count: 1 } } });
@@ -140,6 +149,8 @@ test('findOneAndUpdate that gives back only some fields still knows its document
 test('a refused operation wrote nothing, but it is a write', () => {
   const event = eventOf('insert', [{ ...NOTHING, does: 'insert', row: 'g1', change: doc({ name: 'x' }) }], [], { error: { code: 'E11000', message: 'duplicate key' } });
   assert.deepEqual(cells(event), { reads: [], writes: [], tableWrites: [], wipes: [], lists: [] });
+  const many = (code) => unknown(update({ $set: { prefix: '?' } }, { many: true, row: null }, { error: { code, message: 'no' } }));
+  assert.deepEqual([many('E121'), many('ValidationError')], [[['?', ['prefix'], null]], []]);
   assert.equal(isDocWrite(event), true);
   assert.equal(isDocWrite(eventOf('find', [])), false);
 });
