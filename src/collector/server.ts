@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { LIBRARY } from '../command/lines.js';
 import { giveProof } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
@@ -115,7 +116,7 @@ export async function startCollector(): Promise<Collector> {
         const { run: asked = '' } = store.request(event.id) ?? {};
         if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
       }
-      if (event.t === 'watching' && event.known && /^(?:pg|Drizzle|Prisma)\b/.test(event.name)) {
+      if (event.t === 'watching' && event.known && LIBRARY.test(event.name)) {
         names.add('library');
         anyLibrary = true;
       }

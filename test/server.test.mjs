@@ -10,6 +10,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startCollector } from '../dist/collector/server.js';
+import { DRIVERS } from '../dist/preload/transform.js';
 import { stopTree, until } from './support/app.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -372,6 +373,15 @@ test('what every command hears: its first answer, and that a library was loaded 
   await tell('page', 'shop', response('p'), opened('q'), response('q'));
   await tell('late', 'shop', watching('http'));
   assert.deepEqual(since(), { page: ['response'], late: ['http', 'library', 'other library'] });
+});
+
+test('every library that is watched is one for its project, whatever its name', async (t) => {
+  const collector = await start(t), tell = tellFrom(collector), libraries = [...DRIVERS.keys(), 'Drizzle', 'Prisma'], heard = [];
+  for (const name of [...libraries, 'http', 'page', 'pg-native']) {
+    collector.onWatching(name, (event) => { if (event.name === 'library') heard.push(name); });
+    await tell(name, name, watching(`${name} 1.2.3`));
+  }
+  assert.deepEqual(heard, libraries);
 });
 
 test('a library in the project that the servers of this one ask counts too', async (t) => {
