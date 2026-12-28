@@ -99,7 +99,8 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
       const question = { requestIds: [requestId], shown: shownAs(String(JSON.parse(body).coins), { evidence }), label: null, page: '/', lang: 'en' };
       return until(async () => {
         const card = await ask('card', question);
-        return card.writes?.length && card.now ? card : null;
+        // The page's questions go through the app, which sends what it saw first. This one does not: the read may still be on its way.
+        return card.source?.read?.requestId === requestId && card.writes?.length && card.now ? card : null;
       }, `the writer of ${body}`);
     };
     const line = app.lineOf, written = (writes) => writes.map(({ stored, site }) => [stored, site.line]), kinds = ({ diagnoses }) => diagnoses.map(({ kind }) => kind);
