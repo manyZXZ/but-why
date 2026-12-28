@@ -502,6 +502,16 @@ test('what the development servers ask for themselves is not in the list', async
   await close();
 });
 
+test('what SvelteKit and Nuxt load behind a link is a request of the page, but its numbers are only places in it', async () => {
+  const { page, close } = await open();
+  const addresses = ['/__data.json', '/api/__data.json', '/api/_payload.json', '/api/data.json'];
+  await page.route(/\.json/, async (route) => route.fulfill({ response: await route.fetch(), json: { nodes: [{ data: [{ stock: 1 }, 5] }] } }));
+  await page.evaluate(async (all) => { for (const address of all) await (await fetch(address)).text(); }, addresses);
+  await withJson(page, '/api/data.json');
+  assert.deepEqual((await requests(page)).slice(1).map(({ path, id, json }) => [path, typeof id, json !== null]), addresses.map((path) => [path, 'string', path === '/api/data.json']));
+  await close();
+});
+
 test('nothing of a request\'s body, and no query, reaches the collector', async () => {
   const { page, close } = await open();
   await page.evaluate(async (secret) => {

@@ -83,9 +83,9 @@ for (const [name, run, expected] of actions) test(`last action: ${name}: ${expec
 const nowOf = (now) => (now === null ? null : now === 'gone' ? { gone: true } : now === 'unreadable' ? { error: 'timeout' } : { stored: now });
 
 /** The diagnoses for the value that `by` read last. */
-function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, origin, ...more }) {
+function look(store, { by, cell = coins, text, page = [by], kind = 'strong', confirmed = kind === 'strong', now, origin, inRow, ...more }) {
   const read = store.reads([by]).filter((one) => one.cell === cell).at(-1);
-  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { origin, ...more }), { kind, read, confirmed }, nowOf(now));
+  return diagnoseValue(pageOf(store, page), shownAs(text ?? String(read.value), { origin, ...more }), { kind, read, confirmed, inRow }, nowOf(now));
 }
 const kinds = (diagnoses) => diagnoses.map(({ kind }) => kind).join(' + ') || 'none';
 
@@ -251,6 +251,7 @@ const doubts = [
   ['something else on the page has the same value', { kind: 'weak', confirmed: true, rival: true }, false],
   ['the same from a cache', { kind: 'cache', confirmed: true, rival: true }, false],
   ['a number, and only objects of an unknown row have it', { kind: 'weak', confirmed: true, evidence: [loose, loose] }, false],
+  ['the same, but the words beside it name the row', { kind: 'weak', inRow: true, evidence: [{ ...loose, from: 'json' }, loose] }, true],
   ['the same, and one object whose row is known', { kind: 'weak', confirmed: true, evidence: [loose, sure] }, true],
   ['a number without any object', { kind: 'weak', confirmed: true }, true],
   ['nothing on the page holds the text', { kind: 'weak', origin: null }, false],

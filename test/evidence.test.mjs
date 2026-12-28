@@ -533,6 +533,30 @@ test('a text that React did not make: only the answers know it', async () => {
   assert.deepEqual(plain, { text: '20', locales: LOCALES, rowHints: [], rival: false, literal: false, sentence: false, cut: false, origin: 'server', held: [], single: false,
     evidence: [{ from: 'json', requestId: 'r', key: 'coins', siblings: { id: 'u1', coins: 20 }, distance: 99, row: 'none', passed: false, asProp: false, itemKey: null }] });
 });
+test('a text that React did not make: what no other row of its list says', async () => {
+  const button = '<button>Buy</button>', long = 'x'.repeat(201), words = Array.from({ length: 31 }, (_, i) => `<i>word${i} a</i>`).join('');
+  const pages = [
+    ['<table><tr><td>Bowl</td><td>9</td><td data-t="x">5</td><td>Buy</td></tr><tr><td>Vase</td><td>35</td><td>5</td><td>Buy</td></tr></table>', [['Bowl']]],
+    [`<ul><li><b>Bowl</b> <span>Stock <i data-t="x">5</i></span> ${button}</li><li><b>Vase</b> <span>Stock <i>5</i></span> ${button}</li></ul>`, [['Bowl']]],
+    ['<ul><li data-t="x">Bowl:\n   5 left</li><li>Vase: 5 left</li></ul>', [['Bowl: 5 left']]],
+    ['<div><article><h2>Bowl</h2><p>Price <b>9</b></p><p>Stock <b data-t="x">5</b></p></article><article><h2>Vase</h2><p>Price <b>35</b></p><p>Stock <b>5</b></p></article></div>', [['Stock'], ['Bowl']]],
+    // What another row in or beside this one says is not about this text.
+    ['<div><section><p data-t="x">5 results</p><ul><li>Bowl 5</li></ul></section><section><h2>Help</h2></section></div>', [['5 results']]],
+    ['<div><section><p>Shelf</p><ul><li>Bowl <b data-t="x">5</b></li><li>Vase <b>5</b></li></ul></section><section><p>Help</p></section></div>', [['Bowl'], ['Shelf']]],
+    ['<table><tr><td>Bowl</td><td data-t="x">5</td></tr></table>', undefined], ['<p>Coins <b data-t="x">5</b></p>', undefined], [`<ul><li>${long} <b data-t="x">5</b></li><li>Vase 5</li></ul>`, undefined],
+    ['<ul><li>Bowl <b data-t="x">5</b></li><li>Bowl <b>5</b></li></ul>', undefined], [`<ul><li>${words} <b data-t="x">5</b></li><li>Vase 5</li></ul>`, undefined],
+  ];
+  const [found, ofReact] = await askBoth('Inline', ['u2'], (page) => page.evaluate((all) => {
+    const place = document.body.appendChild(document.createElement('main')), { beside: ofReact } = window.ask('u2');
+    return [all.map((html) => {
+      place.innerHTML = html;
+      collector.beginSearch();
+      return window.ask('x', '5', []).beside;
+    }), ofReact ?? null];
+  }, pages.map(([html]) => html)));
+  assert.deepEqual(found.map((lists, i) => [pages[i][0], lists ?? undefined]), pages);
+  assert.equal(ofReact, null, 'its objects say more');
+});
 test('a component that ran on the server: its props and those of its owner', async () => {
   const [row] = await askBoth('Inline', ['u2'], (page) => page.evaluate(() => {
     const element = document.querySelector('[data-t="u2"]'), fiber = element[Object.keys(element).find((name) => name.startsWith('__reactFiber$'))];

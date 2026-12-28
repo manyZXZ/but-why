@@ -84,7 +84,7 @@ export function areasOf({ node, start, end }: Pick<Piece, 'node' | 'start' | 'en
 
 const placesOf = (node: Text, clips: Clips): Area[] => areasOf({ node, start: 0, end: node.length }, clips);
 
-function* textsIn(root: Node): Generator<Text> {
+export function* textsIn(root: Node): Generator<Text> {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
     if (node.nodeType === Node.TEXT_NODE) return /\S/.test((node as Text).data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     return (node as Element).matches(notShown) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;

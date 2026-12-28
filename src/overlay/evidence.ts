@@ -2,6 +2,7 @@ import type { Scalar } from '../shared/protocol.js';
 import { isShortened, ValueIndex } from '../shared/value.js';
 import type { Evidence, Shown } from '../shared/value.js';
 import { askedOf, hasForgotten, isDropped, type PageRequest } from './net.js';
+import { Rows } from './row.js';
 import { CHOICE, Written } from './written.js';
 
 const COMPONENTS = 12;                                       // searched per text, from the one that made it outwards
@@ -137,6 +138,7 @@ class Search {
   private meant: { text: string; reads: number; values: Scalar[] } | null = null;
   private reads = 0;
   private newest: Answer[] | null = null;
+  readonly rows = new Rows();
   leftOut = false;                                           // not all answers are read
 
   /**
@@ -797,7 +799,8 @@ export function evidenceFor(node: Text, text: string, locales: string[], request
     }
     return [];
   };
-  return { evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
+  const beside = start ? [] : search.rows.around(node);
+  return { ...(beside.length && { beside }), evidence: all, rowHints: keys.filter((key) => !denied.has(key) && (key.place === null || proven.has(key))).map(({ id }) => id), rival, literal, sentence: literal && isInSentence(node.data, shown), cut, origin, held: instead(), single: fiber !== null && all.length > 0 && (!all.some(isListed) || all.some(hasLeft)) };
 }
 
 const writtenOf = new WeakMap<Search, Written>();
