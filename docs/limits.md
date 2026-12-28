@@ -143,6 +143,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Which cell a value is
 
+- In a list that a server component renders, React leaves rows out of what it tells in development, from the seventh to the fourteenth. There the row is told by its own texts, as a weak match at best. If more than eight cells fit, none is offered.
 - A strong match can be wrong: a number the page or the server made up can equal a stored one, such as 12 things in the cart and 12 in stock.
 - A shortened number such as `57.3K` fits every value that rounds to it. The match is weak unless a React component holds the full value.
 - `3B` is a billion in English and a thousand in Turkish. Where the browser and the page have such different languages, it is matched to no number.
