@@ -41,6 +41,7 @@ const routes = {
     await guild.save().catch(({ name }) => { said.push(name); }); // refused save
     await Guild.create({ guildId: `${id}2`, coins: 'many' }).catch(({ name }) => { said.push(name); }); // refused create
     await Guild.updateOne({ guildId: id }, { coins: 102 }, { runValidators: true }).catch(({ name }) => { said.push(name); }); // refused update
+    await Guild.init();                                      // Mongoose makes its unique index while the first requests already run
     await Guild.create({ guildId: id }).catch(({ code }) => { said.push(code); }); // the same key
     return said;
   },
