@@ -206,5 +206,46 @@ test('secrets by the name of the field, wherever it is on the path', async () =>
     const { prompt } = await bot().ask('page', 'GET /api').find('page', 6, [{ _id: oid(G), log: { target: secret } }]).card(secret, { ids: ['page'], evidence: [json('page', 'target', {}, [{ key: 'log', id: G }])] });
     assert.ok(!prompt.includes(secret.slice(-20)), prompt);
   }
+  const lists = bot().ask('page', 'GET /api').find('page', 6, [{ _id: oid(G), fcmTokens: ['abc-list-1'], tokens: [{ _id: oid(X), value: 'abc-list-2' }], webhooks: [{ _id: oid(Y), url: 'https://x.test/abc-list-3' }], usage: { tokens: 1234 } }]);
+  for (const [text, key, outer] of [['abc-list-1', '0', 'fcmTokens'], ['abc-list-2', 'value', 'tokens'], ['https://x.test/abc-list-3', 'url', 'webhooks']]) {
+    const { prompt, view } = await lists.card(text, { ids: ['page'], evidence: [json('page', key, {}, [{ key: outer, id: null }])] });
+    assert.doesNotMatch(JSON.stringify([prompt, view]), /abc-list/, key);
+  }
+  assert.match((await lists.card('1234', { ids: ['page'], evidence: [json('page', 'tokens', {}, [{ key: 'usage', id: G }])] })).prompt, /1234/);
   assert.match((await steps.card('Panel', { ids: ['page'], evidence: [json('page', 'name', { _id: G })] })).prompt, /Panel/);
+});
+
+test('a secret in the message of an error', async () => {
+  const failed = (code, message, change, more = {}) => bot().ask('save', 'POST /api/bot', 'Save').write('save', 30, { does: 'insert', rowIsNew: true, change }, { error: { code, message }, ...more }).answer('save', 500).last(['save']);
+  const duplicate = (key) => `E11000 duplicate key error collection: bot.guilds index: a_1 dup key: { ${key} }`;
+  for (const [code, message, change, left] of [
+    ['E11000', duplicate('apiToken: "tok "with" quote"'), { apiToken: 'tok "with" quote' }, /dup key: \{ apiToken: ••• \}/],
+    ['E11000', duplicate('guildId: "g1", bot.token: "tok, with: more"'), { guildId: 'g1' }, /guildId: "g1", bot\.token: ••• \}/],
+    ['E11000', duplicate('password: 5'), { password: 5 }, /password: ••• \}/],
+    ['CannotCreateField', 'Cannot create field \'x\' in element {apiToken: "tok-old"}', { $set: { 'apiToken.x': 1 } }, /\{apiToken: •••\}/],
+    ['ValidationError', 'Guild validation failed: password: Path `password` (`tok two`, length 7) is shorter than the minimum allowed length (12).', { password: 'tok two' }, /Path `password` \(`•••`/],
+    ['ValidationError', 'Guild validation failed: pin: Cast to Number failed for value "tok-99" (type string) at path "pin" for model "Guild"', { pin: 'tok-99' }, /failed for value "•••" \(type string\) at path "pin"/],
+    ['CastError', 'Cast to string failed for value "{ a: \'tok\' }" (type Object) at path "bot.token" for model "Guild"', { name: 'x' }, /failed for value "•••" \(type Object\)/],
+    ['ValidationError', 'Guild validation failed: bots.0.token: Path `token` is invalid (tok-www).', { bots: [{ token: 'tok-www' }] }, /is invalid \(•••\)/],
+    ['E11000', duplicate('tokens: "tok-multi"'), { $push: { tokens: 'tok-multi' } }, /tokens: ••• \}/],
+    ['ValidationError', 'Guild validation failed: tokens.0.value: no tok-in-list', { tokens: [{ value: 'tok-in-list' }] }, /value: no •••/],
+    ['E11000', duplicate('guildId: "g1"'), { guildId: 'g1' }, /\{ guildId: "g1" \}/],
+  ]) {
+    const { prompt, view } = await failed(code, message, change), said = JSON.stringify([prompt, view]);
+    assert.match(prompt, left);
+    assert.ok(!/tok[ -,]|key: 5|password: 5/.test(said), said);
+  }
+});
+
+test('an id beside the value that the document has otherwise: it is another document', async () => {
+  // Mongoose gives a field that a document lacks its default, so the page shows what no document that was read holds.
+  const page = (...docs) => bot().ask('page', 'GET /api').find('page', 6, docs).answer('page'), first = { _id: oid(G), guildId: 'g1', name: 'Ada' }, second = { _id: oid(H), guildId: 'g2', name: 'Bob', coins: 0, settings: { prefix: '!' } };
+  assert.doesNotMatch(source(await page(first, second).card('0', { ids: ['page'], evidence: [json('page', 'coins', { guildId: 'g1' })] })), /guilds/);
+  assert.doesNotMatch(source(await page(first, second).card('!', { ids: ['page'], evidence: [json('page', 'prefix', { guildId: 'g1' })] })), /guilds/);
+  assert.match(source(await page(first, second).card('0', { ids: ['page'], evidence: [json('page', 'coins', { guildId: 'g2' })] })), new RegExp(`_id = ${H}, coins field`));
+  assert.match(source(await page({ ...first, coins: 0 }, second).card('0', { ids: ['page'], evidence: [json('page', 'coins', { guildId: 'g1' })] })), new RegExp(`_id = ${G}, coins field`));
+  // A field of this name in another place of the document can be the one beside it.
+  const deep = { _id: oid(G), channelId: 'c1', welcome: { channelId: 'c2', text: 'Hi' } };
+  assert.match(source(await page(deep).card('Hi', { ids: ['page'], evidence: [json('page', 'text', { channelId: 'c2' })] })), /welcome\.text field/);
+  assert.match(source(await page(deep).card('Hi', { ids: ['page'], evidence: [json('page', 'text', { userId: 'c3' })] })), /welcome\.text field/);
 });

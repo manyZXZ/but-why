@@ -463,7 +463,7 @@ const healthy = {
     await app.event('guildCreate', { id: 'g99', name: 'New server' });
     await until(() => app.db.collection('guilds').findOne({ guildId: 'g99' }), 'the event');
     const page = await open(t, app, '/?guild=g99'), id = await app.idOf('guilds', { guildId: 'g99' });
-    // One member: without React, a single digit is only a strong match beside the name of its field.
+    // A page without React calls the single digit "Members", so it could also be a count that only the page makes.
     for (const [name, field, match] of [['members', 'memberCount', 'weak'], ['prefix', 'settings.prefix', 'strong']]) {
       const card = await ask(page, value(page, name));
       noCause(card, name);

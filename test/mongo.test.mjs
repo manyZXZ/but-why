@@ -230,11 +230,39 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
     assert.deepEqual(await read('values', 'large', 'after'), { value: '1' });
   });
 
-  for (const MONGODB of ['mongodb', 'mongodb-8']) test(`a script ends as soon as without the tool, and all that it did is told: ${MONGODB}`, async () => {
+  test('where the tool gets no connection of its own, it does not try for each write, and later events do not wait for it', async (t) => {
+    let isSilent = true, tries = 0;
+    const gate = net.createServer((socket) => {
+      const to = net.connect(mongo.port, '127.0.0.1');
+      let isOurs = false;
+      socket.on('data', (bytes) => {
+        if (!isOurs && bytes.includes('but-why')) [isOurs, tries] = [true, tries + 1];
+        if (!isOurs) to.write(bytes);
+        else if (!isSilent) socket.destroy();
+      });
+      to.on('data', (bytes) => { socket.write(bytes); });
+      for (const each of [socket, to]) each.on('error', () => {}).on('close', () => { socket.destroy(); to.destroy(); });
+    }).listen(0, '127.0.0.1');
+    await until(() => gate.listening);
+    t.after(() => { gate.close(); });
+    const { open, collector } = await start(t, `mongodb://127.0.0.1:${gate.address().port}/gate?directConnection=true`), told = () => collector.events.filter(({ t: type, does }) => type === 'docs' && does === 'update').length;
+    let count = 0;
+    const write = async () => { const from = performance.now(); await open('/coins?id=ada'); count++; await until(() => told() === count); return performance.now() - from; };
+    await open('/new?id=ada');
+    await write();                                           // waits for a connection that says nothing
+    for (let n = 0; n < 5; n++) assert.ok(await write() < 1_000, 'the next events wait too');
+    [isSilent, tries] = [false, 0];
+    for (const end = Date.now() + 2_500; Date.now() < end;) await write();
+    assert.ok(tries <= 3, `${tries} connections for ${count} writes`);
+  });
+
+  // `localhost` has two addresses, and the first one may lead nowhere.
+  for (const [MONGODB, host] of [['mongodb', '127.0.0.1'], ['mongodb', 'localhost'], ['mongodb-8', '127.0.0.1']]) test(`a script ends as soon as without the tool, and all that it did is told: ${MONGODB}, ${host}`, async () => {
+    await mongo.db(`short-${MONGODB}`).dropDatabase();
     const users = mongo.db(`short-${MONGODB}`).collection('users');
     await users.createIndex({ name: 1 }, { unique: true });
     await users.insertOne({ _id: 1, name: 'a', coins: 0 });
-    const run = async (options) => { const { coins, end } = await runScript('mongo-short.mjs', { env: { MONGODB, DATABASE_URL: mongo.url(`short-${MONGODB}`) }, ...options }); return { coins, ms: Date.now() - end }; };
+    const run = async (options) => { const { coins, end } = await runScript('mongo-short.mjs', { env: { MONGODB, DATABASE_URL: mongo.url(`short-${MONGODB}`).replace('127.0.0.1', host) }, ...options }); return { coins, ms: Date.now() - end }; };
     assert.equal((await run({})).coins, 1);
     let best = Infinity;                                      // a busy machine can be slow by itself
     for (let n = 0; n < 6 && best > 400; n++) {

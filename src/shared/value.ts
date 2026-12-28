@@ -67,7 +67,8 @@ export function isSecret(column: string): boolean {
 
 /** The same for a field in a document: `settings.token`, but also anything in `passwords`, and the `url` of a `webhook`. */
 export function isSecretPath(path: string): boolean {
-  const names = namesOn(path);
+  // A number called `tokens` is a count, but a list of that name has tokens in it.
+  const names = namesOn(path.replace(/(token|webhook)s(?=\[)/gi, '$1'));
   return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && !HARMLESS.test(name) && isSecret(`${names[i - 1]}_${name}`)));
 }
 

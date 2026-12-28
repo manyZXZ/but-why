@@ -4,6 +4,7 @@ import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, Obj
 import { markOf, onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
@@ -387,7 +388,7 @@ export class HistoryStore implements History {
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event) });
+        if (error) owner.errors.push({ ...error, ...(event.t === 'docs' && { message: safeMessage(error.message, event.writes) }), site, at, write: event.t === 'sql' ? await isSqlWrite(event) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event) });
       }
     }
   }
