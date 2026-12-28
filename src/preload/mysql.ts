@@ -446,14 +446,15 @@ function report(asked: Asked, { text, params }: Part, db: string, tx: string | n
 /** Null: none, or JavaScript has rounded it. */
 const idText = (id: unknown): string | null => (typeof id === 'string' && id !== '0' || typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? String(id) : null);
 
-/** How many rows were read, or stand as the statement says. MySQL counts a row it replaces twice, and one that was so already not at all. Null: it cannot be told. */
+/** How many rows were read, or stand as the statement says. A row that a new one met counts twice, as MySQL tells it, if it is another one now. Null: it cannot be told. */
 function countOf({ header, count }: Result, [verb = '']: string[], isUpsert: boolean): number | null {
   if (!header) return Number.isNaN(count) ? null : count;
   if (Number.isNaN(count) || !/^(?:insert|replace|update|delete|load|with)$/.test(verb)) return null;
   // "Rows matched: 1  Changed: 0", "Records: 3  Duplicates: 1", in the language of the server.
   const told = /\d+/.exec(header.info ?? '')?.[0], affected = header.affectedRows ?? null;
   if (verb === 'update' || verb === 'with') return told ? Number(told) : affected;
-  return verb === 'replace' || isUpsert ? Number(told ?? 1) : affected;
+  // An app can switch off that a row counts which was so already.
+  return isUpsert && affected === 0 ? Number(told ?? 1) : affected;
 }
 
 /** JSON, bits, places on a map and vectors; and what holds bytes instead of letters. */

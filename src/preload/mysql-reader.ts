@@ -129,16 +129,18 @@ class Mysql implements Questions {
       identity: [set.server_uuid ?? set.datadir, set.hostname, set.port].join(':'), columns: this.columns(parts, set, timeZone) };
   }
 
-  private async tables(ask: Ask, which: string, keep: number): Promise<{ rows: Row[]; views: Set<string>; triggers: Scalar[][] }> {
+  private async tables(ask: Ask, which: string, keep: number): Promise<{ rows: Row[]; views: Set<string>; unique: Set<string>; triggers: Scalar[][] }> {
     const rows = await ask(`select table_schema, table_name, ordinal_position, column_name, data_type, column_type, character_maximum_length, numeric_precision, numeric_scale,
       datetime_precision, column_key, extra, generation_expression, collation_name from information_schema.columns where table_schema ${which} order by table_schema, table_name, ordinal_position`, [], keep);
     const views = await ask(`select table_schema, table_name from information_schema.tables where table_type like '%VIEW%' and table_schema ${which}`, [], keep);
     const triggers = await ask(`select event_object_schema, event_object_table, event_manipulation from information_schema.triggers
       where action_timing = 'BEFORE' and event_object_schema ${which}`, [], keep);
-    return { rows: rows as Row[], views: new Set(views.map(([schema, table]) => idOf(String(schema), String(table)))), triggers };
+    const unique = await ask(`select distinct table_schema, table_name from information_schema.statistics where non_unique = 0 and index_name <> 'PRIMARY' and table_schema ${which}`, [], keep);
+    const idsOf = (tables: Scalar[][]): Set<string> => new Set(tables.map(([schema, table]) => idOf(String(schema), String(table))));
+    return { rows: rows as Row[], views: idsOf(views), unique: idsOf(unique), triggers };
   }
 
-  private columns({ rows, views, triggers }: Awaited<ReturnType<Mysql['tables']>>, set: Record<string, string | undefined>, timeZone: string | null): CatalogColumn[] {
+  private columns({ rows, views, unique, triggers }: Awaited<ReturnType<Mysql['tables']>>, set: Record<string, string | undefined>, timeZone: string | null): CatalogColumn[] {
     const modes = set.sql_mode ?? '', isStrict = /STRICT_(?:TRANS|ALL)_TABLES/.test(modes);
     const cutsTime = this.isMaria ? !modes.includes('TIME_ROUND_FRACTIONAL') : modes.includes('TIME_TRUNCATE_FRACTIONAL');
     // Without a strict mode MySQL changes what does not fit and says nothing, just as a trigger can.
@@ -147,9 +149,10 @@ class Mysql implements Questions {
       const id = idOf(String(schema), String(table)), bit = event === 'INSERT' ? BEFORE_INSERT : event === 'UPDATE' ? BEFORE_UPDATE : 0;
       changed.set(id, (changed.get(id) ?? 0) | bit);
     }
-    const ids = new Map<string, number>(), names = new Map<string, string[]>();
-    for (const [schema, table, , column] of rows) {
+    const ids = new Map<string, number>(), names = new Map<string, string[]>(), keyed = new Set<string>();
+    for (const [schema, table, , column, , , , , , , key] of rows) {
       const id = idOf(schema, table);
+      if (key === 'PRI') keyed.add(id);
       if (!ids.has(id)) ids.set(id, ids.size + 1);
       names.set(id, [...names.get(id) ?? [], column]);
     }
@@ -162,10 +165,11 @@ class Mysql implements Questions {
       this.values.set(idOf(schema, table, column), this.valueOf(row, type));
       if (primaryKey) this.keys.set(idOf(schema, table, column), comparedWith(row, type));
       return { tableId: ids.get(id)!, schema, table, columnId: Number(position), column, type, primaryKey, modifier,
-        generated: sourcesOf(expression, extra, column, names.get(id)!), view: views.has(id), triggered: (changed.get(id) ?? 0) | always,
+        generated: sourcesOf(expression, names.get(id)!), view: views.has(id), triggered: (changed.get(id) ?? 0) | always,
         // Several new rows are only numbered one by one where the server does not leave gaps, as in a cluster.
         ...(/\bauto_increment\b/i.test(extra) && (set.auto_increment_increment ?? '1') === '1' && { auto: true as const }),
-        ...(isAnyCase && !isTurkish && { anyCase: true as const }) };
+        ...(isAnyCase && !isTurkish && { anyCase: true as const }), ...(/\bon update\b/i.test(extra) && { onUpdate: true as const }),
+        ...(keyed.has(id) && !unique.has(id) && { onlyKey: true as const }) };
     });
   }
 
@@ -231,9 +235,8 @@ function comparedWith([, , , , dataType, columnType, , precision, scale]: Row, t
   return type === 'time' ? '$ = cast(? as time(6))' : '$ = ?';
 }
 
-/** The columns that this one is computed from. `ON UPDATE CURRENT_TIMESTAMP` writes it whenever another one changes. Null: only the app writes it. */
-function sourcesOf(expression: string | null, extra: string, column: string, all: string[]): string[] | null {
-  if (/\bon update\b/i.test(extra)) return all.filter((name) => name !== column);
+/** The columns that this one is computed from. Null: it is not. */
+function sourcesOf(expression: string | null, all: string[]): string[] | null {
   if (!expression) return null;
   const named = new Set([...expression.matchAll(/`((?:[^`]|``)+)`/g)].map(([, name]) => name!.replaceAll('``', '`').toLowerCase()));
   return all.filter((name) => named.has(name.toLowerCase()));

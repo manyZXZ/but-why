@@ -194,7 +194,7 @@ describe('on a real server', { skip: noMysql }, () => {
 
   test('how many rows stand as the statement says, and the number of a new one', async () => {
     const { sql } = await visit('/counts');
-    assert.deepEqual(sql.map(({ rowCount, newId }) => [rowCount, newId ?? null]), [[2, '1'], [1, null], [0, null], [1, null], [1, null], [2, null], [1, '1'], [1, '4'], [1, null], [null, null]]);
+    assert.deepEqual(sql.map(({ rowCount, newId }) => [rowCount, newId ?? null]), [[2, '1'], [1, null], [0, null], [2, null], [1, null], [3, null], [2, '1'], [1, '4'], [1, null], [null, null]]);
   });
 
   test('where a column comes from, only if that is sure', async () => {
