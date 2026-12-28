@@ -18,12 +18,12 @@ import { freePort } from '../support/postgres.mjs';
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const windows = process.platform === 'win32';
 
-let mongo, browser;
+let mongo, alone, browser;
 before(async () => {
   if (noMongo) return;
-  [mongo, browser] = await Promise.all([startMongo(), chromium.launch({ channel: 'chrome' })]);
+  [mongo, alone, browser] = await Promise.all([startMongo(), startMongo({ isAlone: true }), chromium.launch({ channel: 'chrome' })]);
 });
-after(() => Promise.all([browser?.close(), mongo?.stop()]));
+after(() => Promise.all([browser?.close(), mongo?.stop(), alone?.stop()]));
 
 // ---- The app
 
@@ -32,7 +32,7 @@ const answers = (port) => new Promise((resolve) => {
 });
 
 /** The bot and its panel with the packages of this set, a database of its own and a temp folder of its own, so that it finds no other collector. */
-async function startPanel(set, { watched = true } = {}) {
+async function startPanel(set, { watched = true, on = mongo } = {}) {
   const undo = [], stop = async () => { for (const step of undo.splice(0).reverse()) await step(); };
   const removeLater = (place) => undo.push(() => rm(place, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }));
   try {
@@ -42,7 +42,7 @@ async function startPanel(set, { watched = true } = {}) {
     removeLater(temp);
     const name = `panel_${set}${watched ? '' : '_alone'}`, [port, web] = await Promise.all([freePort(), freePort()]);
     const env = { ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8', NO_COLOR: '1',
-      MONGO_URL: mongo.url(name), PORT: String(port), WEB_PORT: String(web) };
+      MONGO_URL: on.url(name), PORT: String(port), WEB_PORT: String(web) };
     const child = watched ? startInTerminal(`"${process.execPath}" "${cli}" npm run dev`, { cwd: folder, env })
       : spawn('npm run dev', { cwd: folder, env, shell: true, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] });
     undo.push(() => stopTree(child));
@@ -60,8 +60,8 @@ async function startPanel(set, { watched = true } = {}) {
       assert.equal(found.length, 1, `one line with "// ${mark}"`);
       return found[0];
     };
-    const db = mongo.db(name);
-    return { site, stop, child, folder, env, port, web, db, lines, page: `http://localhost:${web}`,
+    const db = on.db(name);
+    return { site, stop, child, isAlone: on === alone, folder, env, port, web, db, lines, page: `http://localhost:${web}`,
       idOf: async (collection, filter) => String((await db.collection(collection).findOne(filter))._id),
       /** An event of Discord. What it writes belongs to no request. */
       event: (event, payload) => fetch(`http://127.0.0.1:${port}/gateway`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: event, payload }) }) };
@@ -325,8 +325,11 @@ const bugs = {
     await shows(page, 'members', '120');
     await app.event('guildDelete', { id: 'g15' });
     await until(async () => !(await app.db.collection('guilds').findOne({ guildId: 'g15' })), 'the event');
-    const card = await ask(page, value(page, 'members'));
-    assert.deepEqual([card.lines.at(-1), card.notes, card.causes], [['Then', `deleted, outside a request, ${app.site('WRITE:guildDelete')}`], [],
+    const card = await ask(page, value(page, 'members')), place = app.site('WRITE:guildDelete');
+    // The filter has only the `guildId`. Without a replica set nobody can ask any more which document that was, so the card does not say it for sure.
+    const [line, notes] = app.isAlone ? [['Written', `outside a request, ${app.site('WRITE:seed-guilds')}`], [`This document no longer exists. I saw a write to this collection but do not know which document: ${place}`]]
+      : [['Then', `deleted, outside a request, ${place}`], []];
+    assert.deepEqual([card.lines.at(-1), card.notes, card.causes], [line, notes,
       [['Likely cause: stale screen', 'The record was deleted after the page read this value. The screen still shows the old value.']]]);
   },
 
@@ -511,15 +514,19 @@ const healthy = {
   },
 };
 
+// Most people who install MongoDB on their own computer have it like this: no replica set, so no transactions, and the server does not tell what it held a moment ago.
+const { 'not saved: the transaction was aborted': _, ...withoutTransaction } = { ...bugs, ...healthy };
+
 const versions = [
   { set: 'mongoose9', names: ['MongoDB 7.9.0', 'Mongoose 9.13.7'], pages: { ...bugs, ...healthy } },
   { set: 'mongoose8', names: ['MongoDB 6.20.0', 'Mongoose 8.24.15'], pages: bugs },
+  { set: 'mongoose9', names: ['MongoDB 7.9.0', 'Mongoose 9.13.7'], isAlone: true, pages: withoutTransaction },
 ];
 
 describe('a bot with a web panel, started with npm run dev and concurrently', { concurrency: 2, skip: noMongo }, () => {
-  for (const { set, names, pages } of versions) describe(names.join(', '), { concurrency: 1 }, () => {
+  for (const { set, names, pages, isAlone = false } of versions) describe(`${names.join(', ')}${isAlone ? ', a server without a replica set and with a password' : ''}`, { concurrency: 1 }, () => {
     let app;
-    before(async () => { app = await startPanel(set); }, { timeout: 300_000 });
+    before(async () => { app = await startPanel(set, { on: isAlone ? alone : mongo }); }, { timeout: 300_000 });
     after(() => app?.stop());
 
     for (const [name, visit] of Object.entries(pages)) test(name, { timeout: 60_000 }, (t) => visit(t, app));
@@ -531,12 +538,12 @@ describe('a bot with a web panel, started with npm run dev and concurrently', { 
       assert.deepEqual(own(), ['but-why: will watch: MongoDB, Mongoose', `but-why: watching: ${names.join(', ')}`, 'but-why: ready: hold Alt on the page and click a value']);
     });
 
-    if (set === 'mongoose9') test('the app answers and prints the same as without the tool', { timeout: 60_000 }, async (t) => {
-      const alone = await startPanel(set, { watched: false });
-      t.after(() => alone.stop());
+    if (set === 'mongoose9' && !isAlone) test('the app answers and prints the same as without the tool', { timeout: 60_000 }, async (t) => {
+      const bare = await startPanel(set, { watched: false });
+      t.after(() => bare.stop());
       const printed = ({ lines }) => lines().filter((line) => line.startsWith('[bot] ') && !line.includes('but-why: '));
-      assert.deepEqual(await callAll(app), await callAll(alone));
-      assert.deepEqual(printed(app), printed(alone));
+      assert.deepEqual(await callAll(app), await callAll(bare));
+      assert.deepEqual(printed(app), printed(bare));
     });
 
     test('Ctrl+C ends the bot, the web side and the tool', { timeout: 60_000 }, async () => {
