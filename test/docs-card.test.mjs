@@ -23,10 +23,10 @@ function bot() {
       writes: [{ ...NOTHING, does: 'update', row: oid(id), rowIsNew: false, filter: doc(filter), change: doc(change), matched: 1, changed: 1, ...(elements && { elements: doc(elements) }), ...more }] }),
     write: (requestId, line, write, more) => docs(write.does, requestId, line, { writes: [{ ...NOTHING, ...write, filter: write.filter ? doc(write.filter) : null, change: write.change ? doc(write.change) : null }], ...more }),
     tx: (state, tx = 'tx1') => send({ t: 'tx', tx, state, savepoint: null }),
-    async card(text, { ids, evidence = [], now = text, lang = 'en', ...shown }) {
+    async card(text, { ids, evidence = [], now = text, lang = 'en', page = '/', ...shown }) {
       await store.add(events.splice(0), 'run1');
       const readNow = async () => (typeof now === 'object' && now !== null ? now : { stored: now === null ? null : String(now) });
-      const card = JSON.parse(JSON.stringify(await answerPage({ store, readNow, root: () => null }, 'card', { requestIds: ids, shown: shownAs(String(text), { evidence, ...shown }), label: null, page: '/', lang })));
+      const card = JSON.parse(JSON.stringify(await answerPage({ store, readNow, root: () => null }, 'card', { requestIds: ids, shown: shownAs(String(text), { evidence, ...shown }), label: null, page, lang })));
       return Object.assign(card, { view: cardView(card, lang, at + 5000) });
     },
     async last(ids, lang = 'en') {
@@ -257,4 +257,41 @@ test('a setting called otp hides a number too, but only in its own element', asy
     assert.doesNotMatch(JSON.stringify(card), /735129/);
     if (text === '123') assert.equal(card.text, text);
   }
+});
+
+// A link has the token without its name. Only what the query asked for tells what it is.
+const TOKEN = 'quiet-river-lamp', LINK = `/invite/${TOKEN}`;
+for (const [name, asked] of [
+  ['a filter', { inviteToken: TOKEN }],
+  ['$eq', { inviteToken: { $eq: TOKEN } }],
+  ['$in', { inviteToken: { $in: [TOKEN, 'another-one'] } }],
+  ['$and and $or', { $and: [{ open: true }, { $or: [{ code: 'x1' }, { inviteToken: TOKEN }] }] }],
+  ['a field of a subdocument', { 'invite.token': TOKEN }],
+  ['an element of a list', { invites: { $elemMatch: { token: TOKEN } } }],
+  ['a list of tokens', { tokens: TOKEN }],
+]) test(`a token from a link stays out of the card: ${name}`, async () => {
+  const open = (found, more) => bot().ask('page', `GET /api${LINK}`).find('page', 6, found, { asked: [doc(asked)], ...more }).answer('page');
+  const hides = (answer) => assert.ok(!JSON.stringify(answer).includes('quiet-river'), JSON.stringify(answer));
+  // Nothing came back, the app left the field out, and the database refused it.
+  hides(await open([]).card('404', { ids: ['page'], page: LINK }));
+  hides(await open([{ _id: oid(G), coins: 50 }], { shape: 'part' }).card('50', { ids: ['page'], page: LINK, evidence: [json('page', 'coins', { _id: G })] }));
+  hides(await bot().ask('page', `POST /api${LINK}`, 'Join').find('page', 6, [], { asked: [doc(asked)], error: { code: '50', message: 'time is over' } }).answer('page', 500).last(['page']));
+});
+
+test('a token in the filter of a write, or one that the request has just made, stays out of the card', async () => {
+  for (const write of [{ does: 'update', filter: { inviteToken: TOKEN }, change: { $inc: { uses: 1 } }, matched: 0, changed: 0 }, { does: 'delete', filter: { inviteToken: TOKEN }, removed: 0 },
+    { does: 'insert', row: oid(H), rowIsNew: true, change: { _id: oid(H), inviteToken: TOKEN } }, { does: 'update', row: oid(H), rowIsNew: false, filter: { _id: oid(H) }, change: { $set: { inviteToken: TOKEN } }, matched: 1, changed: 1 }]) {
+    const last = await bot().ask('page', `POST /api${LINK}`, 'Join').write('page', 6, write).answer('page', 404).last(['page']);
+    assert.ok(!JSON.stringify(last).includes('quiet-river'), JSON.stringify(last));
+  }
+});
+
+test('what a filter asks for beside a secret stays readable', async () => {
+  for (const [asked, path] of [[{ key: 'theme' }, '/settings/theme'], [{ inviteToken: { $type: 'string' } }, '/string'], [{ inviteToken: { $exists: true } }, '/true'], [{ sessionId: 120 }, '/visits/120'],
+    [{ tokens: 1234 }, '/used/1234'], [{ guildId: 'g20', token: 'ab' }, '/guilds/g20/ab']]) {
+    const card = await bot().ask('page', `GET ${path}`).find('page', 6, [{ _id: oid(G), coins: 50 }], { asked: [doc(asked)] }).card('50', { ids: ['page'], page: path, evidence: [json('page', 'coins', { _id: G })] });
+    assert.equal(card.page, path);
+  }
+  const keys = await bot().ask('page', `GET ${LINK}`).find('page', 6, [], { asked: [doc({ 'apiKeys.key': TOKEN })] }).card('404', { ids: ['page'], page: LINK });
+  assert.equal(keys.page, '/invite/•••');
 });

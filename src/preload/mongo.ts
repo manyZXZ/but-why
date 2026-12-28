@@ -103,8 +103,8 @@ function finish(mine: Running): void {
 }
 
 function tell(part: Told, { client, require, call, transaction, isInside }: Running, flight: Flight | null, isAgain: boolean): void {
-  const { database, collection, does, writes, docs, shape, truncated, error } = part, db = databaseOf(client, require, database);
-  const event: DocsEvent = { t: 'docs', ...originOf(call), at: tick(), db, tx: isInside ? idOf(transaction!) : null, database, collection, does, writes, docs, shape, truncated, error };
+  const { database, collection, does, writes, asked, docs, shape, truncated, error } = part, db = databaseOf(client, require, database);
+  const event: DocsEvent = { t: 'docs', ...originOf(call), at: tick(), db, tx: isInside ? idOf(transaction!) : null, database, collection, does, writes, ...(asked && { asked }), docs, shape, truncated, error };
   if (!writes.length) return send(event);
   const moment = noteWrite(db, part, isInside ? transaction : null, flight);
   // The answer to a second try may tell the time of another write.

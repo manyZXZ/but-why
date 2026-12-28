@@ -81,7 +81,7 @@ export function tablesOf(catalog: Catalog): Tables {
 
 /** `key` alone is a word of SQL, and the name of a setting. `session_id = 120` is the number of a row, which stands in many texts by chance. */
 export const isSecretWord = (name: string): boolean => isSecret(name) && !/^(?:key|anahtar)s?$/i.test(name);
-const isRowNumber = (column: string, value: string): boolean => /(?:key|id|anahtar)$/i.test(column) && /^\d{1,3}$/.test(value);
+export const isRowNumber = (column: string, value: string): boolean => /(?:key|id|anahtar)$/i.test(column) && /^\d{1,3}$/.test(value);
 
 /** A filter can be the only place where the token in a link has a name. */
 function rememberFilters(query: Query, secrets: Set<string>): void {

@@ -25,6 +25,7 @@ export interface DocWrite {
 export interface DocsEvent extends Seen { t: 'docs'; db: string; tx: string | null; database: string; collection: string;
   does: string;                                              // the command: find, aggregate, distinct, count, insert, update, delete, findAndModify, bulkWrite
   writes: DocWrite[];
+  asked?: DocValue[];                                        // the filters of a read, only to know the secrets in them
   docs: DocValue[];                                          // the documents that came back, 200 at most
   shape: 'whole' | 'part' | 'computed';                      // part: a projection has left fields out. computed: a field may be no field of the database, as after `aggregate`
   truncated: boolean; error: Failure | null; stack?: Place[] }

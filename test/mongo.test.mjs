@@ -155,6 +155,13 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
       assert.deepEqual(large, { doc: { _id: 'large', list: omitted, after: 1 } });
     });
 
+    test('a read tells what it asked for', async () => {
+      const { docs } = await visit(apps.mongodb, '/asked');
+      const token = { inviteToken: 'quiet-river-lamp' };
+      assert.deepEqual(docs.map(({ does, asked }) => [does, asked]), [['find', [{ doc: token }]], ['find', [{ doc: { ...token, _id: { doc: { $in: { omitted: true } } } } }]], ['find', undefined],
+        ['aggregate', [{ doc: token }, { doc: { open: true } }]], ['aggregate', [{ doc: token }]], ['count', undefined], ['distinct', [{ doc: token }]]]);
+    });
+
     test('300 documents: 200 are kept, and so are 200 writes', async () => {
       const { json, docs } = await visit(apps.mongodb, '/many');
       assert.deepEqual([json, docs.map(words)], [300, ['find numbers | 101 whole', 'find numbers | 99 and more whole']]);

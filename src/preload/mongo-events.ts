@@ -3,7 +3,7 @@ import type { DocsEvent, DocValue, DocWrite } from '../shared/docs.js';
 import type { Failure } from '../shared/protocol.js';
 import { budget, documentAt, elementsOf, fieldOf, fieldsOf, isDocument, isList, isSame, isScalar, isText, isYes, numberOf, textOf, valueOf, type Budget, type Raw } from './bson.js';
 
-type Known = Pick<DocsEvent, 'database' | 'collection' | 'does' | 'writes' | 'docs' | 'shape' | 'truncated' | 'error'>;
+type Known = Pick<DocsEvent, 'database' | 'collection' | 'does' | 'writes' | 'asked' | 'docs' | 'shape' | 'truncated' | 'error'>;
 /** A write whose row is not known. `touched`: the fields that it can have changed, null: any but `keeps`. */
 export interface Wanted { filter: Raw; touched: string[] | null; keeps: string[] }
 export interface Told extends Known {
@@ -63,19 +63,25 @@ export function told(name: string, sent: Buffer[], got: Buffer | null, failed: F
   if (!collection || fields.has('explain')) return [];       // the whole database, as for `$currentOp`
   switch (name) {
     case 'getMore': return [readOf(base, answer, room)];
-    case 'find': return [readOf({ ...base, shape: shapeOf(fields.get('projection')) }, answer, room)];
+    case 'find': return [readOf({ ...base, ...askedIn(fields.get('filter')), shape: shapeOf(fields.get('projection')) }, answer, room)];
     case 'aggregate': return aggregateOf(base, fields, answer, room);
     case 'count': {
       const n = answer && numberOf(answer.fields.get('n'));
-      return [{ ...base, docs: n === null ? [] : [{ doc: { n } }] }];
+      return [{ ...base, ...askedIn(fields.get('query')), docs: n === null ? [] : [{ doc: { n } }] }];
     }
     case 'distinct': {
       const key = textOf(fields.get('key')) ?? '', values = answer ? elementsOf(answer.fields.get('values')) : [], left = budget();
-      return [{ ...base, docs: values.slice(0, MOST).map((value) => ({ doc: { [key]: valueOf(value, left) } })), truncated: values.length > MOST }];
+      return [{ ...base, ...askedIn(fields.get('query')), docs: values.slice(0, MOST).map((value) => ({ doc: { [key]: valueOf(value, left) } })), truncated: values.length > MOST }];
     }
     case 'insert': case 'update': case 'delete': return eventsOf(base, writesOf(name, command, answer), answer, failed, inTransaction);
     default: return modifyOf(base, command, answer, failed);
   }
+}
+
+/** A long list in a filter, as of ids, is left out: nobody looks for a secret in it. */
+function askedIn(...filters: (Raw | undefined)[]): Pick<Told, 'asked'> {
+  const left = budget(MOST), asked = filters.filter(isDocument).filter((filter) => !fieldsOf(filter).next().done).map((filter) => valueOf(filter, left));
+  return asked.length ? { asked } : {};
 }
 
 function readOf(base: Told, answer: Answer | null, room: number): Told {
@@ -107,7 +113,7 @@ function aggregateOf(base: Told, fields: Map<string, Raw>, answer: Answer | null
     const own = name === '$project' ? shapeOf(value) : ['$match', '$sort', '$limit', '$skip', '$sample'].includes(name) ? 'whole' : 'computed';
     if (own !== 'whole' && shape !== 'computed') shape = own;
   }
-  return [readOf({ ...base, shape }, answer, room)];
+  return [readOf({ ...base, ...askedIn(...stages.flatMap((stage) => (stage?.[0] === '$match' ? [stage[1]] : []))), shape }, answer, room)];
 }
 
 // ---- writes

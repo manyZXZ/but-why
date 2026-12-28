@@ -1,19 +1,38 @@
-import type { DocValue, DocWrite } from '../shared/docs.js';
+import type { DocsEvent, DocValue, DocWrite } from '../shared/docs.js';
 import { HIDDEN } from '../shared/sentences.js';
 import { isSecretPath } from '../shared/value.js';
+import { isRowNumber } from './cells.js';
 
 /** Also for a path with a place in a list, `bots.0.token`. isText: under a name like `tokens` a text is one of them, and a number their count. */
 const isSecretField = (path: string, isText = false): boolean => isSecretPath(`${path.replace(/\.(?:\d+|\$[^.]*)(?=\.|$)/g, '[#]')}${isText ? '[#]' : ''}`);
 
+/** `{ token: { $type: 'string' } }`: words of the query language. */
+const WORDS = new Set(['$type', '$options', '$comment', '$jsonSchema']);
+
 /** The texts of all values in secret fields, wherever they are in a filter or a change. */
-function secretsIn(value: DocValue | null | undefined, names: string[] = []): string[] {
+function secretsIn(value: DocValue | null | undefined, names: string[] = [], isMeant: (path: string, isText: boolean, text: string) => boolean = isSecretField): string[] {
   if (value === null || value === undefined || typeof value === 'boolean') return [];
   if (typeof value === 'object') {
-    if ('doc' in value) return Object.entries(value.doc).flatMap(([name, inner]) => secretsIn(inner, name.startsWith('$') ? names : [...names, name]));
-    if ('list' in value) return value.list.flatMap((inner, at) => secretsIn(inner, [...names, String(at)]));
+    if ('doc' in value) return Object.entries(value.doc).flatMap(([name, inner]) => (WORDS.has(name) ? [] : secretsIn(inner, name.startsWith('$') ? names : [...names, name], isMeant)));
+    if ('list' in value) return value.list.flatMap((inner, at) => secretsIn(inner, [...names, String(at)], isMeant));
     if ('omitted' in value) return [];
   }
-  return names.length && isSecretField(names.join('.'), typeof value === 'string') ? [String(typeof value === 'object' ? value.as : value)] : [];
+  const text = String(typeof value === 'object' ? value.as : value);
+  return names.length && isMeant(names.join('.'), typeof value === 'string', text) ? [text] : [];
+}
+
+/** `key` alone is the name of a setting, `apiKeys.key` is not. */
+function isNamedSecret(path: string, isText?: boolean): boolean {
+  const outer = path.replace(/(?:^|\.)(?:key|anahtar)s?$/i, '');
+  return outer !== '' && isSecretField(outer, isText);
+}
+
+/** What the operation tells of secrets: a token from a link has a name only in the filter, and maybe no document has come back. */
+export function rememberSecrets({ writes, asked = [] }: DocsEvent, secrets: Set<string>): void {
+  for (const part of [...asked, ...writes.flatMap(({ filter, change }) => [filter, change])]) for (const text of secretsIn(part, [], (path, isText, text) => isNamedSecret(path, isText) && !isRowNumber(path, text))) {
+    if (secrets.size >= 100) return;
+    if (text.length >= 3 && text.length <= 2000) secrets.add(text);
+  }
 }
 
 /** One or two letters are also a part of other words. */

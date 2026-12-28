@@ -20,6 +20,16 @@ const routes = {
   '/coins': async (id) => (await users.updateOne({ name: id }, { $inc: { coins: 1 } })).modifiedCount,
   '/new': async (id) => (await users.insertOne({ _id: `the id of ${id}`, name: id, coins: 0 })).acknowledged,
   '/many': async () => (await numbers.find().toArray()).length,
+  '/asked': async () => {
+    const invites = db.collection('invites'), token = { inviteToken: 'quiet-river-lamp' };
+    await invites.findOne(token);
+    await invites.find({ ...token, _id: { $in: Array.from({ length: 300 }, (_, n) => n) } }).toArray();
+    await invites.find().toArray();
+    await invites.aggregate([{ $match: token }, { $sort: { _id: 1 } }, { $match: { open: true } }]).toArray();
+    await invites.countDocuments(token);
+    await invites.estimatedDocumentCount();
+    return await invites.distinct('name', token);
+  },
   '/more than 200 writes': async () => (await db.collection('many').insertMany(Array.from({ length: 201 }, (_, n) => ({ _id: n })))).insertedCount,
 
   '/values': async () => {
