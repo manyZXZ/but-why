@@ -6,7 +6,7 @@ import { bufferOf, documentAt, elementsOf, fieldsOf, numberOf, textOf } from './
 import { originOf, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send, sendLater } from './link.js';
-import { callNow, inRequest } from './mongo-call.js';
+import { callNow, enterCall, inRequest, leaveCall } from './mongo-call.js';
 import { told, type Opened, type Told } from './mongo-events.js';
 import { databaseOf, findRows, type Client } from './mongo-reader.js';
 import { noteWrite, writeBegins, writeEnds, type Flight } from './mongo-rows.js';
@@ -57,8 +57,12 @@ export function watchOperation(client: object, operation: object, require: NodeJ
     enter: () => {
       before = running.getStore();
       running.enterWith(mine);
+      enterCall(call);                                       // an operation can consist of others
     },
-    leave: () => { running.enterWith(before); },
+    leave: () => {
+      leaveCall();
+      running.enterWith(before);
+    },
     failed: (error) => { mine.error = error; },
     done: () => { quietly(() => finish(mine)); },
   };

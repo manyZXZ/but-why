@@ -74,7 +74,7 @@ export function patchSource(file: string, source: string): { text: string; libra
   }
   const own = mongo.find(({ file }) => file.test(path));
   if (own) {
-    text = own.needs.reduce((all, { find, put }) => all.replace(find, put), text);
+    text = [...own.needs, ...(own.more ?? [])].reduce((all, { find, put }) => all.replace(find, put), text);
     libraries.add(own.name);
   }
   if (path.endsWith('/[turbopack]_runtime.js')) text = text.replace(hotUpdate.find, hotUpdate.put);

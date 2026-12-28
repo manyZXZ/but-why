@@ -5,9 +5,9 @@ import { quietly } from './guard.js';
 import { watchHttp } from './http.js';
 import { send } from './link.js';
 import { installLoader, type Loaded } from './loader.js';
-import { callNow, enterCall, leaveCall } from './mongo-call.js';
+import { callMade, leaveCall, madeNow, runsNow } from './mongo-call.js';
 import { cursorGoesOn, cursorMade, cursorOpens, messageGot, messageSent, watchOperation } from './mongo.js';
-import { callOf, documentRefused, goesOn, madeNow, queryRefused, runsNow, waitsNow } from './mongoose.js';
+import { documentRefused, goesOn, queryRefused, waitsNow } from './mongoose.js';
 import { watchClient, watchPool } from './pg.js';
 import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
 import { watchConnection } from './reader.js';
@@ -64,10 +64,10 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
     mongoCursor: (cursor) => { quietly(() => cursorMade(cursor)); },
     mongoOpens: (cursor) => { quietly(() => cursorOpens(cursor)); },
     mongoMore: (cursor, operation) => { quietly(() => cursorGoesOn(cursor, operation)); },
-    mongooseMade: (object) => { quietly(() => madeNow(object)); },
-    mongooseCall: () => quietly(callNow),
-    mongooseIn: (object) => { quietly(() => runsNow(object)); },
-    mongooseOut: () => { quietly(leaveCall); },
+    mongoMade: (object) => { quietly(() => madeNow(object)); },
+    mongoCall: () => quietly(callMade),
+    mongoIn: (object) => { quietly(() => runsNow(object)); },
+    mongoOut: () => { quietly(leaveCall); },
     mongooseWaits: (args) => { quietly(() => waitsNow(args)); },
     mongooseGoesOn: (args) => { quietly(() => goesOn(args)); },
     mongooseRefused: (document, error) => { quietly(() => documentRefused(document as Parameters<typeof documentRefused>[0], error)); },
