@@ -30,7 +30,8 @@ export interface CatalogColumn { tableId: number; schema: string; table: string;
   generated: string[] | null;                                // GENERATED ALWAYS AS (…): the columns it is computed from
   view: boolean;                                             // of the table: it is a view
   triggered: number;                                         // of the table: what a trigger can change or stop before it happens to a row, added up: 4 insert, 8 delete, 16 update
-  auto?: true }                                              // MySQL and SQLite number new rows by this column, see `newId` of an SqlEvent
+  auto?: true;                                               // MySQL and SQLite number new rows by this column, see `newId` of an SqlEvent
+  anyCase?: true }                                           // to the database a text in other letters is the same one, like `A` and `a`
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   dialect?: Dialect;
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
@@ -70,6 +71,7 @@ export type Answer = { id: string } & ({ value: string | null } | { gone: true }
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
+  mysql(kind: 'connection' | 'pool' | 'cluster' | 'statement', Class: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
   prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries

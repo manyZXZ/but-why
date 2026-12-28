@@ -335,7 +335,7 @@ function statementsOf(text: string): string[] {
   return statements.filter((statement) => statement.trim());
 }
 
-const failureOf = (error: unknown): Failure => {
+export const failureOf = (error: unknown): Failure => {
   const { code, message } = error as { code?: unknown; message?: unknown };
   return { code: typeof code === 'string' ? code : null, message: String(message || code || error) };
 };
@@ -368,7 +368,7 @@ function readsUtc(type = 0, parser?: Parser): boolean {
 }
 
 /** `utc`: the text of a date is in UTC, not in local time. */
-function stored(value: unknown, type = 0, utc = false): Stored {
+export function stored(value: unknown, type = 0, utc = false): Stored {
   if (value === null || value === undefined) return null;
   if (isLeftOut(type)) return { omitted: true };
   if (typeof value === 'string') return value.length > MAX_TEXT ? { omitted: true } : value;
@@ -393,7 +393,7 @@ function zoneOf(offset: number): string {
 }
 
 /** A date as `pg` sends it to Postgres: in local time, or in UTC for an app that has set `parseInputDatesAsUTC`. A list may hold hundreds, and the app waits. */
-function dateText(date: Date, utc: boolean): string {
+export function dateText(date: Date, utc: boolean): string {
   const year = utc ? date.getUTCFullYear() : date.getFullYear();
   const [month, day, hours, minutes, seconds, offset] = utc
     ? [date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), 0] as const
