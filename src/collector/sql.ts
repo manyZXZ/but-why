@@ -1,7 +1,7 @@
 import { parse } from 'libpg-query';
 import type { ColumnRef, DeleteStmt, InsertStmt, Node, RangeVar, ReturningClause, SelectStmt, UpdateStmt, WithClause } from 'libpg-query';
 import type { Scalar, SqlEvent, Stored } from '../shared/protocol.js';
-import { readOther } from './sql-other.js';
+import { fewer, readOther } from './sql-other.js';
 import { amountOf } from './stored.js';
 
 export interface TableRef { schema: string | null; table: string }                     // schema null: the search path decides
@@ -79,9 +79,13 @@ class Reader {
 
   private select(select: SelectStmt, outer: Ctes): Statement {
     const ctes = this.with(select.withClause, outer);
-    const halves = [select.larg, select.rarg].flatMap((half) => half ? this.select(half, ctes).sources : []);
+    const halves: SelectStmt[] = [];
+    let one: SelectStmt | undefined = select;
+    // Each UNION holds all those before it on its left, and there can be thousands.
+    for (; one?.rarg && (one === select || !one.withClause); one = one.larg) halves.unshift(one.rarg);
+    if (one && one !== select) halves.unshift(one);
     const from = this.from(select.fromClause ?? [], ctes);
-    return { verb: 'select', ...from, sources: [...from.sources, ...halves], equalities: this.equalities(select.whereClause) };
+    return { verb: 'select', ...from, sources: fewer([...from.sources, ...halves.flatMap((half) => this.select(half, ctes).sources)]), equalities: this.equalities(select.whereClause) };
   }
 
   private update(update: UpdateStmt, outer: Ctes): Write {
@@ -133,15 +137,16 @@ class Reader {
 
   /** Reads WITH: its writes go to `inWith`, the names it makes known are returned. */
   private with(clause: WithClause | undefined, outer: Ctes): Ctes {
+    if (!clause) return outer;
     const ctes = new Map(outer);
-    for (const item of clause?.ctes ?? []) {
+    for (const item of clause.ctes ?? []) {
       const { ctename, ctequery } = part(item, 'CommonTableExpr') ?? {};
       if (!ctename) continue;
-      if (clause?.recursive) ctes.set(ctename, []);
+      if (clause.recursive) ctes.set(ctename, []);
       const inner = this.statement(ctequery, ctes);
       const written = inner !== null && isWrite(inner);
       if (written) this.inWith.push(inner);
-      ctes.set(ctename, (inner?.sources ?? []).map((source) => ({ ...source, written: written || source.written })));
+      ctes.set(ctename, fewer((inner?.sources ?? []).map((source) => ({ ...source, written: written || source.written }))));
     }
     return ctes;
   }

@@ -388,6 +388,17 @@ test('writes in WITH and in several statements: seen, not counted', async () => 
   const two = await run("UPDATE users SET coins = 6 WHERE id = 'u1'; DELETE FROM items WHERE id = 7", [], { count: null });
   assert.deepEqual([two.writes, two.tableWrites.map(({ table, rows, key }) => [table.table, rows, key])], [[], [['users', null, { id: 'u1' }], ['items', null, { id: '7' }]]]);
 });
+test('queries in WITH that each use the one before twice do not take longer and longer', async () => {
+  const twice = (first) => `WITH w0 AS (${first}), ${Array.from({ length: 60 }, (_, index) => `w${index + 1} AS (SELECT a.* FROM w${index} a, w${index} b)`).join(', ')} SELECT * FROM w60`;
+  for (const [first, isWritten] of [['SELECT id, name FROM users', false], ['UPDATE users SET coins = 5 RETURNING id, name', true]]) {
+    const { reads } = await run(twice(first), [], { columns: 'users.id, users.name', rows: [['u1', 'Ada']] });
+    assert.deepEqual(reads.map(({ cell, value, fromWrite }) => [cell.key, cell.column, value, fromWrite]), [[null, 'id', 'u1', isWritten], [null, 'name', 'Ada', isWritten]]);
+  }
+});
+test('thousands of queries with UNION', async () => {
+  const text = `${'SELECT id, name FROM users UNION ALL '.repeat(5_000)}(WITH x AS (SELECT * FROM items) SELECT id, name FROM x)`;
+  assert.deepEqual(read(await run(text, [], { columns: 'users.id, users.name', rows: [['u1', 'Ada']] })), [['users.null.id', 'u1'], ['users.null.name', 'Ada']]);
+});
 test('a write that takes its rows from WITH is counted itself', async () => {
   const changes = await run('WITH gone AS (DELETE FROM items RETURNING name) INSERT INTO logs SELECT name FROM gone', [], { count: 3 });
   assert.deepEqual(toTable(changes).map(({ table, rows }) => [table, rows]), [['items', null], ['logs', 3]]);

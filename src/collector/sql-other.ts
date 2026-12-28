@@ -664,12 +664,12 @@ class Reader {
 
 const isGiven = (term: Term): term is Given => typeof term === 'object' && 'casts' in term;
 
-/** At most two of each. */
-function fewer(sources: Source[]): Source[] {
+/** At most two of each: a query can use another one twice, that one a third one twice, and so on. */
+export function fewer(sources: Source[]): Source[] {
   const seen = new Map<string, number>();
   if (sources.length < 3) return sources;
-  return sources.filter(({ schema, table, mixed }) => {
-    const name = JSON.stringify([schema, table, mixed]), count = (seen.get(name) ?? 0) + 1;
+  return sources.filter(({ schema, table, written, mixed }) => {
+    const name = JSON.stringify([schema, table, written, mixed]), count = (seen.get(name) ?? 0) + 1;
     seen.set(name, count);
     return count <= 2;
   });
