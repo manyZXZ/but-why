@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
@@ -50,11 +51,11 @@ export function placeOf(db: Database, options: Options): Place {
   return { db: place.db, used: () => place.used(), changed: (text) => place.changed(text, askOf(Class, db), !options.verbose), closed: () => {} };
 }
 
-/** `id` is another one when the file was deleted and made again. Null: SQLite has it from somewhere else. */
+/** `id` is another one when the file was deleted and made again. It comes to the page, which need not know where the file lies. Null: SQLite has it from somewhere else. */
 function fileOf(name: string): { path: string; id: string } | null {
   try {
     const file = realpathSync.native(path.resolve(name)), { ino, birthtimeNs } = statSync(file, { bigint: true });
-    return { path: file, id: `${file}:${ino}:${birthtimeNs}` };
+    return { path: file, id: `${path.basename(file)}:${hash('sha256', `${file}:${ino}:${birthtimeNs}`).slice(0, 16)}` };
   } catch {
     return null;
   }

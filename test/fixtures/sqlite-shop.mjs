@@ -1,0 +1,62 @@
+// A shop with the mistakes that the tool explains. LIBRARY: 'plain' for better-sqlite3 alone, or 'drizzle'. "// <library> <name>" marks a line.
+import http from 'node:http';
+import { setTimeout } from 'node:timers/promises';
+import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+const { DATABASE_FILE, LIBRARY, PORT } = process.env, client = new Database(DATABASE_FILE);
+client.exec(`create table users (id text primary key, email text unique, coins integer not null check (coins >= 0), vip integer not null default 0, joined integer not null);
+  insert into users values ('u1', 'ada@x.y', 50, 0, 1798362000), ('u2', 'bob@x.y', 70, 1, 1798362000)`);
+const users = sqliteTable('users', { id: text().primaryKey(), email: text(), coins: integer().notNull(), vip: integer({ mode: 'boolean' }).notNull(), joined: integer({ mode: 'timestamp' }).notNull() });
+const db = drizzle(client);
+
+const plain = {
+  me: () => client.prepare('select id, email, coins, vip, joined from users where id = ?').get('u1'), // plain me
+  coins: () => client.prepare('select coins from users where id = ?').pluck().get('u1'), // plain coins
+  set: (coins) => client.prepare('update users set coins = ? where id = ?').run(coins, 'u1'), // plain set
+  add: (n) => client.prepare('update users set coins = coins + ? where id = ?').run(n, 'u1'), // plain add
+  setNobody: () => client.prepare('update users set coins = ? where id = ?').run(5, 'nobody'), // plain setNobody
+  email: () => client.prepare('update users set email = ? where id = ?').run('bob@x.y', 'u1'), // plain email
+  vip: (vip) => client.prepare('update users set vip = ? where id = ?').run(Number(vip), 'u1'), // plain vip
+  joined: () => client.prepare('update users set joined = ? where id = ?').run(1_798_448_400, 'u1'), // plain joined
+  back: () => client.transaction(() => { plain.set(1); throw new Error('no money'); })(), // plain back
+};
+const withDrizzle = {
+  me: async () => (await db.select().from(users).where(eq(users.id, 'u1')))[0], // drizzle me
+  coins: async () => (await db.select({ coins: users.coins }).from(users).where(eq(users.id, 'u1')))[0].coins, // drizzle coins
+  set: (coins) => db.update(users).set({ coins }).where(eq(users.id, 'u1')).run(), // drizzle set
+  add: (n) => client.prepare('update users set coins = coins + ? where id = ?').run(n, 'u1'), // drizzle add
+  setNobody: async () => { await db.update(users).set({ coins: 5 }).where(eq(users.id, 'nobody')); }, // drizzle setNobody
+  email: async () => { await db.update(users).set({ email: 'bob@x.y' }).where(eq(users.id, 'u1')); }, // drizzle email
+  vip: (vip) => db.update(users).set({ vip }).where(eq(users.id, 'u1')).run(), // drizzle vip
+  joined: () => db.update(users).set({ joined: new Date(1_798_448_400_000) }).where(eq(users.id, 'u1')).run(), // drizzle joined
+  back: () => db.transaction((tx) => { tx.update(users).set({ coins: 1 }).where(eq(users.id, 'u1')).run(); throw new Error('no money'); }), // drizzle back
+};
+const use = LIBRARY === 'drizzle' ? withDrizzle : plain;
+
+const routes = {
+  'GET /me': () => use.me(),
+  'POST /daily': async () => { await use.add(100); },
+  'POST /buy': async () => {
+    const coins = await use.coins();
+    await setTimeout(900);                                   // the payment
+    await use.set(coins - 30);
+  },
+  'POST /nobody': () => use.setNobody(),
+  'POST /email': () => use.email(),
+  'POST /back': () => { try { use.back(); } catch {} },
+  'POST /vip': () => use.vip(true),
+  'POST /joined': () => use.joined(),
+  // Another program, or somebody at a console: the tool sees nothing of it.
+  'POST /elsewhere': () => { const own = new Database(DATABASE_FILE); own.prepare("update users set coins = 7 where id = 'u1'").run(); own.close(); },
+};
+
+http.createServer(async (request, response) => {
+  try {
+    response.end(JSON.stringify(await routes[`${request.method} ${request.url}`]() ?? null));
+  } catch (error) {
+    response.writeHead(500).end(String(error));
+  }
+}).listen(Number(PORT), 'localhost');
