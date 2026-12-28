@@ -48,24 +48,26 @@ const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` 
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
 // postgres.js, versions 3 and 4. A client takes its options before anything else, and each transaction in it has a handler of its own for its queries.
-const postgresBorn = patch(/(this \. tagged = )(Array \. isArray \( ([\w$]+) \) && Array \. isArray \( \3 \. raw \))/,
+const postgresBorn = patch(/(this \. tagged = )(Array \. isArray \( ([\w$]+) \) && Array \. isArray \( \3 \. raw \)(?= [;,]? this \.|$)|Array \. isArray \( ([\w$]+) \. raw \)(?= [;,]? this \. strings = \4 [;,]? this \. args = [\w$]+ [;,]? this \. handler =))/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.born(this), $2)', 'tagged');
 const postgresMade = patch(/(([\w$]+) \. no_subscribe)(?= \|\| [^;]{0,200}?\( ([\w$]+) , \{ \.\.\. \2\b)/,
   '(globalThis.__BUT_WHY__?.postgresJs.made($3, $2), $1)', 'no_subscribe');
-const postgresSql = patch(/(function\s+[\w$]+ \( ([\w$]+) \) \{ (?:return\s+)?\2 \. debug = )(([\w$]+) \. debug)(?= [;,]? (?:Object \. entries \( \4 \. types \)|\2 \. options = \4\b))/,
+const postgresSql = patch(/(function\s+[\w$]+ \( ([\w$]+)(?: , [\w$]+)? \) \{ (?:return\s+)?\2 \. debug = )(([\w$]+) \. debug)(?= [;,]? (?:Object \. entries \( \4 \. types \)|\2 \. options = \4\b))/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.sql($2, $4), $3)', 'no_subscribe');
 // The text of `sql.file`: in version 3 its handler is one without options, version 4 copies them.
 const postgresFile = patch(/(([\w$]+) \. strings = \[ [\w$]+ \])(?= [;,]? ([\w$]+) \( \2 \))/,
   '$1, globalThis.__BUT_WHY__?.postgresJs.file($2, $3)', 'no_subscribe');
 const postgresFiles = patch(new RegExp(`${postgresFile.find.source}|Object \\. assign \\( [\\w$]+ , [\\w$]+ \\) [;,]? return\\s+new\\s+[^;(]+\\( \\[ \\]`), '');
-// Without these three nothing is missed but the end of a lost connection, and callbacks of a connection may count for the request that opened it.
-const postgresOpens = patch(/(function\s+[\w$]+ \( \) \{ )(setTimeout \( ([\w$]+) , ([\w$]+) \? Math \. max \( 0 , \4 \+ [\w$]+ - [\w$."'\[\]]+ \. now \( \) \) : 0 \))/,
+// Without these patches nothing is missed but the end of a lost connection, and callbacks of a connection may count for the request that opened it.
+const postgresOpens = patch(/(function\s+[\w$]+ \( \) \{ )(setTimeout \( ([\w$]+) , ([\w$]+) \? (?:Math \. max \( 0 , )?\4 \+ [\w$]+ - (?:[\w$."'\[\]]+ \. now \( \)|Number \( process \. hrtime \. bigint \( \) \/ 1000000n \)) (?:\) )?: 0 \))/,
   '$1globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => $2) : $2', 'CONNECTION_CLOSED');
-const postgresLease = patch(/([\w$]+ \. lease \( (?:'(?:reserve|transaction)'|"(?:reserve|transaction)") , [\w$]+ \))/,
+const postgresLease = patch(/([\w$]+ \. lease \( (?:'(?:reserve|transaction)'|"(?:reserve|transaction)")(?: , [\w$]+)? \))/,
   '(globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => $1) : $1)', 'no_subscribe');
 const postgresClosed = patch(/(([\w$]+) \. closed = [\w$]+ = )([\w$."'\[\]]+)(?= \. connection \()/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.closed($2.backend), $3)', 'CONNECTION_CLOSED');
-const postgresClosed3 = patch(/([\w$]+ = )([\w$."'\[\]]+ \. now \( \))(?= [;,]? [\w$]+ && [\w$]+ \. shared \. retries \+\+)(?<=\b([\w$]+) = \{ pid : null , secret : null \}[^]*?)/,
+const postgresClosed4 = patch(/(([\w$]+) = )([\w$."'\[\]]+)(?= \. connection \( [^;]{1,180}? \) [;,]? \2 \. cause = ([\w$]+) \. fatal)/,
+  '$1(globalThis.__BUT_WHY__?.postgresJs.closed($4.backend), $3)', 'CONNECTION_CLOSED');
+const postgresClosed3 = patch(/([\w$]+ = )([\w$."'\[\]]+ \. now \( \)|Number \( process \. hrtime \. bigint \( \) \/ 1000000n \))(?= [;,]? [\w$]+ && [\w$]+ \. shared \. retries \+\+)(?<=\b([\w$]+) = \{ pid : null , secret : null \}[^]*?)/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.closed($3), $2)', 'CONNECTION_CLOSED');
 const mongo = mongoFiles(patch);
 
@@ -74,7 +76,7 @@ const anywhere: [library: string, patch: Patch][] = [
   ['Prisma', prismaMade], ['Prisma', prismaCreated],         // the second one only where the first did not fit
   ['mysql2', mysqlConnection], ['mysql2', mysqlPool], ['mysql2', mysqlCluster], ['mysql2', mysqlStatement],
   ['better-sqlite3', sqliteOpened],
-  ...[postgresBorn, postgresMade, postgresSql, postgresFile, postgresOpens, postgresLease, postgresClosed, postgresClosed3].map((patch): [string, Patch] => ['postgres.js', patch]),
+  ...[postgresBorn, postgresMade, postgresSql, postgresFile, postgresOpens, postgresLease, postgresClosed, postgresClosed4, postgresClosed3].map((patch): [string, Patch] => ['postgres.js', patch]),
 ];
 
 const atEnd: [path: string, code: string][] = [

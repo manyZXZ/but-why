@@ -135,6 +135,11 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
     assert.deepEqual((await visit('/raw')).sql[0].rows, [[{ omitted: true }, { omitted: true }]]);
   });
 
+  if (!isOld) test('a cursor with its own resolve in postgres.js 4.0', async () => {
+    const { sql } = await visit('/older-cursor');
+    assert.deepEqual(sql.map(({ rows }) => rows), [[[1]]]);
+  });
+
   if (!isOld) test('a batch: each query of it has its own line', async () => {
     const { sql } = await visit('/batch');
     assert.deepEqual(sql.map(({ params, rows, site }) => [params, rows, site.line]), [[[], [[20]], app.lineOf('first of the batch')], [['b'], [['b']], app.lineOf('second of the batch')]]);
@@ -186,6 +191,12 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
     assert.equal((await errorOf('/undefined?id=1')).error.code, 'UNDEFINED_VALUE');
     assert.equal((await visit('/undefined-inside', 500)).sql.some(({ error }) => !error), false);
     assert.equal((await errorOf('/nowhere')).error.code, 'ECONNREFUSED');
+  });
+
+  test('forEach keeps only rows of the last result with its columns', async () => {
+    const { json, sql: [event] } = await visit('/mixed');
+    assert.deepEqual(event.rows, [[json[1].coin_balance]]);
+    assert.deepEqual((await visit('/mixed?id=empty')).sql[0].rows, []);
   });
 
   test('the end of a transaction is reported correctly', async () => {

@@ -307,13 +307,15 @@ export function tableOf(result: Result | undefined, names?: Call['names']): Pick
   const inOrder = Array.isArray(rows[0]);
   // A row that is an object has lost all but the last of the columns with one name.
   const last = new Map(all.map(({ name, codeName = name }, i) => [codeName, i]));
-  const columns = all.map((field, i) => ({ ...field, name: field.name, inRow: field.codeName ?? field.name, i, utc: readsUtc(field.dataTypeID, result?._parsers?.[i]) }))
+  const columns = all.map((field, i) => ({ ...field, name: field.name, inRow: field.codeName ?? field.name, i, parser: result?._parsers?.[i] }))
     .filter(({ inRow, i }) => inOrder || last.get(inRow) === i);
   const codeNames = names?.length === all.length ? names : [];
   return {
     fields: columns.map(({ name, codeName, i, tableID = 0, columnID = 0 }) => ({ name, codeName: codeNames[i] ?? codeName ?? null, tableId: tableID, columnId: columnID })),
-    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ inRow, i, dataTypeID, utc }) =>
-      stored(inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[inRow], dataTypeID, utc))),
+    rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ inRow, i, dataTypeID, parser }) => {
+      const value = inOrder ? (row as unknown[])[i] : (row as Record<string, unknown>)[inRow];
+      return stored(value, dataTypeID, isDate(value) && readsUtc(dataTypeID, parser));
+    })),
     truncated: rows.length > MAX_ROWS,
   };
 }

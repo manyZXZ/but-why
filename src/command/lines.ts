@@ -63,7 +63,7 @@ export class Lines {
     }
     const [, node] = /^Node (.+)/.exec(name) ?? [], [library] = LIBRARY.exec(name) ?? [];
     if (node) this.explain(isNew(node) ? text.switchedOut(node) : text.oldNode(node));
-    else if (library && !known) this.explain(name === library ? text.unknownVersion(name) : text.prisma, library);
+    else if (library && !known) this.explain(name === library ? text.unknownVersion(name) : library === 'Prisma' ? text.prisma : text.unsupportedVersion(name), library);
     else this.gather({ name, known });
   }
 

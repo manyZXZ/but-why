@@ -207,6 +207,22 @@ test('found in the form Next.js bundles it', () => {
   assert.equal(places(transformSource('/p/.next/dev/server/chunks/a.js', chunk)), 2);
 });
 
+test('the earlier forms of postgres.js 3 and 4', () => {
+  const query = 'this.tagged = Array.isArray(strings.raw); this.strings = strings; this.args = args; this.handler = handler';
+  assert.match(transformSource(chunk, query), /postgresJs\.born/);
+  assert.equal(transformSource(chunk, 'this.tagged = Array.isArray(strings.raw)'), 'this.tagged = Array.isArray(strings.raw)');
+  assert.match(transformSource(chunk, 'function Sql(handler, instant) { handler.debug = options.debug; Object.entries(options.types) } // no_subscribe'), /postgresJs\.sql/);
+  for (const now of ['performance.now()', 'Number(process.hrtime.bigint() / 1000000n)']) {
+    const code = `const backend = { pid: null, secret: null }; function reconnect() { setTimeout(connect, closedDate ? closedDate + delay - ${now} : 0) }
+      closedDate = ${now}; hadError && options.shared.retries++ // CONNECTION_CLOSED`;
+    const text = transformSource(chunk, code);
+    assert.match(text, /postgresJs\.open/);
+    assert.match(text, /postgresJs\.closed\(backend\)/);
+  }
+  assert.match(transformSource(chunk, "pool.lease('transaction') // no_subscribe"), /postgresJs\.open/);
+  assert.match(transformSource(chunk, "closed = Errors.connection(closing ? 'CONNECTION_DESTROYED' : 'CONNECTION_CLOSED', options, ready.host, ready.port); closed.cause = connection.fatal || error"), /postgresJs\.closed\(connection.backend\)/);
+});
+
 test('connections of postgres.js in the form Next.js bundles them', () => {
   const open = (what) => `globalThis.__BUT_WHY__ ? globalThis.__BUT_WHY__.postgresJs.open(() => ${what}) : ${what}`;
   const lease = 'pool.lease("transaction", handle)', wait = 'setTimeout(connect, closedTime ? Math.max(0, closedTime + delay - $a__["performance"].now()) : 0)';

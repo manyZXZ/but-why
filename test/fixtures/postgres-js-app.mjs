@@ -126,6 +126,11 @@ const routes = {
   described: () => sql`select id from notes`.describe(),
   raw: async () => (await sql`select 1 as n, 'a' as text`.raw())[0].map(String),
   several: async () => (await sql`begin; insert into notes values (4, 'a;b') on conflict do nothing; commit; select 1 as a; select 2 as b, 3 as c`.simple()).length,
+  mixed: async (empty) => {
+    const rows = [];
+    await single.unsafe(`select person_id as coin_balance from people where person_id = 1; select coin_balance from people where person_id = ${empty ? 0 : 1}`).forEach((row) => rows.push(row));
+    return rows;
+  },
   'several-writes': async () => sql.unsafe("insert into notes values (5, 'five') on conflict do nothing; delete from notes where id > 100; select 6 as six"),
   copy: async () => {
     // Version 3 hangs when this fails.
@@ -145,6 +150,13 @@ const routes = {
     for await (const rows of sql`select n from generate_series(1, 1000) n`.cursor(90)) count += rows.length;
     await sql`select n as each from generate_series(1, 1000) n`.forEach(() => { count++; });
     return count;
+  },
+  'older-cursor': async () => {
+    const query = sql`select 1 as n`.cursor(1, () => {});
+    // A cursor iterator in 4.0 installs its own resolve and reject instead of fulfil and fail.
+    query.resolve = query.fulfil;
+    query.reject = query.fail;
+    await query;
   },
   batch: async () => (await sql.batch([
     sql`insert into notes values (20, 'twenty') on conflict (id) do update set name = 'twenty' returning id`, // first of the batch
