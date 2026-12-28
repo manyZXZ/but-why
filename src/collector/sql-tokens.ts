@@ -1,4 +1,4 @@
-import type { Dialect, Stored } from '../shared/protocol.js';
+import type { SqlDialect, Stored } from '../shared/protocol.js';
 
 /** One piece of a text for MySQL or SQLite. */
 export interface Token {
@@ -33,7 +33,7 @@ const ESCAPED: Record<string, string> = { 0: '\0', b: '\b', n: '\n', r: '\r', t:
 const isDigit = (code: number) => code >= 48 && code <= 57;
 
 /** Takes a text apart. Fails where quotes, brackets or comments do not end, and on a sign that neither database has. */
-export function tokenize(text: string, dialect: Dialect, params: Stored[], names?: string[]): Token[] {
+export function tokenize(text: string, dialect: SqlDialect, params: Stored[], names?: string[]): Token[] {
   const isMysql = dialect === 'mysql', tokens: Token[] = [], open: number[] = [], placeOf = places(params.length, names);
   const run = (pattern: RegExp, from: number) => { pattern.lastIndex = from; return pattern.exec(text)?.[0] ?? ''; };
   const add = (kind: Token['kind'], content: string, is = '', param = -1) => { tokens.push({ kind, text: content, is, close: -1, param }); };

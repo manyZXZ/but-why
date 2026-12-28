@@ -8,6 +8,8 @@ export interface Site { file: string; line: number }        // relative to the p
 export interface Place extends Site { block: string; spot: string; wrote?: true }
 /** What is not said is Postgres. */
 export type Dialect = 'mysql' | 'sqlite' | 'mongodb';
+/** Those that speak SQL. */
+export type SqlDialect = Exclude<Dialect, 'mongodb'>;
 export interface TableName { db: string; schema: string; table: string }
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
@@ -45,7 +47,7 @@ export type Models = Record<string, { schema: string | null; table: string;
 
 /** Where a column of a result comes from. schema null: the first one on the search path that has the table. */
 export interface ColumnName { schema: string | null; table: string; column: string }
-export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: Dialect; text: string; params: Stored[];
+export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
