@@ -104,6 +104,7 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, () => {
   test('transactions: one database, a search path of their own, and savepoints', async () => {
     const inside = await visit('inTransaction', 'u7');
     assert.deepEqual([inside.objects[0].db, inside.objects[0].result.userId, inside.tx.map(({ state }) => state)], [inside.sql[0].db, 'u7', ['commit']]);
+    assert.equal(inside.objects[0].tx, inside.tx[0].tx);
     const { answer, sql, objects } = await visit('tenant');
     assert.deepEqual(answer, [{ id: 'b1', body: 'of tenant b' }]);
     assert.deepEqual([sql.at(-1).ownPath, objects.map(({ model, result, ownPath }) => [model, result, ownPath])], [true, [['notes', answer, true]]]);

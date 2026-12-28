@@ -188,6 +188,12 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
     assert.equal((await errorOf('/nowhere')).error.code, 'ECONNREFUSED');
   });
 
+  test('forEach keeps only rows of the last result with its columns', async () => {
+    const { json, sql: [event] } = await visit('/mixed');
+    assert.deepEqual(event.rows, [[json[1].coin_balance]]);
+    assert.deepEqual((await visit('/mixed?id=empty')).sql[0].rows, []);
+  });
+
   test('the end of a transaction is reported correctly', async () => {
     const visits = [await visit('/commit'), await visit('/rollback'), await visit('/failed-commit'), await visit('/together'), await visit('/byHand'), await visit('/single')];
     assert.deepEqual(visits.flatMap(({ tx }) => states(tx)), ['commit', 'rollback', 'rollback', 'commit', 'commit', 'rollback']);

@@ -158,6 +158,21 @@ await insert('settings of its own', async (n) => {
   return [...rows].map((row) => ({ ...row, myBig: typeof row.myBig }));
 });
 
+class Template {
+  constructor(strings) {
+    this.tagged = Array.isArray(strings) && Array.isArray(strings.raw);
+  }
+}
+seen.template = typeof new Template([]).handle;
+
+let calls = 0, parsed = 0;
+const custom = postgres(url, { max: 1, types: { counter: { to: 1700, from: [], serialize: () => String(++calls), parse: String },
+  stamp: { to: 1114, from: [1114], serialize: String, parse: () => ++parsed } } });
+seen.parsed = [await custom`select now()::timestamp as stamp`, await custom`select now()::timestamp as stamp`];
+seen.serialized = [];
+for (let i = 0; i < 2; i++) seen.serialized.push((await custom`select ${custom.typed.counter(10)}::numeric as n`)[0].n);
+await custom.end();
+
 const rows = await sql`select n, 'row ' || n as name from generate_series(1, 10000) n`;
 seen['10,000 rows'] = [rows.length, rows[0], rows[9_999], rows.reduce((sum, { n }) => sum + n, 0)];
 

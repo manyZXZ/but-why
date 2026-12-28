@@ -139,9 +139,9 @@ function watchPrepared(query: object, prepared: Prepared): void {
   prepared.customResultMapper = (...args) => {
     const result = mapper(...args);
     quietly(() => {
-      const { client: used } = relational.session, source = sourceOf(args[0]) ?? placeOfRows(args[0]);
+      const { client: used } = relational.session, postgres = sourceOf(args[0]), source = postgres ?? placeOfRows(args[0]);
       const db = source?.db ?? dbOfSqlite(used) ?? ('unsafe' in used ? null : 'connectionParameters' in used ? dbOf(used) : dbOfPool(used));
-      if (db) sendObjects(relational, result, db, source?.ownPath ?? hasOwnPath(args[0]));             // null: an object of the app that only has `query`
+      if (db) sendObjects(relational, result, db, source?.ownPath ?? hasOwnPath(args[0]), postgres?.tx ?? null);             // null: an object of the app that only has `query`
     });
     return result;
   };
@@ -182,11 +182,11 @@ const typeOf = (column: Column): string => formOf(column) ?? (/^(?:SQLite(?:Text
 const nothing: unknown = new Proxy([], { get: (_target, key) => (key === 'map' ? () => [] : nothing) });
 
 /** `pg` sends the SQL of a relational query too, but there the rows inside a row are only JSON. */
-function sendObjects(query: RelationalQuery, rows: unknown, db: string, ownPath: boolean): void {
+function sendObjects(query: RelationalQuery, rows: unknown, db: string, ownPath: boolean, tx: string | null): void {
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
-  send({ t: 'objects', via: 'drizzle', db, tx: null, model, action: (query.queryMode ?? query.mode) === 'first' ? 'findFirst' : 'findMany', args: {}, result,
+  send({ t: 'objects', via: 'drizzle', db, tx, model, action: (query.queryMode ?? query.mode) === 'first' ? 'findFirst' : 'findMany', args: {}, result,
     truncated: kept.truncated, error: null, ...originOf(callOf(query)!), at: tick(), ...(ownPath && { ownPath }) });
 }
 

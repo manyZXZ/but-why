@@ -48,7 +48,7 @@ const hotUpdate = patch(/(\( 0 , eval \) \( `\(require\) => \$\{ )(code)(?= \}` 
   '$1globalThis.__BUT_WHY__?.hot($2) ?? $2');
 
 // postgres.js, versions 3 and 4. A client takes its options before anything else, and each transaction in it has a handler of its own for its queries.
-const postgresBorn = patch(/(this \. tagged = )(Array \. isArray \( ([\w$]+) \) && Array \. isArray \( \3 \. raw \))/,
+const postgresBorn = patch(/(this \. tagged = )(Array \. isArray \( ([\w$]+) \) && Array \. isArray \( \3 \. raw \))(?= [;,]? this \.|$)/,
   '$1(globalThis.__BUT_WHY__?.postgresJs.born(this), $2)', 'tagged');
 const postgresMade = patch(/(([\w$]+) \. no_subscribe)(?= \|\| [^;]{0,200}?\( ([\w$]+) , \{ \.\.\. \2\b)/,
   '(globalThis.__BUT_WHY__?.postgresJs.made($3, $2), $1)', 'no_subscribe');
