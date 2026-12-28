@@ -111,8 +111,9 @@ async function operate(collection, doc) {
     try {
       const result = await collection.updateMany(filter, change);
       return { does: 'update', writes: [{ ...write, matched: result.matchedCount, changed: result.modifiedCount }] };
-    } catch (error) {                                        // it has changed the documents before the one that was refused
-      return { does: 'update', writes: [write], error: { code: String(error.code), message: error.message } };
+    } catch (error) {                                        // it has changed the documents before the one that was refused: the hook says so in an event before that of the error
+      if (!refused(error)) throw error;
+      return { does: 'update', writes: [write] };
     }
   }
   if (kind === 4) {
@@ -205,7 +206,7 @@ test('the history after generated writes: the last write of a field has its valu
     const event = await operate(collection, doc).catch((error) => { if (!refused(error)) throw error; });
     if (event) await add({ ...event, requestId, at: ++at });
     const [, place] = (event && JSON.stringify(event.writes[0].change).match(/"items\.(\d)\.count"/)) ?? [], element = place && doc.items?.[place];
-    if (element && event.writes[0].changed && !event.error) {
+    if (element && event.writes[0].changed) {
       numbered++;
       if (store.writes({ db: 'mongo:1', schema: 'bot', table: 'history', key: { _id: String(doc._id) }, column: `items[${element._id}].count` })[0]?.requestId === requestId) places++;
     }

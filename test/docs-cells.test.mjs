@@ -145,8 +145,6 @@ test('findOneAndUpdate that gives back only some fields still knows its document
 test('a refused operation wrote nothing, but it is a write', () => {
   const event = eventOf('insert', [{ ...NOTHING, does: 'insert', row: 'g1', change: doc({ name: 'x' }) }], [], { error: { code: 'E11000', message: 'duplicate key' } });
   assert.deepEqual(cells(event), { reads: [], writes: [], tableWrites: [], wipes: [], lists: [] });
-  const many = (code) => unknown(update({ $set: { prefix: '?' } }, { many: true, row: null }, { error: { code, message: 'no' } }));
-  assert.deepEqual([many('E121'), many('ValidationError')], [[['?', ['prefix'], null]], []]);
   assert.equal(isDocWrite(event), true);
   assert.equal(isDocWrite(eventOf('find', [])), false);
 });

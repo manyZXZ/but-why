@@ -106,11 +106,7 @@ class DocCells {
     const { requestId, site, at, database, collection, error, writes } = event;
     this.seen = { requestId, site, at };
     this.table = { db, schema: database, table: collection, dialect: 'mongodb' };
-    if (error) {
-      // It stops at the first document that is refused. Those before it stay changed.
-      if (error.code !== 'ValidationError') for (const write of writes) if (write.many) new DocumentWrite(this, write).perhaps();
-      return;
-    }
+    if (error) return;
     this.read();
     for (const write of writes.slice(0, MOST_ROWS)) new DocumentWrite(this, write).read();
     const more = writes.slice(MOST_ROWS);
@@ -189,10 +185,6 @@ class DocumentWrite {
     else if (does === 'replace') this.replace();
     else this.update();
     if (this.doubts.size) all.toTable(how, 1, { columns: [...this.doubts], key: this.key });
-  }
-
-  perhaps(): void {
-    this.all.toTable(howOf(this.write), null, { columns: this.write.does === 'delete' ? null : this.named() });
   }
 
   private remove(): void {

@@ -113,6 +113,7 @@ const REFRESH = 5_000;                                       // ms between two q
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
 const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
+const MOST_SEEN = 100;                                       // requests that have seen the same elements in a list: one that is still at work is among the last
 const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
 
 /** What the app did, in memory. */
@@ -704,7 +705,10 @@ export class HistoryStore implements History {
     for (const { cell, ids } of lists) {
       const row = this.rows.get(rowIdOf(cell)), known = row?.lists.get(cell.column);
       if (!row || !ids || row.movedAt >= start) continue;    // this may be from before the move
-      if (known && isDeepStrictEqual(known.ids, ids)) known.by.add(requestId!);
+      if (known && isDeepStrictEqual(known.ids, ids)) {
+        known.by.add(requestId!);
+        if (known.by.size > MOST_SEEN) known.by.delete(first(known.by)!);
+      }
       else row.lists.set(cell.column, { ids, by: new Set([requestId!]) });
     }
   }

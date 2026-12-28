@@ -101,6 +101,17 @@ test('a lost write: $set of a value that was read before. $inc loses nothing', a
   assert.deepEqual((await race((coins) => ({ $inc: { coins } }))).diagnoses.filter(({ kind }) => kind === 'lost-update'), []);
 });
 
+test('an event of a bot, outside of any request, can be what was overwritten', async () => {
+  const joined = (more = (steps) => steps, lang = 'en') => more(open().ask('save', 'POST /api/remove-bots', 'Remove bots').find('save', 20, [guild()]).update(null, 12, G, { $inc: { coins: 1 } })).update('save', 22, G, { $set: { coins: 45 } }).answer('save')
+    .ask('again', 'GET /api/guild').find('again', 6, [guild({ coins: 45 })]).card('45', { ids: ['page', 'save', 'again'], evidence: [json('again', 'coins', { _id: G })], lang });
+  const card = await joined();
+  assert.deepEqual(card.view.causes, [{ title: 'Likely cause: lost write', text: ['"Remove bots" read 50, then code outside a request wrote another value.', '"Remove bots" wrote 45 without seeing it.'] }]);
+  assert.match(card.prompt, /^Likely cause: lost write\. \/api\/remove-bots overwrote the value written by code outside a request without seeing it\.$/m);
+  assert.match((await joined(undefined, 'tr')).view.causes[0].text[0], /^"Remove bots" 50 okudu, araya istek dışındaki kod girip başka bir değer yazdı\.$/);
+  assert.deepEqual((await joined((steps) => steps.find('save', 21, [guild({ coins: 51 })]))).diagnoses, []);
+  assert.deepEqual((await joined((steps) => steps.find(null, 21, [guild({ coins: 51 })]))).diagnoses, []);
+});
+
 const refused = (change, more, status = 200, lang = 'en') => open().ask('save', 'POST /api/prefix', 'Save').update('save', 36, G, change, more).answer('save', status).last(['page', 'save'], lang);
 test('not saved: nothing matched, a validation error, a transaction that was rolled back', async () => {
   const none = await refused({ $set: { prefix: '?' } }, { matched: 0, changed: 0, row: null });

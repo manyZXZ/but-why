@@ -144,9 +144,9 @@ const onlyIds = (value: string, column: string): string => (value === HIDDEN || 
 // ---- The causes
 
 /** The names of the two requests of a lost write. If they are the same, the other one is called "another". */
-function twoNames(card: Card, { winner, overwritten }: LostUpdate, forms: ((id: string) => string)[], another: (name: string) => string): [string, string] {
+function twoNames(card: Card, { winner, overwritten }: LostUpdate, forms: ((id: string) => string)[], another: (name: string) => string, outside: string): [string, string] {
   for (const form of forms) {
-    const names = [form(winner.requestId!), form(overwritten.requestId!)] as [string, string];
+    const names: [string, string] = [form(winner.requestId!), overwritten.requestId === null ? outside : form(overwritten.requestId)];
     if (names[0] !== names[1]) return names;
   }
   const name = forms[0]!(winner.requestId!);
@@ -162,7 +162,7 @@ function staleOnCard({ now, writer }: StaleScreen, t: Texts): string[] {
 }
 
 function lostOnCard(card: Card, lost: LostUpdate, t: Texts): string[] {
-  const [winner, other] = twoNames(card, lost, [(id) => whoText(card, id, t), (id) => requestText(card, id, t)], t.another);
+  const [winner, other] = twoNames(card, lost, [(id) => whoText(card, id, t), (id) => requestText(card, id, t)], t.another, t.outsideOther);
   return [t.readThenOther(winner, shortText(lost.readBefore.value), other, knownValue(lost.overwritten, t, ON_CARD)),
     t.wroteUnseen(winner, writeText(lost.winner, t, ON_CARD))];
 }
@@ -185,7 +185,7 @@ function staleInPrompt(card: Card, { now, writer }: StaleScreen, t: Texts): stri
 
 function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
   const path = (id: string): string => card.requests[id]?.path ?? t.unknownRequest;
-  const [winner, other] = twoNames(card, lost, [path, (id) => requestText(card, id, t)], t.anotherRequest);
+  const [winner, other] = twoNames(card, lost, [path, (id) => requestText(card, id, t)], t.anotherRequest, t.outsideOther);
   return `${t.cause(t.lostUpdate)}. ${t.overwrote(winner, other, knownValue(lost.overwritten, t))}`;
 }
 
