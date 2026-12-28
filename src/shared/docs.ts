@@ -14,6 +14,7 @@ export interface DocWrite {
   rowIsNew: boolean | null;                                  // the write has made it. null: not known
   filter: DocValue | null;                                   // which documents it asked for
   change: DocValue | null;                                   // the new document, or the operators ($set, $inc, …). null: not to be told, as for a pipeline
+  elements?: DocValue | null;                                // `arrayFilters`: which elements $[name] in `change` stands for
   many: boolean; upsert: boolean;
   matched: number | null; changed: number | null;            // documents. null: the answer does not tell it for this write alone
   removed: number | null;
