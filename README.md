@@ -32,6 +32,8 @@ But Why finds that out from your running app and gives you the evidence as text.
 3. **Alt+click** a value. The card shows the source, when it was read, which line wrote it and what it was before.
 4. Press **Copy for AI** and paste the text into Claude Code, Cursor or any other assistant. **The text for your AI** on the card shows it to you first, as it is.
 
+Your AI can also [ask But Why itself](#let-your-ai-ask), without copy and paste.
+
 Press Alt twice to lock the mode, and Esc to close. If the thing you miss is not on the screen at all, click the last action in the corner.
 
 This is the text copied from the card in the picture:
@@ -46,6 +48,29 @@ History, newest first:
 Likely cause: lost write. /api/buy overwrote the 150 written by /api/daily without seeing it.
 Task: First confirm this cause in the code, then fix it. Do not touch unrelated code.
 ```
+
+### Let your AI ask
+
+But Why is also an MCP server, so an assistant that speaks MCP can get the text by itself. For Claude Code, run this once in the folder of your project:
+
+```sh
+claude mcp add but-why -- npx but-why mcp
+```
+
+For an assistant that reads its servers from a JSON file:
+
+```json
+{ "mcpServers": { "but-why": { "command": "npx", "args": ["but-why", "mcp"] } } }
+```
+
+Then start your app with But Why as usual, Alt+click the wrong value and write "the value I clicked is wrong, why?". Your AI has two questions it can ask:
+
+| Tool | Answer |
+|---|---|
+| `clicked_value` | The text of the card you opened last, or of up to five. |
+| `last_action` | What became of your last click that sent a change to the server. You do not have to hold Alt for this. |
+
+It can only read. If several projects run at once, it hears of the one it works in.
 
 The card follows the language of your browser and the terminal follows the language of your shell. Both speak English and Turkish.
 
@@ -129,6 +154,7 @@ The full list is in [docs/limits.md](docs/limits.md).
 - The history is in memory only. It is gone when the command ends, and the oldest entries drop when it is full.
 - The collector listens on `127.0.0.1`. The page script is only added to pages opened on the same machine.
 - The copied text holds the clicked value and its history, the label next to it, table and column names, the row id, file paths and request paths without query parameters. When a write failed, the database's error message goes in too.
+- An AI that you connect with `but-why mcp` gets the same text without the step in which you read it first, and it can ask for your last action whenever it wants. Without that setup nothing is handed to it.
 - When the text needs other rows, only their numbers, dates, true or false values and generated ids go in. Numbers of ten digits or more stay out.
 - Values are masked by name. This covers columns named like passwords, tokens, API keys, secrets, hashes, one-time and recovery codes, session ids, cookies, card numbers and IBANs. It also covers the value beside such a name in a settings table with key and value columns.
 - A secret under another name is not masked, so read the text before you paste it.

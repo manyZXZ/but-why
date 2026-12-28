@@ -220,6 +220,14 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A secret inside a JSON column is known by the name that the page's own data gives it. Without that it is shown.
 - A stored password that is very short or an ordinary word, such as `test` or a PIN like 120, is hidden everywhere, so a label or an address can show dots.
 
+## An AI that asks by itself
+
+- `but-why mcp` finds the app only if both run the same version of the tool, as the same user and with the same temp folder. An app in a container is not found.
+- It speaks MCP over stdin and stdout, in the revisions from 2024-11-05 to 2026-07-28. Its two tools give text only.
+- It keeps the last 20 cards of all projects, until the command that holds the history ends. A card is as old as the click: the answer says how old.
+- `last_action` does not know on which page the click was.
+- On a Mac some assistants start it without `TMPDIR`. It then asks the system for the temp folder (not tried).
+
 ## Terminal and lines of code
 
 - SvelteKit, Nuxt and Astro load server files when they are first needed. If the first page uses no database, the terminal says after 4 s that it has not seen a library yet.

@@ -54,7 +54,7 @@ function placeText({ requestId, site }: Pick<Seen, 'requestId' | 'site'>, change
 const readText = (card: Card, { requestId }: CellRead, sites: Seen['site'][], t: Texts): string =>
   [requestText(card, requestId, t), ...sites.flatMap((site) => placeText({ requestId, site }, card.changedFiles, t) ?? [])].join(', ');
 
-function agoText(at: number, now: number, t: Texts): string {
+export function agoText(at: number, now: number, t: Texts): string {
   const seconds = Math.round((now - at) / 1000);
   if (seconds < 1) return t.justNow;
   if (seconds < 60) return t.secondsAgo(seconds);
@@ -398,7 +398,7 @@ export function actionView(action: ActionCard, lang: Lang): CardView {
   return view;
 }
 
-export function actionPrompt(action: Action, page: string, lang: Lang): string {
+export function actionPrompt(action: Action, page: string | null, lang: Lang): string {
   const { request, diagnosis } = action, t = textsOf(request, lang);
   const factsOf = (one: RequestInfo): string[] => {
     const error = errorText({ ...action, request: one }, t);

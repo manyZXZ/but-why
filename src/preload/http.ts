@@ -343,7 +343,7 @@ export function relay(request: IncomingMessage, response: ServerResponse): void 
   response.on('close', () => left.abort());
   /** `late`: something that was sent before the question is not there. `first`: one more collector may take the place of this one. */
   const put = async (target: Target, late: boolean, first: boolean): Promise<void> => {
-    const headers = { 'content-type': 'application/json', ...(late && { 'x-but-why-late': '1' }) };
+    const headers = { 'content-type': 'application/json', 'x-but-why-run': process.env.BUT_WHY_RUN ?? '', ...(late && { 'x-but-why-late': '1' }) };
     // What the page hears of a dead collector, also when another program has its port.
     let answer: IncomingMessage | null = null, error: unknown = `Error: connect ECONNREFUSED ${target.url.slice('http://'.length)}`;
     try {

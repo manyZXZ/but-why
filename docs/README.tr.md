@@ -32,6 +32,8 @@ But Why bunları çalışan uygulamandan öğrenir ve kanıtı sana metin olarak
 3. Bir değere **Alt+tıkla**. Kartta kaynağı, ne zaman okunduğu, hangi satırın yazdığı ve önceki hâli durur.
 4. **AI için kopyala** düğmesine bas, metni Claude Code'a, Cursor'a ya da kullandığın başka bir asistana yapıştır. Karttaki **AI'a gidecek metin**, neyin kopyalanacağını önce olduğu gibi gösterir.
 
+AI'ın kopyala yapıştır olmadan [But Why'a kendisi de sorabilir](#aiın-kendisi-sorsun).
+
 Alt'a iki kez basarsan mod kilitlenir, Esc kapatır. Görmeyi beklediğin şey ekranda hiç yoksa köşedeki son işleme tıkla.
 
 Resimdeki karttan kopyalanan metin:
@@ -46,6 +48,29 @@ Geçmiş, yeniden eskiye:
 Olası sebep: kayıp yazma. /api/daily 150 yazdı, /api/buy bunu görmeden üstüne yazdı.
 Görev: Önce bu sebebi koddan doğrula, sonra düzelt. İlgisiz koda dokunma.
 ```
+
+### AI'ın kendisi sorsun
+
+But Why aynı zamanda bir MCP sunucusudur, yani MCP bilen bir asistan metni kendisi alabilir. Claude Code için projenin klasöründe bir kez şunu çalıştır:
+
+```sh
+claude mcp add but-why -- npx but-why mcp
+```
+
+Sunucularını bir JSON dosyasından okuyan asistanlar için:
+
+```json
+{ "mcpServers": { "but-why": { "command": "npx", "args": ["but-why", "mcp"] } } }
+```
+
+Sonra uygulamanı her zamanki gibi But Why ile başlat, yanlış değere Alt+tıkla ve "tıkladığım değer yanlış, neden?" yaz. AI'ın iki şey sorabilir:
+
+| Araç | Cevap |
+|---|---|
+| `clicked_value` | En son açtığın kartın metni, istenirse son beş kartınki. |
+| `last_action` | Sunucuya değişiklik gönderen son tıklamanın sonucu. Bunun için Alt'a basman gerekmez. |
+
+Yalnız okuyabilir. Aynı anda birkaç proje çalışıyorsa yalnız içinde çalıştığı projeyi duyar.
 
 Kart tarayıcının, terminal de kabuğunun dilinde konuşur. İkisinde de Türkçe ve İngilizce var.
 
@@ -129,6 +154,7 @@ Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 - Geçmiş yalnız bellekte durur. Komut kapanınca silinir, dolunca en eski kayıtlar düşer.
 - Toplayıcı yalnız `127.0.0.1` adresini dinler. Betik yalnız aynı bilgisayardan açılan sayfaya eklenir.
 - Kopyalanan metinde tıkladığın değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri bulunur. Yazma hata verdiyse veritabanının hata metni de girer.
+- `but-why mcp` ile bağladığın bir AI aynı metni, sen önce okumadan alır ve son işlemini istediği zaman sorabilir. Bu kurulumu yapmadıkça ona hiçbir şey gitmez.
 - Metne başka satırlar gerekiyorsa yalnız sayıları, tarihleri, doğru/yanlış değerleri ve üretilmiş kimlikleri girer. On ve daha çok haneli sayılar girmez.
 - Maskeleme ada bakar. Parola, token, API anahtarı, secret, hash, tek kullanımlık ve kurtarma kodu, oturum kimliği, çerez, kart numarası ve IBAN gibi adlanmış sütunlar maskelenir. Anahtar ve değer sütunlu bir ayar tablosunda böyle bir adın yanındaki değer de maskelenir.
 - Başka adla tutulan bir sır maskelenmez, yapıştırmadan önce metne bak.

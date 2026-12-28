@@ -4,6 +4,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isNew, Lines } from './command/lines.js';
+import { serveAi } from './command/mcp.js';
 import { runCommand } from './command/run.js';
 import { joinCollector, ownVersion, type Shared } from './command/shared-collector.js';
 import { UNWATCHED } from './preload/transform.js';
@@ -18,6 +19,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
   const asked = ['--version', '-v'].includes(argv[0]!) ? ownVersion() : ['--help', '-h'].includes(argv[0]!) ? text.usage : null;
   if (asked) {
     await new Promise<void>((resolve) => { process.stdout.write(`${asked}\n`, () => resolve()); });
+    return 0;
+  }
+  if (argv[0] === 'mcp' && argv.length === 1) {
+    if (process.stdin.isTTY) say(systemTexts(env).ai.byHand);
+    else await serveAi(process.stdin, process.stdout, env);
     return 0;
   }
   if (!argv[0] || argv[0].startsWith('-')) {

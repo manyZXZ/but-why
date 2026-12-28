@@ -432,7 +432,7 @@ test('relay: the collector gets the body and the key, the page gets the answer',
 
   assert.equal((await send(`${app.url}/json`)).body.toString().startsWith(MARK), false, 'an answer of the app is none of the tool');
   const calls = recorder.calls.length;
-  for (const [method, path] of [['GET', '/__but-why/api/page'], ['POST', '/__but-why/events'], ['POST', '/__but-why/api/../events'], ['POST', '/__but-why/api/'], ['GET', '/__but-why/x']]) {
+  for (const [method, path] of [['GET', '/__but-why/api/page'], ['POST', '/__but-why/events'], ['POST', '/__but-why/api/../events'], ['POST', '/__but-why/ai'], ['POST', '/__but-why/api/../ai'], ['POST', '/__but-why/api/'], ['GET', '/__but-why/x']]) {
     const { status, body } = await send(app.url + path, { method, content: '[]' });
     assert.deepEqual([status, body.toString()], [404, MARK], `${method} ${path}`);
   }

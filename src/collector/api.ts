@@ -4,6 +4,7 @@ import type { Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
 import { actionCardFor, cardFor, type Card, type Sources } from './card.js';
 import { cellId, diagnoseValue, pageOf, type Page } from './diagnose.js';
+import { evidenceOf, isAmong, keepCard, lastCards, type AiAnswer, type AiQuestion, type Evidence } from './evidence.js';
 import { findSource, type Source } from './match.js';
 import type { History, RequestInfo } from './store.js';
 
@@ -91,7 +92,8 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
     { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
 }
 
-function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string, lang: Lang): ReturnType<typeof actionCardFor> {
+/** `address`: null if nobody knows on which page the user is. */
+function last(sources: Sources, { store, requestIds }: Page, tab: string, address: string | null, lang: Lang): ReturnType<typeof actionCardFor> {
   const sameClick = store.action(tab), ids = new Set(sameClick.map(({ id }) => id)), start = Math.min(...sameClick.map(({ at }) => at));
   const later = (sentBy.get(store)?.get(tab) ?? []).flatMap((id): RequestInfo[] => {
     const request = ids.has(id) ? undefined : store.request(id);
@@ -100,14 +102,42 @@ function last(sources: Sources, { store, requestIds }: Page, tab: string, addres
   return actionCardFor(sources, sameClick, later, requestIds, address, lang);
 }
 
-/** Answers `POST /api/<name>` from the page. An error in here becomes `{ error }` with status 200. `late`: events that were sent before the question are still on their way. */
-export async function answerPage(collector: Sources, name: string, body: unknown, late = false): Promise<unknown> {
+const projectsOf = ({ root }: Sources, runs: (string | undefined)[]): string[] => [...new Set(runs.flatMap((run) => (run === undefined ? [] : root(run) ?? [])))];
+
+/** The last action in the app of this folder, whichever tab it came from. */
+async function lastAction(sources: Sources, folder: string, late: boolean, lang: Lang): Promise<Evidence[]> {
+  const { store } = sources;
+  const actions = [...sentBy.get(store) ?? []].flatMap(([tab, sent]) => {
+    const requests = store.action(tab);
+    return requests.length && isAmong(projectsOf(sources, requests.map(({ run }) => run)), folder) ? [{ tab, sent, at: Math.max(...requests.map(({ at }) => at)) }] : [];
+  });
+  const newest = actions.sort((a, b) => b.at - a.at)[0];
+  const found = newest && await last(sources, pageOf(store, newest.sent, late), newest.tab, null, lang);
+  return found ? [evidenceOf(found.prompt, newest.at)] : [];
+}
+
+/** Answers `POST /ai`: what an AI asks by itself. No page can ask this, it would hear of other projects. `running`: the commands whose app runs now. */
+export async function answerAi(collector: Sources, { about, folder, count, lang }: AiQuestion, running: string[], late = false): Promise<AiAnswer> {
+  const found = about === 'value' ? lastCards(collector.store, folder, count) : await lastAction(collector, folder, late, lang);
+  const projects = projectsOf(collector, running);
+  return { found, elsewhere: found.length || isAmong(projects, folder) ? [] : projects };
+}
+
+/**
+ * Answers `POST /api/<name>` from the page. An error in here becomes `{ error }` with status 200. `late`: events that were sent before the question are still on their way.
+ * `run`: the command whose app served the page.
+ */
+export async function answerPage(collector: Sources, name: string, body: unknown, late = false, run?: string): Promise<unknown> {
   if (name === 'page') return remember(collector, initiators(body));
 
   const asked = (body ?? {}) as Record<string, unknown>, lang: Lang = asked.lang === 'tr' ? 'tr' : 'en';
   const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText), late);
   if (name === 'xray') return xray(page, listOf(asked.items).map(shownOf));
-  if (name === 'card') return card(collector, page, asked, lang);
+  if (name === 'card') {
+    const answer = await card(collector, page, asked, lang);
+    keepCard(collector.store, JSON.stringify([asked.shown, asked.label, asked.page]), answer.prompt, projectsOf(collector, [run, ...page.requests.map((request) => request.run)]));
+    return answer;
+  }
   if (name === 'last') return last(collector, page, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);
   throw new Error(`Unknown request: ${name}`);
 }

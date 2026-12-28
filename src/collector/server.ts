@@ -6,8 +6,9 @@ import { LIBRARY } from '../command/lines.js';
 import { giveProof } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
-import { answerPage } from './api.js';
+import { answerAi, answerPage } from './api.js';
 import { tablesOf } from './cells.js';
+import type { AiQuestion } from './evidence.js';
 import { HistoryStore, type Database, type Now } from './store.js';
 import { storedText } from './stored.js';
 
@@ -198,13 +199,14 @@ export async function startCollector(): Promise<Collector> {
       }
     }
     const name = method === 'POST' ? /^\/api\/([\w-]+)$/.exec(pathname)?.[1] : undefined;
-    if (!name) return void response.writeHead(404).end();
+    if (!name && endpoint !== 'POST /ai') return void response.writeHead(404).end();
     const result = await (async () => {
       // The answer knows everything that was sent before the question. An app that stands at a breakpoint may never finish its batch.
       const earlier = Promise.race([Promise.allSettled(taking).then(() => true), sleep(ARRIVAL, false, { ref: false })]);
       const body = await bodyOf(request), all = await earlier && !headerOf(request, 'late');
       await store.settled();
-      return answerPage(collector, name, body, !all);
+      if (name) return answerPage(collector, name, body, !all, headerOf(request, 'run'));
+      return answerAi(collector, body as AiQuestion, [...processes.values()].map(({ run }) => run), !all);
     })().catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
     response.writeHead(200, { 'content-type': 'application/json' }).end(result === undefined ? '' : JSON.stringify(result));
   };

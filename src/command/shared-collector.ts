@@ -21,7 +21,7 @@ const SILENT = 10_000;                                       // ms for a collect
  * `heard` gets what the processes of this run report as watched, also what they reported before a change.
  */
 export async function joinCollector(run: string, heard: (event: Watching) => void, failed: (error: unknown) => void): Promise<Shared> {
-  const file = path.join(os.tmpdir(), `but-why-${userName()}-${ownVersion()}.json`);
+  const file = entryFile();
   let own: { collector: Collector; entry: string } | null = null;
   let stream: http.ClientRequest | null = null;
   let left = false;
@@ -92,6 +92,30 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
       await own.collector.close();
     },
   };
+}
+
+const entryFile = (): string => path.join(os.tmpdir(), `but-why-${userName()}-${ownVersion()}.json`);
+
+/** Puts a question to the collector that runs now. Null: none runs. Who only asks leaves every entry as it is, also one whose collector is gone. */
+export async function askShared(address: string, body: unknown): Promise<unknown> {
+  const entry = read(entryFile()), place = entry ? parse(entry) : null;
+  if (!place || !isAlive(place.pid) || await answerOf(place) !== 'yes') return null;
+  const proof = askForProof(place.token), headers = { ...proof.headers, authorization: `Bearer ${place.token}` };
+  return new Promise((resolve, reject) => {
+    http.request(place.url + address, { method: 'POST', agent: false, headers, signal: AbortSignal.timeout(2 * SILENT) }, (response) => {
+      if (!proof.isIn(response)) return void response.destroy(new Error('another program answered'));
+      let text = '';
+      response.setEncoding('utf8').on('data', (part: string) => { text += part; }).on('error', reject).on('end', () => {
+        try {
+          const answer = JSON.parse(text) as { error?: string };
+          if (answer.error === undefined) resolve(answer);
+          else reject(new Error(answer.error));
+        } catch {
+          reject(new Error(`status ${response.statusCode}`));
+        }
+      });
+    }).on('error', reject).end(JSON.stringify(body));
+  });
 }
 
 export const ownVersion = (): string => JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;

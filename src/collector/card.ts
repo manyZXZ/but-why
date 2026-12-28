@@ -469,7 +469,7 @@ function inTurn(sent: RequestInfo[], first: RequestInfo | undefined): { all: Req
 }
 
 /** `sameClick` and `later` as in `diagnoseAction`, `requestIds`: what the page has asked for. */
-export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], requestIds: string[], page: string, lang: Lang): Promise<ActionCard | null> {
+export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], later: RequestInfo[], requestIds: string[], page: string | null, lang: Lang): Promise<ActionCard | null> {
   const sent = sameClick.filter(({ method }) => !onlyReads(method)).sort((a, b) => a.at - b.at);
   const noQuery = !sources.store.queried([...requestIds, ...sameClick.map(({ id }) => id)], sources.root);
   const found = noQuery ? null : diagnoseAction(sent, later);                   // nobody saw what became of it
@@ -477,12 +477,12 @@ export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], 
   if (!shown.length) return null;
   const ids = [...requestIds, ...sameClick.map(({ id }) => id)];
   const mask = new Mask(sources.store.reads(ids), { secrets: sources.store.secrets(ids), tableWrites: all.flatMap(({ tableWrites }) => tableWrites),
-    addresses: [withoutQuery(page), ...all.map(({ path }) => withoutQuery(path))], texts: all.flatMap(({ label, errors }) => [label, ...errors.map(typedIn)]) });
+    addresses: [...(page === null ? [] : [page]), ...all.map(({ path }) => path)].map(withoutQuery), texts: all.flatMap(({ label, errors }) => [label, ...errors.map(typedIn)]) });
   const [request, ...others] = shown.map((one) => mask.request(one)) as [RequestInfo, ...RequestInfo[]];
   const changedFiles = await findChanged(shown.flatMap(({ id, at, rolledBack, errors, tableWrites, wrote }) =>
     [rolledBack, ...[...errors, ...tableWrites, ...wrote].map(({ site }) => site)].map((site) => ({ requestId: id, site, at }))), sources);
   const { page: address, ...action } = mask.everywhere({ request, others, more: all.length - shown.length, diagnosis: found && { ...found, request }, changedFiles, noQuery,
-    hasGaps: !found && sent.some(mayHaveSaved), page: withoutQuery(page) });
+    hasGaps: !found && sent.some(mayHaveSaved), page: page === null ? null : withoutQuery(page) });
   const line = [action.request, ...action.others].slice(0, Math.min(told, IN_CORNER)).map((one, place) => actionLine(place ? { ...one, label: null } : one, lang, noQuery)).join('; ');
   return { ...action, line, prompt: actionPrompt(action, address, lang) };
 }
