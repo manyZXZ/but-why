@@ -37,7 +37,7 @@ async function failing(id) {
   try {
     await client.query('BEGIN');
     await client.query('UPDATE products SET stock = stock - 1 WHERE id = $1', [id]); // WRITE:failing
-    await client.query('ROLLBACK'); // ROLLBACK:failing
+    await client.query('ROLLBACK');
   } finally {
     client.release();
   }

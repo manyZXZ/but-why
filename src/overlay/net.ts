@@ -1,6 +1,7 @@
 import { hostAt, MARK } from '../shared/page.js';
 import { mayAsk } from '../shared/policy.js';
 import type { AppEvent } from '../shared/protocol.js';
+import { PACKED, unpack } from './packed.js';
 
 /** A request of this page. The first one in the list is the page itself. */
 export interface PageRequest { id: string | null;            // null: no answer, or one from a server without the tool
@@ -38,8 +39,6 @@ const BODY_LENGTH = 100_000;                                 // a longer one is 
 const JSON_TYPE = /^application\/(?:[^\s;]+\+)?json\s*(?:;|$)/i;
 // What the development servers ask for themselves. A `basePath` can stand in front.
 const NOT_THE_APP = /^\/(?:__(?!data\.json$)|@)|\/_next\/|\/__nextjs|\/node_modules\//;
-/** What SvelteKit and Nuxt load for a page that a link leads to. Its objects hold the places of their values and not the values, so a number in there is none of the database. */
-const PACKED = /\/(?:__data|_payload)\.json$/;
 const BUTTONS = 'button, a, summary, label, select, input, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], '
   + '[role="switch"], [role="checkbox"], [role="radio"]';
 
@@ -318,7 +317,9 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
-  keepJson(entry, JSON.parse(text + decoder.decode()), size);
+  const json: unknown = JSON.parse(text + decoder.decode()), opened = PACKED.test(entry.path) ? unpack(json) : json;
+  if (opened === undefined) drop(entry);
+  else keepJson(entry, opened, size);
 }
 
 /** Takes the lines of this script out of an error that the app gets: the first line is where people look for the mistake. */
@@ -346,8 +347,8 @@ function watchFetch(): void {
       if (entry) quietly(() => {
         answered(entry, response.headers.get(ID), response.status);
         // An answer that breaks off or is no JSON says nothing about the tool.
-        if (PACKED.test(entry.path)) drop(entry);
-        else if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
+        if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
+        else if (PACKED.test(entry.path)) drop(entry);       // in parts, while the server still works on the last ones
       });
       return response;
     }, (error: unknown) => {

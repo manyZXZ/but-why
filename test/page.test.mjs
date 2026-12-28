@@ -502,13 +502,19 @@ test('what the development servers ask for themselves is not in the list', async
   await close();
 });
 
-test('what SvelteKit and Nuxt load behind a link is a request of the page, but its numbers are only places in it', async () => {
+test('what SvelteKit and Nuxt load behind a link is a request of the page, and its values are read from their places', async () => {
   const { page, close } = await open();
-  const addresses = ['/__data.json', '/api/__data.json', '/api/_payload.json', '/api/data.json'];
-  await page.route(/\.json/, async (route) => route.fulfill({ response: await route.fetch(), json: { nodes: [{ data: [{ stock: 1 }, 5] }] } }));
-  await page.evaluate(async (all) => { for (const address of all) await (await fetch(address)).text(); }, addresses);
+  const list = [{ products: 1, me: 6, at: 8, none: -1, tags: 9 }, [2, 5], { id: 3, name: 4, stock: 3 }, 5, 'Bowl', { id: 4, self: 5 }, ['Ref', 7], { coins: 3 }, ['Date', '2026-12-28T09:00:00.000Z'], ['Set', 4, 3]];
+  const answers = { '/__data.json': { type: 'data', nodes: [null, { type: 'data', data: list }, { type: 'skip' }] }, '/shop/_payload.json': list, '/shop/__data.json': { type: 'redirect', location: '/' }, '/api/data.json': list };
+  await page.route(/\.json$/, async (route) => route.fulfill({ response: await route.fetch(), status: 200, json: answers[new URL(route.request().url()).pathname] }));
+  await page.evaluate(async (all) => { for (const address of all) await (await fetch(address)).text(); }, Object.keys(answers));
   await withJson(page, '/api/data.json');
-  assert.deepEqual((await requests(page)).slice(1).map(({ path, id, json }) => [path, typeof id, json !== null]), addresses.map((path) => [path, 'string', path === '/api/data.json']));
+  const values = await page.evaluate(() => window.__BUT_WHY_PAGE__.requests.slice(1).map(({ id, json }) => {
+    const seen = new Set();
+    return [typeof id, JSON.stringify(json, (_, value) => (typeof value !== 'object' || value === null ? value : seen.has(value) ? 'again' : (seen.add(value), value)))];
+  }));
+  const opened = { products: [{ id: 5, name: 'Bowl', stock: 5 }, { id: 'Bowl', self: 'again' }], me: { coins: 5 }, at: '2026-12-28T09:00:00.000Z', none: null, tags: ['Bowl', 5] };
+  assert.deepEqual(values.map(([id, json]) => [id, JSON.parse(json)]), [['string', [null, opened, null]], ['string', opened], ['string', null], ['string', list]]);
   await close();
 });
 
