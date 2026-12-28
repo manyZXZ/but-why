@@ -2,7 +2,7 @@
 
 Çalışan uygulamanda yanlış duran değere Alt ile tıkla. Veritabanında hangi hücreden geldiğini, onu hangi kod satırının yazdığını ve olası sebebi gör.
 
-Postgres kullanan Next.js ve Vite uygulamaları için bir geliştirme aracı. Kendi bilgisayarında çalışır, kanıtı AI'ına vereceğin metin olarak çıkarır.
+Postgres, MySQL, SQLite ya da MongoDB kullanan, Node ile çalışan web uygulamaları için bir geliştirme aracı. Kendi bilgisayarında çalışır, kanıtı AI'ına vereceğin metin olarak çıkarır.
 
 ```sh
 npx but-why npm run dev
@@ -73,30 +73,33 @@ Araç hiçbir zaman "kesin" demez. Güçlü eşleşme de yanılabilir: koda yazd
 
 ## Nasıl çalışır
 
-Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül `pg`, Drizzle ve Prisma sorgularını izler, geçmişlerini bellekte tutar, sayfana da tıklamayı yakalayıp kartı çizen bir betik ekler.
+Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül, veritabanı kütüphanenin sorgularını izler, geçmişlerini bellekte tutar, sayfana da tıklamayı yakalayıp kartı çizen bir betik ekler.
 
-SQL'ini değiştirmez, sorgunu ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
+Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
 
 ## Neyle çalışır
 
 | | |
 |---|---|
 | Node | 22.15 ve sonrası |
-| Veritabanı | Postgres |
-| Kütüphaneler | `pg`, Drizzle (`pg` üzerinde), Prisma 5, 6 ve 7 (Prisma 7'de `@prisma/adapter-pg` ile) |
-| Web | Turbopack ile Next.js 16, ya da Express, Fastify veya Hono ile birlikte Vite |
-| React | 18 ve 19 |
+| Postgres | `pg`, `postgres` (postgres.js) 3 ve 4, ikisinin üzerinde Drizzle, Prisma 5, 6 ve 7 (Prisma 7'de `@prisma/adapter-pg` ile) |
+| MySQL | 3.9 ve sonrası `mysql2`, üzerinde Drizzle |
+| SQLite | `better-sqlite3` 13, üzerinde Drizzle |
+| MongoDB | 6.12 ve sonrası `mongodb`, 8.10 ve sonrası Mongoose |
+| Web | Turbopack ile Next.js 16, SvelteKit, Nuxt, Astro ya da Express, Fastify, Hono gibi bir Node sunucusu; Vite ile ya da Vite olmadan |
+| Sayfalar | En güçlü eşleşme React 18 ve 19'da çıkar. Svelte, Vue, Astro ve düz HTML de çalışır, orada zayıf eşleşme daha çoktur. |
 | İşletim sistemi | Windows 11'de denendi. macOS ve Linux'ta henüz denenmedi. |
 
 ## Neler denendi, neler ölçüldü
 
-Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda.
+Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda. Örnek sayfaların, eşleştirmenin ve AI'ın sayıları Postgres kullanan Next.js'ten.
 
 - **18 örnek sayfa.** Next.js ile; 12'sinde bilerek konmuş bir hata var, 6'sı sağlam. 11 hatada sebep de kod satırı da doğru çıktı. Sağlam sayfaların hiçbirinde sebep yazılmadı. Prisma 7, 6 ve 5 ile de sonuç aynıydı.
 - **Uygulaman.** 9 uygulamanın 87 testi araçla da araçsız da aynı sonucu verdi.
 - **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Metinle ve metinsiz.** Claude Code (Opus 5.6) 12 hatanın her birini iki kez tek cümleyle ("/wallet sayfasında 20 yanlış, düzelt"), iki kez de kopyalanan metinle aldı. İki yolda da hepsini ilk turda düzeltti, yani bu küçük uygulamada hatanın düzelip düzelmeyeceğini metin belirlemedi. Metinle hata başına %20 daha az token (çoğu önbellekten) ve 31 yerine 25 saniye harcadı. Büyük uygulamada denenmedi ([ayrıntılar](comparison.md), İngilizce).
-- **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono.
+- **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono. SvelteKit 3.7.0, Nuxt 4.7.1 ve Astro 7.5.3.
+- **Diğer veritabanları.** MySQL 8.4.6 ile `mysql2` 3.27.0, SQLite ile `better-sqlite3` 13.2.0, MongoDB 8.0.13 ile `mongodb` 6.20.0 ve 7.9.0, Mongoose 8.24.15 ve 9.13.7 denendi. Web paneli olan bir bot (Fastify, Mongoose, Svelte) araçla da araçsız da aynı cevapları ve aynı çıktıyı verdi.
 - **İlk kart.** Next.js ve Drizzle örneğinde komuttan karta tek ölçümde 4,0 saniye. Uygulamanın paketleri kuruluydu, araç kurulu değildi.
 - **Paket.** Sıkıştırılmış hâli 216 KB, 47 dosya.
 - **Yük.** 1.000 `pg` sorgusu Node 26.15.1'de 250 ms, Node 22.15.0'da 399 ms daha uzun sürdü.
@@ -105,7 +108,8 @@ Ryzen 7 9700X işlemcili, Windows 11 kurulu bir bilgisayarda.
 
 macOS ve Linux'ta henüz denenmedi.
 
-- Yalnız Postgres izlenir: `pg`, Prisma ve `pg` üzerindeki Drizzle. MongoDB, MySQL, SQLite, `pg.native`, `prisma dev` ve tarayıcıdan doğrudan Supabase izlenmez.
+- İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis ve tarayıcıdan doğrudan Supabase.
+- MariaDB, Atlas ve sharded MongoDB denenmedi.
 - Yalnız kendi bilgisayarında, `localhost` ile açılan sayfada çalışır. Tünel arkasında ve Codespaces'te çalışmaz.
 - Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz.
 - Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır, tek haneli bir sayıya da sebep yazılmaz.

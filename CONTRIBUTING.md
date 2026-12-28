@@ -18,7 +18,10 @@ For a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an 
 
 ## Set up
 
-You need Node 22.15 or later and Google Chrome. The tests start their own Postgres, so you need neither Docker nor a database server.
+You need Node 22.15 or later and Google Chrome. The tests start their own Postgres, so you need neither Docker nor a database server. The tests for MySQL and MongoDB are skipped unless you name an unpacked server; they start it themselves, on `127.0.0.1` and with a temporary folder:
+
+- `BUT_WHY_MYSQL`: the folder of MySQL 8.4 that has `bin` in it
+- `BUT_WHY_MONGO`: the folder with `mongod` of MongoDB 8
 
 ```sh
 npm ci
@@ -26,7 +29,7 @@ npm run build
 npm test
 ```
 
-`npm run test:integration` also builds example Next.js and Vite apps. It downloads about 3 GB into the temporary folder of your system, under `but-why-fixtures/`, and into `.cache/`.
+`npm run test:integration` also builds example apps with Next.js, Vite, SvelteKit, Nuxt, Astro and Express. It downloads about 3 GB into the temporary folder of your system, under `but-why-fixtures/`, and into `.cache/`.
 
 To run a command on another Node version:
 
@@ -43,7 +46,7 @@ node scripts/demo.mjs
 
 ## Change code
 
-- Write the failing test first. Use real libraries, a real Postgres and a real browser.
+- Write the failing test first. Use real libraries, a real database and a real browser.
 - The tool must not change what your app returns, throws or commits.
 - Every text a user sees goes into `src/shared/text.ts`, in English and in Turkish.
 - No text calls a source "certain".

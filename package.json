@@ -43,5 +43,5 @@
   },
   "allowScripts": { "better-sqlite3": false },
   "overrides": { "react-dom-18": { "react": "$react" } },
-  "keywords": ["debugging", "devtools", "postgres", "drizzle", "prisma", "nextjs", "vite"]
+  "keywords": ["debugging", "devtools", "postgres", "mysql", "sqlite", "mongodb", "mongoose", "drizzle", "prisma", "nextjs", "vite", "sveltekit", "nuxt", "astro"]
 }
