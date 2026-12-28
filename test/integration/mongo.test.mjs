@@ -142,6 +142,7 @@ async function read(page) {
 
 /** Alt+click on a text: what the card says, and in `source` the data behind it. */
 async function ask(page, target) {
+  await target.filter({ hasText: /\S/ }).waitFor();
   const text = (await target.textContent()).trim(), card = page.locator('but-why .card');
   await target.scrollIntoViewIfNeeded();
   const { x, y } = await target.evaluate((element) => {
