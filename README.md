@@ -10,6 +10,8 @@ npx @dotgist/but-why npm run dev
 
 There is nothing to install or set up first, and your code and your configuration stay as they are. To keep it in your project, run `npm i -D @dotgist/but-why`. The command stays the same.
 
+It needs no AI model, no account and no API key. The card works without an AI, and handing its text to one is up to you.
+
 ![A shop page shows Coins 20. The But Why card beside it says: written by "Buy" at app/api/buy/route.ts:17, 150 before that, likely cause lost write.](docs/assets/card.png)
 
 The player had 50 coins, bought for 30 while the daily reward added 100, and should have 120. The screen says 20. The card names the line that wrote it and the likely cause.
@@ -100,7 +102,7 @@ It never says it is certain. A strong match can still be wrong: a constant in yo
 
 The command loads a small module into your app's Node processes. It watches the queries of your database library, keeps their history in memory and adds a script to your page that catches the click and draws the card.
 
-It does not change your queries or run them a second time. To show the current value of a cell it opens its own connection to your database and only reads. If the tool fails, it switches itself off and your app goes on.
+It does not change your queries or run them a second time. To show the current value of a cell it opens its own connection to your database and only reads. Queries take a little longer while it watches. If the tool fails, it switches itself off and your app goes on.
 
 ## What it works with
 
@@ -115,19 +117,16 @@ It does not change your queries or run them a second time. To show the current v
 | Pages | React 18 and 19 give the strongest matches. Svelte, Vue, Astro and plain HTML work too, with more weak matches. |
 | Systems | Tried on Windows 11. macOS and Linux have not been tried yet. |
 
-## What was tested and measured
+## What was tested
 
-On Windows 11 with a Ryzen 7 9700X. The figures for the example pages, the matching and the AI are from Next.js with Postgres.
+The figures for the example pages and the matching are from Next.js with Postgres.
 
 - **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. No healthy page got a cause. With Prisma 7, 6 and 5 it was the same.
 - **Your app.** 87 tests of 9 apps gave the same result with the tool and without it.
 - **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
-- **With and without the text.** Claude Code (Opus 5.6) got the 12 bugs, twice as one sentence ("20 on /wallet is wrong, fix it") and twice as the copied text. It fixed all of them in the first turn both ways, so in this small app the text did not decide whether a bug got fixed. With it the AI used 20% fewer tokens, most of them from the cache, and 25 instead of 31 seconds per bug. Large apps were not tried ([details](docs/comparison.md)).
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono. SvelteKit 3.7.0, Nuxt 4.7.1 and Astro 7.5.3.
 - **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it. Each library was also run in the oldest version named above, and Drizzle back to 0.33. The Next.js example gave the right cell, lines and cause on postgres.js, MySQL, SQLite, MongoDB, Mongoose and Drizzle on MySQL. The SvelteKit, Nuxt, Astro and Express examples did so on `pg`, postgres.js, MySQL and SQLite.
-- **First card.** 4.0 seconds in one run from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
 - **Package.** 326 KB packed, 69 files.
-- **Cost.** 1,000 `pg` queries took 250 ms longer on Node 26.15.1 and 399 ms longer on Node 22.15.0.
 
 ## Known limits
 
