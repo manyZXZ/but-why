@@ -1,6 +1,6 @@
 import { setTimeout as setTimer, clearTimeout as clearTimer } from 'node:timers';
 import { Socket } from 'node:net';
-import { isDate } from 'node:util/types';
+import { isDate, isPromise } from 'node:util/types';
 import type { SqlEvent, Stored } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
 import { bindContext, callNow, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
@@ -15,7 +15,7 @@ interface Column { name: string; _name?: string; table: number; number: number; 
 interface Result extends Array<unknown> { command: string | null; count: number | null; columns: Column[] | null | undefined }
 type Handler = Function & { options?: Options };
 interface Query extends Promise<unknown> { strings: readonly string[]; args: unknown[]; tagged: boolean; handler: Handler; executed: boolean; handle(): unknown;
-  state: Backend | null; statement?: { types?: number[]; columns?: Column[] } | null; string?: string; parameters: unknown[]; built?: Sent | null; parts?: Query[];
+  state: Backend | null; source?: { values: unknown[] | null } | null; statement?: { types?: number[]; columns?: Column[] } | null; string?: string; parameters: unknown[]; built?: Sent | null; parts?: Query[];
   isRaw?: unknown; onlyDescribe?: boolean; streaming?: boolean; untransformed?: boolean; ownParsers?: Record<number, Column['parser']> | null;
   cursorFn?: Step; forEachFn?: Step; fulfil?: Step; fail?: Step; resolve?: Step; reject?: Step }
 type Step = (this: unknown, ...args: unknown[]) => unknown;
@@ -23,7 +23,7 @@ type Step = (this: unknown, ...args: unknown[]) => unknown;
 interface Backend { pid: number | null }
 interface Sent { text: string; values: unknown[]; oids: number[] }
 interface Options { host: string[]; port: number[]; path?: string | false | null; database: string | null; user: unknown; connection: Record<string, unknown>;
-  types: Record<string, { serialize?: Function }>; serializers: Record<number, ((value: unknown) => unknown) | undefined>; parameters: Record<string, string>;
+  types: Record<string, { to: number; from?: number[]; serialize?: Function }>; parameters: Record<string, string>;
   transform: { column: { from?: unknown }; row: { from?: unknown } }; socket?: ((...args: unknown[]) => Socket | Promise<Socket>) | null; open?: unknown }
 interface Sql { unsafe(text: string, params?: unknown[]): Promise<unknown> & { values(): Promise<unknown[][]> }; end(options?: { timeout: number }): Promise<unknown> }
 type Factory = (options: object) => Sql;
@@ -31,7 +31,8 @@ type Factory = (options: object) => Sql;
 /** shapes: the columns of what was read in parts, by text. Version 4 does not name them again until the last part, which an app may never ask for. */
 interface Connection extends Session { pid: number | null; db: string; answered: boolean; hasFailed: boolean; shapes: Map<string, Column[]> }
 /** What came so far of an answer that the app takes in parts. */
-interface Part { rows: unknown[]; columns: Result['columns']; count: number; at: number; tx: string | null }
+interface Part { result: Result; rows: unknown[]; columns: Result['columns']; count: number; at: number; tx: string | null }
+interface Source { db: string; ownPath: boolean; tx: string | null }
 
 const born = new WeakMap<Query, { call: Call; via: SqlEvent['via'] }>();
 const asked = new WeakMap<Query, { call: Call; via: SqlEvent['via'] }>();
@@ -42,7 +43,7 @@ const factories = new WeakMap<Options, Factory>();
 const connections = new WeakMap<Backend, Connection>();
 const given = new WeakMap<Query, unknown[]>();               // the parameters in version 3, which writes their texts over them
 const parts = new WeakMap<Query, Part>();
-const sources = new WeakMap<object, { db: string; ownPath: boolean }>();              // by the rows that Drizzle got
+const sources = new WeakMap<object, Source>();              // by the rows that Drizzle got
 
 /** What the text added to the library calls. */
 export const postgresJs = {
@@ -72,11 +73,11 @@ export const postgresJs = {
 };
 
 /** Where these rows, the very list that postgres.js gave, come from. */
-export const sourceOf = (rows: object): { db: string; ownPath: boolean } | undefined => sources.get(rows);
+export const sourceOf = (rows: object): Source | undefined => sources.get(rows);
 
 function queryBorn(query: Query): void {
   const { call, owner } = current();
-  if (owner === 'tool') return;
+  if (owner === 'tool' || !isPromise(query) || typeof query.handle !== 'function') return;
   // The line of a Prisma operation is not that of a query beside it.
   born.set(query, { call: (owner !== 'prisma' && call) || takeCall(), via: owner === 'drizzle' ? 'drizzle' : null });
   const prototype = Object.getPrototypeOf(query) as Query;
@@ -127,10 +128,12 @@ function hear(query: Query, name: 'fulfil' | 'fail' | 'resolve' | 'reject' | 'cu
 }
 
 /** Copies: the app may change its rows before the last one has come. Version 4 often names their columns only then. */
-function partOf(query: Query, { columns }: Result, rows: unknown[]): void {
+function partOf(query: Query, result: Result, rows: unknown[]): void {
   if (!asked.has(query)) return;
   const tx = (query.state && connections.get(query.state)?.tx) ?? null;
-  const part = parts.get(query) ?? { rows: [], columns, count: 0, at: tick(), tx };
+  const prior = parts.get(query);
+  // A cursor changes results between pages. With forEach a new result means another statement.
+  const part = prior && (query.cursorFn || prior.result === result) ? prior : { result, rows: [], columns: result.columns, count: 0, at: tick(), tx };
   parts.set(query, part);
   for (const row of rows.slice(0, MAX_ROWS + 1 - part.rows.length)) part.rows.push(Array.isArray(row) ? [...row] : Object(row) === row ? { ...row as object } : row);
   part.count += rows.length;
@@ -176,7 +179,14 @@ function answered(query: Query, error: unknown, answer?: unknown): void {
   if (query.state && (!error || isFromPostgres(error))) reached(connection, options, start);
 
   const results = (Array.isArray(answer) && !('command' in answer) ? answer : answer ? [answer] : []) as Result[];
-  const params = sent.values.map((value, i) => paramOf(value, sent.oids[i] || query.statement?.types?.[i] || 0, isNew ? undefined : query.parameters?.[i], options));
+  const texts = isNew ? query.source?.values : query.parameters, types = query.statement?.types;
+  const ownTypes = isNew ? Object.values(options.types) : [];
+  const params = sent.values.map((value, i): Stored => {
+    const type = sent.oids[i] || types?.[i] || 0;
+    // Do not guess an inferred type from a one-way conversion, or run a serializer again after a failure.
+    if ((!texts || !sent.oids[i]) && ownTypes.some((own) => own.serialize && own.to === type && (!texts || !own.from?.length))) return { omitted: true };
+    return paramOf(value, type, texts?.[i], options);
+  });
   const statements = text.includes(';') ? statementsOf(text) : [text];
   // Version 3 refuses this one after Postgres did it, and the transaction stays open.
   const isOpened = !isNew && (error as { code?: unknown } | null)?.code === 'UNSAFE_TRANSACTION';
@@ -189,9 +199,9 @@ function answered(query: Query, error: unknown, answer?: unknown): void {
     const result = [...results].reverse().find(({ columns }) => columns?.length) ?? results[0], isCut = part && query.cursorFn && !result?.command;
     const columns = result?.columns ?? part?.columns ?? (part && connection.shapes.get(text));
     if (part && columns) connection.shapes.set(text, columns);
-    const table = result && !error ? readRows(query, columns, part?.rows ?? result) : tableOf(undefined);
+    const table = result && !error ? readRows(query, columns, part && (query.cursorFn || part.result === result) ? part.rows : result) : tableOf(undefined);
     const isAstray = ownPath || beginsElsewhere(db, start);
-    if (via && answer) sources.set(answer, { db, ownPath: isAstray });
+    if (via && answer) sources.set(answer, { db, ownPath: isAstray, tx });
     send({
       t: 'sql', ...originOf(call, text), at: part?.at ?? tick(), via, db, tx: part ? part.tx : tx, text, params, ...table, truncated: table.truncated || isCut === true,
       rowCount: error || isCut || results.length !== 1 || statements.length > 1 ? null : part && query.cursorFn ? part.count : result!.count,
@@ -214,18 +224,11 @@ function sentBy(query: Query): Sent | null {
 
 /**
  * A value that the app gave, or the text that postgres.js made of it, where that says something else: it reads some texts as a date in local time, and
- * the app can have functions of its own for that. `text`: what version 3 has sent.
+ * the app can have functions of its own for that. `text`: what the driver sent.
  */
 function paramOf(value: unknown, type: number, text: unknown, options: Options): Stored {
   if (type === 114 || type === 3802) return { omitted: true };
   if (value === null || value === undefined) return null;
-  if (text === undefined && type) {
-    try {
-      text = options.serializers[type]?.(value);
-    } catch {
-      return { omitted: true };
-    }
-  }
   if (type === 1184 && typeof text === 'string' && text.endsWith('Z')) return inSession(text, options.parameters.TimeZone);
   if (typeof text !== 'string' || text === plainText(value)) return stored(value, 0, true);
   return stored(text, type);

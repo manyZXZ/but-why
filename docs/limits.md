@@ -36,34 +36,72 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A Prisma query made in one request and awaited in another belongs to the second.
 - Prisma on MySQL, SQLite, MongoDB or another database than Postgres is not watched.
 
+### postgres.js
+
+- COPY streams, `describe()` and `subscribe` are not reported. The values of `.raw()` are not told.
+- A cursor that is left early has no row count.
+- With a `transform.row` of your own, only values under the column's own name are known.
+- A date for a `timestamptz` column in a zone that only Postgres knows is left out.
+- Version 3: a renamed column is known by its new name only, and a query that fails before it is sent is not reported.
+- A value for a type with a serializer of your own is not told if only Postgres knows that type.
+- A date parser of your own runs once more for each `timestamp` value.
+- Unix sockets and a real PGlite have not been tried.
+
 ### SQLite
 
 - Tested with `better-sqlite3` 13.2.0. Of 11 and 12 only the JavaScript was tried, on the binary of 13.
-- The tool costs about 10 µs per statement.
+- The tool costs about 8 µs per statement, and up to 25 µs while other things run.
 - Databases attached on a connection with `verbose` are not known. For a database in memory that was opened with `verbose`, no values can be shown.
 - For a database in memory, the current value can only be read while no transaction is open.
 - Temporary tables of a file database are not known. One with the name of a real table is taken for that table.
-- Empty `-wal` and `-shm` files can be left if the app closes the database while the tool is asking.
+- Empty `-wal` and `-shm` files can stay beside a WAL database when the tool asks for a value after the app has closed it. SQLite removes them the next time the file is opened and closed.
 - `exec` is one entry, and the rows it changed are not known.
 - An iterator that is never finished is not reported.
 - A number written into a TEXT column is not told, because SQLite can store 5 as `5.0`.
 - A cell cannot be read if it needs a collation or an extension that only the app's connection has.
 - What comes through a view or a UNION is not tied to a row or a cell.
 - `get()` on a write with RETURNING does not tell how many rows changed, unless the statement names one row.
-- A primary key with a collation other than BINARY or NOCASE is not used to name a row. With NOCASE it is used only for texts that nobody writes in other letters, like a UUID.
+- A primary key with a collation other than BINARY or NOCASE is not used to name a row. With NOCASE it is used for texts that nobody writes in other letters, like a UUID, and for a row that was met before in the same letters.
 - `UPDATE OR …`, and several `DO UPDATE` clauses in one INSERT, only say that the table may have changed. `ON CONFLICT REPLACE` inside CREATE TABLE is not seen.
 - Relational queries of Drizzle leave out json, custom and blob columns. A Drizzle boolean shown as `false` can be any number other than 1.
 - An error that the app does not catch: Node prints a file and line of the tool above the stack. The stack itself is right. The stack of an error inside a function that SQL calls (`db.function`) has one line of the tool.
 - A database file that is replaced while the app has it open was not tried on macOS and Linux.
+- In a key column without a type, the rows `5` and `'5'` count as one.
 
 ### MySQL
 
 - The modes ANSI_QUOTES, PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and NO_AUTO_VALUE_ON_ZERO are not known to the tool.
-- In a column that ignores case, a row that only WHERE names is known only if the text has no letters or looks made by a program (UUID, CUID, Nano ID). Otherwise the write counts for the table, not for the row.
-- An enum value written in other letters than its label is taken as it was written, and a date given as a text with its own offset without the offset.
+- In a column that ignores case, which is the default, a row that only WHERE names is known if the text has no letters, looks made by a program (UUID, CUID, Nano ID), or is the primary key of a row that was read or written before in the same letters. Otherwise the write counts for the table, not for the row.
+- A date given as a text with its own offset is not told until the row is read again.
 - INSERT IGNORE can change a value on the way in (`'77x'` becomes 77, a long text is cut). Not every such case is seen.
 - A statement with a version comment above 5.7 (`/*!80000 … */`), or MariaDB's `/*M! … */`, is not read.
 - An UPDATE or DELETE of several tables is told per table without a count. TRUNCATE, LOAD DATA, CALL and UPDATE IGNORE only say that the table, or some table, may have changed.
+- Tested with `mysql2` 3.27.0 on MySQL 8.4.6 for Windows. The code of seven versions from 3.9.0 on was compared. MariaDB has not been tried.
+- A user without the TRIGGER right does not see the triggers of a table, and neither does the tool.
+- An app that switches the strict mode off for its own connection is not noticed.
+- What is written into a FLOAT(M,D) or a two-digit YEAR column is not told, and neither is a whole number beyond 2^53 given as a JavaScript number.
+- Columns that come out of a subquery in FROM or out of WITH are not tied to a row.
+- Two servers that copy each other count as two databases.
+- An app that hands `mysql2` a socket it opened itself gets no current values.
+- Relational queries of Drizzle leave out json, binary and custom columns.
+- A function that writes (`SELECT f()`, `DO f()`) leaves no trace.
+
+### MongoDB and Mongoose
+
+- `mongodb` from 6.12 and Mongoose from 8.10. An older one is named in the terminal as not watched.
+- Tried on MongoDB 8 as one server and as a replica set of one. Atlas, `mongodb+srv`, sharded clusters and sets of several servers have not been tried.
+- A write that does not name the `_id` is tied to its document only through a unique index over all fields it names. Until Mongoose has made that index, the write counts for the collection.
+- Without a replica set, a delete by such a key does not name its document.
+- A document made in the same transaction is not found by its unique key.
+- Up to 200 documents of a cursor and 200 writes of one command are looked at.
+- A write with `w: 0` has no counts.
+- Encrypted fields are not shown. With client-side encryption, a proxy or OIDC there are no current values.
+- A view is not recognised as one. A document whose `_id` is an object has no history.
+- An element of a list is only followed if it has an `_id` of its own. A number in a path, as in `items.0.price`, names an element only if the same request had read the list.
+- For `$` on a list nobody has read, `$[]`, `$slice`, `$sort`, conditions in `$pull` and updates written as a pipeline, the card says that a write was seen but not what it left.
+- A value out of an aggregation has no source.
+- Validation errors inside a Mongoose `bulkWrite` are not told.
+- "Overwrote a write from outside a request", such as an event of a bot, is only said for MongoDB.
 
 ## What is seen of a write
 
@@ -119,9 +157,10 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Dates are read in the languages of the browser. A page that fixes another format may not be matched.
 - `timestamptz` before about 1910 on Prisma 7, and `inet` networks on Prisma 5 and 6, can look wrong.
 - On a page without React, a value in a list is matched by the words in its row, so it is usually a weak match. Two equal values in the same row stay a list to choose from. So do rows without words, rows with the same name, names that are shown shortened or changed, and grids without an element around each row.
+- On such a page, rows of a table with `rowspan` and of a `<dl>` have no name. A row that mentions the name of another row can be taken for it, as a weak match. A single digit in a list never gets a cause.
 - On such a page a row is only named by columns of its own table: a stock from a joined table without a name is not.
 - SvelteKit data that is streamed in parts, and the actions of Astro, are not read as evidence.
-- With about 100,000 objects on a page, a press of Alt takes close to a second and every match is weak.
+- With about 100,000 objects on a page, a press of Alt takes close to a second and every match is weak. Without React it takes 0.3 seconds at 50,000 texts and 1.7 at 200,000, and above 80,000 no rows are named.
 
 ## The causes
 

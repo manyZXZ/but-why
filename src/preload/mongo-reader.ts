@@ -3,6 +3,7 @@ import net, { type Socket } from 'node:net';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { stepsOf, type DocValue } from '../shared/docs.js';
 import type { Catalog, Cell } from '../shared/protocol.js';
+import { systemTexts } from '../shared/text.js';
 import { documentAt, bufferOf, valueOf, type Raw } from './bson.js';
 import { quietly } from './guard.js';
 import { outside } from './link.js';
@@ -29,6 +30,7 @@ const INDEXES = 30_000;                                      // ms until the ind
 const YOUNG = 1_000;                                         // the same when none of them helps
 const KEEP = 500;
 const LONGEST = 500;                                         // ms that the server may look for a row
+const REST = 1_000, LONGEST_REST = 60_000;                   // ms without a question after one that failed. Twice as long each time: a connection that nobody gets costs the app its events in time
 
 /** `require`: of a file in `lib/operations` of the app's own copy. All of these are loaded, the operation that runs has used them. */
 const driverOf = (require: NodeJS.Require): Driver => {
@@ -95,9 +97,9 @@ const ourName = (metadata: unknown): unknown => metadata && Promise.resolve(meta
 
 /** Connections of the tool's own that would do harm, or lead nowhere. */
 function reasonAgainst({ autoEncrypter, autoEncryption, proxyHost, credentials }: Options): string | null {
-  if (autoEncrypter || autoEncryption) return 'the app encrypts what it sends';
-  if (proxyHost) return 'the app goes through a proxy';
-  return credentials?.mechanism === 'MONGODB-OIDC' ? 'the app signs in with a token' : null;
+  if (autoEncrypter || autoEncryption) return systemTexts().tool.encrypted;
+  if (proxyHost) return systemTexts().tool.proxied;
+  return credentials?.mechanism === 'MONGODB-OIDC' ? systemTexts().tool.tokens : null;
 }
 
 /** The driver's own connection without its pool and its monitors. The socket is ours, so that it never keeps a finished app alive. */
@@ -109,6 +111,7 @@ function openLine(way: Way): Line {
       ...(autoSelectFamily !== undefined && { autoSelectFamily }), ...(localAddress && { localAddress }) });
     socket = own.unref();
     await once(own, 'connect');
+    own.unref();                                             // Node tries each address of a name with a new handle
     connection = await driver.connect({ ...options, existingSocket: own, id: 'but-why', generation: 0, cancellationToken: undefined, mongoLogger: undefined, monitorCommands: false,
       compressors: undefined, connectionType: undefined, socketTimeoutMS: 0 });
     if (isClosed) connection.destroy();
@@ -160,6 +163,10 @@ class Mongo implements Questions {
   readonly ask: Ask;
   private readonly indexes = new Map<string, { at: number; list: Promise<Index[]> }>();
   private waiting = 0;
+  private turn: Promise<unknown> = Promise.resolve();        // when all that wait have their answer
+  private took = 0;                                          // ms that the server needed for the last one
+  private failures = 0;                                      // since the last answer
+  private restsUntil = 0;
 
   constructor(private readonly database: string, public way: Way) {
     const over = overOneLine(() => openLine(this.way));
@@ -216,13 +223,36 @@ class Mongo implements Questions {
 
   /** The `_id` of each document that a write has touched and that nobody has named. Null: no question can tell it. */
   rows(part: Told, moment: Moment): Promise<(DocValue | null)[]> | null {
-    if (!canAsk(part) || this.waiting >= MOST_WAITING || reasonAgainst(this.way.options)) return null;
+    const now = performance.now(), none = part.writes.map(() => null);
+    // Where the answer would come too late, nothing has to wait for it.
+    if (now < this.restsUntil || this.waiting >= MOST_WAITING || this.waiting * this.took > LIMIT / 2 || !canAsk(part) || reasonAgainst(this.way.options)) return null;
     this.waiting++;
-    const none = part.writes.map(() => null), work = this.askRows(part, moment).catch(() => none);
+    const work = this.turn.then(() => {
+      const begun = performance.now();
+      return begun > now + LIMIT || begun < this.restsUntil ? none : this.inTurn(this.askRows(part, moment), begun).catch(() => none);
+    });
+    this.turn = work;
     let timer: NodeJS.Timeout | undefined;
     const limit = new Promise<null[]>((resolve) => { timer = setTimeout(() => resolve(none), LIMIT).unref(); });
     void work.finally(() => { this.waiting--; });
     return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+  }
+
+  /** Notes how long the answer takes, and whether there is one. */
+  private async inTurn<T>(answer: Promise<T>, begun: number): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('timeout')), LIMIT).unref(); });
+    try {
+      const found = await Promise.race([answer, limit]);
+      this.failures = 0;
+      return found;
+    } catch (error) {
+      this.restsUntil = performance.now() + Math.min(LONGEST_REST, REST * 2 ** this.failures++);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.took = performance.now() - begun;
+    }
   }
 
   private async askRows(part: Told, moment: Moment): Promise<(DocValue | null)[]> {

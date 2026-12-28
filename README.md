@@ -2,7 +2,7 @@
 
 Alt+click a wrong value in your running app. See which database cell it came from, which line of code wrote it and the likely cause.
 
-A development tool for Next.js and Vite apps with Postgres. It runs on your machine and gives you the evidence as text for your AI.
+A development tool for web apps on Node with Postgres, MySQL, SQLite or MongoDB. It runs on your machine and gives you the evidence as text for your AI.
 
 ```sh
 npx but-why npm run dev
@@ -73,30 +73,33 @@ It never says it is certain. A strong match can still be wrong: a constant in yo
 
 ## How it works
 
-The command loads a small module into your app's Node processes. It watches the queries of `pg`, Drizzle and Prisma, keeps their history in memory and adds a script to your page that catches the click and draws the card.
+The command loads a small module into your app's Node processes. It watches the queries of your database library, keeps their history in memory and adds a script to your page that catches the click and draws the card.
 
-It does not change your SQL or run your queries a second time. To show the current value of a cell it opens its own connection to your database and only reads. If the tool fails, it switches itself off and your app goes on.
+It does not change your queries or run them a second time. To show the current value of a cell it opens its own connection to your database and only reads. If the tool fails, it switches itself off and your app goes on.
 
 ## What it works with
 
 | | |
 |---|---|
 | Node | 22.15 or later |
-| Database | Postgres |
-| Libraries | `pg`, Drizzle (on `pg`), Prisma 5, 6 and 7 (Prisma 7 with `@prisma/adapter-pg`) |
-| Web | Next.js 16 with Turbopack, or Vite with Express, Fastify or Hono |
-| React | 18 and 19 |
+| Postgres | `pg`, `postgres` (postgres.js) 3 and 4, Drizzle on both, Prisma 5, 6 and 7 (Prisma 7 with `@prisma/adapter-pg`) |
+| MySQL | `mysql2` from 3.9, Drizzle on it |
+| SQLite | `better-sqlite3` 13, Drizzle on it |
+| MongoDB | `mongodb` from 6.12, Mongoose from 8.10 |
+| Web | Next.js 16 with Turbopack, SvelteKit, Nuxt, Astro, or a Node server such as Express, Fastify or Hono, with or without Vite |
+| Pages | React 18 and 19 give the strongest matches. Svelte, Vue, Astro and plain HTML work too, with more weak matches. |
 | Systems | Tried on Windows 11. macOS and Linux have not been tried yet. |
 
 ## What was tested and measured
 
-On Windows 11 with a Ryzen 7 9700X.
+On Windows 11 with a Ryzen 7 9700X. The figures for the example pages, the matching and the AI are from Next.js with Postgres.
 
 - **18 example pages** in Next.js, 12 with a planted bug and 6 healthy. 11 bugs got the right cause and the right line of code. No healthy page got a cause. With Prisma 7, 6 and 5 it was the same.
 - **Your app.** 87 tests of 9 apps gave the same result with the tool and without it.
 - **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
 - **With and without the text.** Claude Code (Opus 5.6) got the 12 bugs, twice as one sentence ("20 on /wallet is wrong, fix it") and twice as the copied text. It fixed all of them in the first turn both ways, so in this small app the text did not decide whether a bug got fixed. With it the AI used 20% fewer tokens, most of them from the cache, and 25 instead of 31 seconds per bug. Large apps were not tried ([details](docs/comparison.md)).
-- **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono.
+- **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono. SvelteKit 3.7.0, Nuxt 4.7.1 and Astro 7.5.3.
+- **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it.
 - **First card.** 4.0 seconds in one run from the command to the card, on the Next.js and Drizzle example. The app's packages were installed, the tool was not.
 - **Package.** 216 KB packed, 47 files.
 - **Cost.** 1,000 `pg` queries took 250 ms longer on Node 26.15.1 and 399 ms longer on Node 22.15.0.
@@ -105,7 +108,8 @@ On Windows 11 with a Ryzen 7 9700X.
 
 macOS and Linux have not been tried yet.
 
-- Only Postgres is watched, through `pg`, Prisma and Drizzle on `pg`. MongoDB, MySQL, SQLite, `pg.native`, `prisma dev` and Supabase from the browser are not.
+- Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis and Supabase from the browser.
+- MariaDB, Atlas and sharded MongoDB have not been tried.
 - It works on your own machine only, on a page opened as `localhost`. Not behind a tunnel or in Codespaces.
 - Form fields are not looked at. A computed value, such as a total, gets no history and no cause.
 - On server rendered pages the match is often weak, and a single digit there gets no cause.

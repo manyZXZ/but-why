@@ -1,1 +1,1 @@
-{ "name": "web-nuxt", "private": true, "type": "module", "scripts": { "dev": "nuxt dev" }, "dependencies": { "nuxt": "4.7.1", "pg": "8.23.1", "vue": "3.5.48" } }
+{ "name": "web-nuxt", "private": true, "type": "module", "scripts": { "dev": "nuxt dev" }, "allowScripts": { "better-sqlite3": false }, "dependencies": { "nuxt": "4.7.1", "pg": "8.23.1", "postgres": "4.4.0", "better-sqlite3": "13.2.0", "mysql2": "3.27.0", "vue": "3.5.48" } }

@@ -463,10 +463,11 @@ const healthy = {
     await app.event('guildCreate', { id: 'g99', name: 'New server' });
     await until(() => app.db.collection('guilds').findOne({ guildId: 'g99' }), 'the event');
     const page = await open(t, app, '/?guild=g99'), id = await app.idOf('guilds', { guildId: 'g99' });
-    for (const [name, field] of [['members', 'memberCount'], ['prefix', 'settings.prefix']]) {
+    // A page without React calls the single digit "Members", so it could also be a count that only the page makes.
+    for (const [name, field, match] of [['members', 'memberCount', 'weak'], ['prefix', 'settings.prefix', 'strong']]) {
       const card = await ask(page, value(page, name));
       noCause(card, name);
-      assert.deepEqual([card.lines[0][1], ...card.lines.slice(2)], [`guilds collection, _id = ${id}, ${field} field (strong match)`, ['Written', `outside a request, ${app.site('WRITE:guildCreate')}`]]);
+      assert.deepEqual([card.lines[0][1], ...card.lines.slice(2)], [`guilds collection, _id = ${id}, ${field} field (${match} match)`, ['Written', `outside a request, ${app.site('WRITE:guildCreate')}`]]);
     }
   },
 

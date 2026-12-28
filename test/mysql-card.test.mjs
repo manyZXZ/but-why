@@ -61,7 +61,7 @@ describe('the card of an app on MySQL', { skip: noMysql }, () => {
       assert.equal(me.body.coins, 20);
       const { diagnoses, prompt, writes, now } = await card(me, 'coins', [me.requestId]);
       assert.deepEqual(writes.map(({ value, site, requestId }) => [value, site, requestId]), [[20, at('set'), bought.requestId], [150, at('add'), daily.requestId]], prompt);
-      assert.deepEqual([diagnoses.map(({ kind }) => kind), now], [['lost-update'], { stored: '20' }]);
+      assert.deepEqual([diagnoses.map(({ kind }) => kind), now], [['lost-update'], { stored: '20' }], prompt);
       assert.deepEqual([diagnoses[0].readBefore.site, diagnoses[0].overwritten.site], [at('coins'), at('add')]);
       assert.match(prompt, /^Source: shop\d+\.users\.coins, id = 1/m);
       assert.match(prompt, /lost write\. \/buy overwrote the 150 written by \/daily/);
@@ -93,14 +93,15 @@ describe('the card of an app on MySQL', { skip: noMysql }, () => {
       assert.deepEqual([writes.map(({ value, site, requestId }) => [value, site, requestId]), now], [[['a cap', at('order'), requestId]], { stored: 'a cap' }]);
     });
 
-    test('a key in other letters: a UUID is surely the one that was read, a word may be another', async (t) => {
+    test('a key in other letters: a UUID and a word that was read before are surely that row, a word in other letters may be another', async (t) => {
       const { send, card, sql, click } = await start(t, library), id = '3f2b8c1e-9d4a-4c57-8e21-0b6a7d9f1c33';
       for (const key of [id, 'cap']) await sql(`insert into shop.items values ('${key}', 1)`);
       const answers = await Promise.all([id, 'cap'].map((key) => send(`GET /item?${key}`))), ids = answers.map(({ requestId }) => requestId);
       for (const key of [id, 'cap']) ids.push((await click(`POST /item?${key}`)).requestId);
-      assert.equal((await card(answers[0], 'left', ids, ({ later }) => later.length)).later.length, 1);
+      for (const answer of answers) assert.equal((await card(answer, 'left', ids, ({ later }) => later.length)).later.length, 1);
+      ids.push((await click('POST /item?CAP')).requestId);
       const word = await card(answers[1], 'left', ids);
-      assert.deepEqual([word.later, word.now], [[], { stored: '2' }]);
+      assert.deepEqual([word.later.length, word.now], [1, { stored: '2' }]);
     });
 
     if (library === 'drizzle') for (const [route, name] of [['GET /me', 'me'], ['GET /found', 'found']]) test(`a boolean stands on the card as the page shows it: ${route}`, async (t) => {

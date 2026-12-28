@@ -4,6 +4,7 @@ import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, Obj
 import { markOf, onlyReads } from '../shared/rules.js';
 import { ValueIndex } from '../shared/value.js';
 import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
@@ -387,7 +388,7 @@ export class HistoryStore implements History {
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (error) owner.errors.push({ ...error, site, at, write: event.t === 'sql' ? await isSqlWrite(event) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event) });
+        if (error) owner.errors.push({ ...error, ...(event.t === 'docs' && { message: safeMessage(error.message, event.writes) }), site, at, write: event.t === 'sql' ? await isSqlWrite(event) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event) });
       }
     }
   }
@@ -497,7 +498,7 @@ export class HistoryStore implements History {
 
   private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
     const found = event.t === 'docs' ? docCells(event, catalog, (cell) => this.shapeAt(cell, event)) : null, { wipes, lists } = found ?? { wipes: [], lists: [] };
-    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
+    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row)) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.
@@ -725,6 +726,12 @@ export class HistoryStore implements History {
   private hasChanged(owner: Owner, { read, place }: KeptRead, tx: string): boolean {
     return owner.id === null || owner.lost || !!this.open.get(tx)?.steps.some((step) => 'owner' in step && step.owner === owner)
       || owner.writes.some((kept) => (!('place' in kept) || kept.place === place) && (kept.write.ranAt ?? kept.write.at) <= read.at);
+  }
+
+  /** Whether this row has been read or written, and is still there. */
+  private isMet(row: TableName & { key: RowKey }): boolean {
+    const places = this.rows.get(rowIdOf(row))?.places;
+    return places !== undefined && inOrder([...places.values()].flatMap(({ writes }) => writes)).at(-1)?.how !== 'deleted';
   }
 
   /** The last write to the row had deleted it: a button that was pressed twice. */

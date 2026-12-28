@@ -217,8 +217,9 @@ class Match {
   }
 
   /** One of these objects has the same names but the key of another row: the value is not from this cell. */
-  private ruledOut({ cell, names }: Fit, certain: Holder[]): boolean {
-    return certain.some((holder) => !names.some((name) => isAbout(holder, name))
+  private ruledOut(fit: Fit, certain: Holder[]): boolean {
+    const { cell, names } = fit;
+    return (cell.dialect !== undefined && certain.some((holder) => this.isOfAnotherDocument(fit, holder))) || certain.some((holder) => !names.some((name) => isAbout(holder, name))
       && names.some(({ column, key }) => column.includes(holder.name) && key?.some((part) => {
         const own = carried(holder, part);
         if (!own || own.value === part.value) return false;
@@ -229,6 +230,16 @@ class Match {
         if (part.within?.length && own.name !== OUTER) return rows.some(({ table }) => sameTable(table, cell));
         return !rows.length || rows.some(({ table }) => sameTable(table, cell));  // else it is the key of something the object was merged with
       })));
+  }
+
+  /** `{ guildId, coins }`, and the document that was read has no such `guildId`. A document may lack a field, and the page then has its default from the code. */
+  private isOfAnotherDocument({ cell, names }: Fit, { name, siblings }: Holder): boolean {
+    if (!names.some(({ column }) => column.includes(name))) return false;
+    const ids = Object.entries(siblings).filter(([field, value]) => KEY.test(field) && !/^(?:id|uuid)$/.test(field) && !OWN_ID.test(field) && value !== null);
+    return ids.some(([field, value]) => {
+      const known = this.reads.filter((read) => plain(read.codeName) === plain(field) && read.value !== null && sameTable(read.cell, cell) && sameKey(read.cell.key, cell.key));
+      return known.length > 0 && !known.some((read) => String(read.value) === String(value));
+    });
   }
 
   /** The `id` of the object is known to be the key of a row in another table. */

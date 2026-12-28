@@ -7,16 +7,17 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import Database from 'better-sqlite3';
 import pg from 'pg';
 import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
+import { noMysql, startMysql } from '../support/mysql.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
-const SQL = 'server/utils/with-pg.mjs';
 /** `shop`: the file of that page. `stays`: a link leads to another page without loading a new document, and the data for `/server` comes from `behindLink` then. `dev`: the program of its dev command. */
 const apps = {
   express: { shop: 'pages.mjs', stays: false, behindLink: '/server' },
@@ -53,7 +54,7 @@ async function processesUnder(pid) {
 }
 
 /** A copy of an example with a database and a temp folder of its own, started in a terminal of its own with the tool in front of its dev command. */
-async function start(t, name, version) {
+async function start(t, name, driver, version) {
   const undo = [];
   t.after(async () => { for (const step of undo.reverse()) await step(); });
   const removeLater = (place) => undo.push(() => rm(place, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }));
@@ -62,17 +63,37 @@ async function start(t, name, version) {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-web-'));
   removeLater(temp);
 
-  const database = `web_${randomUUID().replaceAll('-', '')}`;
-  await postgres.sql(`create database ${database}`);
-  const DATABASE_URL = postgres.url.replace(/[^/]*$/, database), client = new pg.Client({ connectionString: DATABASE_URL });
-  await client.connect();
-  undo.push(() => client.end());
-  await client.query(await readFile(path.join(folder, 'schema.sql'), 'utf8'));
+  const SQL = `server/utils/with-${driver}.mjs`;
+  const schema = await readFile(path.join(folder, 'schema.sql'), 'utf8');
+  let DATABASE_URL, sql;
+  if (driver === 'better-sqlite3') {
+    DATABASE_URL = path.join(temp, 'shop.db');
+    const db = new Database(DATABASE_URL);
+    undo.push(() => db.close());
+    db.pragma('busy_timeout = 5000');
+    db.exec(schema);
+    sql = (text) => db.exec(text);
+  } else if (driver === 'mysql2') {
+    const mysql = await startMysql();
+    undo.push(() => mysql.stop());
+    DATABASE_URL = mysql.url;
+    sql = mysql.sql;
+    for (const statement of schema.split(';')) if (statement.trim()) await sql(statement);
+  } else {
+    const database = `web_${randomUUID().replaceAll('-', '')}`;
+    await postgres.sql(`create database ${database}`);
+    DATABASE_URL = postgres.url.replace(/[^/]*$/, database);
+    const client = new pg.Client({ connectionString: DATABASE_URL });
+    await client.connect();
+    undo.push(() => client.end());
+    await client.query(schema);
+    sql = (text) => client.query(text);
+  }
 
   const port = await freePort(), url = `http://localhost:${port}`, node = version ? await nodeBinary(version) : process.execPath;
   const command = version ? [node, path.join(folder, '../../node_modules', apps[name].dev[0]), ...apps[name].dev.slice(1)] : ['npm', 'run', 'dev'];
   const child = startInTerminal([node, cli, ...command].map((part) => `"${part}"`).join(' '), { cwd: folder, env: { ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp,
-    LC_ALL: 'en_US.UTF-8', NUXT_TELEMETRY_DISABLED: '1', ASTRO_TELEMETRY_DISABLED: '1', DATABASE_URL, PORT: String(port), DRIVER: 'pg' } });
+    LC_ALL: 'en_US.UTF-8', NUXT_TELEMETRY_DISABLED: '1', ASTRO_TELEMETRY_DISABLED: '1', DATABASE_URL, PORT: String(port), DRIVER: driver } });
   undo.push(() => stopTree(child));
   const said = { out: '', err: '' };
   child.stdout.setEncoding('utf8').on('data', (part) => { said.out += part; });
@@ -86,8 +107,8 @@ async function start(t, name, version) {
 
   return {
     ...apps[name], name, url, folder, child, wait, answers,
-    sql: (text) => client.query(text),
-    tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
+    SQL, sql, users: driver === 'mysql2' ? 'shop.users' : 'users', products: driver === 'mysql2' ? 'shop.products' : 'products',
+    output: () => said.out, tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
     /** Where the line of the SQL with this mark stands now. */
     async line(mark) {
       const at = (await readFile(path.join(folder, SQL), 'utf8')).split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1;
@@ -157,31 +178,33 @@ async function balance(shop, page) {
   const Read = `GET /api/me, ${await shop.line('READ:me')}`;
   await page.goto(shop.url);
   await shows(coins(page), '50');
-  assert.deepEqual(await ask(coins(page)), about('users', 'u1', 'coins', { Read }, 'strong'));
+  assert.deepEqual(await ask(coins(page)), about(shop.users, 'u1', 'coins', { Read }, 'strong'));
   await shop.sql("UPDATE users SET coins = 80 WHERE id = 'u1'");
-  assert.deepEqual(await ask(coins(page)), about('users', 'u1', 'coins', { Read, more: ['Current value: 80. I did not see this change.'], causes: [STALE] }, 'strong'));
+  assert.deepEqual(await ask(coins(page)), about(shop.users, 'u1', 'coins', { Read, more: ['Current value: 80. I did not see this change.'], causes: [STALE] }, 'strong'));
 
   await page.reload({ waitUntil: 'networkidle' });
   await shows(coins(page), '80');
   await Promise.all([page.waitForRequest('**/api/buy'), page.getByRole('button', { name: 'Buy' }).click()]);
-  await page.waitForTimeout(300);                            // it has read by now, and waits
+  await shop.wait(() => shop.output().includes('Buy has read'), 'the read of Buy'); // it waits now
   await page.getByRole('button', { name: 'Daily reward' }).click();
+  // The reward can disappear between two locator retries. Check every frame.
+  await page.waitForFunction(() => document.querySelector('#coins')?.textContent === '180');
   await shows(coins(page), '180');
   await shows(coins(page), '50');
-  assert.deepEqual(await ask(coins(page)), about('users', 'u1', 'coins', { Read, Written: `"Buy", ${await shop.line('WRITE:buy')}`,
+  assert.deepEqual(await ask(coins(page)), about(shop.users, 'u1', 'coins', { Read, Written: `"Buy", ${await shop.line('WRITE:buy')}`,
     Before: `180, "Daily reward", ${await shop.line('WRITE:daily')}`, causes: [LOST] }));
 }
 
 /** A list that the browser has loaded. Bowl and Vase have 5 in stock, which is the price of the Sticker too. */
 async function list(shop, page) {
-  const Read = `GET /api/products, ${await shop.line('READ:products')}`, product = (id, column, more) => about('products', id, column, { Read, ...more });
+  const Read = `GET /api/products, ${await shop.line('READ:products')}`, product = (id, column, more) => about(shop.products, id, column, { Read, ...more });
   await page.evaluate(() => { window.isSame = true; });
   await page.getByRole('link', { name: 'Shop' }).click();
   await shows(cell(page, 3, 'stock'), '5');
   assert.equal(await page.evaluate(() => window.isSame === true), shop.stays, 'whether the link has loaded a new document');
   for (const [id, column] of [[3, 'stock'], [8, 'stock'], [9, 'price'], [4, 'price']]) assert.deepEqual(await ask(cell(page, id, column)), product(id, column));
   // Its price is 18 too. The words of the row do not say which of the two this is.
-  assert.deepEqual((await ask(cell(page, 7, 'stock'))).choices, ['products table, id = 7, price column', 'products table, id = 7, stock column']);
+  assert.deepEqual((await ask(cell(page, 7, 'stock'))).choices, [`${shop.products} table, id = 7, price column`, `${shop.products} table, id = 7, stock column`]);
 
   await page.getByRole('button', { name: 'Cheapest first' }).click();
   await until(() => page.locator('[data-product]').first().getAttribute('data-product').then((id) => id === '9'), 'the sorted list');
@@ -190,7 +213,7 @@ async function list(shop, page) {
   await inRow(page, 11).getByRole('button', { name: 'Take one' }).click();
   await shows(cell(page, 11, 'stock'), '23');
   const taken = await ask(cell(page, 11, 'stock'));
-  assert.deepEqual([taken.Source.replace(/ \(.*/, ''), taken.Written, taken.Before], ['products table, id = 11, stock column', `"Take one", ${await shop.line('WRITE:take')}`, `24, read with ${Read}`]);
+  assert.deepEqual([taken.Source.replace(/ \(.*/, ''), taken.Written, taken.Before], [`${shop.products} table, id = 11, stock column`, `"Take one", ${await shop.line('WRITE:take')}`, `24, read with ${Read}`]);
   assert.deepEqual(await ask(cell(page, 2, 'stock')), product(2, 'stock'));
 
   await Promise.all([page.waitForResponse('**/api/products'), inRow(page, 10).getByRole('button', { name: 'Reserve' }).click()]);
@@ -218,12 +241,12 @@ async function drawn(shop, page) {
   await page.getByRole('link', { name: 'Server' }).click();
   await page.getByRole('heading', { name: 'From the server' }).waitFor();
   await shows(cell(page, 8, 'stock'), '5');
-  assert.deepEqual(await ask(cell(page, 8, 'stock')), about('products', 8, 'stock', { Read: `GET ${shop.behindLink}, ${await shop.line('READ:products')}` }), 'behind a link');
+  assert.deepEqual(await ask(cell(page, 8, 'stock')), about(shop.products, 8, 'stock', { Read: `GET ${shop.behindLink}, ${await shop.line('READ:products')}` }), 'behind a link');
 
   assert.match(await (await fetch(`${shop.url}/server`, { headers: { accept: 'text/html' } })).text(), /Mug \(blue\)/);
   await page.goto(`${shop.url}/server`, { waitUntil: 'networkidle' });
   assert.deepEqual(await page.evaluate(() => window.__BUT_WHY_PAGE__.requests.filter(({ path }) => path.startsWith('/api')).length), 0);
-  const Read = `GET /server, ${await shop.line('READ:products')}`, product = (id, column, more) => about('products', id, column, { Read, ...more });
+  const Read = `GET /server, ${await shop.line('READ:products')}`, product = (id, column, more) => about(shop.products, id, column, { Read, ...more });
   for (const [id, column] of [[3, 'stock'], [9, 'price'], [2, 'stock']]) assert.deepEqual(await ask(cell(page, id, column)), product(id, column));
   await Promise.all([page.waitForResponse('**/api/take*'), inRow(page, 4).getByRole('button', { name: 'Take one' }).click()]);
   assert.deepEqual(await ask(cell(page, 4, 'stock')), product(4, 'stock', { Then: `43, "Take one", ${await shop.line('WRITE:take')}`, causes: [STALE] }));
@@ -232,10 +255,12 @@ async function drawn(shop, page) {
 /** Saves the file with the SQL, then the page. The tool goes on, with the lines as they are now. */
 async function edited(shop, page) {
   const first = async () => (await (await fetch(`${shop.url}/api/products`)).json())[0].name;
-  await shop.edit(SQL, (text) => `// Saved again.\n${text.replace('products ORDER BY id', 'products ORDER BY name')}`);
+  // Leave the server page before its automatic reload can race the navigation to /shop.
+  await page.goto('about:blank');
+  await shop.edit(shop.SQL, (text) => `// Saved again.\n${text.replace('products ORDER BY id', 'products ORDER BY name')}`);
   await shop.wait(() => first().then((name) => name === 'Basket', () => false), 'the new SQL');
   await page.goto(`${shop.url}/shop`, { waitUntil: 'networkidle' });
-  const card = about('products', 8, 'stock', { Read: `GET /api/products, ${await shop.line('READ:products')}` });
+  const card = about(shop.products, 8, 'stock', { Read: `GET /api/products, ${await shop.line('READ:products')}` });
   assert.deepEqual(await ask(cell(page, 8, 'stock')), card);
 
   await shop.edit(shop.shop, (text) => text.replace('<h1>Shop</h1>', '<h1>Shop again</h1>'));
@@ -258,25 +283,31 @@ async function end(shop) {
   assert.equal(await shop.answers(), false);
 }
 
-const LINES = ['will watch: pg', 'watching: pg 8.23.1', 'ready: hold Alt on the page and click a value'];
+const versions = { pg: 'pg 8.23.1', postgres: 'postgres.js 4.4.0', mysql2: 'mysql2 3.27.0', 'better-sqlite3': 'better-sqlite3 13.2.0' };
+function lines(name, driver) {
+  // Nuxt includes all four modules in its server bundle.
+  const watched = name === 'nuxt' ? Object.values(versions).join(', ') : versions[driver];
+  return ['will watch: pg, postgres.js, mysql2, better-sqlite3', `watching: ${watched}`, 'ready: hold Alt on the page and click a value'];
+}
 
 describe('pages without React', { concurrency: 5 }, () => {
-  for (const name of Object.keys(apps)) test(name, { timeout: 180_000 }, async (t) => {
-    const shop = await start(t, name);
+  const cases = { pg: Object.keys(apps), postgres: ['express', 'nuxt'], 'better-sqlite3': ['sveltekit', 'astro'], mysql2: ['express', 'nuxt'] };
+  for (const [driver, names] of Object.entries(cases)) for (const name of names) test(`${name} with ${driver}`, { timeout: 180_000, skip: driver === 'mysql2' && noMysql }, async (t) => {
+    const shop = await start(t, name, driver);
     await warmUp(shop);
     const { page, said } = await open(t);
     for (const step of [balance, list, drawn, edited]) await t.test(step.name, () => step(shop, page));
-    assert.deepEqual([shop.tool(), said], [LINES, []]);
+    assert.deepEqual([shop.tool(), said], [lines(name, driver), []]);
     await end(shop);
   });
 
   test('sveltekit on Node 22.15.0, started without npm', { timeout: 180_000 }, async (t) => {
-    const shop = await start(t, 'sveltekit', '22.15.0');
+    const shop = await start(t, 'sveltekit', 'pg', '22.15.0');
     await warmUp(shop);
     const { page, said } = await open(t);
     await balance(shop, page);
     await drawn(shop, page);
-    assert.deepEqual([shop.tool(), said], [LINES, []]);
+    assert.deepEqual([shop.tool(), said], [lines('sveltekit', 'pg'), []]);
     await end(shop);
   });
 });

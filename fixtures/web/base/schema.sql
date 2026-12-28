@@ -1,4 +1,5 @@
-DROP TABLE IF EXISTS users, products;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS products;
 CREATE TABLE users (id varchar(20) PRIMARY KEY, name varchar(80) NOT NULL, coins int NOT NULL);
 CREATE TABLE products (id int PRIMARY KEY, name varchar(80) NOT NULL, price int NOT NULL, stock int NOT NULL);
 INSERT INTO users (id, name, coins) VALUES ('u1', 'Mira', 50), ('u2', 'Jonas', 75);

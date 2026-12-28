@@ -78,10 +78,10 @@ export function tablesOf(catalog: Catalog): Tables {
   return tables;
 }
 
-/** What a query read and wrote, cell by cell. */
-export async function sqlCells(event: SqlEvent, catalog: Catalog): Promise<CellChanges> {
+/** What a query read and wrote, cell by cell. `isMet`: whether this very row has been read or written before, and is not gone. */
+export async function sqlCells(event: SqlEvent, catalog: Catalog, isMet: IsMet = () => false): Promise<CellChanges> {
   if (event.error) return { reads: [], writes: [], tableWrites: [] };
-  const cells = new SqlCells(event, await readSql(event), catalog), { query } = cells;
+  const cells = new SqlCells(event, await readSql(event), catalog, isMet), { query } = cells;
   if (!query) return cells.unreadable();
   const { statements: [first, ...more], inWith } = query;
   for (const write of inWith) cells.uncounted(write);
@@ -125,6 +125,7 @@ const LARGEST: Record<string, number> = { int2: 2 ** 15, int4: 2 ** 31, int8: 2 
 
 interface Field { index: number; table: Table; column: CatalogColumn; codeName: string; as?: ValueForm }
 export type Text = string | null | undefined;                  // undefined: it cannot be told
+type IsMet = (row: TableName & { key: RowKey }) => boolean;
 
 class SqlCells {
   readonly changes: CellChanges = { reads: [], writes: [], tableWrites: [] };
@@ -138,7 +139,7 @@ class SqlCells {
   private readonly named: Set<Table | null>;                 // the tables that the text names with their schema
   private readonly leftOut = new Map<Write, boolean>();      // whether every row of an INSERT leaves its number to the database
 
-  constructor(private readonly event: SqlEvent, query: Query | null, catalog: Catalog) {
+  constructor(private readonly event: SqlEvent, query: Query | null, catalog: Catalog, private readonly isMet: IsMet = () => false) {
     const tables = tablesOf(catalog);
     this.seen = { requestId: event.requestId, site: event.site, at: event.at };
     this.dialect = catalog.dialect;
@@ -537,8 +538,13 @@ class SqlCells {
 
   /** What WHERE says a column of this table is equal to. */
   private equal(statement: Statement, table: Table, column: CatalogColumn): Text {
-    const equality = this.equality(statement, table, column);
-    return equality && isSpelled(column, equality.given.value) ? this.held(equality.given, column, true) : undefined;
+    const equality = this.equality(statement, table, column), text = equality && this.held(equality.given, column, true);
+    return equality && (isSpelled(column, equality.given.value) || this.isMetAs(table, column, text)) ? text : undefined;
+  }
+
+  /** Whether the row whose key is equal to this text has it in these very letters. Another one cannot be equal to it too, or the two would have the same key. */
+  private isMetAs(table: Table, { column }: CatalogColumn, text: Text): boolean {
+    return typeof text === 'string' && table.key.length === 1 && table.key[0]!.column === column && this.isMet({ ...table.name, key: { [column]: text } });
   }
 
   private equality(statement: Statement, table: Table, column: CatalogColumn) {

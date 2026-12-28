@@ -60,6 +60,47 @@ const SAID = {
   'create without catch': 'insert guilds | insert 10+ | E11000',
 };
 
+// The same for `mongoose-more.mjs`.
+const MORE = {
+  create: 'insert shops | insert 1+',
+  'the same name': 'insert shops | insert 2+ | E11000',
+  people: 'insert people | insert 10+; insert people | insert 11+',
+  'a discriminator': 'insert people | insert 12+; update people | update 12: 1/1; find people | 1 whole; update people | update ?: 1/1; aggregate people | 1 computed',
+  links: 'update shops | update 1: 1/1',
+  toJSON: 'find shops | 1 whole',
+  lean: 'find shops | 1 part',
+  'populate, deep': 'find shops | 1 part; find people | 2 whole; find people | 1 part; find people | 2 whole; find people | 1 part',
+  'populate, lean': 'find shops | 1 part; 2 x find people | 1 whole',
+  subdocuments: 'find shops | 1 part; update shops | update 1: 1/1; find shops | 1 part',
+  hook: '2 x aggregate people | 1 computed',
+  'a hook that changes the update': 'findAndModify shops | update 1: 1/? after | 1 part',
+  'hook after': '2 x update people | update ?: 0/0',
+  rawResult: 'findAndModify shops | update 1: 1/? before | 1 part',
+  'a hook that refuses an answer': 'insert people | insert 13+; find people | 1 whole',
+  'hook of insertMany': 'find people | 1 whole',
+  'a hook after insertMany': 'insert shops | insert 3+',
+  strict: 'update people | update ?(+): ?/? | StrictModeError; update people | update ?: 1/1',
+  'aggregate with a hook': 'aggregate shops | 1 part',
+  'a document that is deleted': 'find shops | 1 part; delete shops | delete 3: 1; update shops | update 3: 0/0',
+  'hook of delete': 'delete people | delete many ?: 0',
+  'hook with a note': '2 x insert notes | insert 900+ | ValidationError',
+  'a hook after the save whose own document is wrong': 'insert noteds | insert 2+',
+  'withTransaction again': Array(3).fill('find people | 1 whole; update people | update 10: 1/1').join('; '),
+  'connection.transaction': 'find people | 1 whole; 2 x update people | update 10: 1/1',
+  'two that meet': 'update people | update ?: 1/1; update people | update ?: ?/? | WriteConflict; find people | 1 whole',
+  'sessions of the context': 'update people | update ?: 1/1; find people | 1 whole',
+  'another connection': 'delete people | delete many ?: 0; insert people | insert new+; 2 x aggregate people | 1 computed',
+  useDb: 'find people | 1 whole',
+  'a model that is made again': 'find people | 1 whole',
+  'a cursor that is left early': '2 x find people | 5 whole',
+  'a cursor that is closed': 'find people | 5 whole',
+  'for await over a query': 'find people | 3 whole',
+  watch: 'insert people | insert 2000+',
+  maxTimeMS: 'find people | 0 whole | MaxTimeMSExpired',
+  'a signal': 'find people | 0 whole',
+  'closed in the middle': 'find people | 0 whole',
+};
+
 describe('Mongoose', { skip: noMongo }, () => {
   before(async () => { mongo = await startMongo(); });
   after(() => mongo?.stop());
@@ -78,6 +119,21 @@ describe('Mongoose', { skip: noMongo }, () => {
       const expected = { ...SAID, ...(MONGOOSE === 'mongoose-8' && { 'save of nothing new': '2 x find guilds | 1 whole' }) };
       assert.deepEqual({ ...said, early: inOrder(said.early) }, { ...expected, early: inOrder(expected.early) });
       assert.deepEqual(events.filter(({ t }) => t === 'tx').map(({ state }) => state), ['commit', 'rollback']);
+    });
+
+    test('hooks, plugins, sessions, several databases, cursors that end early: the app sees the same', async () => {
+      const run = async (options) => {
+        for (const name of [`more-${MONGOOSE}`, `more-${MONGOOSE}-b`]) await mongo.db(name).dropDatabase();
+        return runScript('mongoose-more.mjs', { env: { MONGOOSE, DATABASE_URL: mongo.url(`more-${MONGOOSE}`) }, ...options });
+      };
+      const events = [], watched = await run({ watch: true, events }), plain = await run({});
+      // Behind a call of the driver that has a `then` right after it, V8 finds another name for the function in it.
+      for (const seen of [watched, plain]) seen.commands.sort();                 // several are on their way at once
+      for (const seen of [watched, plain]) seen['a hook after insertMany'].stack = seen['a hook after insertMany'].stack.replace(/<computed>\.then|_this\.\$__collection\.insertMany\.then/, 'then');
+      assert.deepEqual(watched, plain);
+      const said = byStep('mongoose-more.mjs', events);
+      assert.deepEqual(Object.fromEntries(Object.keys(MORE).map((name) => [name, said[name]])), MORE);
+      assert.deepEqual(events.filter(({ t }) => t === 'tx').map(({ state }) => state), ['rollback', 'rollback', 'commit', 'rollback', 'commit', 'rollback', 'commit']);
     });
 
     test('20 requests at once, also before the connection: every operation keeps its line and its request', async (t) => {
