@@ -1,11 +1,14 @@
 import type { Patch } from './transform.js';
 
-/** Files of the driver `mongodb` and of Mongoose, by the end of their paths: an app can have a package under another name. */
-export interface Patched { file: RegExp; name: string; needs: Patch[] }
+/** Files of the driver `mongodb` and of Mongoose, by the end of their paths: an app can have a package under another name. more: only in some versions. */
+export interface Patched { file: RegExp; name: string; needs: Patch[]; more?: Patch[] }
 
 // As in `transform.ts`: a space stands for any white space, and no patch adds a line break. No function is put around one of theirs, that would stand in
 // the stack of every error. In `[before(), call, after()][1]` the call is made in between, and what it returns comes out as it was.
 const inside = (before: string, call: string): string => `[globalThis.__BUT_WHY__?.${before},${call},globalThis.__BUT_WHY__?.mongoOut()][1]`;
+
+// `bw` is what `mongoCall` gave, where the same function has asked for it. In a function of its own the caller is known already.
+const NOTED = 'mongoIn(typeof bw==="object"?bw:undefined)';
 
 export function mongoFiles(patch: (pattern: RegExp, put: string) => Patch): Patched[] {
   const driver = (file: RegExp, ...needs: Patch[]): Patched => ({ file, name: 'MongoDB', needs });
@@ -51,13 +54,16 @@ export function mongoFiles(patch: (pattern: RegExp, put: string) => Patch): Patc
       patch(/((_this|this) \. \$__handleReject \( error \) ;)(?= (?:throw\s+error|return\s+reject \( error \)) ;)/, '$1globalThis.__BUT_WHY__?.mongooseRefused($2,error);'),
       patch(/(Model \. create = async\s+function\s+create \( doc , options \) \{)/, '$1const bw=globalThis.__BUT_WHY__?.mongoCall();'),
       patch(/(toSave \. \$save \( options \))/, inside('mongoIn(bw)', '$1')),
-      patch(/(_insertMany \. call \( ThisModel , arr , options \)|this \. \$__insertMany \( arr , options , \( err , res \) => \{[^]*?resolve \( res \) ; \} \))/, inside('mongoIn()', '$1')),
+      patch(/(Model \. insertMany = async\s+function\s+insertMany \( arr , options \) \{)/, '$1const bw=globalThis.__BUT_WHY__?.mongoCall();'),
+      patch(/(_insertMany \. call \( ThisModel , arr , options \)|this \. \$__insertMany \( arr , options , \( err , res \) => \{[^]*?resolve \( res \) ; \} \)|parallelLimit \( arr , validateDoc , limit \)|(?:_this|this) \. \$__collection \. insertMany \( docObjects , options \))/, inside(NOTED, '$1')),
       patch(/(error => \{)(?= if \( ordered === false \))/, '$1globalThis.__BUT_WHY__?.mongooseRefused(doc,error);'),
       patch(/(Model \. bulkWrite = async\s+function\s+bulkWrite \( ops , options \) \{)/, '$1const bw=globalThis.__BUT_WHY__?.mongoCall();'),
-      patch(/(_bulkWrite \. call \( ThisModel , ops , options \)|this \. \$__collection \. bulkWrite \( (?:ops|validOps) , options \))/, inside('mongoIn(typeof bw==="object"?bw:undefined)', '$1'))),
-    // What waits for the connection. Version 9 waits with a promise, which knows by itself who it is for.
+      patch(/(_bulkWrite \. call \( ThisModel , ops , options \)|this \. \$__collection \. bulkWrite \( (?:ops|validOps) , options \))/, inside(NOTED, '$1'))),
+    // What waits for the connection: in a list, or in later versions of 9 with a promise.
     mongoose(/\/mongoose[^/]*\/lib\/collection\.js$/,
       patch(/(Collection \. prototype \. addQueue = function \( name , args \) \{)/, '$1globalThis.__BUT_WHY__?.mongooseWaits(args);'),
       patch(/(this \[ method \[ 0 \] \] \. apply \( this , method \[ 1 \] \))/, inside('mongooseGoesOn(method[1])', '$1'))),
+    { ...mongoose(/\/mongoose[^/]*\/lib\/drivers\/node-mongodb-native\/collection\.js$/, patch(/(?=this \. conn \. emit \( ['"]buffer['"] ,)/, 'globalThis.__BUT_WHY__?.mongooseWaits(args);')),
+      more: [patch(/(return\s+)(this \[ i \] \. apply \( this , args \))(?= ; \} \) ;)/, `$1${inside('mongooseGoesOn(args)', '$2')}`)] },
   ];
 }
