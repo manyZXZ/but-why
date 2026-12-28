@@ -67,11 +67,21 @@ export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id:
 /** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. */
 export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
 
+export interface PostgresJsHooks {
+  born(query: object): void;                                // a query of postgres.js was created in the code, or a part of one
+  made(Postgres: Function, options: object): void;          // a client is being made by this function
+  sql(handler: object, options: object): void;              // the queries that this function sends belong to the client with these options
+  file(query: object, handler: object): void;               // the text of a query was read from a file
+  open<T>(open: () => T): T;                                // opens a connection
+  closed(backend: object): void;                            // a connection has ended
+}
+
 export interface ButWhyGlobal {                             // globalThis.__BUT_WHY__
   pgClient(Client: Function, defaults: object, Connection: Function | null): void;                 // defaults: the settings of `pg` for the whole process
   pgPool(Pool: Function): void;
   born(query: object): undefined;                           // a Drizzle query was created in the code
   run<T>(query: object, execute: () => T): T | undefined;   // a Drizzle query runs. Undefined: `execute` was not called
+  postgresJs: PostgresJsHooks;
   prismaMade(): Record<string, string> | undefined;         // a client of Prisma 5 or 6 is being made. The result is `made` of its queries
   prismaBorn(execute: Function, made?: Record<string, string>): Function;  // a Prisma query was created in the code; the returned function gives that line back when it runs
   prisma(client: object, params: object): Promise<unknown> | undefined;

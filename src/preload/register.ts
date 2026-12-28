@@ -6,6 +6,7 @@ import { watchHttp } from './http.js';
 import { send } from './link.js';
 import { installLoader, type Loaded } from './loader.js';
 import { watchClient, watchPool } from './pg.js';
+import { postgresJs } from './postgres-js.js';
 import { prismaBorn, prismaMade, watchPrisma } from './prisma.js';
 import { watchConnection } from './reader.js';
 import { hot, keepSource } from './site.js';
@@ -54,7 +55,7 @@ if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(()
       if (Connection) quietly(() => watchConnection(Connection));
     },
     pgPool: (Pool) => { quietly(() => watchPool(Pool)); },
-    born, run, prismaBorn, prismaMade, prisma: watchPrisma,
+    born, run, postgresJs, prismaBorn, prismaMade, prisma: watchPrisma,
     hot: (code) => quietly(() => hot(code)) ?? code,
   };
   watchHttp();
