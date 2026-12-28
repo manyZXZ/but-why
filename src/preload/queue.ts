@@ -55,7 +55,8 @@ export class Queue {
 
   /** Of what can go out now. */
   get length(): number {
-    return this.held ? this.items.findIndex(isOpen) : this.items.length;
+    const open = this.held ? this.items.findIndex(isOpen) : -1; // none: it was dropped, for there was too much
+    return open < 0 ? this.items.length : open;
   }
 
   /** Whether something waits that cannot go out yet. */
