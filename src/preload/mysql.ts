@@ -314,8 +314,8 @@ function answered(connection: Connection, asked: Asked, error: unknown, given: R
     if (statements.length < 2) follow(connection, session, asked, { text, params }, error, whole, true, events);
     else followAll(connection, session, asked, statements, error, whole, events);
   }
-  // Only now is it known which database this connection has from here on.
-  if (!error || isFromServer(error)) introduce(connection, session);
+  // Only now is it known which database this connection has from here on. One that the server has ended, as after a refused `changeUser`, leads to none.
+  if (!error || isFromServer(error) && !/^08/.test((error as { sqlState: string }).sqlState)) introduce(connection, session);
   for (const event of events) event();
 }
 

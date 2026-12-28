@@ -241,6 +241,13 @@ describe('on a real server', { skip: noMysql }, () => {
     }
   });
 
+  test('a user that the server refuses: the tool does not try that password too', async () => {
+    await db.sql("create user guarded identified by 'right'");
+    assert.deepEqual(JSON.parse((await visit('/refused-user')).body), ['PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', '08S01']);
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    assert.deepEqual(app.output.join('').split('\n').filter((line) => line.startsWith('but-why:')), []);
+  });
+
   test('a value that cannot be written: the app gets its error, and the tool goes on', async () => {
     assert.equal(JSON.parse((await visit('/failing-value')).body), 'not for you');
     assert.equal((await visit('/promise?id=1')).sql.length, 1);

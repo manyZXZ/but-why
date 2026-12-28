@@ -189,6 +189,8 @@ const routes = {
       });
     })))))));
   }),
+  // Without TLS `mysql2` sends no password for this user, and the server ends the connection at the next query.
+  '/refused-user': () => on(async (connection) => [await connection.changeUser({ user: 'guarded', password: 'wrong' }).catch(({ code }) => code), await connection.query('select 1').catch(({ sqlState }) => sqlState)]),
   '/failing-value': async () => (await pool.query('select ? as value', [{ toSqlString() { throw new Error('not for you'); } }]).catch(({ message }) => message)),
 };
 
