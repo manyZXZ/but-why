@@ -45,6 +45,8 @@ check('mysql', mysql, [
   ['update users set coins = 5 where id = ?', ['u1'], { count: 1 }, { tables: ['change users coins,updated_at 1'] }],
   ['update users set coins = 5 where id = ?', [ID], { count: 1 }, { writes: [`users.${ID}.coins 5`], tables: [`change users.${ID} updated_at ?`] }],
   ['update users set coins = 5, updated_at = ? where id = ?', ['2026-12-28 10:00:00.5', ID], { count: 1 }, { writes: [`users.${ID}.coins 5`, `users.${ID}.updated_at 2026-12-28 10:00:00.500`] }],
+  // MySQL moves it into the time zone of the session
+  ["update users set coins = 5, updated_at = '2026-12-28 10:00:00+05:00' where id = ?", [ID], { count: 1 }, { writes: [`users.${ID}.coins 5`, `users.${ID}.updated_at ? 2026-12-28 10:00:00+05:00`] }],
   ['select coins from users where id = ?', ['u1'], { columns: 'users.coins', rows: [[5]] }, { reads: ['users.null.coins 5'] }],
   ['select id, coins from users where id = ?', ['u1'], { columns: 'users.id, users.coins', rows: [['U1', 5]] }, { reads: ['users.U1.id U1', 'users.U1.coins 5'] }],
   // A number finds '5', '05' and '5a'
