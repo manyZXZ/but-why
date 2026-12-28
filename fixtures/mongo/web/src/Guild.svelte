@@ -31,7 +31,7 @@
     {#each guild.warnings as warning (warning._id)}
       <li data-testid={`warning-${warning.userId}`}>{warning.userId} <strong>{warning.count}</strong>
         <button onclick={() => save('warn', { warning: warning._id })}>Warn</button> <button onclick={() => save('forgive', { warning: warning._id })}>Forgive</button>
-        <button onclick={() => save('remove', { warning: warning._id })}>Remove</button></li>
+        <button onclick={() => save('remove', { warning: warning._id })}>Remove</button> <button onclick={() => save('appeal', { warning: warning._id })}>Appeal</button></li>
     {/each}
   </ul>
 {/if}

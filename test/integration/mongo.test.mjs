@@ -301,6 +301,24 @@ const bugs = {
     });
   },
 
+  // The model itself has written into the wrong element. The card has to name the one that the database has changed.
+  async 'the wrong element of a list, because another one was removed in the meantime'(t, app) {
+    const page = await open(t, app, '/?guild=g12'), rowOf = (user) => page.getByTestId(`warning-${user}`), countOf = (user) => rowOf(user).locator('strong');
+    const { warnings } = await app.db.collection('guilds').findOne({ guildId: 'g12' }), appeal = app.site('WRITE:appeal');
+    const answered = answerTo(page, 'POST /api/guild/appeal');
+    await press(page, 'Appeal', [], rowOf('u2'));
+    await page.waitForTimeout(500);
+    await press(page, 'Remove', ['POST /api/guild/remove', 'GET /api/guild'], rowOf('u1'));
+    await answered;
+    await countOf('u3').getByText('1', { exact: true }).waitFor();
+    assert.deepEqual((await app.db.collection('guilds').findOne({ guildId: 'g12' })).warnings.map(({ userId, count }) => [userId, count]), [['u2', 41], ['u3', 1]]);
+    const spared = await ask(page, countOf('u2')), hit = await ask(page, countOf('u3'));
+    noCause(spared, 'the count of u2');
+    assert.ok(spared.lines[0][1].includes(`warnings[${warnings[1]._id}].count`) && !spared.lines.some(([, text]) => text.includes(appeal)), spared.prompt);
+    assert.ok(hit.lines[0][1].includes(`warnings[${warnings[2]._id}].count`), hit.prompt);
+    assert.deepEqual(hit.lines[2], ['Written', `"Appeal", ${appeal}`]);
+  },
+
   async 'the driver by itself: a poll stays open, because its id is a number'(t, app) {
     const page = await open(t, app, '/poll?poll=7');
     await shows(page, 'votes', '31');

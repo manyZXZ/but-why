@@ -68,7 +68,17 @@ export async function guildRoutes(app: FastifyInstance): Promise<void> {
     await guild!.save(); // WRITE:forgive
     return { ok: true };
   });
+
+  // The bug: save() names the place of the warning in the list, and another one may stand there by now.
+  app.post<InGuild<{ warning: string }>>('/guild/appeal', async ({ query, body }) => {
+    const guild = await Guild.findOne({ guildId: query.guild });
+    const warning = guild!.warnings.id(body.warning)!;
+    if (await moderatorsAgree()) warning.count = 1;
+    await guild!.save(); // WRITE:appeal
+    return { ok: true };
+  });
 }
 
-/** Asks Discord, which takes its time. */
+/** Both ask Discord, which takes its time. */
 const countBots = (): Promise<number> => wait(1500, 5);
+const moderatorsAgree = (): Promise<boolean> => wait(1500, true);
