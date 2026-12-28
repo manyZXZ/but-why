@@ -13,7 +13,7 @@ import { tryAgain } from './reader.js';
 type Method = (this: unknown, ...args: unknown[]) => unknown;
 interface Config extends MysqlConfig { clientFlags?: number; timezone?: string; namedPlaceholders?: boolean; queryFormat?: unknown; pipelining?: boolean }
 interface Connection extends EventEmitter {
-  config: Config; stream: EventEmitter; serverStatus?: number;
+  config: Config; stream: EventEmitter; serverStatus?: number; clientEncoding?: string;
   format(sql: string, values: unknown): string;
   _resolveNamedPlaceholders(options: Named): void;
 }
@@ -292,11 +292,15 @@ function resultsOf(rows: unknown, fields: unknown): Result[] {
 
 const resultOf = (rows: unknown, fields: unknown): Result => (Array.isArray(rows) ? { fields: fields as Field[], rows, count: rows.length } : { rows: [], count: 0, header: rows as Header });
 
+/** On a connection that is not in UTF-8, MySQL gets a `?` in place of a letter that its character set lacks. */
+const asReceived = (params: Stored[], { clientEncoding = 'utf8' }: Connection): Stored[] =>
+  (/^(?:utf|cesu)/i.test(clientEncoding) ? params : params.map((param) => (typeof param === 'string' && /[^\0-\x7f]/.test(param) ? { omitted: true } : param)));
+
 /** The error is an answer of the server, not the end of a connection or a mistake in the call. */
 const isFromServer = (error: unknown): boolean => typeof (error as { sqlState?: unknown }).sqlState === 'string';
 
 function answered(connection: Connection, asked: Asked, error: unknown, given: Result[]): void {
-  const session = sessionOf(connection), { command, text, params } = asked;
+  const session = sessionOf(connection), { command, text } = asked, params = asReceived(asked.params, connection);
   const takesSeveral = !asked.isPrepared && ((connection.config.clientFlags ?? 0) & SEVERAL) !== 0;
   // What came before the statement that failed has happened.
   const { _rows: rows = [], _fields: fields = [], _resultIndex: index = 0 } = command ?? {};

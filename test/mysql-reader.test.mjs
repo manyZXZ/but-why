@@ -104,6 +104,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
       { texts: [mode("'STRICT_TRANS_TABLES'"), "insert into kept (id, tiny) values (22, 5)"] },
       { texts: [mode("'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES'"), "insert into kept (id, name) values (31, 'a\\\\b')"] },
       { texts: ['set @@auto_increment_increment = 10', "insert into kept (name) values ('b'), ('c')"] },
+      { options: { charset: 'latin1_swedish_ci' }, texts: [["insert into kept (id, name) values (?, ?), (?, ?)", [4, 'ş', 5, 's']]] },
       { options: { flags: ['-SESSION_TRACK'] }, texts: [zone, `insert into kept (id, moment) values (1001, ${when})`] },
       { texts: [zone, `insert into kept (id, moment) values (1002, ${when})`] }];
     const child = spawn(process.execPath, ['test/fixtures/mysql-session.mjs'], { stdio: ['ignore', 'ignore', 'inherit'],
@@ -124,7 +125,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
       }
     }
     assert.deepEqual(wrong, []);
-    assert.deepEqual(sure, { '2 tiny': '5', '2 whole': '5', '2 price': '1.25', '2 name': 'a', '3 tiny': '5', '3 whole': '5', '3 price': '1.26', '3 name': 'a', '21 tiny': '5', '22 tiny': '5',
+    assert.deepEqual(sure, { '2 tiny': '5', '2 whole': '5', '2 price': '1.25', '2 name': 'a', '3 tiny': '5', '3 whole': '5', '3 price': '1.26', '3 name': 'a', '21 tiny': '5', '22 tiny': '5', '5 name': 's',
       '1001 moment': '2026-07-27T15:00:00.000Z', '1002 moment': '2026-07-27T15:00:00.000Z' });
   });
 
