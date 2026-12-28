@@ -432,6 +432,18 @@ const healthy = {
     await check(1, 'u2', '42', `"Warn", ${warn}`, `41, ${seeded}`);
   },
 
+  async 'an answer without the _id and with names of its own'(t, app) {
+    const page = await open(t, app, '/leveling?guild=g18'), id = await app.idOf('guilds', { guildId: 'g18' });
+    await press(page, 'Faster', ['POST /api/leveling', 'GET /api/leveling']);
+    await shows(page, 'rate', '25');
+    const card = await ask(page, value(page, 'rate')), made = await ask(page, value(page, 'enabled'));
+    noCause(card, 'the rate');
+    assert.deepEqual(card.lines, [['Source', `guilds collection, _id = ${id}, settings.modules.leveling.rate field (weak match)`], ['Read', `GET /api/leveling, ${app.site('READ:leveling')}`],
+      ['Written', `"Faster", ${app.site('WRITE:leveling')}`], ['Before', `15, outside a request, ${app.site('WRITE:seed-guilds')}`]]);
+    noCause(made, 'the word "on"');
+    assert.ok(!('read' in made.source), made.prompt);
+  },
+
   async 'a date'(t, app) {
     const page = await open(t, app, '/?guild=g16'), id = await app.idOf('guilds', { guildId: 'g16' }), [extend, seed] = ['WRITE:extend', 'WRITE:seed-guilds'].map(app.site);
     const source = `guilds collection, _id = ${id}, premiumUntil field (strong match)`, first = await ask(page, value(page, 'premium'));

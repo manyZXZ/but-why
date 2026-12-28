@@ -15,6 +15,18 @@ export async function guildRoutes(app: FastifyInstance): Promise<void> {
     return summaries.get(query.guild);
   });
 
+  // What the page gets has no `_id` and other names than the document.
+  app.get<InGuild>('/leveling', async ({ query }) => {
+    const guild = await Guild.findOne({ guildId: query.guild }, 'settings.modules.leveling').lean(); // READ:leveling
+    const { enabled, rate } = guild!.settings!.modules!.leveling!;
+    return { leveling: enabled ? 'on' : 'off', xpPerMinute: rate };
+  });
+
+  app.post<InGuild<{ xpPerMinute: number }>>('/leveling', async ({ query, body }) => {
+    await Guild.updateOne({ guildId: query.guild }, { 'settings.modules.leveling.rate': body.xpPerMinute }); // WRITE:leveling
+    return { ok: true };
+  });
+
   // The bug: what was imported in the meantime is lost.
   app.post<InGuild>('/guild/remove-bots', async ({ query }) => {
     const guild = await Guild.findOne({ guildId: query.guild }); // READ:remove-bots
