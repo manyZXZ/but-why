@@ -800,3 +800,28 @@ test('an event that cannot be read does not stop the ones after it', async (t) =
   await store.add([request('r1'), { ...select([{ id: 'u1' }]), rows: null }, write(20)], 'run1');
   assert.deepEqual([stored(), store.request('r1').truncated], [['20'], true]);
 });
+
+test('a key that ignores case names the row that was met before in these letters, but not after it may be gone and back in other ones', async () => {
+  const blind = catalogOf();
+  for (const column of blind.columns) if (column.column === 'id') column.type = 'citext';
+  const met = select([{ id: 'u1', coins: 5 }], { at: 10 }), later = (more) => write(7, { at: 30, ...more });
+  const again = (more) => sql("insert into users (id, coins) values ('U1', 1)", [], { at: 21, ...more });
+  const told = async (...events) => {
+    store = new HistoryStore();
+    await store.add([blind, request('r1', { method: 'POST' }), ...events], 'run1');
+    return stored();
+  };
+  assert.deepEqual(await told(later()), [], 'never met');
+  assert.deepEqual(await told(met, later()), ['7']);
+  assert.deepEqual(await told(met, sql('delete from users where coins < 9', [], { at: 20 }), met, later()), [], 'the first look was before');
+  assert.deepEqual(await told(met, sql('delete from users where coins < 9', [], { at: 20 }), request('r2', { at: 24 }), { ...met, requestId: 'r2', at: 25 }, later()), ['7'], 'seen again');
+  assert.deepEqual(await told(met, remove('u1', { at: 20 }), again(), later()), [undefined], 'its own end');
+  assert.deepEqual(await told(met, sql('delete from orders', [], { at: 20 }), later()), ['7'], 'another table');
+  assert.deepEqual(await told(met, sql('delete from users', [], { at: 20, rowCount: 3 }), again(), later()), [], 'all rows');
+  assert.deepEqual(await told(met, sql('truncate users', [], { at: 20, rowCount: null }), again(), later()), [], 'truncate');
+  assert.deepEqual(await told(met, sql('update users set id = upper(id)', [], { at: 20, rowCount: 3 }), later()), [], 'other keys');
+  assert.deepEqual(await told(met, sql('update users set coins = 0', [], { at: 20, rowCount: 3 }), later()), ['7'], 'a write that takes no row away');
+  const inside = { tx: 'tx1' };
+  assert.deepEqual(await told(met, sql('delete from users', [], { at: 20, rowCount: 3, ...inside }), again(inside), later(inside), tx('commit', 40)), [], 'in a transaction that is still open');
+  assert.deepEqual(await told(sql("insert into users (id, coins) values ('u1', 1)", [], { at: 5, ...inside }), select([{ id: 'u1', coins: 1 }], { at: 6, ...inside }), tx('rollback', 8), again(), later()), [], 'it was never saved');
+});

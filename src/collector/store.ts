@@ -498,7 +498,7 @@ export class HistoryStore implements History {
 
   private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
     const found = event.t === 'docs' ? docCells(event, catalog, (cell) => this.shapeAt(cell, event)) : null, { wipes, lists } = found ?? { wipes: [], lists: [] };
-    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row)) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
+    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row, event.tx)) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.
@@ -728,10 +728,18 @@ export class HistoryStore implements History {
       || owner.writes.some((kept) => (!('place' in kept) || kept.place === place) && (kept.write.ranAt ?? kept.write.at) <= read.at);
   }
 
-  /** Whether this row has been read or written, and is still there. */
-  private isMet(row: TableName & { key: RowKey }): boolean {
-    const places = this.rows.get(rowIdOf(row))?.places;
-    return places !== undefined && inOrder([...places.values()].flatMap(({ writes }) => writes)).at(-1)?.how !== 'deleted';
+  /**
+   * Whether this row has been read or written, and nothing can have taken it away since: it may be back with its key in other letters.
+   * `tx`: what that transaction did before counts too, although nobody else sees it.
+   */
+  private isMet(row: TableName & { key: RowKey }, tx: string | null): boolean {
+    const id = rowIdOf(row), table = tableIdOf(row), places = [...this.rows.get(id)?.places.values() ?? []];
+    const steps = ((tx !== null && this.open.get(tx)?.steps) || []).flatMap((step) => ('owner' in step ? [step] : []));
+    const last = inOrder([...places.flatMap(({ writes }) => writes), ...steps.flatMap(({ writes }) => writes.filter(({ cell }) => rowIdOf(cell) === id))]).at(-1);
+    const others = [...[table, row.db].flatMap((list) => this.tables.get(list) ?? []), ...steps.flatMap(({ tableWrites }) => tableWrites.filter((one) => !one.table || tableIdOf(one.table) === table))];
+    const goneAt = others.reduce((at, { how, key, columns, at: other }) => (how !== 'insert' && key === null && columns === null ? Math.max(at, other) : at), last?.how === 'deleted' ? last.at : -Infinity);
+    // The statement that wrote the row may itself have taken away another one.
+    return last !== undefined && last.how !== 'deleted' && last.at >= goneAt || places.some(({ sight }) => sight !== null && sight.saw > goneAt);
   }
 
   /** The last write to the row had deleted it: a button that was pressed twice. */
