@@ -1,3 +1,5 @@
+import type { DocsEvent } from './docs.js';
+
 export type Scalar = string | number | boolean | null;     // dates are ISO text: with the local offset for `pg`, with Z for Prisma; bigint and decimal are text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 export interface Failure { code: string | null; message: string }
@@ -6,7 +8,8 @@ export interface Site { file: string; line: number }        // relative to the p
 export interface Place extends Site { block: string; spot: string; wrote?: true }
 /** What is not said is Postgres. */
 export type Dialect = 'mysql' | 'sqlite' | 'mongodb';
-export interface TableName { db: string; schema: string; table: string }
+export interface TableName { db: string; schema: string; table: string;
+  dialect?: 'mongodb' }                                      // it is a collection, `schema` its database, and a column is the path of a field
 export type RowKey = Record<string, string>;                 // primary key column: its value (in storedText form)
 export interface Cell extends TableName { key: RowKey | null; column: string }     // key null: the row is not known
 export interface Seen { requestId: string | null; site: Site | null; at: number }  // at: when the result or the error arrived, from tick()
@@ -49,7 +52,7 @@ export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: st
 export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
   stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
-export type AppEvent = SqlEvent | ObjectsEvent
+export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
   | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
       asset?: true }                                           // the browser wants a script, a picture or the like, so no page learns the id
   | { t: 'response'; id: string; status: number; at: number }

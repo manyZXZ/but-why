@@ -1,8 +1,9 @@
 import { hash } from 'node:crypto';
+import type { DocsEvent } from '../shared/docs.js';
 import type { ObjectsEvent, Place, Site, SqlEvent } from '../shared/protocol.js';
 import { isWrite, readSql, type Sent } from './sql.js';
 
-type Query = SqlEvent | ObjectsEvent;
+type Query = SqlEvent | ObjectsEvent | DocsEvent;
 
 /**
  * A call in the app's code, or one together with the block of code that led to it, wherever its line is after an edit. `kinds`: what it sent.
@@ -73,6 +74,7 @@ export class Lines {
 
   /** The command and its main table. The rest of the text may change where a query is built. Null: it says nothing about the line. */
   private async kindOf(event: Query): Promise<string | null> {
+    if (event.t === 'docs') return `${event.does} ${event.collection}`;
     // A relational query of Drizzle comes as SQL too. What raw SQL does in Prisma 5 and 6 is not in the event.
     if (event.t === 'objects') return event.via === 'prisma' && event.model !== null ? `${event.action} ${event.model}` : null;
     const id = hash('sha256', (event.dialect ?? '') + event.text.slice(0, HEAD));

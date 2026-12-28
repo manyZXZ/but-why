@@ -1,3 +1,4 @@
+import { isPlaced } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Site, TableWrite } from '../shared/protocol.js';
 import { isNotFound, onlyReads } from '../shared/rules.js';
 import { sameValue, type Shown } from '../shared/value.js';
@@ -50,7 +51,7 @@ export function pageOf(store: History, requestIds: string[], late = false): Page
 }
 
 /** "It is already there" is an ordinary answer. */
-export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || isNotFound(code);
+export const ordinaryFailure = (code: string | null): boolean => code === '23505' || code === 'P2002' || code === 'E11000' || isNotFound(code);
 
 function whyNotSaved(request: RequestInfo): Extract<Diagnosis, { kind: 'not-saved' }>['reason'] | null {
   if (request.status! >= 400) return 'error';
@@ -218,7 +219,7 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
 
 /** Every cause that fits what was seen, also if the history lacks something. */
 function causesOf(page: Page, shown: Shown, source: Source, now: Now | null): Diagnosis[] {
-  if (!('read' in source) || source.read.cell.key === null || source.read.requestId === null) return [];
+  if (!('read' in source) || source.read.cell.key === null || isPlaced(source.read.cell.column) || source.read.requestId === null) return [];
   if (source.kind !== 'strong' && isAccident(page, shown, source)) return [];
   const writes = page.store.writes(source.read.cell);
   return [staleScreen(page, shown, source, writes, now), lostUpdate(page, source, writes)].filter((diagnosis) => diagnosis !== null);

@@ -1,3 +1,4 @@
+import { lastName, stepsOf } from '../shared/docs.js';
 import type { Cell, CellRead, RowKey, Scalar, Site, TableName } from '../shared/protocol.js';
 import { isShortened, type Evidence, type Shown } from '../shared/value.js';
 import type { History, KnownRow } from './store.js';
@@ -12,7 +13,9 @@ export type Source =
 /** Pass the whole history: without `reads` a value that was fetched again looks current, and child requests are told apart less exactly. */
 export type Known = Pick<History, 'request' | 'rowsWithKey'> & Partial<Pick<History, 'reads'>>;
 
-const MOST_CANDIDATES = 8;
+const MOST_CANDIDATES = 8, OUTER = 'outer';
+const OWN_ID = /^_?id$/;
+const LONG_ID = 12;                                          // from here on the same text is hardly the id of two things
 /** Columns that tell the row, or its place among the others. */
 const KEY = /^(?:id|uuid)$|(?:_id|Id|ID)$/, PLACE = /^(?:order|position|index|sort_?order)$/i;
 
@@ -21,7 +24,10 @@ interface Holder extends Evidence { name: string; fields: Map<string, Scalar>; i
   counts: boolean }                                          // false: it only repeats what a component was handed
 /** What one query calls the column and the parts of its key, the name in the code first. */
 interface Names { read: CellRead; column: string[]; key: KeyPart[] | null }
-interface KeyPart { names: string[]; value: string; onScreen: boolean }          // onScreen: the cell is this part of the key itself
+interface KeyPart { names: string[]; value: string; onScreen: boolean;           // onScreen: the cell is this part of the key itself
+  within?: Level[] }                                         // of a document or an element in it: what lies between it and the field, from the inside out
+/** An object on the way from a field out to its document. key: the field of the next one that leads to it. */
+interface Level { key: string; id: string | null }
 /** A cell whose value fits the text. */
 interface Fit { cell: Cell; reads: CellRead[]; names: Names[]; proofs: Holder[] }   // proofs: the objects that confirm it
 
@@ -36,6 +42,7 @@ class Match {
   private ownReads: CellRead[] | null = null;
   private readonly rows = once((keyValue: string): KnownRow[] => this.known.rowsWithKey(keyValue));
   private readonly byKey = once((names: string) => this.indexByKey(names.split('\0')));
+  private readonly byId = once((id: string) => this.holders.filter((holder) => holder.id === id || holder.outer?.some((one) => String(one.id) === id)));
   private readonly owner = once((holder: Holder) => this.tableOf(holder));
   private readonly queried = once((requestId: string) => !!this.known.request(requestId)?.queries.length);
   private readonly family = once((requestId: string) => new Set(this.known.reads?.([requestId]).map((read) => read.requestId)));
@@ -45,7 +52,9 @@ class Match {
       const name = plain(evidence.key);
       const fields = new Map(Object.entries(evidence.siblings).map(([field, value]) => [plain(field), value]));
       fields.delete(name);
-      const id = name === 'id' ? shown.text.trim() : fields.get('id') ?? null;
+      const own = evidence.key === '_id' ? undefined : evidence.siblings._id;      // MongoDB: beside it there can be an `id` of another kind
+      if (own !== undefined) fields.set('_id', own);
+      const id = own ?? (name === 'id' ? shown.text.trim() : fields.get('id') ?? null);
       return { ...evidence, name, fields, id: id === null ? null : String(id), counts: !evidence.passed };
     });
   }
@@ -93,7 +102,7 @@ class Match {
         push(byKeyValues, values, fit);
       }
       fit.reads.push(read);
-      if (!fit.names.some((names) => sameNames(names.read, read))) fit.names.push(namesOf(read));
+      if (!fit.names.some((names) => sameNames(names.read, read))) fit.names.push(...(cell.dialect ? namesInDocument(read) : [namesOf(read)]));
     }
     for (const fit of fits) {
       fit.proofs = this.carrying(fit).filter((holder) => this.confirms(holder, fit)
@@ -107,7 +116,7 @@ class Match {
     const found = new Set<Holder>();
     for (const { key } of names) {
       const part = key?.find(({ onScreen }) => !onScreen);
-      for (const holder of part ? this.byKey(part.names.join('\0')).get(part.value) ?? [] : key ? this.holders : []) found.add(holder);
+      for (const holder of part?.within ? this.byId(part.value) : part ? this.byKey(part.names.join('\0')).get(part.value) ?? [] : key ? this.holders : []) found.add(holder);
     }
     return [...found];
   }
@@ -127,7 +136,7 @@ class Match {
   }
 
   private isRow(holder: Holder, cell: Cell, { key }: Names): boolean {
-    return hasKey(holder, key) && !(key!.length === 1 && carried(holder, key![0]!)!.name === 'id' && this.isForeign(holder, cell));
+    return hasKey(holder, key) && !(key!.length === 1 && OWN_ID.test(carried(holder, key![0]!)!.name) && this.isForeign(holder, cell));
   }
 
   /** The objects around the text that have the value under a name of no column: `_count.comments`, `total`. */
@@ -176,7 +185,7 @@ class Match {
     const certain = this.certain(), places = this.current(fits.filter(isPlace))
       .map((fit) => {
         const at = this.provenAt(fit), isExact = fit.proofs.some(({ distance }) => distance === at);
-        return { fit, at, rank: (isExact ? 0 : 3) + (isOwnKey(fit.cell) ? 0 : PLACE.test(fit.cell.column) ? 2 : 1) };
+        return { fit, at, rank: (isExact ? 0 : 3) + (isOwnKey(fit.cell) ? 0 : PLACE.test(lastName(fit.cell.column)) ? 2 : 1) };
       }).sort((a, b) => (a.at === b.at ? a.rank - b.rank : a.at - b.at));
     const first = places.find(({ fit }) => !this.ruledOut(fit, certain));
     return first && this.best(first.fit);
@@ -194,8 +203,10 @@ class Match {
         const own = carried(holder, part);
         if (!own || own.value === part.value) return false;
         if (isDate(own.value) && isDate(part.value)) return false;                // the database and the page write the same day differently
-        if (own.name === 'id' && this.isForeign(holder, cell)) return false;
+        if (OWN_ID.test(own.name) && this.isForeign(holder, cell)) return false;
         const rows = this.rows(own.value);
+        // The `_id` of `settings` in a guild is not that of another guild.
+        if (part.within?.length && own.name !== OUTER) return rows.some(({ table }) => sameTable(table, cell));
         return !rows.length || rows.some(({ table }) => sameTable(table, cell));  // else it is the key of something the object was merged with
       })));
   }
@@ -210,7 +221,7 @@ class Match {
   private tableOf({ id, name, fields }: Holder): TableName | null {
     let rows = id === null ? [] : this.rows(id).filter(({ key }) => Object.keys(key).length === 1);
     // { id: 2, product_id: 2 }: where the code calls the id of a product `product_id`, the `id` is that of something else.
-    const same = new Set([...fields].filter(([field, value]) => field !== 'id' && String(value) === id).map(([field]) => field));
+    const same = new Set([...fields].filter(([field, value]) => field !== 'id' && field !== '_id' && String(value) === id).map(([field]) => field));
     if (rows.length > 1 && same.size) {
       const others = this.reads.filter(({ cell: { key }, keyNames }) => Object.entries(key ?? {}).some(([part, value]) => value === id && same.has(plain(keyNames[part] ?? part))));
       rows = rows.filter(({ table }) => !others.some(({ cell }) => sameTable(cell, table)));
@@ -268,7 +279,8 @@ class Match {
    */
   private isOfAnother(picked: Fit, near: number): boolean {
     const isColumn = (name: string): boolean => isNamed(picked, new Set([name]));
-    const isOther = (id: string | null, mayBeField = true): boolean => !!id && !this.rows(id).length && !(mayBeField && isColumn(plain(id)));
+    const elements = picked.cell.dialect ? stepsOf(picked.cell.column).map((step) => (typeof step === 'object' && 'id' in step ? step.id : null)) : [];
+    const isOther = (id: string | null, mayBeField = true): boolean => !!id && !elements.includes(id) && !this.rows(id).length && !(mayBeField && isColumn(plain(id)));
     return this.holders.some(({ asProp, distance, name, id, itemKey }) => asProp && distance < near
       && (isColumn(name) ? name !== 'id' && isOther(id) : isOther(id, name === 'value') || isOther(itemKey)));
   }
@@ -322,7 +334,10 @@ class Match {
   private hinted(fits: Fit[]): Fit | null {
     const hits = fits.filter(({ cell }) => {
       const [value, ...more] = Object.values(cell.key ?? {});
-      if (value === undefined || more.length || !this.shown.rowHints.includes(value)) return false;
+      if (value === undefined || more.length) return false;
+      const element = cell.dialect ? levelsOf(cell).find(({ id }) => id !== null)!.id! : value;
+      if (element !== value) return element.length >= LONG_ID && this.shown.rowHints.includes(element);
+      if (!this.shown.rowHints.includes(value)) return false;
       const rows = this.rows(value);
       return rows.length > 0 && rows.every(({ table }) => sameTable(table, cell));
     });
@@ -378,6 +393,27 @@ function namesOf(read: CellRead): Names {
     key: key && Object.entries(key).map(([part, value]) => ({ names: [plain(keyNames[part] ?? part), plain(part)], value, onScreen: part === column })) };
 }
 
+/** The objects around a field of a document, from the inside out. The last one is the document. */
+function levelsOf({ key, column }: Cell): Level[] {
+  const steps = stepsOf(column), levels: Level[] = [];
+  while (typeof steps.pop() === 'object');
+  let id: string | null = null;
+  for (const step of steps.reverse()) {
+    if (typeof step === 'string') {
+      levels.push({ key: plain(step), id });
+      id = null;
+    } else if ('id' in step) id ??= step.id;
+  }
+  return [...levels, { key: '', id: key?._id ?? null }];
+}
+
+/** A field can be told by the element of a list that it is in, or, where the page does not know the `_id` of that, by its document. */
+function namesInDocument(read: CellRead): Names[] {
+  const { cell, codeName } = read, levels = levelsOf(cell), column = [plain(codeName)];
+  if (!cell.key) return [{ read, column, key: null }];
+  return levels.flatMap(({ id }, at) => (id === null ? [] : [{ read, column, key: [{ names: ['_id', 'id'], value: id, onScreen: at === 0 && codeName === '_id', within: levels.slice(0, at) }] }]));
+}
+
 function sameNames(a: CellRead, b: CellRead): boolean {
   return a.codeName === b.codeName && Object.keys(a.cell.key ?? {}).every((part) => a.keyNames[part] === b.keyNames[part]);
 }
@@ -430,7 +466,16 @@ function tellsPlace(name: string): boolean {
 }
 
 /** What the object has for this part of the key, under the name the code gave it, else under the column's own. */
-function carried({ name: shown, fields }: Holder, { names, value, onScreen }: KeyPart): { name: string; value: string } | undefined {
+function carried({ name: shown, fields, id, outer = [] }: Holder, { names, value, onScreen, within }: KeyPart): { name: string; value: string } | undefined {
+  if (within?.length) {
+    const isInside = within.every(({ key }, at) => outer[at] !== undefined && plain(outer[at].key) === key), around = outer[within.length - 1];
+    // An element with an `_id` of its own is told by that alone.
+    const isToldInside = within.some((level, at) => level.id !== null && (at === 0 ? id : outer[at - 1]?.id ?? null) !== null);
+    if (isToldInside) return undefined;
+    if (isInside && around!.id !== null) return { name: OUTER, value: String(around!.id) };
+    // { id, prefix } made from a guild and its settings. An element of a list is no part of such an object.
+    return within.some((level) => level.id !== null) || id === null ? undefined : { name: 'id', value: id };
+  }
   const name = names.find((own) => fields.has(own) || (onScreen && own === shown));
   return name === undefined ? undefined : { name, value: fields.has(name) ? String(fields.get(name)) : value };
 }

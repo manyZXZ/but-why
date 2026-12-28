@@ -115,12 +115,12 @@ export async function startCollector(): Promise<Collector> {
         const { run: asked = '' } = store.request(event.id) ?? {};
         if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
       }
-      if (event.t === 'watching' && event.known && /^(?:pg|Drizzle|Prisma)\b/.test(event.name)) {
+      if (event.t === 'watching' && event.known && /^(?:pg|Drizzle|Prisma|MongoDB|Mongoose)\b/.test(event.name)) {
         names.add('library');
         anyLibrary = true;
       }
       if ('via' in event && event.via) names.add(event.via === 'prisma' ? 'Prisma query' : 'Drizzle query');
-      else if (event.t === 'sql' && event.requestId) names.add('query');
+      else if ((event.t === 'sql' || event.t === 'docs') && event.requestId) names.add('query');
     }
     for (const [other, its] of roots) {
       if (its === root) for (const name of names) hear(other, name);
