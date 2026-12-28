@@ -237,6 +237,12 @@ function Kinds() {
   const [row] = useState({ id: 12n, at: new Date(Date.UTC(2026, 11, 27, 9)), big: 9007199254740993n, note: 'x'.repeat(2001), bad: new Date(NaN), none: null, list: [1], ok: true });
   return <p><b data-t="big">{String(row.big)}</b><b data-t="at">{row.at.toISOString()}</b><b data-t="ok">{String(row.ok)}</b></p>;
 }
+const guild = { _id: 'g1', name: 'Bot', settings: { prefix: '44', welcome: { text: '55' } }, items: [{ _id: 'i1', count: 41 }, { _id: 'i2', count: 42 }], logs: [{ text: '66' }] };
+function Warning({ item }) { return <b data-t={item._id}>{item.count}</b>; }
+function InGuild() {
+  const [data] = useState({ guild });
+  return <div><b data-t="prefix">{data.guild.settings.prefix}</b><b data-t="text">{data.guild.settings.welcome.text}</b><b data-t="log">{data.guild.logs[0].text}</b>{data.guild.items.map((item) => <Warning key={item._id} item={item} />)}</div>;
+}
 function Holes() {
   const [list] = useState(() => Object.assign([me], { 4_000_000_000: users[1] }));
   return <b data-t="mine">{list[0].coins}</b>;
@@ -361,5 +367,5 @@ function BigRows() {
 }
 
 const Pages = { AskedTwice, AskedWhole, Memo, MemoRows, Post, Popup, Inline, Rows, InLayout, WithContext, AsChild, Rooms, Shortened, LoneNumber, Unlabelled, Orders, BareText, Consumer, IndexKeys, SameNumbers, Nested, Length, Page, Numbered, Basket, Sizes, Product, OwnBalance, Buttons, Sentences, Shop, Stops, Far, Near,
-  Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
+  Wallet, Hooks, StatusMap, StatusPlain, StatusProps, StatusMemo, Stars, Fetched, Down, Stores, Tags, FixedTags, FromServer, Given, Route, Untouched, Kinds, InGuild, Holes, Keyed, Many, Deep, Handed, Big, BigGroup, BigRows };
 show(Pages);

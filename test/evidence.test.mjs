@@ -248,6 +248,11 @@ test('dates become ISO text and bigints text, long texts stay out', async () => 
   const siblings = { id: '12', at: '2026-12-27T09:00:00.000Z', big: '9007199254740993', none: null, ok: true };
   assert.deepEqual([big, at, ok].map(({ evidence }) => evidence.map(({ key, siblings }) => ({ key, siblings }))), ['big', 'at', 'ok'].map((key) => [{ key, siblings }]));
 });
+test('a field deep in a document: the objects around it, from the inside out, and what they call themselves', async () => {
+  const around = (await askBoth('InGuild', ['prefix', 'text', 'log', 'i2'])).map(({ evidence }) => evidence.map(({ key, outer, row, distance }) => [key, outer?.map((one) => `${one.key} ${one.id}`).join(', '), row, distance]));
+  assert.deepEqual(around, [[['prefix', 'settings g1, guild null', 'none', 1]], [['text', 'welcome null, settings g1, guild null', 'none', 1]], [['text', 'logs g1, guild null', 'loose', 1]],
+    [['count', undefined, 'none', 1], ['count', 'items g1, guild null', 'bound', 2]]]);
+});
 test('an array with four billion holes does not hold up the page', { timeout: 20_000 }, async () => {
   assert.deepEqual(brief((await askBoth('Holes', ['mine']))[0]), ['u1.coins at 1: loose', 'u2.coins at 1: loose']);
 });
