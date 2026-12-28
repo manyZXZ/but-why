@@ -57,6 +57,11 @@ export async function guildRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true };
   });
 
+  app.post<InGuild<{ warning: string }>>('/guild/remove', async ({ query, body }) => {
+    await Guild.updateOne({ guildId: query.guild }, { $pull: { warnings: { _id: body.warning } } }); // WRITE:remove
+    return { ok: true };
+  });
+
   app.post<InGuild<{ warning: string }>>('/guild/forgive', async ({ query, body }) => {
     const guild = await Guild.findOne({ guildId: query.guild });
     guild!.warnings.id(body.warning)!.count = 1;
