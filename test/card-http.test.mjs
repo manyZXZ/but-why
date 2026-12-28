@@ -207,3 +207,62 @@ test('an error in a question comes back as an error, not as a broken answer', as
   const { ask } = await start(t, { now: { value: null } });
   assert.equal(typeof (await ask('nothing', {})).error, 'string');
 });
+
+test('a password in WHERE alone is hidden in the address and label', async (t) => {
+  const { report, card } = await start(t, { now: { value: '50' } });
+  const token = 'cedar-lamp';
+  await report(request('me', `GET /api/${token}`), select('me', 'user.ts:4', 'users', { id: 'u1', coins: 50 }, 'api_token = $1', [token]), response('me'));
+  const found = await card('50', ['me'], coinsOf('me'), { page: `/open/${token}`, label: `Open ${token}` });
+  assert.equal(found.text, '50');
+  assert.doesNotMatch(JSON.stringify(found), /cedar-lamp/);
+});
+
+test('a database error may quote a secret that was never read', async (t) => {
+  const { report, ask } = await start(t, { now: { value: null } });
+  for (const [dialect, code, message, reason] of [
+    ['mysql', 'ER_DUP_ENTRY', "Duplicate entry 'red'fox' for key 'users.api_token'", 'Duplicate entry'],
+    ['mysql', 'ER_PARSE_ERROR', "SQL syntax to use near ''redfox' where id=1' at line 1", 'SQL syntax'],
+    ['mysql', 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', "Incorrect integer value: 'redfox' for column 'otp' at row 1", 'Incorrect integer'],
+    ['sqlite', 'SQLITE_ERROR', 'near "\'redfox\'": syntax error', 'syntax error'],
+    [undefined, '22P02', 'invalid input syntax for type integer: "redfox"', 'invalid input syntax'],
+    ['mysql', 'ER_BAD_FIELD_ERROR', "Unknown column 'redfox' in 'field list'", 'Unknown column'],
+    ['sqlite', 'SQLITE_ERROR', 'no such column: redfox', 'no such column'],
+    [undefined, '42703', 'column "redfox" does not exist', 'does not exist'],
+    [undefined, '42601', 'syntax error at or near "\'redfox\'"', 'syntax error'],
+  ]) {
+    const id = code + clock;
+    await report(request(id, 'POST /save'), sql(id, 'save.ts:4', "UPDATE users SET api_token = 'redfox'", [], { dialect, error: { code, message }, rowCount: null }), response(id, 500));
+    await ask('page', [click(id, id, 'Save')]);
+    for (const lang of ['en', 'tr']) {
+      const last = await ask('last', { tab: 'tab', page: '/', lang });
+      assert.ok(last.prompt.includes(reason), last.prompt);
+      assert.doesNotMatch(JSON.stringify(last), /red'?fox/);
+    }
+  }
+});
+
+test('what a database error says stays readable where the statement names no secret', async (t) => {
+  const { report, ask } = await start(t, { now: { value: null } });
+  for (const [dialect, code, text, message, told = message] of [
+    ['mysql', 'ER_PARSE_ERROR', 'SELECT * FORM users', "right syntax to use near 'FORM users' at line 1"],
+    ['mysql', 'ER_PARSE_ERROR', "SELECT * FORM users WHERE name = 'ann'", "right syntax to use near 'FORM users WHERE name = 'ann'' at line 1", "right syntax to use near 'FORM users WHERE name = "],
+    ['mysql', 'ER_PARSE_ERROR', 'SELECT (1', "right syntax to use near '' at line 1"],
+    ['sqlite', 'SQLITE_ERROR', 'SELECT * FORM users', 'near "FORM": syntax error'],
+    [undefined, '42601', 'SELECT * FORM users', 'syntax error at or near "FORM"'],
+    ['mysql', 'ER_DUP_ENTRY', 'INSERT INTO users (id, email) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = ?', "Duplicate entry 'ann@x.y' for key 'users.User_email_key'"],
+    ['mysql', 'ER_BAD_FIELD_ERROR', 'UPDATE users SET nmae = ? WHERE `key` = ?', "Unknown column 'nmae' in 'field list'"],
+  ]) {
+    const id = `plain${clock}`;
+    await report(request(id, 'POST /save'), sql(id, 'save.ts:4', text, [], { dialect, error: { code, message }, rowCount: null }), response(id, 500));
+    await ask('page', [click(id, id, 'Save')]);
+    const { prompt } = await ask('last', { tab: 'tab', page: '/', lang: 'en' });
+    assert.ok(prompt.includes(told), `${told}\n${prompt}`);
+    assert.doesNotMatch(prompt, /'ann'/);
+  }
+});
+
+test('the number of a session in WHERE is no secret, it can also be a price', async (t) => {
+  const { report, card } = await start(t, { now: { value: '500' } });
+  await report(request('me', 'GET /api/me'), select('me', 'user.ts:4', 'users', { id: 'u1', coins: 500 }, 'session_id = $1', [500]), response('me'));
+  assert.equal((await card('500', ['me'], coinsOf('me'))).text, '500');
+});

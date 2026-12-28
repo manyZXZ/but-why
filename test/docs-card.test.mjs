@@ -249,3 +249,12 @@ test('an id beside the value that the document has otherwise: it is another docu
   assert.match(source(await page(deep).card('Hi', { ids: ['page'], evidence: [json('page', 'text', { channelId: 'c2' })] })), /welcome\.text field/);
   assert.match(source(await page(deep).card('Hi', { ids: ['page'], evidence: [json('page', 'text', { userId: 'c3' })] })), /welcome\.text field/);
 });
+
+test('a setting called otp hides a number too, but only in its own element', async () => {
+  const steps = bot().ask('page', 'GET /api').find('page', 6, [{ _id: oid(G), settings: [{ key: 'otp', value: 735129 }, { key: 'size', value: 123 }] }]);
+  for (const text of ['735129', '123', 'missing']) {
+    const card = await steps.card(text, { ids: ['page'] });
+    assert.doesNotMatch(JSON.stringify(card), /735129/);
+    if (text === '123') assert.equal(card.text, text);
+  }
+});

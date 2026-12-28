@@ -69,6 +69,7 @@ export function story() {
       for (const { requestId, tab, clickId, label } of events) if (requests.has(requestId)) Object.assign(requests.get(requestId), { tab, clickId, label });
     },
     requests: (...ids) => ids.map((id) => requests.get(id)),
+    secrets: () => [],
     reads: (ids) => reads.filter(({ requestId }) => ids.includes(requestId)),
     find(text, locales, ids) {
       const fits = reads.filter(({ value }) => sameValue(text, value, locales)), known = steps.reads(ids);

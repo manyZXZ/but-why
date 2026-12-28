@@ -2,13 +2,37 @@ import { isDeepStrictEqual } from 'node:util';
 import { covers, isPlaced, lastName, type DocsEvent } from '../shared/docs.js';
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
+import { HIDDEN } from '../shared/sentences.js';
 import { ValueIndex } from '../shared/value.js';
-import { isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 import { SLOW, type Look } from './past.js';
+
+/** A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too. */
+function sqlMessage({ code, message }: Failure, text: string): string {
+  const namesSecret = (): boolean => text.match(/[\p{L}\p{N}_]+/gu)?.some(isSecretWord) ?? false;
+  // A piece of the statement without the texts in it. It can also begin inside of one, and then only the names in the statement tell that.
+  const piece = (_all: string, before: string, quoted: string, after: string): string => before + (quoted && namesSecret() ? HIDDEN : quoted.replace(/['"][^]*/, HIDDEN)) + after;
+  if (code === 'ER_PARSE_ERROR') return message.replace(/( near ')([^]*)('(?: at line \d+)?)$/, piece);
+  if (code === 'SQLITE_ERROR' && /^near "[^]*": syntax error$/.test(message)) return message.replace(/^(near ")([^]*)(": syntax error)$/, piece);
+  if (code === '42601') return message.replace(/^(syntax error at or near ")([^]*)(")$/, piece);
+  if (code === 'ER_DUP_ENTRY') {
+    const key = / for key '([^']+)'$/.exec(message)?.[1]?.replace(/_key$/i, '') ?? '';                       // Prisma names the index of `email` so
+    return isSecretWord(key) || namesSecret() ? message.replace(/^Duplicate entry '[^]*' for key '/, `Duplicate entry '${HIDDEN}' for key '`) : message;
+  }
+  if (!namesSecret()) return message;
+  switch (code) {
+    case '22P02': return message.replace(/: "[^]*/, `: "${HIDDEN}"`);
+    case '42703': return message.replace(/^column "[^]*" does not exist$/, `column "${HIDDEN}" does not exist`);
+    case 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD': return message.replace(/value: '[^]*' for column '/, `value: '${HIDDEN}' for column '`);
+    case 'ER_BAD_FIELD_ERROR': return message.replace(/^Unknown column '[^]*' in '/, `Unknown column '${HIDDEN}' in '`);
+    case 'SQLITE_ERROR': return message.replace(/^no such column: [^]*/, `no such column: ${HIDDEN}`);
+    default: return message;
+  }
+}
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
   tab: string | null; clickId: string | null; label: string | null;                            // of a child request: taken from the outermost parent
@@ -24,6 +48,7 @@ export interface KnownRow { table: TableName; key: RowKey; values: Record<string
 
 /** What the match, the diagnosis and the card read from the history. */
 export interface History {
+  secrets(requestIds: string[]): string[];                   // only for masking, never part of RequestInfo
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
@@ -88,6 +113,7 @@ class Owner {
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
   readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
+  readonly secrets = new Set<string>();
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
   rolledBack: { site: Site | null; at: number } | null = null;
@@ -177,6 +203,10 @@ export class HistoryStore implements History {
   connected(process: string, is: boolean): void {
     if (is) this.ended.delete(process);
     else this.ended.set(process, Date.now());
+  }
+
+  secrets(requestIds: string[]): string[] {
+    return [...this.withChildren(requestIds)].flatMap((owner) => [...owner.secrets]);
   }
 
   reads(requestIds: string[]): CellRead[] {
@@ -388,7 +418,11 @@ export class HistoryStore implements History {
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (error) owner.errors.push({ ...error, ...(event.t === 'docs' && { message: safeMessage(error.message, event.writes) }), site, at, write: event.t === 'sql' ? await isSqlWrite(event) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event) });
+        if (error) {
+          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text) : error.message;
+          const write = event.t === 'sql' ? await isSqlWrite(event, owner.secrets) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event);
+          owner.errors.push({ ...error, message, site, at, write });
+        }
       }
     }
   }
@@ -498,7 +532,7 @@ export class HistoryStore implements History {
 
   private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
     const found = event.t === 'docs' ? docCells(event, catalog, (cell) => this.shapeAt(cell, event)) : null, { wipes, lists } = found ?? { wipes: [], lists: [] };
-    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row, event.tx)) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
+    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row, event.tx), owner.id === null ? undefined : owner.secrets) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.

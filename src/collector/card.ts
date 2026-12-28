@@ -158,7 +158,7 @@ const NAMES_OF = new Set(['id', 'run', 'tab', 'requestId', 'clickId', 'method', 
 const isSite = (part: object): part is Site => 'file' in part && 'line' in part && typeof part.line === 'number';
 
 /** What the card is made of, besides the reads: `like` is a read of the cell that `writes` and `now` belong to. */
-interface Met { like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; texts: (string | null)[]; evidence?: Shown['evidence'] }
+interface Met { secrets: string[]; like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; texts: (string | null)[]; evidence?: Shown['evidence'] }
 
 /** Knows from the start which secrets the page and the requests on the card have met. Takes them out of everything that goes to the page or into the text for the AI: `everywhere` leads every string through `hide`. */
 class Mask {
@@ -171,7 +171,7 @@ class Mask {
   private readonly tablesOfKeys = new Map<string, boolean>();
   private readonly hasReadKeys: boolean;
 
-  constructor(reads: CellRead[], { like = null, writes = [], now = null, tableWrites = [], addresses, texts, evidence = [] }: Met) {
+  constructor(reads: CellRead[], { secrets, like = null, writes = [], now = null, tableWrites = [], addresses, texts, evidence = [] }: Met) {
     this.hasReadKeys = reads.some(({ cell }) => this.holdsKeys(cell)) || tableWrites.some(({ table }) => table && this.holdsKeys(table));
     for (const { cell } of reads) if (isValueColumn(cell.column) || Object.keys(cell.key ?? {}).some(isValueColumn)) this.settings.add(groupOf(cell));
     for (const read of reads) {
@@ -184,6 +184,7 @@ class Mask {
     const learn = (column: string, ...values: (Scalar | undefined)[]): void => values.forEach((value) => {
       if (value !== null && value !== undefined && !/^(?:|0|1|true|false)$/.test(String(value)) && !isRowNumber(column, value)) this.secrets.add(String(value));
     });
+    for (const secret of secrets) learn('', secret);
     const learnKey = (table: TableName, key: RowKey | null, names?: Record<string, string>): void =>
       Object.entries(key ?? {}).forEach(([column, value]) => { if (this.isSecretKey(table, column, value, names)) learn(column, value); });
     const learnIf = (isHidden: boolean, { column }: Cell, value: Scalar, stored?: string | null): void => { if (isHidden && typeof value !== 'boolean') learn(column, value, stored); };
@@ -236,7 +237,8 @@ class Mask {
   private isHidden(like: CellRead, value: Scalar): boolean {
     const { cell, codeName } = like;
     if (this.isSecretValue(cell, [cell.column, codeName], value)) return true;
-    return typeof value === 'string' && !/^\d{4}-\d\d-\d\d/.test(value) && this.secretRows.size > 0 && !NAMES.has(lastWord(cell.column)) && this.secretRows.has(rowOf(like));
+    if (!this.secretRows.size || NAMES.has(lastWord(cell.column)) || !this.secretRows.has(rowOf(like))) return false;
+    return isValueColumn(cell.column) || (typeof value === 'string' && !/^\d{4}-\d\d-\d\d/.test(value));
   }
 
   /** The database gives every value as text. What was read tells whether it is one. */
@@ -443,8 +445,9 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
 
   // A lost write names writes that may be too old for the list.
   const lost = facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.winner, diagnosis.overwritten] : []));
-  const reads = [...store.reads([...requestIds, ...requests.map(({ id }) => id)]), ...(facts.before && !('how' in facts.before) ? [facts.before] : []), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : source.place ? [source.place] : [])];
-  const mask = new Mask(reads, { like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
+  const ids = [...requestIds, ...requests.map(({ id }) => id)];
+  const reads = [...store.reads(ids), ...(facts.before && !('how' in facts.before) ? [facts.before] : []), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : source.place ? [source.place] : [])];
+  const mask = new Mask(reads, { secrets: store.secrets(ids), like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
     addresses: [withoutQuery(page), ...requests.map(({ path }) => withoutQuery(path))], texts: [label, ...requests.flatMap((request) => [request.label, ...request.errors.map(typedIn)])], evidence: shown.evidence });
   const text = oneLine(mask.text(shown, source));
   const card: Card = { ...facts, page: withoutQuery(page), label, source: mask.source(source, text), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
@@ -472,7 +475,8 @@ export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], 
   const found = noQuery ? null : diagnoseAction(sent, later);                   // nobody saw what became of it
   const { all, told } = inTurn(sent, found?.request), shown = all.slice(0, MOST_REQUESTS);
   if (!shown.length) return null;
-  const mask = new Mask(sources.store.reads([...requestIds, ...sameClick.map(({ id }) => id)]), { tableWrites: all.flatMap(({ tableWrites }) => tableWrites),
+  const ids = [...requestIds, ...sameClick.map(({ id }) => id)];
+  const mask = new Mask(sources.store.reads(ids), { secrets: sources.store.secrets(ids), tableWrites: all.flatMap(({ tableWrites }) => tableWrites),
     addresses: [withoutQuery(page), ...all.map(({ path }) => withoutQuery(path))], texts: all.flatMap(({ label, errors }) => [label, ...errors.map(typedIn)]) });
   const [request, ...others] = shown.map((one) => mask.request(one)) as [RequestInfo, ...RequestInfo[]];
   const changedFiles = await findChanged(shown.flatMap(({ id, at, rolledBack, errors, tableWrites, wrote }) =>

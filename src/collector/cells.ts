@@ -1,4 +1,5 @@
 import type { Catalog, CatalogColumn, Cell, CellChanges, ColumnName, Dialect, RowKey, Scalar, Seen, SqlEvent, Stored, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
+import { isSecret } from '../shared/value.js';
 import { isWrite, readSql } from './sql.js';
 import type { Equality, Given, Named, Query, Sent, Statement, TableRef, Term, Write } from './sql.js';
 import { heldText, inForm, IS_DATE, isExact, isPlainCast, isRounded, isText, storedText } from './stored.js';
@@ -78,11 +79,26 @@ export function tablesOf(catalog: Catalog): Tables {
   return tables;
 }
 
+/** `key` alone is a word of SQL, and the name of a setting. `session_id = 120` is the number of a row, which stands in many texts by chance. */
+export const isSecretWord = (name: string): boolean => isSecret(name) && !/^(?:key|anahtar)s?$/i.test(name);
+const isRowNumber = (column: string, value: string): boolean => /(?:key|id|anahtar)$/i.test(column) && /^\d{1,3}$/.test(value);
+
+/** A filter can be the only place where the token in a link has a name. */
+function rememberFilters(query: Query, secrets: Set<string>): void {
+  for (const statement of [...query.inWith, ...query.statements]) for (const { column, given: { value } } of statement.equalities) {
+    if (secrets.size >= 100) return;
+    if (typeof value !== 'string' && typeof value !== 'number') continue;
+    const text = String(value);
+    if (text.length >= 3 && text.length <= 2000 && isSecretWord(column) && !isRowNumber(column, text)) secrets.add(text);
+  }
+}
+
 /** What a query read and wrote, cell by cell. `isMet`: whether this very row has been read or written before, and is not gone. */
-export async function sqlCells(event: SqlEvent, catalog: Catalog, isMet: IsMet = () => false): Promise<CellChanges> {
+export async function sqlCells(event: SqlEvent, catalog: Catalog, isMet: IsMet = () => false, secrets?: Set<string>): Promise<CellChanges> {
   if (event.error) return { reads: [], writes: [], tableWrites: [] };
   const cells = new SqlCells(event, await readSql(event), catalog, isMet), { query } = cells;
   if (!query) return cells.unreadable();
+  if (secrets) rememberFilters(query, secrets);
   const { statements: [first, ...more], inWith } = query;
   for (const write of inWith) cells.uncounted(write);
   if (first && !more.length) return cells.statement(first);
@@ -93,8 +109,9 @@ export async function sqlCells(event: SqlEvent, catalog: Catalog, isMet: IsMet =
 }
 
 /** Whether the query writes, also when the database refused it. */
-export async function isSqlWrite(sent: Sent): Promise<boolean> {
+export async function isSqlWrite(sent: Sent, secrets?: Set<string>): Promise<boolean> {
   const query = await readSql(sent);
+  if (query && secrets) rememberFilters(query, secrets);
   return query ? query.inWith.length > 0 || query.statements.some(isWrite) : looksLikeWrite(sent.text);
 }
 

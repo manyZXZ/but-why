@@ -213,7 +213,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A secret that the app only wrote with an `INSERT` without `RETURNING` is not known, so it can show in a label.
 - So can a password, or a code of letters only, that only your app's own code knows.
 - A secret of one or two letters or digits that equals a value of the database stays readable there.
-- A secret that no query has read can show in a database error.
+- Error messages of MySQL, SQLite and Postgres are cleaned in their English form where the statement or the index names a secret. In another language, or where nothing names it, a secret can show in one.
+- The filter of a `find` in MongoDB is not sent to the tool. If no document came back, or the app left the field out, a token from a link can show in the address on the card.
+- A secret inside a JSON column is known by the name that the page's own data gives it. Without that it is shown.
 - A stored password that is very short or an ordinary word, such as `test` or a PIN like 120, is hidden everywhere, so a label or an address can show dots.
 
 ## Terminal and lines of code
