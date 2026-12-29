@@ -50,6 +50,7 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
     const events = [];
     const watched = await run({ watch: true, events });
     const plain = await run({});
+    for (const { unhandled } of [watched, plain]) unhandled.sort();            // a connection that ends at the same time as a query fails
     assert.deepEqual(watched, plain);
     assert.deepEqual([plain.unhandled.includes('column "nobody_handles_this" does not exist'), plain.unhandled.includes('column "nor_this" does not exist')], [true, true]);
     assert.deepEqual([plain['the same key again'].code, plain.cancelled.code], ['23505', '57014']);

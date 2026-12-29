@@ -1,7 +1,6 @@
 // An app on postgres.js. `WAY`: how it gets to its database. "// <name>" marks the line of a query.
 import http from 'node:http';
 import net from 'node:net';
-import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { cert } from '../../support/certificate.mjs';
 import postgres from '../postgres-js.mjs';
@@ -28,12 +27,14 @@ const sql = postgres(...ways[WAY]());
 const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
 const coins = async (from = sql) => (await from`select id, coins from users where id = ${'u1'}`)[0]; // read
 
+const readers = [];                                          // of `add`, until both have read
+
 const routes = {
   read: () => coins(),
   // Two of these at once: the second one never sees what the first one wrote.
   add: async (n) => {
     const before = await coins();
-    await sleep(150);
+    await new Promise((resolve) => { if (readers.push(resolve) === 2) for (const goOn of readers.splice(0)) goOn(); });
     await sql`update users set coins = ${before.coins + n} where id = ${'u1'}`; // add
     return coins();
   },
