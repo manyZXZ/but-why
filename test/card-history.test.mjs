@@ -1551,6 +1551,20 @@ test('a list under another name in the query: its column tells that there are se
   hides(await w.card(shownAs('K7P2-QX9M'), ['me']), 'K7P2-QX9M');
 });
 
+test('a new token that the page shows once: the app only wrote it, and the row has no id that somebody knows', async () => {
+  const secret = 'quiet-river-stone', of = (text, params) => world({ keys: { id: 'int4!', name: 'text', token: 'text' } }).request('new', 'POST /api/keys', { click: 'Create' }).sql('new', 'app/api/keys/route.ts:5', text, params, { rowCount: 1 }).response('new');
+  for (const [text, params] of [['INSERT INTO keys (name, token) VALUES ($1, $2)', ['shop', secret]], ['INSERT INTO keys (name, token) VALUES ($1, $2), ($3, $4)', ['shop', secret, 'bot', 'other-river']], ['UPDATE keys SET token = $1', [secret]]]) {
+    const card = await of(text, params).card(shownAs(secret), ['new'], undefined, { label: `Your token: ${secret}` });
+    hides(card, secret);
+    assert.equal(card.label, 'Your token: •••');
+    assert.match((await of(text, params).card(shownAs('shop'), ['new'])).prompt, /^Value on screen: shop /m);
+  }
+  // Many of them say nothing about what else the page shows.
+  const many = Array.from({ length: 600 }, (_, i) => `token-${i}-x`);
+  const card = await of(`INSERT INTO keys (token) VALUES ${many.map((_, i) => `($${i + 1})`)}`, many).card(shownAs('Z9Y8-X7W6'), ['new']);
+  assert.match(card.prompt, /^Value on screen: Z9Y8-X7W6 /m);
+});
+
 test('what a query takes out of a secret column has another name, or none', async () => {
   const secret = 'K7P2-QX9M', of = async (text, names, row, shown = secret) => {
     const w = world({ users: { id: 'int4!' } }).request('me', 'GET /api/me').response('me'), { store } = w;

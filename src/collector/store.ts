@@ -3,7 +3,7 @@ import { covers, isPlaced, lastName, type DocsEvent, type DocValue } from '../sh
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
 import { HIDDEN } from '../shared/sentences.js';
-import { isSecretPath, Secrets, ValueIndex } from '../shared/value.js';
+import { isSecretPath, namesOfParams, Secrets, ValueIndex } from '../shared/value.js';
 import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { rememberSecrets, safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
@@ -469,7 +469,7 @@ export class HistoryStore implements History {
           owner.moreSecrets ||= [...event.docs, ...event.writes.map(({ change }) => change)].some((doc) => leavesOutSecret(doc));
         } else {
           this.keepSecrets(owner, event);
-          if (event.t === 'sql') this.keepSecrets(owner, takenOut(event));
+          if (event.t === 'sql') for (const secrets of [takenOut(event), sentIn(event)]) this.keepSecrets(owner, secrets);
         }
         if (error) {
           const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params) : sqlMessage(error, JSON.stringify(event.args) ?? '');
@@ -1018,6 +1018,16 @@ function renamesSecret({ fields, rows }: SqlEvent, { columns }: Catalog): boolea
     const own = columns.find((column) => column.tableId === tableId && column.columnId === columnId)?.column;
     return own !== undefined && isSecretPath(`${own}[#]`);
   });
+}
+
+/** Secrets that the query has sent: `insert into keys (token) values ($1)`. Nobody knows the id of such a row, so it is no cell. */
+function sentIn(event: SqlEvent): LeftOut {
+  const sent = new Secrets();
+  if (event.params.some((param) => typeof param === 'string')) for (const [i, names] of namesOfParams(event).entries()) {
+    const value = event.params[i];
+    if (typeof value === 'string' && names.some(isSecretWord)) sent.add(names, value);
+  }
+  return { secrets: sent.told().secrets };                   // an import sends many, and no page shows them
 }
 
 /** What stands before the name of a result, or in the function that gave it its name. */
