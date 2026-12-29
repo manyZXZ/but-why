@@ -3,9 +3,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LIBRARY } from '../command/lines.js';
-import { giveProof } from '../shared/proof.js';
+import { LOCAL } from '../shared/page.js';
+import { giveProof, pageKey } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
+import { texts } from '../shared/text.js';
 import { answerAi, answerPage } from './api.js';
 import { tablesOf } from './cells.js';
 import type { AiQuestion } from './evidence.js';
@@ -24,7 +26,10 @@ const ARRIVAL = 2_000;                                       // ms for events th
 const FEW = 3;                                               // names of one database that a card asks: every one costs a connection
 const PATIENCE = 1_000;                                      // ms until the next name is asked too: a process may stand at a breakpoint
 
-/** Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token it tells who it is, and nothing else. */
+/**
+ * Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token
+ * it tells who it is, and gives a page of this computer the key to its questions, and nothing else.
+ */
 export async function startCollector(): Promise<Collector> {
   const store = new HistoryStore();
   const token = randomBytes(32).toString('hex');
@@ -162,6 +167,7 @@ export async function startCollector(): Promise<Collector> {
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const { method, headers } = request;
+    if (method === 'GET' && letIn(token, request, response)) return;
     // The page of another website can reach this port under a name of its own.
     if (!/^127\.0\.0\.1(?::\d+)?$/.test(headers.host ?? '')) return void response.writeHead(403).end();
     const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), endpoint = `${method} ${pathname}`;
@@ -235,6 +241,30 @@ export async function startCollector(): Promise<Collector> {
     },
   };
   return collector;
+}
+
+/**
+ * Gives a browser the key that the app asks it for. That it can reach this port at all shows that it runs on this computer. `/key`: for the
+ * script in a page, which other websites cannot read. `/confirm`: for a page that may not ask here. A person opens it, and the key goes into
+ * a cookie that no script can read, that comes with nothing but questions to the tool, and that no other website can use.
+ */
+function letIn(token: string, { url, headers: { host = '', origin = '' } }: IncomingMessage, response: ServerResponse): boolean {
+  const { pathname, searchParams } = new URL(url!, 'http://127.0.0.1'), common = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+  if (pathname === '/key') {
+    const page = URL.parse(origin), isOurs = LOCAL.test(host) && page !== null && /^https?:$/.test(page.protocol) && page.origin === origin && LOCAL.test(page.host);
+    if (isOurs) response.writeHead(200, { ...common, 'content-type': 'text/plain', 'access-control-allow-origin': origin, vary: 'origin' }).end(pageKey(token));
+    else response.writeHead(403, common).end();
+    return true;
+  }
+  if (pathname !== '/confirm') return false;
+  if (!LOCAL.test(host)) response.writeHead(403, common).end();
+  else {
+    const lang = searchParams.get('lang') === 'tr' ? 'tr' : 'en', [title, text] = texts[lang].page.confirmed;
+    response.writeHead(200, { ...common, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      'set-cookie': `but-why=${pageKey(token)}; Path=/__but-why/; HttpOnly; SameSite=Strict` })
+      .end(`<!doctype html><html lang="${lang}"><title>But Why</title><style>body{margin:20vh auto;max-width:28rem;padding:0 1rem;font:16px/1.5 system-ui;color:#17191d}</style><h1>${title}</h1><p>${text}</p></html>`);
+  }
+  return true;
 }
 
 const lineOf = (value: unknown): string => `${JSON.stringify(value)}\n`;

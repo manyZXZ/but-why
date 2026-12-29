@@ -222,6 +222,12 @@ export async function askCollector(to: Target, path: string, options: http.Reque
   });
 }
 
+/** Whether this collector still answers. Another program may have its port by now. */
+export async function isThere(to: Target): Promise<boolean> {
+  const line = new Line();
+  return line.prove(to).finally(() => line.agent.destroy());
+}
+
 /** `process.exit()` and a crash wait for nobody. What is written into an open connection now, the system still delivers. */
 function lastWords(): void {
   if (!target || !eventLine.isOpen(target)) return;

@@ -8,6 +8,7 @@ import { serveAi } from './command/mcp.js';
 import { runCommand } from './command/run.js';
 import { joinCollector, ownVersion, type Shared } from './command/shared-collector.js';
 import { UNWATCHED } from './preload/transform.js';
+import { isProduction } from './shared/rules.js';
 import { systemTexts } from './shared/text.js';
 
 const register = fileURLToPath(new URL('./preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
@@ -51,7 +52,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
 
   process.on('uncaughtException', fail);
   try {
-    if (env.NODE_ENV === 'production') say(text.production);
+    if (isProduction(env.NODE_ENV)) say(text.production);
     else if (!isNew(node)) say(text.oldNode(node));
     else if (!process.features.require_module) say(text.switchedOut(node));
     else {

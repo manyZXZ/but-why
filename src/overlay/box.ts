@@ -10,8 +10,9 @@ export interface Look {
   match: { text: string; kind: 'strong' | 'weak' | 'cache' } | null;   // underlined like the value on the page
   stale: boolean;
   prompt: string | null;
+  confirm?: number;                                          // the port where this browser can show that it runs on the app's machine
 }
-export interface Words { showText: string; copy: string; close: string }
+export interface Words { showText: string; copy: string; close: string; confirm: string }
 
 const EDGE = 12;                                             // px between the card and the window
 const order = new WeakMap<EventTarget, number>();            // of the dialogs and menus as they opened: the last one lies on top
@@ -169,6 +170,7 @@ export class Box {
       show.ariaExpanded = 'false';
       card.append(make('footer', '', show, copied, button('copy', 'copy', words.copy)));
     }
+    if (look.confirm !== undefined) card.append(make('footer', '', button('copy', `confirm ${look.confirm}`, words.confirm)));
     card.role = 'dialog';                                    // without taking the focus: a `blur` can save or close something in the app
     card.ariaLabel = view.title;
     if (this.card) card.style.animation = 'none';            // it changes in place

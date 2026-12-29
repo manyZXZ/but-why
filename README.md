@@ -142,7 +142,7 @@ macOS and Linux have not been tried yet.
 - Writes from before the tool started, or from outside your app, are not in the history.
 - Next.js 15 runs `next dev` with webpack, where it may miss queries: use `next dev --turbopack`.
 - The Edge runtime, Vite with HTTPS and servers that are not Node do not work.
-- A page whose Content-Security-Policy blocks the script gets none. The terminal says so.
+- A page whose Content-Security-Policy blocks the script gets none. The terminal says so. One that lets it in but forbids requests to the tool's port asks you once per start to confirm that this is your computer.
 - Fast repeated clicks on a plus and minus control can be reported as a lost write.
 - You need a mouse. The card does not take the keyboard focus.
 - Turborepo passes only listed variables: add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv` (from its documentation, not tried).

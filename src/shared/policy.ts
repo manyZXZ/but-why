@@ -26,6 +26,11 @@ export function mayAsk(policies: string, origin: string): boolean {
   return sourcesOf(policies, ['connect-src', 'default-src']).every((sources) => sources.some((source) => covers(source, origin)));
 }
 
+/** Whether it may also send them to this other server. */
+export function mayReach(policies: string, address: string): boolean {
+  return sourcesOf(policies, ['connect-src', 'default-src']).every((sources) => sources.some((source) => source !== "'self'" && covers(source, address)));
+}
+
 /**
  * The nonce with which a page of this origin runs a script of its own server, '' if it needs none. Null: it runs none, or it is in a
  * sandbox and no page of that server any more.

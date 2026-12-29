@@ -8,9 +8,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { pipeline } from 'node:stream';
 import { closeRequest, current, openRequest, runInRequest, tick } from './context.js';
 import { isOn, quietly } from './guard.js';
-import { askCollector, currentCollector, delivered, newId, nextCollector, send, type Target } from './link.js';
-import { hostAt, MARK } from '../shared/page.js';
-import { mayAsk, nonceFor } from '../shared/policy.js';
+import { askCollector, currentCollector, delivered, isThere, newId, nextCollector, send, type Target } from './link.js';
+import { hostAt, LOCAL, MARK } from '../shared/page.js';
+import { mayAsk, mayReach, nonceFor } from '../shared/policy.js';
+import { hasPageKey } from '../shared/proof.js';
 import { systemTexts } from '../shared/text.js';
 
 type Emit = (this: http.Server, event: string | symbol, ...args: unknown[]) => boolean;
@@ -22,9 +23,7 @@ const SCRIPT = new URL('../overlay.js', import.meta.url);
 const START_LIMIT = 100_000;                                 // a page that still has no first tag after this many bytes gets its script there
 const NAMES = 5;                                             // that get a line in the terminal: a visitor can make up as many as they like
 const NAME_LENGTH = 60;
-
-// A name or an address of this machine, with or without a port.
-const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
+const QUESTION = 32_000_000;                                 // bytes: the longest question of a page
 
 const collector = (): Target => currentCollector() ?? { url: '', token: '' };
 const watched = new WeakSet<IncomingMessage>();
@@ -103,11 +102,14 @@ function wayOf({ headers, socket }: IncomingMessage): { names: string[]; address
   const forwarded = (part: RegExp): string[] => [...(headers.forwarded ?? '').matchAll(part)].map(([, one]) => one!.replaceAll('"', '').trim());
   return {
     names: [headers.host ?? '', ...listed(headers['x-forwarded-host']), ...forwarded(/host=("[^"]*"|[^;,]*)/gi)],
-    addresses: [socket.remoteAddress ?? '', ...listed(headers['x-forwarded-for']), ...forwarded(/for=("[^"]*"|[^;,]*)/gi)],
+    addresses: [socket.remoteAddress ?? '', ...['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip'].flatMap((name) => listed(headers[name])), ...forwarded(/for=("[^"]*"|[^;,]*)/gi)],
   };
 }
 
-/** Whether a request was sent on this machine, to this machine. Not so: a phone in the same network, a visitor who comes through a tunnel. */
+/**
+ * Whether a request was sent on this machine, to this machine. Not so: a phone in the same network, a visitor who comes through a tunnel.
+ * A server in front of the app may not say who the visitor is. So this decides who gets a script, and never who gets an answer.
+ */
 function isLocal(request: IncomingMessage): boolean {
   const { names, addresses } = wayOf(request);
   return [...names, ...addresses].every((one) => LOCAL.test(one));
@@ -264,7 +266,8 @@ function scriptFor(id: string, request: IncomingMessage, response: ServerRespons
       return false;
     }
     held = Buffer.alloc(0);
-    tag = `<script src="${OWN}overlay.js" data-request="${id}" data-host="${host}"${nonce && ` nonce="${nonce}"`}></script>`;
+    const { url } = collector(), door = mayReach(policy, url) ? ` data-door="${new URL(url).port}"` : '';
+    tag = `<script src="${OWN}overlay.js" data-request="${id}" data-host="${host}"${door}${nonce && ` nonce="${nonce}"`}></script>`;
     for (const name of ['content-length', 'etag', 'last-modified']) response.removeHeader(name);
     response.setHeader('cache-control', 'no-store');
     return true;
@@ -326,26 +329,41 @@ function placeIn(start: string, complete: boolean): number | null {
 
 /** Answers what the page asks the tool. Always true: the app never hears of it. */
 function answerOwn(request: IncomingMessage, response: ServerResponse): true {
-  const path = pathOf(request);
-  if (!isLocal(request) || isForeign(request)) response.writeHead(403).end(MARK);
+  const path = pathOf(request), { 'sec-fetch-site': site = 'same-origin' } = request.headers;
+  const isApi = request.method === 'POST' && /^\/__but-why\/api\/[\w-]+$/.test(path);
+  if (!isLocal(request) || isForeign(request) || (isApi && site !== 'same-origin')) response.writeHead(403).end(MARK);
   else if (path === `${OWN}overlay.js`) {
     const script = readFileSync(SCRIPT);
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(script);
-  } else if (request.method === 'POST' && /^\/__but-why\/api\/[\w-]+$/.test(path)) relay(request, response);
+  } else if (isApi) (hasPageKey(collector().token, request) ? relay : refuse)(request, response);
   else response.writeHead(404).end(MARK);
   return true;
 }
 
+const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
+// With status 200, as every error the collector tells: the browser writes any other into the app's console.
+const sayWhy = (response: ServerResponse, error: string, more = {}): void => void response.writeHead(200, head()).end(MARK + JSON.stringify({ error, ...more }));
+// What the page hears of a dead collector, also when another program has its port.
+const goneAt = ({ url }: Target): string => `Error: connect ECONNREFUSED ${url.slice('http://'.length)}`;
+
+/** The answer to everybody without the key. It says where a browser on this machine gets it: from any other nobody can reach that port. */
+function refuse(_: IncomingMessage, response: ServerResponse): void {
+  quietly(async () => {
+    const target = collector(), there = await isThere(target) ? target : await nextCollector(target);
+    if (response.destroyed) return;
+    if (there) sayWhy(response, 'No key', { why: 'key', port: Number(new URL(there.url).port) });
+    else sayWhy(response, goneAt(target), { why: 'gone' });
+  });
+}
+
 /** Hands a question of the page on to the collector, with the key that the page never sees. Another program that has its port gets neither. */
 export function relay(request: IncomingMessage, response: ServerResponse): void {
-  const head = (type = 'application/json'): Record<string, string> => ({ 'content-type': type, 'cache-control': 'no-store' });
   const body: Buffer[] = [], left = new AbortController();
   response.on('close', () => left.abort());
   /** `late`: something that was sent before the question is not there. `first`: one more collector may take the place of this one. */
   const put = async (target: Target, late: boolean, first: boolean): Promise<void> => {
     const headers = { 'content-type': 'application/json', 'x-but-why-run': process.env.BUT_WHY_RUN ?? '', ...(late && { 'x-but-why-late': '1' }) };
-    // What the page hears of a dead collector, also when another program has its port.
-    let answer: IncomingMessage | null = null, error: unknown = `Error: connect ECONNREFUSED ${target.url.slice('http://'.length)}`;
+    let answer: IncomingMessage | null = null, error: unknown = goneAt(target);
     try {
       answer = await askCollector(target, `/${pathOf(request).slice(OWN.length)}`, { method: 'POST', headers, signal: left.signal }, Buffer.concat(body));
     } catch (reason) {
@@ -359,10 +377,16 @@ export function relay(request: IncomingMessage, response: ServerResponse): void 
     }
     const next = first ? await nextCollector(target) : null;
     if (next) return put(next, true, false);                 // it has heard nothing of what came before
-    // With status 200, as every error the collector tells: the browser writes any other into the app's console.
-    response.writeHead(200, head()).end(MARK + JSON.stringify({ error: String(error), why: 'gone' }));
+    sayWhy(response, String(error), { why: 'gone' });
   };
-  request.on('data', (part: Buffer) => body.push(part)).on('end', () => quietly(async () => {
+  let length = 0;
+  request.on('data', (part: Buffer) => {
+    length += part.length;
+    if (length <= QUESTION) return void body.push(part);
+    body.length = 0;
+    if (!response.headersSent) sayWhy(response, 'The question is too long');
+  }).on('end', () => quietly(async () => {
+    if (length > QUESTION) return;
     const all = await delivered();                           // the page asks about an answer it has just got: what led to it comes first
     await put(collector(), !all, true);
   }));

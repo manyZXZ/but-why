@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Collector } from '../collector/server.js';
-import { readOwnFile } from '../shared/own-file.js';
+import { ownFolder, readOwnFile } from '../shared/own-file.js';
 import { askForProof } from '../shared/proof.js';
 
 export interface Watching { name: string; known: boolean }
@@ -94,7 +94,7 @@ export async function joinCollector(run: string, heard: (event: Watching) => voi
   };
 }
 
-const entryFile = (): string => path.join(os.tmpdir(), `but-why-${userName()}-${ownVersion()}.json`);
+const entryFile = (): string => path.join(ownFolder(), `but-why-${userName()}-${ownVersion()}.json`);
 
 /** Puts a question to the collector that runs now. Null: none runs. Who only asks leaves every entry as it is, also one whose collector is gone. */
 export async function askShared(address: string, body: unknown): Promise<unknown> {

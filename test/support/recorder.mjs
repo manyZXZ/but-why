@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
-import { giveProof } from '../../dist/shared/proof.js';
+import { giveProof, pageKey } from '../../dist/shared/proof.js';
 import { knowsToken } from './app.mjs';
 
 /** A collector that keeps the events of the app and the calls of the page. `env` leads an app to it, `hold` makes it slow to take events, `strange`: it proves itself for `/health` only. */
@@ -15,6 +15,7 @@ export async function startRecorder() {
       const { method, url, headers } = request, isRight = knowsToken(token, request);
       if (!recorder.strange || url === '/health') giveProof(token, request, response);
       if (url === '/health') return response.end();
+      if (url === '/key') return response.writeHead(200, { 'access-control-allow-origin': headers.origin }).end(pageKey(token));
       if (url === '/events') {
         await recorder.hold();
         events.push(...JSON.parse(body));
@@ -29,6 +30,9 @@ export async function startRecorder() {
   server.keepAliveTimeout = 0;                               // as the collector: it closes no connection by itself
   await new Promise((resolve) => server.once('listening', resolve));
   recorder.env = { BUT_WHY_URL: `http://127.0.0.1:${server.address().port}`, BUT_WHY_TOKEN: token };
+  recorder.key = { 'x-but-why-key': pageKey(token) };          // what the script in a page sends with a question
+  /** What a person does for a page whose policy keeps the script from getting the key. */
+  recorder.confirm = (context, address) => context.addCookies([{ name: 'but-why', value: pageKey(token), domain: new URL(address).hostname, path: '/__but-why/', httpOnly: true, sameSite: 'Strict' }]);
   /** The `initiator` events that pages have sent. */
   recorder.initiators = () => calls.filter(({ url }) => url === '/api/page').flatMap(({ body }) => JSON.parse(body));
   recorder.stop = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });

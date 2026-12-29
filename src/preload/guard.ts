@@ -1,3 +1,4 @@
+import { isProduction } from '../shared/rules.js';
 import { systemTexts } from '../shared/text.js';
 
 let on = true;
@@ -10,7 +11,7 @@ export function whenOff(step: () => void): void {
 
 export function isOn(): boolean {
   // Some programs only become production after their start, for example `next start`.
-  if (on && process.env.NODE_ENV === 'production') turnOff(systemTexts().tool.production);
+  if (on && isProduction(process.env.NODE_ENV)) turnOff(systemTexts().tool.production);
   return on;
 }
 

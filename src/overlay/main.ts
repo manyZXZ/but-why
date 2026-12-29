@@ -11,5 +11,5 @@ tag?.remove();
 if (window === window.top && !window.__BUT_WHY_PAGE__) {
   quietly(startUi);                                          // first: a click on a value is not one in the app
   quietly(watchPlaces);
-  quietly(() => startNet(tag?.dataset.request ?? null, tag?.dataset.host));
+  quietly(() => startNet(tag?.dataset.request ?? null, tag?.dataset.host, tag?.dataset.door));
 }

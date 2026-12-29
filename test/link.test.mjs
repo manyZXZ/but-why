@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -380,6 +380,27 @@ test('another program that has a 400 for everything is not asked for ever', asyn
   assert.deepEqual(asked.filter((one) => one !== 'GET /health x-but-why-question'), []);
   app.tell('end');
   assert.equal((await app.ended).err, '');
+});
+
+test('the folder of the address file: the temporary one, on Windows only if it is the user\'s own', async () => {
+  const { ownFolder } = await import('../dist/shared/own-file.js'), home = os.homedir();
+  assert.equal(ownFolder('/tmp', '/home/ada', false), '/tmp', 'there every file tells whose it is');
+  for (const temp of [`${home}\\AppData\\Local\\Temp`, `${home}\\AppData\\Local\\Temp\\2`, `${home.toUpperCase()}\\tmp`]) assert.equal(ownFolder(temp, home, true), temp);
+  for (const temp of ['C:\\Temp', 'D:\\Temp', 'C:\\Windows\\Temp', `${home}-shared\\Temp`, '\\\\server\\temp']) assert.equal(ownFolder(temp, 'C:\\nobody', true), 'C:\\nobody', temp);
+  if (process.platform === 'win32') assert.equal(ownFolder('C:\\Temp', home), path.join(home, 'AppData', 'Local', 'Temp'));
+});
+
+test('an address file that is a folder, a link or a pipe is not read, and nobody waits for it', { timeout: 20_000 }, async (t) => {
+  const { readOwnFile } = await import('../dist/shared/own-file.js');
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'but-why-odd-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  assert.throws(() => readOwnFile(folder));
+  if (process.platform === 'win32') return;
+  await writeFile(path.join(folder, 'theirs'), '{}');
+  await symlink(path.join(folder, 'theirs'), path.join(folder, 'link'));
+  assert.throws(() => readOwnFile(path.join(folder, 'link')), { code: 'ELOOP' });
+  execFileSync('mkfifo', [path.join(folder, 'pipe')]);
+  assert.throws(() => readOwnFile(path.join(folder, 'pipe')), /is not a file/);
 });
 
 test('an address file that belongs to another user is not read: it would lead every event to them', async (t) => {

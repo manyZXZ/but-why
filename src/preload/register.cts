@@ -3,6 +3,9 @@
 const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
 const { BUT_WHY_URL, BUT_WHY_TOKEN, BUT_WHY_RUN, NODE_ENV } = process.env;
 
+/** As in rules.ts, which only a new Node can load from here. */
+const isProduction = (name = ''): boolean => name.trim().toLowerCase() === 'production';
+
 /** Tells the command why this process is not watched. It says so in the terminal, once for all processes. The app does not wait for this. */
 const tell = (name: string): void => {
   if (!BUT_WHY_URL || !BUT_WHY_TOKEN) return;
@@ -23,10 +26,10 @@ if ((major > 22 || (major === 22 && minor >= 15)) && process.features.require_mo
     // In production the tool does nothing in here. Only a process that opens a server says so: a script next to the app may well be production.
     const { subscribe, unsubscribe } = require('node:diagnostics_channel'), opened = 'tracing:net.server.listen:asyncEnd';
     const look = (): void => {
-      if (process.env.NODE_ENV !== 'production') return;
+      if (!isProduction(process.env.NODE_ENV)) return;
       unsubscribe(opened, look);
       // `next start` and `vite preview` become production after their start. The tool was on until then, and says itself that it is off.
-      tell(NODE_ENV === 'production' ? 'production' : 'switched off');
+      tell(isProduction(NODE_ENV) ? 'production' : 'switched off');
     };
     subscribe(opened, look);
   }

@@ -594,6 +594,7 @@ test('a page that came through two watched servers belongs to the one the browse
 
 test('a strict policy lets the script run, and a page without <head> keeps its language', async () => {
   const strict = await open(`${app.url}/strict`);
+  await recorder.confirm(strict.page.context(), app.url);
   await strict.page.evaluate(() => fetch('/api/me', { method: 'POST' }).then((response) => response.text()));
   await messageAbout((await answered(strict.page, '/api/me')).id);
   assert.deepEqual(strict.said, []);
@@ -706,6 +707,7 @@ test('a click is answered through a server in front of the app', async (t) => {
   ]) {
     await t.test(name, async () => {
       const { page, said, close } = await open(address, await own.newContext({ locale: 'en-US', ignoreHTTPSErrors: true }));
+      if (name.includes('polic')) await recorder.confirm(page.context(), address);
       await askFor(page, 'But Why could not answer: as the collector said');
       assert.deepEqual(said, []);
       await close();
@@ -772,6 +774,7 @@ test('without an answer the card says what is so: the collector failed, the comm
   const own = await startRecorder(), its = await startApp(command, { env: { FILES: files, ...own.env } });
   t.after(() => Promise.all([own.stop(), its.stop()]));
   const { page, close } = await open(`${its.url}/policy?${new URLSearchParams({ meta: "default-src 'self'; script-src 'none'" })}`);
+  await own.confirm(page.context(), its.url);
   const next = async (...sentences) => {
     const corner = await askFor(page, ...sentences);
     await page.keyboard.press('Escape');

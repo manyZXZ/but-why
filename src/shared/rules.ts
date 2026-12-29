@@ -3,6 +3,9 @@
 /** A request with one of these methods never counts as the one that should have saved something. */
 export const onlyReads = (method: string): boolean => /^(GET|HEAD|OPTIONS)$/i.test(method);
 
+/** `set NODE_ENV=production && node server.js` leaves a space behind the word on Windows. */
+export const isProduction = (name: string | undefined): boolean => name?.trim().toLowerCase() === 'production';
+
 /** A request id begins like the command id until the collector changes. Then the process picks a new beginning. */
 export const markOf = (run: string): string => run.slice(0, 8);
 

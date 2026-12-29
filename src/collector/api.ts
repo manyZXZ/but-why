@@ -19,6 +19,7 @@ const MOST_SENT = 500, MOST_TABS = 100;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const orNull = (value: unknown): string | null => (isText(value) ? value : null);
+const LABEL = 200, ADDRESS = 2_000;                          // letters: longer than anything the script in the page sends
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const isScalar = (value: unknown): value is Scalar => value === null || /^(?:string|number|boolean)$/.test(typeof value);
 
@@ -102,10 +103,11 @@ function xray(page: Page, items: Shown[]): { kind: Source['kind']; stale: boolea
 async function card(sources: Sources, page: Page, { shown, label, page: address, choice, code }: Record<string, unknown>, projects: string[], lang: Lang): Promise<Card> {
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
-  const hint = source.kind === 'missing' || source.kind === 'computed' ? codeHintOf(code) : null, at = orNull(address) ?? '/';
-  const inCode = hint && await findInCode(hint, text, orNull(label), at, projects).catch(() => null);
+  const hint = source.kind === 'missing' || source.kind === 'computed' ? codeHintOf(code) : null;
+  const near = orNull(label)?.slice(0, LABEL) ?? null, at = orNull(address)?.slice(0, ADDRESS) ?? '/';
+  const inCode = hint && await findInCode(hint, text, near, at, projects).catch(() => null);
   return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
-    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label), page: at, lang, inCode });
+    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: near, page: at, lang, inCode });
 }
 
 /** `address`: null if nobody knows on which page the user is. */

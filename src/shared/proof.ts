@@ -18,6 +18,18 @@ export function askForProof(token: string): { headers: Record<string, string>; i
   };
 }
 
+/** What a page has to send with a question. Everybody can reach the app's port, but only a browser on this machine the collector's, which gives this out. */
+export const pageKey = (token: string): string => createHmac('sha256', token).update('page').digest('hex');
+
+/** The header with it, or the cookie of a browser that a person has confirmed. */
+export function hasPageKey(token: string, { headers }: IncomingMessage): boolean {
+  const key = Buffer.from(pageKey(token));
+  return [headers['x-but-why-key'], /(?:^|;\s*)but-why=([\da-f]+)/.exec(headers.cookie ?? '')?.[1]].some((one) => {
+    const given = Buffer.from(String(one ?? ''));
+    return given.length === key.length && timingSafeEqual(given, key);
+  });
+}
+
 /** The collector's side. Without a question there is no proof: a fixed one could be used again. */
 export function giveProof(token: string, { headers }: IncomingMessage, answer: ServerResponse): void {
   const question = headers['x-but-why-question'];
