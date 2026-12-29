@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.1.4 (2026-12-29)
 
 New: Supabase in the page. An app that asks its database with `@supabase/supabase-js` from the browser gets cards too.
 
@@ -9,6 +9,12 @@ New: Supabase in the page. An app that asks its database with `@supabase/supabas
 - Saves that changed nothing although the app got no error, as when a permission rule (RLS) stops an update or a delete.
 - A value that nobody was seen to write, after `rpc()`: the line that called the database function.
 - The key and the session of the user stay in the page. A browser that has not shown that it runs on your computer sends no rows.
+- What a database function was given counts too when secrets are hidden, such as the password in `rpc('sign_in', …)`.
+
+Also:
+
+- Lines of code are found at once on pages with one big script. Before, every place in it took some milliseconds.
+- When a statement holds more secrets than the tool keeps, the text of its error is hidden as a whole.
 
 ## 0.1.3 (2026-12-29)
 
