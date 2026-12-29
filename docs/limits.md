@@ -39,7 +39,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - An update that changed nothing gets "Most likely a permission rule (RLS)" only if it names the row by `id` alone and the page has seen that row before. Otherwise the card names both reasons: no such row, or a rule. The database does not say whether a rule was the reason.
 - After a `delete()` that names its row by `id` and does not ask for it back, the page asks once whether the row is still there. If its user may delete but not read, the browser's console shows that refused request.
 - The value now comes from the page too, with the rights of its user. A row that a rule hides looks like one that is gone, so the card names both.
-- When the app saves and leaves the page at once, the write is known, but its line may be missing.
+- When the app saves and leaves the page at once, the write is known, but its line may be missing. If it was the first thing that the page asked its database, and the page leaves before the tool has answered it, the write is not known: until then the page sends no rows.
 - Which requests belong to one call of a function is worked out from the stack. Several calls of the same function at the same moment can be swapped.
 - Next.js with webpack tells no lines: start it with `next dev --turbopack`.
 - A client with a `fetch` of its own that sends a `Request` object: its writes are not seen.

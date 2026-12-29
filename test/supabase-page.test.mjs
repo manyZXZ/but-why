@@ -343,11 +343,13 @@ test('headers and bodies that the tool cannot read are left as they are, and it 
 });
 
 test('an app that saves and leaves the page at once: the write is known', async (t) => {
-  const { tab, told } = await open(t);
+  const { tab, told, run } = await open(t);
+  await run('load');
+  await told(1);                                             // the tool has answered this page: before that it is told nothing
   await tab.route('**/src/app.ts*', (route) => new Promise((resolve) => { setTimeout(() => resolve(route.continue().catch(() => {})), 1_500); }));
   await tab.evaluate(() => { window.supabase.from('players').update({ coins: 1 }).eq('id', 1).then(() => { location.href = '/other'; }); });
   await tab.waitForURL('**/other');
-  const [write] = await told(1);
+  const [, write] = await told(2);
   assert.deepEqual([write.method, write.body, write.range, write.places], ['PATCH', { coins: 1 }, '0-0/*', []], 'without its line: nobody could look it up any more');
 });
 
