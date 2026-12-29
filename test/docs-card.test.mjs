@@ -295,3 +295,12 @@ test('what a filter asks for beside a secret stays readable', async () => {
   const keys = await bot().ask('page', `GET ${LINK}`).find('page', 6, [], { asked: [doc({ 'apiKeys.key': TOKEN })] }).card('404', { ids: ['page'], page: LINK });
   assert.equal(keys.page, '/invite/•••');
 });
+
+test('of other documents no long number goes to the AI, also when it is stored as one', async () => {
+  const { prompt } = await bot().ask('page', 'GET /api/guilds').find('page', 6, [guild({ phone: 5321234567, account: { is: 'long', as: '9007199254740993' } })]).answer('page')
+    .card('77', { ids: ['page'], evidence: [json('page', 'total', { total: 77 })] });
+  assert.match(prompt, /phone = …/);
+  assert.match(prompt, /account = …/);
+  assert.match(prompt, /coins = 50/);
+  assert.doesNotMatch(prompt, /5321234567|9007199254740993/);
+});

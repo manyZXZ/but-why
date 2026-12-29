@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shownAs } from './support/history.mjs';
-import { actionView, cardView } from '../dist/shared/sentences.js';
+import { actionView, cardPrompt, cardView } from '../dist/shared/sentences.js';
 import { inAnswer, inReact, world } from './support/world.mjs';
 
 // Flows that only the real history delivers: child requests, rows that come back from a write, table writes whose row is known.
@@ -1417,6 +1417,15 @@ test('of other rows no long number goes to the AI, whatever its column is called
   };
   for (const value of ['5321234567', '05321234567', '-1234567890', '4242424242424242', '0123']) assert.deepEqual(await said(value), ['…', '…'], value);
   for (const value of ['123456789', '-20', '12.50', '0', '2026-12-27']) assert.deepEqual(await said(value), [value, value], value);
+  // Many apps have them as numbers: INTEGER of SQLite, BIGINT of MySQL, int4 of Postgres.
+  for (const value of [5321234567, 2125551234, -1234567890, 4242424242424242]) assert.deepEqual(await said(value, 'int8'), ['…', '…'], String(value));
+  for (const value of [123456789, -20, 12.5, 0]) assert.deepEqual(await said(value, 'float8'), [String(value), String(value)], String(value));
+  for (const value of [true, null]) assert.deepEqual(await said(value, 'bool'), [String(value), String(value)]);
+  // No event can hold a bigint, but the text must not depend on that.
+  const w = world({ people: { id: 'int4!', note: 'int8' } }).request('list', 'GET /api/people').sql('list', 'app/api/people/route.ts:5', 'SELECT id, note FROM people', [], { table: 'people', rows: [{ id: 1, note: 1 }] }).response('list');
+  const card = await w.card(shownAs('25', { evidence: [inAnswer('list', 'total', { total: 25 })] }), ['list']);
+  card.readRows.find(({ cell }) => cell.column === 'note').value = 5321234567n;
+  assert.match(cardPrompt(card, 'en'), /note = …/);
 });
 
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows
