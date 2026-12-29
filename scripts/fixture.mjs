@@ -37,6 +37,7 @@ export const sets = {
   sveltekit: { '@sveltejs/kit': '3.7.0', '@sveltejs/vite-plugin-svelte': '7.4.0', svelte: '5.63.0', vite: '8.4.6', ...web },
   nuxt: { nuxt: '4.7.1', vue: '3.5.48', ...web },
   astro: { astro: '7.5.3', '@astrojs/node': '11.2.2', ...web },
+  supabase: { '@supabase/supabase-js': '2.121.0', '@vitejs/plugin-react': '6.4.0', react: '19.3.1', 'react-dom': '19.3.1', vite: '8.4.6' },
   mongoose9: mongo('9.13.7', '7.9.0'),
   mongoose8: mongo('8.24.15', '6.20.0'),
 };

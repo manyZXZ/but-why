@@ -2,12 +2,16 @@ import { DRIVERS } from '../preload/transform.js';
 import type { texts } from '../shared/text.js';
 import type { Watching } from './shared-collector.js';
 
+/** What a page uses to ask a database by itself. The collector says so once it has heard of a request. */
+export const IN_PAGE = 'supabase-js (browser)';
 /** Libraries the tool watches: package name, shown name. */
-const LIBRARIES = [...[...DRIVERS].map(([shown, name]) => [name, shown] as const), ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma']] as const;
+const LIBRARIES = [...[...DRIVERS].map(([shown, name]) => [name, shown] as const), ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma'], ['@supabase/supabase-js', IN_PAGE]] as const;
+/** Packages that are watched in one place and not in another: what is said of them when a server loads one. */
+const ON_SERVER = new Map([['@supabase/supabase-js', 'supabase-js (server)']]);
 /** Drizzle can run its queries with these packages too, where the tool does not see them. */
 const OTHER_DRIVERS = ['@neondatabase/serverless', '@libsql/client'];
 /** The name of one of them, as a process tells it. */
-export const LIBRARY = new RegExp(`^(?:${LIBRARIES.map(([, shown]) => shown.replaceAll('.', '\\.')).join('|')})(?![\\w.-])`);
+export const LIBRARY = new RegExp(`^(?:${LIBRARIES.map(([, shown]) => shown.replace(/[.()]/g, '\\$&')).join('|')})(?![\\w.-])`);
 const PATIENCE = 30_000;                                     // ms until it says what it did not see
 const SOON = 4_000;                                          // ms after the first answer: by then the app has loaded what this page needs
 const TOGETHER = 1_000;                                      // ms: what is loaded in this time shares a line
@@ -35,7 +39,7 @@ export class Lines {
   start(packages: string[], unwatched: readonly string[]): void {
     const has = (name: string): boolean => packages.includes(name), onOther = ![...DRIVERS.values()].some(has) && OTHER_DRIVERS.some(has);
     this.libraries = LIBRARIES.filter(([name]) => has(name) && !(name === 'drizzle-orm' && onOther)).map(([, shown]) => shown);
-    this.list(this.text.willWatch, this.libraries, unwatched.filter(has));
+    this.list(this.text.willWatch, this.libraries, unwatched.filter((name) => has(name) && !ON_SERVER.has(name)));
     this.later(() => {
       if (!this.seen.has('server')) this.say(this.text.noServer);
     });
@@ -64,7 +68,7 @@ export class Lines {
     const [, node] = /^Node (.+)/.exec(name) ?? [], [library] = LIBRARY.exec(name) ?? [];
     if (node) this.explain(isNew(node) ? text.switchedOut(node) : text.oldNode(node));
     else if (library && !known) this.explain(name === library ? text.unknownVersion(name) : library === 'Prisma' ? text.prisma : text.unsupportedVersion(name), library);
-    else this.gather({ name, known });
+    else this.gather({ name: ON_SERVER.get(name) ?? name, known });
   }
 
   stop(): void {

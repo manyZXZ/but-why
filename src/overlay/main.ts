@@ -1,5 +1,6 @@
 import { quietly, startNet } from './net.js';
 import { watchPlaces } from './places.js';
+import { watchSupabase } from './supabase.js';
 import { startUi } from './ui.js';
 
 // React compares the document with what the server wrote: the tag has to be gone before it looks.
@@ -11,5 +12,6 @@ tag?.remove();
 if (window === window.top && !window.__BUT_WHY_PAGE__) {
   quietly(startUi);                                          // first: a click on a value is not one in the app
   quietly(watchPlaces);
+  quietly(watchSupabase);
   quietly(() => startNet(tag?.dataset.request ?? null, tag?.dataset.host, tag?.dataset.door));
 }

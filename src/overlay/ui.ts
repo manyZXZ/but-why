@@ -8,6 +8,7 @@ import type { Shown } from '../shared/value.js';
 import { Box, noteToggle, type Look, type Mark } from './box.js';
 import { beginSearch, evidenceFor, labelFor } from './evidence.js';
 import { ask, listen, onRemove, quietly, settled, type NoAnswer, type PageRequest } from './net.js';
+import { lookAt, settle } from './supabase.js';
 import { hintFor } from './places.js';
 import { areasOf, piecesAt, piecesOf, textAt, visibleTexts, type Area, type Clips, type Piece } from './pick.js';
 import { whenReady } from './ready.js';
@@ -361,7 +362,11 @@ export function startUi(): void {
   /** Asks it once it knows of every request that the page has seen the answer of. */
   async function question(name: 'xray' | 'card' | 'last', body: object): Promise<any> {
     await settled();
-    return ask(name, { requestIds: window.__BUT_WHY_PAGE__.requests.map(({ id }) => id).filter((id) => id !== null), ...body });
+    await settle();
+    const asks = (more?: object): Promise<any> => ask(name, { requestIds: window.__BUT_WHY_PAGE__.requests.map(({ id }) => id).filter((id) => id !== null), ...body, ...more });
+    const answer = await asks();
+    // Only the page can look into this database.
+    return answer?.look ? asks({ now: await lookAt(answer.look) }) : answer;
   }
 
   function shownFor({ node, text }: Piece, locales: string[]): Shown {

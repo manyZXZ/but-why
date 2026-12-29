@@ -4,7 +4,7 @@ import { Lines } from '../dist/command/lines.js';
 import { UNWATCHED } from '../dist/preload/transform.js';
 import { texts } from '../dist/shared/text.js';
 
-const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose';
+const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, MongoDB with its driver or Mongoose, or supabase-js in the browser';
 const NO_SERVER = 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself';
 const READY = 'ready: hold Alt on the page and click a value';
 const ELSEWHERE = 'the data comes from a server that runs without But Why; put npx @dotgist/but-why in front of that command too';
@@ -59,7 +59,7 @@ test('the same in Turkish', (t) => {
     'izleniyor: pg 8.23.1, Drizzle 0.45.4', "hazır: sayfada Alt'ı basılı tutup bir değere tıkla", 'Drizzle projede var, henüz bir sorgusunu görmedim']);
   assert.deepEqual(tr(['@libsql/client'], 'http', ...page, 5, 'Drizzle on another driver (no)', 2, 'Prisma 6.19.3 (no)', 'Prisma (no)'), [
     'izlemediğim paketler: @libsql/client',
-    "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB",
+    "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB, tarayıcıda supabase-js",
     "Drizzle'ı yalnız pg, postgres.js, mysql2 ya da better-sqlite3 ile kullanıldığında izleyebilirim",
     "Prisma'yı yalnız Postgres'te, kendi motoruyla ya da @prisma/adapter-pg ile kullanıldığında izleyebilirim", 'bu Prisma sürümü izlenmiyor']);
   assert.deepEqual(tr([], 'elsewhere', 5), ['veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx @dotgist/but-why ekle']);
@@ -85,6 +85,15 @@ test('Drizzle: only announced where it can run on a driver that is watched, and 
   const both = { packages: ['drizzle-orm', 'pg', '@neondatabase/serverless'] }, start = 'will watch: pg, Drizzle; packages I do not watch: @neondatabase/serverless';
   assert.deepEqual(after(t, both, 'Drizzle on another driver (no)', 'pg 8.23.1', 'Drizzle 0.45.4', 10), [start, 'watching: pg 8.23.1, Drizzle 0.45.4'], 'another driver in production');
   assert.deepEqual(after(t, both, 'pg 8.23.1', 'Drizzle on another driver (no)', 10), [start, 'watching: pg 8.23.1', ON_ONE]);
+});
+
+test('Supabase: what the page asks is watched, what a server asks with the same package is not', (t) => {
+  const packages = ['@supabase/supabase-js'], start = 'will watch: supabase-js (browser)', watching = 'watching: supabase-js (browser)';
+  assert.deepEqual(after(t, { packages }, 'http', ...page, 1, 'supabase-js (browser)', 'library', 60), [start, watching, READY]);
+  assert.deepEqual(after(t, { packages }, 'http', ...page, 5, 'supabase-js (browser)', 'library', 60), [start, NOTHING, watching, READY], 'the first page is a login');
+  assert.deepEqual(after(t, { packages }, '@supabase/supabase-js (no)', 'http', ...page, 5), [start, 'packages I do not watch: supabase-js (server)', NOTHING]);
+  assert.deepEqual(after(t, { packages: [...packages, 'pg'] }, 'pg 8.23.1', 'library', 'http', ...page, 5, 'supabase-js (browser)', 60),
+    ['will watch: pg, supabase-js (browser)', 'watching: pg 8.23.1', READY, watching]);
 });
 
 test('nothing of the app is watched: one line soon after its first answer, also when the packages that are not watched have one', (t) => {

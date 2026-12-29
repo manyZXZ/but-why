@@ -18,10 +18,11 @@ For a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an 
 
 ## Set up
 
-You need Node 22.15 or later and Google Chrome. The tests start their own Postgres, so you need neither Docker nor a database server. The tests for MySQL and MongoDB are skipped unless you name an unpacked server; they start it themselves, on `127.0.0.1` and with a temporary folder:
+You need Node 22.15 or later and Google Chrome. The tests start their own Postgres, so you need neither Docker nor a database server. The tests for MySQL, MongoDB and Supabase are skipped unless you name an unpacked server; they start it themselves, on `127.0.0.1` and with a temporary folder:
 
 - `BUT_WHY_MYSQL`: the folder of MySQL 8.4 that has `bin` in it
 - `BUT_WHY_MONGO`: the folder with `mongod` of MongoDB 8
+- `BUT_WHY_POSTGREST`: the folder with `postgrest` 16, for `npm run test:integration`
 
 ```sh
 npm ci

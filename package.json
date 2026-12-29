@@ -21,6 +21,7 @@
   },
   "dependencies": { "libpg-query": "18.3.0" },
   "devDependencies": {
+    "@supabase/supabase-js": "2.121.0",
     "@tanstack/react-query": "^5.90.0",
     "@types/node": "^22.19.0",
     "better-sqlite3": "13.2.0",
@@ -50,7 +51,7 @@
   "keywords": [
     "debug", "debugging", "debugger", "devtools", "developer-tools",
     "ai", "ai-tools", "claude", "claude-code", "cursor", "mcp", "mcp-server",
-    "database", "postgres", "mysql", "sqlite", "mongodb", "mongoose", "drizzle", "prisma",
+    "database", "postgres", "mysql", "sqlite", "mongodb", "mongoose", "supabase", "drizzle", "prisma",
     "nodejs", "react", "nextjs", "vite", "vue", "nuxt", "svelte", "sveltekit", "astro", "express", "fastify"
   ]
 }

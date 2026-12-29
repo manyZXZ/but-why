@@ -490,11 +490,11 @@ test('no single source: the text for the AI names every request and line that re
 test('missing, and nothing that is watched has asked the database yet: that is what the card says, by name', async () => {
   const store = Object.assign(story().send('page', 'GET /'), { queried: () => false });
   for (const [lang, name, sentence, text] of [
-    ['en', 'Source', 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose.', `Value on screen: 90 (page /profile, next to "Coins")
-Source: I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose.
+    ['en', 'Source', 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, MongoDB with its driver or Mongoose, or supabase-js in the browser.', `Value on screen: 90 (page /profile, next to "Coins")
+Source: I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, MongoDB with its driver or Mongoose, or supabase-js in the browser.
 Task: Find the cause in the code, then fix it. Do not touch unrelated code.`],
-    ['tr', 'Kaynak', "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
-Kaynak: Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB.
+    ['tr', 'Kaynak', "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB, tarayıcıda supabase-js.", `Ekrandaki değer: 90 (sayfa /profile, "Coins" yazısının yanında)
+Kaynak: Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB, tarayıcıda supabase-js.
 Görev: Sebebi koddan bul, sonra düzelt. İlgisiz koda dokunma.`],
   ]) {
     const card = await cardOf(store, '90', { ids: ['page'], evidence: [inAnswer('page', 'coins')], label: 'Coins', lang });

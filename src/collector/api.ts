@@ -8,10 +8,14 @@ import { cellId, diagnoseValue, pageOf, type Page } from './diagnose.js';
 import { findInCode } from './in-code.js';
 import { evidenceOf, isAmong, keepCard, lastCards, type AiAnswer, type AiQuestion, type Evidence } from './evidence.js';
 import { findSource, type Source } from './match.js';
+import { lookFor, nowOf, takeCalls } from './supabase.js';
+import { isInPage, type Look } from '../shared/supabase.js';
 import type { History, RequestInfo } from './store.js';
 
 type Initiator = Extract<AppEvent, { t: 'initiator' }>;
 type Writable = History & { add?(events: AppEvent[], run?: string): Promise<void> };
+/** The card, and where the page has to look for the value now, if only the page can: then it asks again with what it found. */
+type Answered = Card & { look?: Look };
 
 // What each tab sent, oldest first. The history only knows the last action, and a retry that saved after all comes without a click.
 const sentBy = new WeakMap<History, Map<string, string[]>>();
@@ -100,14 +104,31 @@ function xray(page: Page, items: Shown[]): { kind: Source['kind']; stale: boolea
   return items.map((shown) => mark(shown));
 }
 
-async function card(sources: Sources, page: Page, { shown, label, page: address, choice, code }: Record<string, unknown>, projects: string[], lang: Lang): Promise<Card> {
+/** What a page tells of the requests that supabase-js sent to a database: no process of the app knows of them. */
+async function ofSupabase(sources: Sources, body: unknown, run = ''): Promise<{ taken: number }> {
+  const { tab, calls } = (body ?? {}) as Record<string, unknown>;
+  const taken = isText(tab) ? await takeCalls(sources.store, sources.root(run), run, tab, listOf(calls)) : [];
+  await remember(sources, taken.map(({ id, clickId, label }) => ({ t: 'initiator', tab: tab as string, requestId: id, clickId, label })));
+  return { taken: taken.length };
+}
+
+async function card(sources: Sources, page: Page, { shown, label, page: address, choice, code, now }: Record<string, unknown>, projects: string[], lang: Lang): Promise<Answered> {
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
   const hint = source.kind === 'missing' || source.kind === 'computed' ? codeHintOf(code) : null;
   const near = orNull(label)?.slice(0, LABEL) ?? null, at = orNull(address)?.slice(0, ADDRESS) ?? '/';
   const inCode = hint && await findInCode(hint, text, near, at, projects).catch(() => null);
-  return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
+  const asked: { look?: Look } = {};
+  const readNow: Sources['readNow'] = async (cell) => {
+    if (!isInPage(cell.db)) return sources.readNow(cell);
+    if (now !== undefined) return nowOf(sources.store, cell, now);
+    const look = lookFor(cell);
+    if (look) asked.look = look;
+    return null;
+  };
+  const answer = await cardFor({ ...sources, readNow }, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
     { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: near, page: at, lang, inCode });
+  return { ...answer, ...asked };
 }
 
 /** `address`: null if nobody knows on which page the user is. */
@@ -147,6 +168,7 @@ export async function answerAi(collector: Sources, { about, folder, count, lang 
  */
 export async function answerPage(collector: Sources, name: string, body: unknown, late = false, run?: string): Promise<unknown> {
   if (name === 'page') return remember(collector, initiators(body));
+  if (name === 'supabase') return ofSupabase(collector, body, run);
 
   const asked = (body ?? {}) as Record<string, unknown>, lang: Lang = asked.lang === 'tr' ? 'tr' : 'en';
   const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText), late);

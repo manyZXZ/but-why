@@ -197,15 +197,17 @@ const LATE = 100;                                            // ms by which a bu
 function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis | null {
   const { store } = page, winner = writes[0];
   if (!winner || winner.how !== 'literal' || winner.requestId === null || winner.value === undefined || !holds(winner.stored, read.stored)) return null;
-  const place = writes.findIndex(({ requestId }) => requestId !== winner.requestId), overwritten = writes[place], own = writes.slice(1, place);
+  // In a page the reading and the writing of one function are requests of their own.
+  const isWinners = ({ requestId }: { requestId: string | null }): boolean => requestId !== null && its.has(requestId), its = new Set(store.together(winner.requestId));
+  const place = writes.findIndex((write) => !isWinners(write)), overwritten = writes[place], own = writes.slice(1, place);
   // An application with MongoDB is often a bot, which writes most of its values from events. Nobody may have read it there either.
   const isOutside = overwritten?.requestId === null, isSeenOutside = isOutside && store.looks(read.cell).some((look) => look.read.requestId === null && look.read.at >= overwritten.ranAt && look.read.at < winner.ranAt);
   if (!overwritten || (isOutside && (!read.cell.dialect || isSeenOutside)) || holds(overwritten.stored, read.stored)) return null;
   if (own.some(({ how }) => how === 'computed')) return null;                        // built on the other value by the database itself
 
   // What the winner's request got to know about the cell. A value that it chose itself tells it nothing.
-  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads([id]))(read.cell));
-  const chosen = new Set(writes.filter(({ requestId, how }) => requestId === winner.requestId && how === 'literal').map(({ ranAt }) => ranAt));
+  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads(store.together(id)))(read.cell));
+  const chosen = new Set(writes.filter((write) => isWinners(write) && write.how === 'literal').map(({ ranAt }) => ranAt));
   const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
   const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
   if (!readBefore || known.some(({ at, stored }) => at >= overwritten.at || holds(overwritten.stored, stored))) return null;
@@ -214,7 +216,7 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
     if (overwritten.how !== 'computed') return null;
     // Close to each other their order says little: a locked read waits for the other COMMIT, but its answer may be recorded first. The value tells whether it saw the other write.
     const others = known.filter(({ stored }) => stored !== readBefore.stored);
-    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter(({ requestId }) => requestId !== winner.requestId), ...others, ...readsOf(overwritten.requestId)]);
+    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one)), ...others, ...readsOf(overwritten.requestId)]);
     if (overwritten.ranAt < readBefore.at + LATE && (before === undefined ? overwritten.ranAt <= readBefore.at : before !== readBefore.stored)) return null;
   }
   const wroteItBack = holds(winner.stored, readBefore.stored);
@@ -231,7 +233,7 @@ function causesOf(page: Page, shown: Shown, source: Source, now: Now | null): Di
 
 /** A busy app drops rows. Then the page may have read the new value, and a request the one that it seems to have overwritten. */
 const hasGaps = (page: Page, source: Source, cause: Diagnosis): boolean => (cause.kind === 'lost-update'
-  ? page.store.request(cause.winner.requestId!)?.incomplete === true : page.lacksSince(page.store.outermost((source as Found).read.requestId!)));
+  ? page.store.together(cause.winner.requestId!).some((id) => page.store.request(id)?.incomplete) : page.lacksSince(page.store.outermost((source as Found).read.requestId!)));
 
 /**
  * What went wrong with the value on screen, as far as the history shows it. Empty: nothing that was seen explains it, or not enough was seen.

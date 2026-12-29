@@ -23,7 +23,7 @@ const manifestIn = (folder) => JSON.parse(readFileSync(path.join(folder, 'packag
 const repo = path.join(dist, '..'), manifest = manifestIn(repo);
 
 const NO_SERVER = 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself';
-const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose';
+const NOTHING = 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, MongoDB with its driver or Mongoose, or supabase-js in the browser';
 const READY = 'ready: hold Alt on the page and click a value';
 
 /** Runs inside the command: the tool's timers of 30 and of 4 seconds wait until the test says that the time has passed. */

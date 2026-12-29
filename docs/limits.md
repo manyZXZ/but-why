@@ -23,9 +23,26 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## Databases and libraries
 
-- Redis, Supabase from the browser (`@supabase/supabase-js`), Neon through `@neondatabase/serverless`, SQL Server and Oracle are not watched.
+- Redis, `@supabase/supabase-js` on a server, Neon through `@neondatabase/serverless`, SQL Server and Oracle are not watched.
 - A database at Supabase or Neon that the app reaches through `pg` or postgres.js should work like any Postgres. Neither has been tried.
 - Neither are `node:sqlite`, `bun:sqlite`, `sqlite3`, libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
+
+### Supabase in the page
+
+- Tested with `@supabase/supabase-js` 2.121.0 in Chrome, with PostgREST 16.8. A project at supabase.com, realtime, storage and a login have not been tried. Neither have Firefox and Safari, where the browser says less about who sent a request.
+- What `from()` reads and writes is watched. A value that came from `rpc()`, realtime, storage, an edge function or the login has no cell.
+- What a database function or a trigger wrote is not seen. If a value changed and `rpc()` was called before, the card names that line and says that it does not know what the function wrote.
+- What other people wrote, or another app, is not seen. The card shows the value now and says that it did not see the change.
+- The row is known by a column called `id` that the page has asked for or filtered by. With another primary key, or without `id` in `select()`, the match is weak and there is no history.
+- The table of related rows is known when `select()` names it, as in `orders(total)` or `last:orders(total)`. When it names a foreign key column instead, as in `owner_id(name)`, it is not. A foreign key column with a name like a table's, as in `owner(name)`, is taken for a table.
+- The first 200 rows of an answer are kept.
+- An update that changed nothing gets "Most likely a permission rule (RLS)" only if it names the row by `id` alone and the page has seen that row before. Otherwise the card names both reasons: no such row, or a rule. The database does not say whether a rule was the reason.
+- After a `delete()` that names its row by `id` and does not ask for it back, the page asks once whether the row is still there. If its user may delete but not read, the browser's console shows that refused request.
+- The value now comes from the page too, with the rights of its user. A row that a rule hides looks like one that is gone, so the card names both.
+- When the app saves and leaves the page at once, the write is known, but its line may be missing.
+- Which requests belong to one call of a function is worked out from the stack. Several calls of the same function at the same moment can be swapped.
+- Next.js with webpack tells no lines: start it with `next dev --turbopack`.
+- A client with a `fetch` of its own that sends a `Request` object: its writes are not seen.
 
 ### Postgres
 

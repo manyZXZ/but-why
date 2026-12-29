@@ -116,7 +116,7 @@ AI'a giden metinde de aynı satırlar yazar, böylece aynı sayının başka bir
 
 Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül, veritabanı kütüphanenin sorgularını izler, geçmişlerini bellekte tutar, sayfana da tıklamayı yakalayıp kartı çizen bir betik ekler.
 
-Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. İzlerken sorgular biraz daha uzun sürer. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
+Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini göstermek için veritabanına kendine ayrı bir bağlantı açar ve yalnız okur. Sayfadan kullanılan Supabase'de böyle bir bağlantı yoktur: sayfa, kullanıcısının yetkisiyle kendisi bakar. Bir `delete()` sonrasında da bir kez bakar, çünkü Supabase satırın silinip silinmediğini söylemez. İzlerken sorgular biraz daha uzun sürer. Araçta bir hata çıkarsa kendini kapatır, uygulaman çalışmayı sürdürür.
 
 ## Neyle çalışır
 
@@ -127,6 +127,7 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 | MySQL | 3.9 ve sonrası `mysql2`, üzerinde Drizzle |
 | SQLite | `better-sqlite3` 12 ve 13, üzerinde Drizzle |
 | MongoDB | 6.12 ve sonrası `mongodb`, 8.10 ve sonrası Mongoose |
+| Supabase | Sayfada `@supabase/supabase-js` 2, örneğin `from('players').select()`. Sunucunun onunla sordukları izlenmez. |
 | Web | Turbopack ile Next.js 16, SvelteKit, Nuxt, Astro ya da Express, Fastify, Hono gibi bir Node sunucusu; Vite ile ya da Vite olmadan |
 | Sayfalar | En güçlü eşleşme React 18 ve 19'da çıkar. Svelte, Vue, Astro ve düz HTML de çalışır, orada zayıf eşleşme daha çoktur. |
 | İşletim sistemi | Windows 11'de denendi. macOS ve Linux'ta henüz denenmedi. |
@@ -140,13 +141,15 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 - **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono. SvelteKit 3.7.0, Nuxt 4.7.1 ve Astro 7.5.3.
 - **Diğer veritabanları.** MySQL 8.4.6 ile `mysql2` 3.27.0, SQLite ile `better-sqlite3` 13.2.0, MongoDB 8.0.13 ile `mongodb` 6.20.0 ve 7.9.0, Mongoose 8.24.15 ve 9.13.7 denendi. Web paneli olan bir bot (Fastify, Mongoose, Svelte) araçla da araçsız da aynı cevapları ve aynı çıktıyı verdi. Her kütüphane yukarıda yazan en eski sürümüyle de çalıştırıldı, Drizzle 0.33'e kadar. Next.js örneği postgres.js, MySQL, SQLite, MongoDB, Mongoose ve MySQL üzerinde Drizzle ile doğru hücreyi, satırları ve sebebi verdi. SvelteKit, Nuxt, Astro ve Express örnekleri de `pg`, postgres.js, MySQL ve SQLite ile.
-- **Paket.** Sıkıştırılmış hâli 361 KB, 75 dosya.
+- **Supabase.** `@supabase/supabase-js` 2.121.0, Vite'ta ve Next.js 16'da React ile, Supabase'in kullandığı sunucu olan PostgREST 16.8'in arkasındaki Postgres'te denendi. supabase.com'daki bir proje denenmedi.
+- **Paket.** Sıkıştırılmış hâli 374 KB, 77 dosya.
 
 ## Bilinen sınırlar
 
 macOS ve Linux'ta henüz denenmedi.
 
-- İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, tarayıcıdan doğrudan Supabase ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
+- İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, sunucuda `@supabase/supabase-js` ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
+- Sayfadan kullanılan Supabase'de bir veritabanı fonksiyonunun (`rpc()`), bir trigger'ın ya da başka birinin yazdığı görülmez. Kart, fonksiyonun çağrıldığı yeri söyler.
 - MariaDB, Atlas ve sharded MongoDB denenmedi.
 - Yalnız kendi bilgisayarında, `localhost` ile açılan sayfada çalışır. Tünel arkasında ve Codespaces'te çalışmaz.
 - Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz, yalnız onu ekrana yazan satır çıkar.
@@ -166,6 +169,7 @@ Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 - Her şey bilgisayarında kalır. Hesap yok, bulut yok, telemetri yok.
 - Geçmiş yalnız bellekte durur. Komut kapanınca silinir, dolunca en eski kayıtlar düşer.
 - Toplayıcı yalnız `127.0.0.1` adresini dinler. Betik yalnız aynı bilgisayardan açılan sayfaya eklenir.
+- Sayfadan kullanılan Supabase'de sayfa, ne sorduğunu ve gelen ilk satırları bilgisayarındaki toplayıcıya bildirir. Anahtar ve kullanıcının oturumu sayfadan çıkmaz.
 - Kopyalanan metinde tıkladığın değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri bulunur. Yazma hata verdiyse veritabanının hata metni de girer.
 - `but-why mcp` ile bağladığın bir AI aynı metni, sen önce okumadan alır ve son işlemini istediği zaman sorabilir. Bu kurulumu yapmadıkça ona hiçbir şey gitmez.
 - Değer kodunda duruyorsa kodun o satırı da metne girer. Yanındaki sırlar adına ya da biçimine göre maskelenir.

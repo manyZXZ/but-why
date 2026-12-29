@@ -1,5 +1,15 @@
 # Changelog
 
+## Not released yet
+
+New: Supabase in the page. An app that asks its database with `@supabase/supabase-js` from the browser gets cards too.
+
+- The cell and the line of code that read it, who wrote it and from which button, and the value now.
+- Lost writes: two buttons that read the same number and did not see each other.
+- Saves that changed nothing although the app got no error, as when a permission rule (RLS) stops an update or a delete.
+- A value that nobody was seen to write, after `rpc()`: the line that called the database function.
+- The key and the session of the user stay in the page. A browser that has not shown that it runs on your computer sends no rows.
+
 ## 0.1.3 (2026-12-29)
 
 New: a value that did not come from a database has a card too.

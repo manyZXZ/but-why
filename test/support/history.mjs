@@ -94,6 +94,7 @@ export function story() {
     forgot: () => false,
     heardOf: () => true,
     outermost: (id) => id,
+    together: (id) => [id],
     firstSeen: ({ table, key }) => [...reads, ...writes].filter(({ cell }) => cell.table === table && same(cell.key, key)).sort((a, b) => a.at - b.at)[0] ?? null,
     action(tab) {
       const sent = newestFirst([...requests.values()].filter((request) => request.tab !== null && request.tab === tab));

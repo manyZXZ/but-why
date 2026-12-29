@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { covers, isPlaced, lastName, type DocsEvent, type DocValue } from '../shared/docs.js';
-import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Rule, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
 import { HIDDEN } from '../shared/sentences.js';
 import { isSecretPath, namesOfParams, Secrets, ValueIndex } from '../shared/value.js';
@@ -58,6 +58,8 @@ export interface RequestInfo { id: string; run: string; method: string; path: st
   queries: (Site | null)[];                                  // the line of every database query, also of those without cells
   errors: (Failure & { site: Site | null; write: boolean })[];
   truncated: boolean; incomplete: boolean;                   // truncated: not everything it read is here. incomplete: because it was forgotten or its catalog is missing, not because of its many rows
+  blind?: true;                                              // it read values of which nobody knows the column
+  rule?: Rule;
   unanswered: boolean; unwatched: boolean }                  // unanswered: nobody knows what a child request did; unwatched: because the local server that answered it runs without the tool
 export type Now = { stored: string | null } | { gone: true } | { error: string };
 export interface KnownRow { table: TableName; key: RowKey; values: Record<string, Scalar> }     // values: last seen, by the names the code uses
@@ -76,6 +78,7 @@ export interface History {
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
   heardOf(id: string): boolean | null;                       // whether this request ever came here. Null: it is on its way, or too many were forgotten to tell
   outermost(id: string): string;                             // the request that led to this one, through all its parents; without parents the same one
+  together(id: string): string[];                            // this request and the others that the same call of a function in the page has sent
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
@@ -123,6 +126,9 @@ class Owner {
   status: number | null = null;
   click: { tab: string; clickId: string | null; label: string | null } | null = null;
   asset = false;                                             // no page knows its id
+  job: string | null = null;
+  rule: Rule | null = null;
+  blind = false;
   parent: Owner | null = null;
   readonly children: Owner[] = [];
   readonly reads = new Set<KeptRead>();                      // the oldest first
@@ -310,12 +316,12 @@ export class HistoryStore implements History {
       id, run: owner.run, ...owner.request, status: owner.status, tab: click?.tab ?? null, clickId: click?.clickId ?? null, label: click?.label ?? null,
       writes: all.reduce((sum, { saved }) => sum + saved, 0), incomplete,
       tableWrites: inOrder(all.flatMap(({ missed, writes }) => [...missed.map((write) => ({ ...write, zeroIsFine: write.zeroIsFine || this.wasGone(write) })),
-        ...writes.flatMap((kept) => 'list' in kept ? [kept.write] : [])])),
+        ...writes.flatMap((kept) => 'list' in kept && !kept.write.isCall ? [kept.write] : [])])),
       rolledBack: inOrder(all.flatMap(({ rolledBack }) => rolledBack ?? [])).at(-1)?.site ?? null,
       wrote: wrote.filter(({ id, site }, i) => wrote.findIndex((one) => one.id === id && isSameLine(one.site, site)) === i).map(({ table, site }) => ({ table, site })),
       queries: inOrder(all.flatMap(({ queries }) => queries)).map(({ site }) => site),
       errors: inOrder(all.flatMap(({ errors }) => errors)).map(({ at: _, ...error }) => error),
-      truncated: incomplete || all.some(({ truncated }) => truncated), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
+      truncated: incomplete || all.some(({ truncated, blind }) => truncated || blind), ...(all.some(({ blind }) => blind) && { blind: true as const }), ...(owner.rule && { rule: owner.rule }), unanswered: all.some(({ unanswered }) => unanswered), unwatched: all.some(({ unwatched }) => unwatched),
     };
     this.infos.set(id, info);
     return info;
@@ -343,6 +349,11 @@ export class HistoryStore implements History {
     let owner = this.requests.get(id);
     while (owner?.parent) owner = owner.parent;
     return owner?.id ?? id;
+  }
+
+  together(id: string): string[] {
+    const job = this.requests.get(id)?.job ?? null;
+    return job === null ? [id] : [...this.requests.values()].flatMap((owner) => (owner.job === job && owner.id !== null ? [owner.id] : []));
   }
 
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null {
@@ -407,9 +418,9 @@ export class HistoryStore implements History {
     this.changed();
     switch (event.t) {
       case 'request': {
-        const { id, method, path, at, asset = false } = event, owner = this.ownerOf(id, run);
+        const { id, method, path, at, asset = false, job = null, rule = null } = event, owner = this.ownerOf(id, run);
         owner.request = { method, path, at };
-        owner.asset = asset;
+        Object.assign(owner, { asset, job, rule });
         return;
       }
       case 'response':
@@ -462,6 +473,7 @@ export class HistoryStore implements History {
         this.waiting.push({ event, database: this.databaseOf(run, event.db, from), owner, asked: false, size: 0, lines: tx === null ? [line] : [tx, line] });
         this.keep(owner);
         if (event.truncated) owner.truncated = true;
+        if (event.t === 'sql' && event.blind) owner.blind = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
         if (event.t === 'docs') {
@@ -600,6 +612,12 @@ export class HistoryStore implements History {
     }
     if (owner.id !== null) owner.missed.push(...changes.tableWrites.filter(({ rows }) => rows === 0));            // there is nothing to undo in them
     if (event.t === 'docs') this.rememberLists(lists, event);
+    if (event.t === 'sql' && event.calls && !event.error) {
+      const { site, at } = event;
+      this.cells++;
+      this.writers.add(owner);
+      this.keepTableWrite({ requestId: owner.id, site, at, table: null, columns: null, rows: null, zeroIsFine: true, key: null, how: 'change', isCall: true }, owner, database, at);
+    }
     if (writes.length || tableWrites.length || wipes.length) {
       // What a write gave back may be what was there before it.
       const back = event.t === 'docs' && event.writes[0]?.returned === 'before' ? [] : changes.reads;
@@ -687,12 +705,7 @@ export class HistoryStore implements History {
       settle(place);
     }
     for (const write of tableWrites) {
-      const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
-      write.ranAt = write.at;
-      write.at = at;
-      this.tables.set(id, list);
-      insert(list, write);
-      owner.writes.push({ write, list });
+      this.keepTableWrite(write, owner, database, at);
       tables.set(write.table ? `${write.table.schema}.${write.table.table}` : '', write.table);
     }
     for (const table of tables.values()) {
@@ -704,6 +717,15 @@ export class HistoryStore implements History {
   }
 
   // ---- What is kept
+
+  private keepTableWrite(write: TableWrite, owner: Owner, database: Database, at: number): void {
+    const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
+    write.ranAt = write.at;
+    write.at = at;
+    this.tables.set(id, list);
+    insert(list, write);
+    owner.writes.push({ write, list });
+  }
 
   private keepRead(read: CellRead, owner: Owner, database: Database, tx?: string | null): void {
     const place = this.placeOf(read), kept = { read, owner, place, tx };

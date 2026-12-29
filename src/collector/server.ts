@@ -2,11 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { LIBRARY } from '../command/lines.js';
+import { IN_PAGE, LIBRARY } from '../command/lines.js';
 import { LOCAL } from '../shared/page.js';
 import { giveProof, tokenOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
+import { isInPage } from '../shared/supabase.js';
 import { texts } from '../shared/text.js';
 import { answerAi, answerPage } from './api.js';
 import { tablesOf } from './cells.js';
@@ -58,7 +59,7 @@ export async function startCollector(): Promise<Collector> {
       for (const [stream] of asked) stream.write(lineOf({ id, ...question }));
     });
   };
-  store.askCatalog = (run, db) => ask(run, { do: 'catalog', db });
+  store.askCatalog = (run, db) => (isInPage(db) ? null : ask(run, { do: 'catalog', db }));
 
   const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
     const { run, db, catalog } = database;
@@ -211,7 +212,14 @@ export async function startCollector(): Promise<Collector> {
       const earlier = Promise.race([Promise.allSettled(taking).then(() => true), sleep(ARRIVAL, false, { ref: false })]);
       const body = await bodyOf(request), all = await earlier && !headerOf(request, 'late');
       await store.settled();
-      if (name) return answerPage(collector, name, body, !all, headerOf(request, 'run'));
+      if (name) {
+        const run = headerOf(request, 'run'), given = await answerPage(collector, name, body, !all, run);
+        if (name === 'supabase' && (given as { taken: number }).taken) {
+          hear(run, IN_PAGE);
+          notice(run, roots.get(run) ?? '', [{ t: 'watching', name: IN_PAGE, known: true }]);
+        }
+        return given;
+      }
       return answerAi(collector, body as AiQuestion, [...processes.values()].map(({ run }) => run), !all);
     })().catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
     response.writeHead(200, { 'content-type': 'application/json' }).end(result === undefined ? '' : JSON.stringify(result));

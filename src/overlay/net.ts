@@ -27,7 +27,7 @@ const ID = 'x-but-why-request';
 const TAB = '__but-why-tab';
 const CLOSED = '__but-why-closed';
 const OWN = '/__but-why/';
-const SCRIPT = `${OWN}overlay.js`;
+export const SCRIPT = `${OWN}overlay.js`;
 const LABEL_LENGTH = 40;
 const TEXT_LENGTH = 1_000;
 const GUESS_MS = 1_000;
@@ -43,7 +43,8 @@ const NOT_THE_APP = /^\/(?:__(?!data\.json$)|@)|\/_next\/|\/__nextjs|\/node_modu
 const BUTTONS = 'button, a, summary, label, select, input, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], '
   + '[role="switch"], [role="checkbox"], [role="radio"]';
 
-const ownFetch = globalThis.fetch;                           // the tool's own requests never go through what it watches
+export const ownFetch: typeof fetch = globalThis.fetch.bind(globalThis);       // the tool's own requests never go through what it watches
+const Address = globalThis.URL;                              // nor do its addresses
 const undo: (() => void)[] = [];
 let on = true;
 
@@ -190,12 +191,31 @@ async function tell(events: AppEvent[]): Promise<void> {
   if (answer?.why === 'key') unheard = [...all, ...unheard];
 }
 
+/** A question waits for this. */
+function wait(message: Promise<unknown>): void {
+  const heard = message.then(() => {}, () => {});
+  onTheirWay.add(heard);
+  void heard.then(() => onTheirWay.delete(heard));
+}
+
+/**
+ * A library of the page that asks a database by itself. id: what the request is called here, no server gives it one. answered: gets the answer once,
+ * and the end of reading the JSON in it, if there is some.
+ */
+interface Followed { id: string; failed(): void; answered(response: Response, read: Promise<void> | null): Promise<void> }
+type Follow = (request: PageRequest, address: URL, headers: HeadersInit | undefined, body: unknown, isSure: boolean) => Followed | null;
+let follow: Follow = () => null;
+
+/** `isSure`: its click is still being handled. */
+export function followWith(step: Follow): void {
+  follow = step;
+  onRemove(() => { follow = () => null; });
+}
+
 /** Tells the collector who started this request. At once and with `keepalive`: the app may leave the page right after its answer. */
 function announce({ id, method, clickId, label }: PageRequest): void {
   if (!id || (method === 'GET' && !clickId) || barrier()) return;
-  const message = tell([{ t: 'initiator', tab: window.__BUT_WHY_PAGE__.tab, requestId: id, clickId, label }]);
-  onTheirWay.add(message);
-  void message.then(() => onTheirWay.delete(message));
+  wait(tell([{ t: 'initiator', tab: window.__BUT_WHY_PAGE__.tab, requestId: id, clickId, label }]));
 }
 
 let actions: Action[] = [];
@@ -270,7 +290,7 @@ function starter(): { clickId: string | null; label: string | null } {
 /** An address of the app. Null: not to be recorded. One that is no address is the app's own error. */
 function addressOf(text: string): URL | null {
   try {
-    const address = new URL(text, document.baseURI);
+    const address = new Address(text, document.baseURI);
     return /^https?:$/.test(address.protocol) && !NOT_THE_APP.test(address.pathname) ? address : null;
   } catch {
     return null;
@@ -378,7 +398,7 @@ async function readJson(copy: Response, entry: PageRequest): Promise<void> {
 }
 
 /** Takes the lines of this script out of an error that the app gets: the first line is where people look for the mistake. */
-function withoutTool(error: unknown): unknown {
+export function withoutTool(error: unknown): unknown {
   quietly(() => {
     const { stack } = error instanceof Error ? error : {};
     if (stack?.includes(SCRIPT)) Reflect.set(error as Error, 'stack', stack.split('\n').filter((line) => !line.includes(SCRIPT)).join('\n'));
@@ -389,25 +409,31 @@ function withoutTool(error: unknown): unknown {
 function watchFetch(): void {
   const { fetch } = window;
   const watched = function (this: unknown, ...args: Parameters<typeof fetch>): Promise<Response> {
+    let followed: Followed | null = null;
     const entry = quietly(() => {
       const [input, init] = args;
       const request = input instanceof Request ? input : null;
       const address = addressOf(request ? request.url : String(input));
       // What is in a `Request` can only be read by using it up.
       const body = init?.body ?? (request && !/^(?:GET|HEAD)$/.test(request.method) ? request : null);
-      return address && record(String(init?.method ?? request?.method ?? 'GET'), address, body);
+      const made = address && record(String(init?.method ?? request?.method ?? 'GET'), address, body);
+      if (made) followed = follow(made, address, init?.headers ?? request?.headers, init?.body, running !== null);
+      return made;
     });
     // The app gets this promise and no other: with a second branch beside it an error that nobody handles would no longer show.
     return fetch.apply(this as Window, args).then((response) => {
       if (entry) quietly(() => {
-        answered(entry, response.headers.get(ID), response.status);
+        if (followed) Object.assign(entry, { id: followed.id, status: response.status, running: false });
+        else answered(entry, response.headers.get(ID), response.status);
         // An answer that breaks off or is no JSON says nothing about the tool.
-        if (JSON_TYPE.test(response.headers.get('content-type') ?? '')) void readJson(response.clone(), entry).catch(() => {});
-        else if (PACKED.test(entry.path)) drop(entry);       // in parts, while the server still works on the last ones
+        const read = JSON_TYPE.test(response.headers.get('content-type') ?? '') ? readJson(response.clone(), entry).catch(() => {}) : null;
+        if (!read && PACKED.test(entry.path)) drop(entry);   // in parts, while the server still works on the last ones
+        if (followed) wait(followed.answered(response, read));
       });
       return response;
     }, (error: unknown) => {
       if (entry) entry.running = false;
+      quietly(() => followed?.failed());
       throw withoutTool(error);
     });
   };

@@ -5,6 +5,7 @@ import type { InCode } from './code.js';
 import { isPlaced } from './docs.js';
 import type { CellRead, CellWrite, RowKey, Scalar, Seen, Site, TableName } from './protocol.js';
 import { isNotFound } from './rules.js';
+import { isInPage } from './supabase.js';
 import { cardTexts, texts, type Lang } from './text.js';
 
 // Builds every sentence of the card and of the text for the AI. Runs in the page too: no `node:` import, also not through another file.
@@ -92,7 +93,7 @@ function whoAndWhere(card: Card, seen: Seen, t: Texts): string {
 function suspectText(card: Card, t: Texts): string {
   const suspect = card.suspect!;
   const place = placeText(suspect, card.changedFiles, t) ?? (suspect.requestId === null ? null : requestText(card, suspect.requestId, t));
-  return suspect.table === null ? t.unknownTable(place) : suspect.key ? t.unknownChange(place) : t.unknownRow(place);
+  return suspect.isCall ? t.calledFunction(place) : suspect.table === null ? t.unknownTable(place) : suspect.key ? t.unknownChange(place) : t.unknownRow(place);
 }
 
 /** What the current value says about changes that the history does not explain. */
@@ -234,6 +235,9 @@ export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ reques
 const isInDocuments = ({ source, readRows }: Card): boolean =>
   [...('read' in source ? [source.read] : 'reads' in source ? source.reads : source.place ? [source.place] : readRows)].some(({ cell }) => cell.dialect !== undefined);
 
+/** Whether only the page can look into the database that the value is from. */
+const isOfPage = ({ source }: Card): boolean => 'read' in source && isInPage(source.read.cell.db);
+
 /** Whether the history of this cell means anything: a row that is known, and no element of a list that is only known by its place. */
 export const hasHistory = ({ key, column }: CellRead['cell']): boolean => key !== null && !isPlaced(column);
 
@@ -248,7 +252,7 @@ function elementNotes(card: Card, { cell }: CellRead, lang: Lang, now: number | 
 const isOpen = (inCode: InCode | null): boolean => !inCode || inCode.how === 'computed';
 
 export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
-  const t = cardTexts(lang, isInDocuments(card));
+  const t = cardTexts(lang, isInDocuments(card), isOfPage(card));
   const { source } = card;
   const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [], hints: Hints = [], { inCode } = card;
   let list: CardView['list'] = null;
@@ -285,7 +289,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     } else if (card.readRows.length && isOpen(inCode)) {
       list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
-    if (card.truncated && isOpen(inCode)) notes.push(card.incomplete ? t.incomplete : t.truncated);
+    if (card.truncated && isOpen(inCode)) notes.push(card.incomplete ? t.incomplete : card.blind ? t.blind : t.truncated);
   }
   for (const diagnosis of card.diagnoses) {
     if (diagnosis.kind === 'stale') causes.push({ title: t.cause(t.stale), text: staleOnCard(diagnosis, t) });
@@ -314,7 +318,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 
 /** The text that is copied for an AI. */
 export function cardPrompt(card: Card, lang: Lang): string {
-  const t = cardTexts(lang, isInDocuments(card));
+  const t = cardTexts(lang, isInDocuments(card), isOfPage(card));
   const { source, diagnoses, inCode } = card;
   const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, ON_CARD))];
 
@@ -345,7 +349,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const rows = source.kind === 'candidates' ? source.reads.map(({ cell }) => `${tableText(cell)}.${cell.column}, ${keyText(cell.key, t, onlyIds)}`)
       : rowTexts(card.readRows, t, onlyIds, withoutTexts);
     if (rows.length) lines.push(`${t.rowsRead}:`, ...rows.map((row) => `  ${row}`));
-    if (card.truncated) lines.push(card.incomplete ? t.incomplete : t.truncated);
+    if (card.truncated) lines.push(card.incomplete ? t.incomplete : card.blind ? t.blind : t.truncated);
   }
   for (const diagnosis of diagnoses) {
     if (diagnosis.kind === 'stale') lines.push(staleInPrompt(card, diagnosis, t));
@@ -383,6 +387,7 @@ function endingText(request: RequestInfo, noQuery: boolean, t: Texts): string {
   if (rolledBack) return t.rolledBack;
   if (hasFailedWrite(request)) return status < 400 ? t.writeFailed : t.writesSeen(0);
   if (tableWrites.some(({ rows }) => rows === 0)) return t.noRows;
+  if (request.blind && request.unanswered && status < 400) return t.inFunction;
   return noQuery ? t.cannotSee : t.writesSeen(0);
 }
 
@@ -408,6 +413,9 @@ function notSavedText({ request, diagnosis, changedFiles }: Action, t: Texts): s
   return `${partly ? t.partlySaved : t.notSaved}: ${why}`;
 }
 
+/** Why the database may have left the row as it was, although it found no fault. */
+const ruleText = ({ request: { rule }, diagnosis }: Action, t: Texts): string[] => (diagnosis && rule ? [rule === 'there' ? t.ruleHere : t.ruleMaybe] : []);
+
 /** The first failed write explains the others: they only say that the transaction is over. */
 function errorText({ request, changedFiles }: Action, t: Texts): string | null {
   const error = request.errors.find(({ write }) => write) ?? request.errors[0];
@@ -428,7 +436,7 @@ export function actionView(action: ActionCard, lang: Lang): CardView {
   const lines = [...linesOf(action.request), ...action.others.flatMap((other) => [{ name: t.sameClick, text: otherLine(other, action.noQuery, lang) }, ...linesOf(other)])];
   if (action.more) lines.push({ name: t.sameClick, text: t.moreRequests(action.more) });
   const view: CardView = { title: actionLine(action.request, lang, action.noQuery), lines, list: null, notes: [], causes: [] };
-  if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: error ? [error] : [] });
+  if (action.diagnosis) view.causes.push({ title: notSavedText(action, t), text: [...(error ? [error] : []), ...ruleText(action, t)] });
   else if (error) view.notes.push(error);
   for (const request of action.others) {
     const its = errorText({ ...action, request }, t);
@@ -446,7 +454,7 @@ export function actionPrompt(action: Action, page: string | null, lang: Lang): s
     return [...wroteTexts({ ...action, request: one }, lang, t).map((text) => `${t.wroteTo}: ${text}`), ...(error ? [error] : [])];
   };
   return [t.lastAction(`${actionName(request)}, ${request.status ?? t.running}`, page),
-    diagnosis ? notSavedText(action, t) : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),
+    diagnosis ? [notSavedText(action, t), ...ruleText(action, t)].join(' ') : isElsewhere(request) ? `${t.wentOn} ${t.startToo}` : t.result(endingText(request, action.noQuery, t)),
     ...factsOf(request),
     ...action.others.flatMap((other) => [`${t.sameClick}: ${otherLine(other, action.noQuery, lang)}`, ...factsOf(other)]),
     ...(action.more ? [`${t.sameClick}: ${t.moreRequests(action.more)}`] : []),

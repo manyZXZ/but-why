@@ -30,7 +30,8 @@ export interface TableWrite extends Seen { table: TableName | null; columns: str
   rows: number | null; zeroIsFine: boolean;                  // 0: no row changed; null: there was a write, its count is not known; zeroIsFine: 0 is normal
   key: RowKey | null;                                        // the primary key when the query or its result gives exactly that
   how: 'insert' | 'delete' | 'change';                      // insert: only added rows; delete: only took rows away, or the key they had; change: anything else, or not known
-  ranAt?: number }                                           // as in CellWrite, from the COMMIT on
+  ranAt?: number;                                            // as in CellWrite, from the COMMIT on
+  isCall?: true }                                            // a function of the database was called: nobody knows whether it wrote at all
 export interface CellChanges { reads: CellRead[]; writes: CellWrite[]; tableWrites: TableWrite[] }
 
 export interface CatalogColumn { tableId: number; schema: string; table: string; columnId: number; column: string; type: string; primaryKey: boolean;  // type: pg_type.typname, 'enum' for an enum. Other databases take the name of the type in Postgres that holds the same
@@ -61,12 +62,18 @@ export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | nul
   charset?: string;                                          // of a MySQL connection whose character set lacks letters: a `?` takes their place on the way. `cesu8`, `utf8mb3`: only some signs like emoji
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
+  blind?: true;                                              // the result holds values of which nobody knows the column
+  calls?: true;                                              // it called a function of the database, which may have written anything
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen, LeftOut { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
   stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
+/** Whether a permission rule in the database may have kept a write from a row. there: the row is known to be there. maybe: or there is none. */
+export type Rule = 'there' | 'maybe';
 export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
   | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
+      job?: string;                                            // the same for requests of a page that one call of a function has sent
+      rule?: Rule                                              // its write changed 0 rows
       asset?: true }                                           // the browser wants a script, a picture or the like, so no page learns the id
   | { t: 'response'; id: string; status: number; at: number }
   | { t: 'child'; parent: string; id: string | null; at: number; unwatched?: true } // parent led to another watched request; null: the local server that answered has no tool (unwatched), or the connection broke

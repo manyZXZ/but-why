@@ -20,7 +20,7 @@ export interface Card { source: Source; page: string; label: string | null; read
   requests: Record<string, RequestInfo>;                                                                       // with what the texts need: of the table writes only some with 0 rows, of the queries only the newest line
   readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
-  truncated: boolean; incomplete: boolean;                                                                     // of the page's requests, as in `RequestInfo`, when no source could be picked
+  truncated: boolean; blind?: true; incomplete: boolean;                                                       // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
@@ -31,7 +31,8 @@ export interface ActionCard { line: string; request: RequestInfo; diagnosis: Dia
   others: RequestInfo[]; more: number;                                                                         // what the same click sent besides `request`, those that failed or wrote first; more: how many are left out
   noQuery: boolean; hasGaps: boolean }                                                                         // the app has not used a database yet; no diagnosis was made because the history lacks something
 
-export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
+/** What a card is made from. Without a value now the database was not asked. */
+export type Sources = Pick<Collector, 'store' | 'root'> & { readNow(cell: Cell): Promise<Now | null> };
 export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang; inCode?: InCode | null }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
@@ -176,7 +177,7 @@ function formsOf(secret: string): Form[] {
 }
 
 /** What the tool, the code or the database calls something. These are no values, whatever a password is called. */
-const NAMES_OF = new Set(['id', 'run', 'tab', 'requestId', 'clickId', 'method', 'kind', 'how', 'unseen', 'reason', 'code', 'db', 'schema', 'table', 'column', 'columns', 'dialect', 'codeName', 'keyNames', 'changedFiles']);
+const NAMES_OF = new Set(['id', 'rule', 'run', 'tab', 'requestId', 'clickId', 'method', 'kind', 'how', 'unseen', 'reason', 'code', 'db', 'schema', 'table', 'column', 'columns', 'dialect', 'codeName', 'keyNames', 'changedFiles']);
 
 /** A place in the code. The columns of a key may have these names too, but a key holds nothing but texts. */
 const isSite = (part: object): part is Site => 'file' in part && 'line' in part && typeof part.line === 'number';
@@ -454,7 +455,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
   const { store } = sources, isOpen = !('read' in source) && !older;
   const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false, before: null as Card['before'],
-    truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
+    truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), ...(requestIds.some((id) => store.request(id)?.blind) && { blind: true as const }), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
     older: source.kind === 'missing' && older, hasGaps: false,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
     unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };
@@ -468,7 +469,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       const { writer, writes, later, before } = timeline.ofRead(read, { writes: MOST_WRITES, later: MOST_LATER });
       facts.now = now;
       Object.assign(facts, { writes, later, writerSeen: writer !== null, before });
-      if (!('error' in now)) {
+      if (now && !('error' in now)) {
         const { unseen, suspect } = timeline.ofNow(now, read, askedAt, Date.now());
         Object.assign(facts, { unseen, suspect });
       }

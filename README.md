@@ -116,7 +116,7 @@ The text for your AI names the same lines, so it does not change a twin of the v
 
 The command loads a small module into your app's Node processes. It watches the queries of your database library, keeps their history in memory and adds a script to your page that catches the click and draws the card.
 
-It does not change your queries or run them a second time. To show the current value of a cell it opens its own connection to your database and only reads. Queries take a little longer while it watches. If the tool fails, it switches itself off and your app goes on.
+It does not change your queries or run them a second time. To show the current value of a cell it opens its own connection to your database and only reads. With Supabase in the page there is no such connection: the page looks by itself, with the rights that its user has, and it looks once after a `delete()`, because Supabase does not say whether a row went. Queries take a little longer while it watches. If the tool fails, it switches itself off and your app goes on.
 
 ## What it works with
 
@@ -127,6 +127,7 @@ It does not change your queries or run them a second time. To show the current v
 | MySQL | `mysql2` from 3.9, Drizzle on it |
 | SQLite | `better-sqlite3` 12 and 13, Drizzle on it |
 | MongoDB | `mongodb` from 6.12, Mongoose from 8.10 |
+| Supabase | `@supabase/supabase-js` 2 in the page, as in `from('players').select()`. What your server asks with it is not watched. |
 | Web | Next.js 16 with Turbopack, SvelteKit, Nuxt, Astro, or a Node server such as Express, Fastify or Hono, with or without Vite |
 | Pages | React 18 and 19 give the strongest matches. Svelte, Vue, Astro and plain HTML work too, with more weak matches. |
 | Systems | Tried on Windows 11. macOS and Linux have not been tried yet. |
@@ -140,13 +141,15 @@ The figures for the example pages and the matching are from Next.js with Postgre
 - **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono. SvelteKit 3.7.0, Nuxt 4.7.1 and Astro 7.5.3.
 - **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it. Each library was also run in the oldest version named above, and Drizzle back to 0.33. The Next.js example gave the right cell, lines and cause on postgres.js, MySQL, SQLite, MongoDB, Mongoose and Drizzle on MySQL. The SvelteKit, Nuxt, Astro and Express examples did so on `pg`, postgres.js, MySQL and SQLite.
-- **Package.** 361 KB packed, 75 files.
+- **Supabase.** `@supabase/supabase-js` 2.121.0 with React in Vite and in Next.js 16, on Postgres behind PostgREST 16.8, the server that Supabase uses. A project at supabase.com has not been tried.
+- **Package.** 374 KB packed, 77 files.
 
 ## Known limits
 
 macOS and Linux have not been tried yet.
 
-- Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, Supabase from the browser and Neon through `@neondatabase/serverless`. Through `pg` or postgres.js a Supabase or Neon database should work like any Postgres, but neither has been tried.
+- Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, `@supabase/supabase-js` on a server and Neon through `@neondatabase/serverless`. Through `pg` or postgres.js a Supabase or Neon database should work like any Postgres, but neither has been tried.
+- With Supabase in the page, what a database function (`rpc()`), a trigger or another person wrote is not seen. The card names the call of the function.
 - MariaDB, Atlas and sharded MongoDB have not been tried.
 - It works on your own machine only, on a page opened as `localhost`. Not behind a tunnel or in Codespaces.
 - Form fields are not looked at. A computed value, such as a total, gets no history and no cause, only the line that shows it.
@@ -166,6 +169,7 @@ The full list is in [docs/limits.md](docs/limits.md).
 - Everything stays on your computer. There is no account, no cloud and no telemetry.
 - The history is in memory only. It is gone when the command ends, and the oldest entries drop when it is full.
 - The collector listens on `127.0.0.1`. The page script is only added to pages opened on the same machine.
+- With Supabase in the page, the page tells the collector on your computer what it asked and the first rows that came back. The key and the session of the user stay in the page.
 - The copied text holds the clicked value and its history, the label next to it, table and column names, the row id, file paths and request paths without query parameters. When a write failed, the database's error message goes in too.
 - An AI that you connect with `but-why mcp` gets the same text without the step in which you read it first, and it can ask for your last action whenever it wants. Without that setup nothing is handed to it.
 - For a value that stands in your code, that line of the code goes in. Secrets beside it are masked by their name or form.

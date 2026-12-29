@@ -1,6 +1,6 @@
 import type { CodeHint, CodePlace } from '../shared/code.js';
 import { mapAddress, originalAt, type RawMap } from '../shared/source-map.js';
-import { fetchText } from './net.js';
+import { fetchText, SCRIPT } from './net.js';
 
 // What the frameworks keep on an element, while an app is developed, about the line of code that made it.
 
@@ -94,6 +94,9 @@ async function placeOf(made: Made): Promise<CodePlace | null> {
   return call && { tag, ...await original(call) };
 }
 
+/** Whether a script holds the app's code and not that of a library. */
+export const isOwnCode = (file: string): boolean => /^(?:https?|file|about|webpack-internal|rsc):\/\//.test(file) && !/node_modules|\/@react-refresh/.test(file) && !file.includes(SCRIPT);
+
 const FRAME = /(?:\(|@|\bat )((?:https?|file|about|webpack-internal|rsc):\/\/.+?):(\d+):(\d+)\)?$/;
 
 /** The first call in the app's own code. */
@@ -106,7 +109,7 @@ function callIn(stack: string): { file: string; line: number; column: number } |
 }
 
 /** The place in the source of a place in a script that the browser runs. */
-async function original(call: { file: string; line: number; column: number }): Promise<Omit<CodePlace, 'tag'>> {
+export async function original(call: { file: string; line: number; column: number }): Promise<Omit<CodePlace, 'tag'>> {
   if (call.file.startsWith('webpack-internal:')) return { file: call.file };      // `eval`: its lines are not those of the source
   if (!/^https?:/.test(call.file)) return call;
   const map = await mapOf(call.file), found = map && originalAt(map, call.line, call.column);

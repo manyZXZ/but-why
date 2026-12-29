@@ -35,7 +35,7 @@ const en = {
     ready: 'ready: hold Alt on the page and click a value',
     noServer: 'I have not seen a Node server yet. If your app runs already, start it with its dev command, outside of a container, and without a script that sets NODE_OPTIONS itself',
     noQuery: (library: string) => `${library} is in the project, but I have not seen a query of it yet`,
-    noLibrary: 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose',
+    noLibrary: 'I have not seen your app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, MongoDB with its driver or Mongoose, or supabase-js in the browser',
     elsewhere: 'the data comes from a server that runs without But Why; put npx @dotgist/but-why in front of that command too',
     noPage: 'I see requests but no page; put npx @dotgist/but-why in front of the command that opens the page too',
     production: 'NODE_ENV is production, so I watch nothing; start your app with its dev command, such as npm run dev',
@@ -88,7 +88,7 @@ const en = {
     pick: 'Click the right one.',
     pickIt: 'Click it if it is the right one.',
     missing: 'I did not find this value in what the page read.',
-    noQuery: 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, or MongoDB with its driver or Mongoose.',
+    noQuery: 'I have not seen this app use a database library that I watch yet: pg, postgres.js, mysql2, better-sqlite3, Drizzle on one of these, Prisma on Postgres, MongoDB with its driver or Mongoose, or supabase-js in the browser.',
     startedLater: 'But Why was started after this page was opened. Reload the page.',
     unwatched: 'The data comes from a server that runs without But Why.',
     startToo: 'Put npx @dotgist/but-why in front of that command too.',
@@ -115,6 +115,7 @@ const en = {
     confirmPlace: 'Task: First confirm in the code that the value comes from this place, then change it only there. If the user did not say what it should be, ask. Do not touch unrelated code.',
     rowsRead: 'Rows that were read',
     truncated: 'I could only look at the first 200 rows of the list.',
+    blind: 'This answer has values whose table I do not know, such as a count or a row behind a foreign key.',
     incomplete: 'I do not have everything the page read.',
     hasGaps: 'My history has gaps here, so I name no cause.',
     justNow: 'just now',
@@ -136,6 +137,7 @@ const en = {
     unseen: 'I did not see this change.',
     unknownRow: (place: string | null) => `I saw a write to this table but do not know which row${place ? `: ${place}` : ''}`,
     unknownChange: (place: string | null) => `I saw a write to this row but do not know if it changed this value${place ? `: ${place}` : ''}`,
+    calledFunction: (place: string | null) => (place ? `A database function was called here, and I do not see what it writes: ${place}` : 'A database function was called, and I do not see what it writes'),
     unknownTable: (place: string | null) => `I saw a write but do not know to which table${place ? `: ${place}` : ''}`,
 
     cause: (name: string) => `Likely cause: ${name}`,
@@ -168,6 +170,9 @@ const en = {
     writesSeen: (count: number) => count === 0 ? 'no write seen' : count === 1 ? '1 write seen' : `${count} writes seen`,
     partlySeen: 'not all of it seen',
     noRows: '0 rows changed',
+    inFunction: 'I cannot see what this database function wrote',
+    ruleHere: 'The row is there. Most likely a permission rule (RLS) does not let this user change it.',
+    ruleMaybe: 'No row fits this filter, or a permission rule (RLS) does not let this user change it.',
     rolledBack: 'write rolled back',
     writeFailed: 'write failed',
     running: 'still running',
@@ -207,6 +212,12 @@ const en = {
     noRows: '0 documents changed',
     tableNamed: (name: string) => `${name} collection`,
     itsWriteChangedNothing: (place: string | null) => `the write${place ? ` at ${place}` : ''} changed 0 documents.`,
+  },
+  /** The same where only the page can look into the database, with the rights of the person who uses it. */
+  inPage: {
+    gone: 'This row is gone, or a permission rule (RLS) hides it.',
+    deletedAfter: 'After the page read this value, the record was deleted, or a permission rule (RLS) now hides it.',
+    goneUnseen: 'The row is gone, or a permission rule (RLS) hides it; I did not see this change.',
   },
   /** An element of a list that has no `_id`. */
   element: {
@@ -269,7 +280,7 @@ const tr: typeof en = {
     ready: "hazır: sayfada Alt'ı basılı tutup bir değere tıkla",
     noServer: "henüz bir Node sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, container dışında ve NODE_OPTIONS'ı kendi yazan bir script olmadan başlat",
     noQuery: (library: string) => `${library} projede var, henüz bir sorgusunu görmedim`,
-    noLibrary: "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB",
+    noLibrary: "uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB, tarayıcıda supabase-js",
     elsewhere: 'veri, But Why olmadan çalışan bir sunucudan geliyor; o komutun başına da npx @dotgist/but-why ekle',
     noPage: 'istek görüyorum ama sayfa görmüyorum; sayfayı açan komutun başına da npx @dotgist/but-why ekle',
     production: 'NODE_ENV production, bu yüzden hiçbir şey izlemiyorum; uygulamanı geliştirme komutuyla başlat, örneğin npm run dev',
@@ -320,7 +331,7 @@ const tr: typeof en = {
     pick: 'Doğrusuna tıkla.',
     pickIt: 'Doğruysa tıkla.',
     missing: 'Bu değeri sayfanın okuduklarında bulamadım.',
-    noQuery: "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB.",
+    noQuery: "Bu uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: pg, postgres.js, mysql2, better-sqlite3, bunlardan biriyle Drizzle, Postgres'te Prisma, sürücüsüyle ya da Mongoose ile MongoDB, tarayıcıda supabase-js.",
     startedLater: 'But Why bu sayfa açıldıktan sonra başladı. Sayfayı yenile.',
     unwatched: 'Veri, But Why olmadan çalışan bir sunucudan geliyor.',
     startToo: 'O komutun başına da npx @dotgist/but-why ekle.',
@@ -347,6 +358,7 @@ const tr: typeof en = {
     confirmPlace: 'Görev: Önce değerin buradan geldiğini koddan doğrula, sonra yalnız burayı değiştir. Kullanıcı yeni değeri söylemediyse sor. İlgisiz koda dokunma.',
     rowsRead: 'Okunan satırlar',
     truncated: 'Listenin yalnız ilk 200 satırına bakabildim.',
+    blind: 'Bu cevapta hangi tablodan geldiğini bilmediğim değerler var, örneğin bir sayım ya da yabancı anahtarla gelen bir satır.',
     incomplete: 'Sayfanın okuduklarının hepsi bende yok.',
     hasGaps: 'Geçmişimde burada boşluk var, bu yüzden sebep söylemiyorum.',
     justNow: 'az önce',
@@ -368,6 +380,7 @@ const tr: typeof en = {
     unseen: 'Bu değişikliği ben görmedim.',
     unknownRow: (place: string | null) => `Bu tabloya bir yazma gördüm, hangi satır olduğunu bilmiyorum${place ? `: ${place}` : ''}`,
     unknownChange: (place: string | null) => `Bu satıra bir yazma gördüm, bu değeri değiştirip değiştirmediğini bilmiyorum${place ? `: ${place}` : ''}`,
+    calledFunction: (place: string | null) => (place ? `Burada bir veritabanı fonksiyonu çağrıldı, ne yazdığını göremiyorum: ${place}` : 'Bir veritabanı fonksiyonu çağrıldı, ne yazdığını göremiyorum'),
     unknownTable: (place: string | null) => `Bir yazma gördüm, hangi tabloya olduğunu bilmiyorum${place ? `: ${place}` : ''}`,
 
     cause: (name: string) => `Olası sebep: ${name}`,
@@ -400,6 +413,9 @@ const tr: typeof en = {
     writesSeen: (count: number) => count === 0 ? 'yazma görülmedi' : `${count} yazma görüldü`,
     partlySeen: 'hepsi görülmedi',
     noRows: '0 satır değişti',
+    inFunction: 'bu veritabanı fonksiyonunun ne yazdığını göremiyorum',
+    ruleHere: 'Satır yerinde duruyor. Büyük olasılıkla bir izin kuralı (RLS) bu kullanıcının onu değiştirmesine izin vermiyor.',
+    ruleMaybe: 'Bu filtreye uyan satır yok ya da bir izin kuralı (RLS) bu kullanıcının onu değiştirmesine izin vermiyor.',
     rolledBack: 'yazma geri alındı',
     writeFailed: 'yazma hata verdi',
     running: 'sürüyor',
@@ -439,6 +455,11 @@ const tr: typeof en = {
     tableNamed: (name: string) => `${name} koleksiyonu`,
     itsWriteChangedNothing: (place: string | null) => `yazma 0 belge değiştirdi${place ? ` (${place})` : ''}.`,
   },
+  inPage: {
+    gone: 'Bu satır artık yok ya da bir izin kuralı (RLS) onu gizliyor.',
+    deletedAfter: 'Sayfa bu değeri okuduktan sonra kayıt silindi ya da bir izin kuralı (RLS) artık onu gizliyor.',
+    goneUnseen: 'Bu satır artık yok ya da bir izin kuralı (RLS) onu gizliyor; bu değişikliği ben görmedim.',
+  },
   element: {
     noId: "Listenin bu elemanının _id'si yok, bu yüzden onu kimin yazdığını söyleyemem.",
     listWritten: (when: string, by: string) => `Listesine son yazma: ${when}, ${by}`,
@@ -466,8 +487,9 @@ const tr: typeof en = {
 };
 
 export const texts: Record<Lang, typeof en> = { en, tr };
-/** The texts of the card. `inDocuments`: what they speak of stands in MongoDB. */
-export const cardTexts = (lang: Lang, inDocuments: boolean): (typeof en)['card'] => (inDocuments ? { ...texts[lang].card, ...texts[lang].documents } : texts[lang].card);
+/** The texts of the card. `inDocuments`: what they speak of stands in MongoDB. `inPage`: only the page can look at it. */
+export const cardTexts = (lang: Lang, inDocuments: boolean, inPage = false): (typeof en)['card'] =>
+  (inDocuments ? { ...texts[lang].card, ...texts[lang].documents } : inPage ? { ...texts[lang].card, ...texts[lang].inPage } : texts[lang].card);
 
 /** The language of the terminal: the first of these variables that is set decides, then the system. */
 export function systemLang(env: Record<string, string | undefined> = process.env): Lang {

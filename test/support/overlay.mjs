@@ -5,9 +5,9 @@ import { actionLine, actionPrompt, cardPrompt } from '../../dist/shared/sentence
 
 /**
  * A page with the overlay on it. The collector is played by `answers`: a function for `xray`, `card` and `last` gets the body and returns the answer.
- * `head`: what else stands in the head of the page.
+ * `head`: what else stands in the head of the page, `first`: before the overlay.
  */
-export async function startPage(body, answers = {}, headers = {}, head = '') {
+export async function startPage(body, answers = {}, headers = {}, head = '', first = '') {
   const script = readFileSync(new URL('../../dist/overlay.js', import.meta.url));
   const asked = [];
   const server = http.createServer(async (request, response) => {
@@ -24,7 +24,7 @@ export async function startPage(body, answers = {}, headers = {}, head = '') {
     if (pathname.startsWith('/file')) return response.end('a file');
     for (const [name, value] of Object.entries(headers)) response.setHeader(name, value);
     response.setHeader('content-type', 'text/html; charset=utf-8')
-      .end(`<!doctype html><html lang="en"><head><script src="/__but-why/overlay.js" data-request="page"></script><link rel="icon" href="data:,">${head}</head><body>${body}</body></html>`);
+      .end(`<!doctype html><html lang="en"><head>${first}<script src="/__but-why/overlay.js" data-request="page"></script><link rel="icon" href="data:,">${head}</head><body>${body}</body></html>`);
   }).listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   return { url: `http://127.0.0.1:${server.address().port}`, asked, bodies: (name) => asked.filter((one) => one.name === name).map((one) => one.body),

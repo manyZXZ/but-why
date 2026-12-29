@@ -144,6 +144,14 @@ function plainPath(file: string): string {
     .replace(/[?#].*$/, '').replace(/^\/@fs\/(?=\w:)/, '').replace(/^\/@fs(?=\/)/, '').replace(/^(?:\.?\/)+(?!\w:)/, (start) => (start === '/' ? start : ''));
 }
 
+/** The file of the project that a browser or a framework calls so. Null: there is none, or it is the code of a library. */
+export async function projectFile(root: string, name: string): Promise<string | null> {
+  const file = plainPath(name), below = file && await inside(root, path.resolve(root, path.isAbsolute(file) && !file.startsWith('/') ? file : file.replace(/^\//, './')))
+    || file && path.isAbsolute(file) && await inside(root, file);
+  return below && !isOfLibrary(below) ? below : null;
+}
+const isOfLibrary = (file: string): boolean => !(PAGE.test(file) || SCRIPT.test(file)) || /(?:^|\/)node_modules\//.test(file);
+
 class Search {
   private readonly wanted: Wanted;
   private readonly whole: string;
@@ -172,9 +180,8 @@ class Search {
   // ---- What the framework told
 
   private async known(place: CodePlace): Promise<Known | null> {
-    const file = plainPath(place.file), below = file && await inside(this.root, path.resolve(this.root, path.isAbsolute(file) && !file.startsWith('/') ? file : file.replace(/^\//, './')))
-      || file && path.isAbsolute(file) && await inside(this.root, file) || this.endsWith(file);
-    if (!below || !(PAGE.test(below) || SCRIPT.test(below)) || /(?:^|\/)node_modules\//.test(below)) return null;
+    const below = await projectFile(this.root, place.file) ?? this.endsWith(plainPath(place.file));
+    if (!below || isOfLibrary(below)) return null;
     const source = this.sources.find((one) => one.file === below) ?? await readSource(this.root, below);
     return source && { ...source, place, element: this.elementAt(source, place) };
   }
