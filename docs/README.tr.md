@@ -157,8 +157,9 @@ Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 - Kopyalanan metinde tıkladığın değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri bulunur. Yazma hata verdiyse veritabanının hata metni de girer.
 - `but-why mcp` ile bağladığın bir AI aynı metni, sen önce okumadan alır ve son işlemini istediği zaman sorabilir. Bu kurulumu yapmadıkça ona hiçbir şey gitmez.
 - Metne başka satırlar gerekiyorsa yalnız sayıları, tarihleri, doğru/yanlış değerleri ve üretilmiş kimlikleri girer. On ve daha çok haneli sayılar girmez.
-- Maskeleme ada bakar. Parola, token, API anahtarı, secret, hash, tek kullanımlık ve kurtarma kodu, oturum kimliği, çerez, kart numarası ve IBAN gibi adlanmış sütunlar maskelenir. Anahtar ve değer sütunlu bir ayar tablosunda böyle bir adın yanındaki değer de maskelenir.
+- Maskeleme ada bakar. Parola, token, API anahtarı, secret, hash, tek kullanımlık ve kurtarma kodu, oturum kimliği, çerez, kart numarası ve IBAN gibi adlanmış sütunlar maskelenir, listelerin ve JSON'ın içinde de. Anahtar ve değer sütunlu bir ayar tablosunda böyle bir adın yanındaki değer ve Stripe ya da GitHub anahtarı gibi bilinen biçimdeki anahtarlar da maskelenir.
 - Başka adla tutulan bir sır maskelenmez, yapıştırmadan önce metne bak.
+- Kişisel veriler maskelenmez. E-posta adresi, telefon ya da kimlik numarası; tıkladığın değer, etiket, satırın kimliği, istek yolunun bir parçası ya da hata mesajındaki bir alıntıysa metne girer.
 - `NODE_ENV=production` iken hiçbir şey izlenmez.
 
 ## Geliştirme
