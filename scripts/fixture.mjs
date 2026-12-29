@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,18 @@ const alive = (pid) => {
     return error.code === 'EPERM';
   }
 };
+
+/**
+ * Marks the packages of a set as just read. Windows writes that down once an hour for each file, and `node --watch` takes it for a change:
+ * the first app of the hour that reads them would start a second time right after its first answer.
+ */
+export async function readNow(set) {
+  const packages = await readdir(path.join(cache, set, 'node_modules'), { recursive: true, withFileTypes: true }).catch(() => []);       // none yet: then they are new
+  await Promise.all(packages.filter((file) => file.isFile() && /\.(?:[cm]?js|json)$/.test(file.name)).map(async (file) => {
+    const place = path.join(file.parentPath, file.name);
+    await utimes(place, new Date(), (await stat(place)).mtime);
+  }));
+}
 
 /** Runs `work` while this process alone holds the lock folder of a set. A lock of a dead process is taken over. */
 async function locked(folder, work) {

@@ -463,8 +463,8 @@ const healthy = {
     noCause(card, 'the rate');
     assert.deepEqual(card.lines, [['Source', `guilds collection, _id = ${id}, settings.modules.leveling.rate field (weak match)`], ['Read', `GET /api/leveling, ${app.site('READ:leveling')}`],
       ['Written', `"Faster", ${app.site('WRITE:leveling')}`], ['Before', `15, outside a request, ${app.site('WRITE:seed-guilds')}`]]);
-    noCause(made, 'the word "on"');
-    assert.ok(!('read' in made.source), made.prompt);
+    assert.deepEqual([made.source.kind, made.causes, made.lines], ['computed', [['I did not see the calculation itself', 'Look at the code that makes the value of leveling.leveling.']],
+      [['Source', 'may be computed, the code has this text in 1 place, and I cannot tell if one of them is it'], ['Shown by', 'web/src/Leveling.svelte:14'], ['In the code', '{leveling.leveling}'], ['Request', `GET /api/leveling, ${app.site('READ:leveling')}`]]]);
   },
 
   async 'a date'(t, app) {
@@ -504,8 +504,8 @@ const healthy = {
 
   async 'a sum from aggregate, which is computed'(t, app) {
     const page = await open(t, app, '/items'), card = await ask(page, value(page, 'worth'));
-    noCause(card, 'the sum');
-    assert.deepEqual([card.source.kind, card.lines], ['computed', [['Source', 'This did not come from the database as it is: it may be computed or come from somewhere else.'], ['Request', `GET /api/items/worth, ${app.site('READ:worth')}`]]]);
+    assert.deepEqual([card.source.kind, card.causes, card.lines], ['computed', [['I did not see the calculation itself', 'Look at the code that makes the value of worth.']],
+      [['Source', 'may be computed, this number is not in the code'], ['Shown by', 'web/src/Items.svelte:12'], ['In the code', '{worth}'], ['Request', `GET /api/items/worth, ${app.site('READ:worth')}`]]]);
   },
 
   async 'a value that the server keeps in memory'(t, app) {

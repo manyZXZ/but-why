@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import pg from 'pg';
 import { chromium } from 'playwright';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { makeFixture, readNow } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
@@ -27,6 +27,7 @@ const apps = {
 
 let postgres, browser;
 before(async () => {
+  await readNow('express');                                  // the only one that runs with `node --watch`
   postgres = await startPostgres();
   browser = await chromium.launch({ channel: 'chrome' });
 });
