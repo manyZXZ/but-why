@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+New: a value that did not come from a database has a card too.
+
+- Written by hand: the file and the line, and where else the same number stands.
+- Written differently in the code, as `1499` for `1.499 TL`: the line with the number and the line that puts it on the page.
+- Computed: the line that puts it on the page and the name of the value to look for.
+- React, Next.js, Svelte and Astro tell the line while you develop, Vue the file. On other pages the files of the project are searched.
+
 Security, update from 0.1.2 or earlier:
 
 - Behind a proxy or a port forward that does not say who the visitor is, anybody who could open the app could ask the tool about values from the database, without a login. `server.proxy` of Vite together with `--host` was enough. Now the tool answers only a browser that has shown that it runs on your computer. You notice nothing of it, except on a page whose Content-Security-Policy forbids requests to the tool's port: there you confirm it once per start.

@@ -172,6 +172,16 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - SvelteKit data that is streamed in parts, and the actions of Astro, are not read as evidence.
 - With about 100,000 objects on a page, a press of Alt takes close to a second and every match is weak. Without React it takes 0.3 seconds at 50,000 texts and 1.7 at 200,000, and above 80,000 no rows are named.
 
+## A value that stands in the code
+
+- The files are searched when you click, on your computer: HTML, templates, Vue, Svelte, Astro, JavaScript, TypeScript and JSON. Not `node_modules` and built files, not files over 500 KB, and no more than 4,000 files or 2.5 s. Then the card says that it did not read all of them.
+- Languages other than those, such as PHP or Python, are not read.
+- React, Next.js and Svelte tell the line of an element, Vue only its file, Astro the line but not which page gave a component its value. Where the project alone decides, the card says "possible match".
+- A number that several files hold, and that comes through a list, a store or a request, is a possible match only. All places are named, up to six.
+- The calculation itself is not looked for. The card names the line that shows its result.
+- If the history may lack something, only a line that the framework named itself is shown.
+- A secret on the line that is shown is hidden if its name or its form says that it is one.
+
 ## The causes
 
 - A single digit gets no cause unless a React object confirms the cell.

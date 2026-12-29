@@ -100,6 +100,18 @@ Kart tarayıcının, terminal de kabuğunun dilinde konuşur. İkisinde de Türk
 
 Araç hiçbir zaman "kesin" demez. Güçlü eşleşme de yanılabilir: koda yazdığın bir sabit ya da kodun hesapladığı bir sayı, kayıttaki bir değerle aynı çıkabilir. Sayfaya bakarak bunlar ayırt edilemez.
 
+### Değer veritabanından gelmediyse
+
+Fiyat bir dosyada da yazıyor olabilir. O zaman kart onu projende arar ve üç şeyden birini gösterir:
+
+| Kartta yazan | Ne görürsün |
+|---|---|
+| elle yazılmış | Dosya ve satır, bir de aynı sayının durduğu başka yerler. Tıkladığın onlar değildir. |
+| kodda sabit sayı | Sayının durduğu satır ve onu ekrana yazan satır. Kodda `1499` yazar, ekranda `1.499 TL` görünür. |
+| hesaplanmış olabilir | Değeri ekrana yazan satır ve bakılacak değerin adı. Araç hesabın kendisini görmedi. |
+
+AI'a giden metinde de aynı satırlar yazar, böylece aynı sayının başka bir yerdeki eşini yanlışlıkla değiştirmez. Bu, veritabanı olmayan bir uygulamada da çalışır. Birkaç yerden hangisi olduğu anlaşılmıyorsa kart "olası eşleşme" der ve hepsini sayar.
+
 ## Nasıl çalışır
 
 Komut, uygulamanın Node süreçlerine küçük bir modül yükler. Modül, veritabanı kütüphanenin sorgularını izler, geçmişlerini bellekte tutar, sayfana da tıklamayı yakalayıp kartı çizen bir betik ekler.
@@ -137,7 +149,7 @@ macOS ve Linux'ta henüz denenmedi.
 - İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, tarayıcıdan doğrudan Supabase ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
 - MariaDB, Atlas ve sharded MongoDB denenmedi.
 - Yalnız kendi bilgisayarında, `localhost` ile açılan sayfada çalışır. Tünel arkasında ve Codespaces'te çalışmaz.
-- Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz.
+- Form alanlarına bakılmaz. Toplam gibi hesaplanan bir değerin geçmişi ve sebebi çıkmaz, yalnız onu ekrana yazan satır çıkar.
 - Sunucuda çizilen sayfalarda eşleşme çoğu kez zayıftır, tek haneli bir sayıya da sebep yazılmaz.
 - Araç açılmadan önceki ya da uygulamanın dışından gelen yazmalar geçmişte yoktur.
 - Next.js 15 `next dev` komutunu webpack ile çalıştırır, orada sorgular kaçabilir: `next dev --turbopack` kullan.
@@ -156,6 +168,7 @@ Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 - Toplayıcı yalnız `127.0.0.1` adresini dinler. Betik yalnız aynı bilgisayardan açılan sayfaya eklenir.
 - Kopyalanan metinde tıkladığın değer ve geçmişi, yanındaki etiket, tablo ve sütun adları, satırın kimliği, dosya yolları ve parametreleri atılmış istek adresleri bulunur. Yazma hata verdiyse veritabanının hata metni de girer.
 - `but-why mcp` ile bağladığın bir AI aynı metni, sen önce okumadan alır ve son işlemini istediği zaman sorabilir. Bu kurulumu yapmadıkça ona hiçbir şey gitmez.
+- Değer kodunda duruyorsa kodun o satırı da metne girer. Yanındaki sırlar adına ya da biçimine göre maskelenir.
 - Metne başka satırlar gerekiyorsa yalnız sayıları, tarihleri, doğru/yanlış değerleri ve üretilmiş kimlikleri girer. On ve daha çok haneli sayılar girmez.
 - Maskeleme ada bakar. Parola, token, API anahtarı, secret, hash, tek kullanımlık ve kurtarma kodu, oturum kimliği, çerez, kart numarası ve IBAN gibi adlanmış sütunlar maskelenir. Anahtar ve değer sütunlu bir ayar tablosunda böyle bir adın yanındaki değer de maskelenir.
 - Başka adla tutulan bir sır maskelenmez, yapıştırmadan önce metne bak.

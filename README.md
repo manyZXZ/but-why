@@ -100,6 +100,18 @@ The card follows the language of your browser and the terminal follows the langu
 
 It never says it is certain. A strong match can still be wrong: a constant in your code, or a number your code computed, can equal a stored value, and the page cannot tell them apart.
 
+### When no database gave the value
+
+A price can also stand in a file. Then the card looks for it in your project and shows one of three things:
+
+| Card says | What you get |
+|---|---|
+| written by hand | The file and the line, and the other places where the same number stands. You did not click those. |
+| a fixed number in the code | The line with the number and the line that puts it on the page. The code says `1499`, the screen shows `1.499 TL`. |
+| may be computed | The line that puts it on the page and the name of the value to look for. The tool did not see the calculation. |
+
+The text for your AI names the same lines, so it does not change a twin of the value by mistake. This also works in an app without a database. If it cannot tell which of several places it is, the card says "possible match" and lists them.
+
 ## How it works
 
 The command loads a small module into your app's Node processes. It watches the queries of your database library, keeps their history in memory and adds a script to your page that catches the click and draws the card.
@@ -137,7 +149,7 @@ macOS and Linux have not been tried yet.
 - Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, Supabase from the browser and Neon through `@neondatabase/serverless`. Through `pg` or postgres.js a Supabase or Neon database should work like any Postgres, but neither has been tried.
 - MariaDB, Atlas and sharded MongoDB have not been tried.
 - It works on your own machine only, on a page opened as `localhost`. Not behind a tunnel or in Codespaces.
-- Form fields are not looked at. A computed value, such as a total, gets no history and no cause.
+- Form fields are not looked at. A computed value, such as a total, gets no history and no cause, only the line that shows it.
 - On server rendered pages the match is often weak, and a single digit there gets no cause.
 - Writes from before the tool started, or from outside your app, are not in the history.
 - Next.js 15 runs `next dev` with webpack, where it may miss queries: use `next dev --turbopack`.
@@ -156,6 +168,7 @@ The full list is in [docs/limits.md](docs/limits.md).
 - The collector listens on `127.0.0.1`. The page script is only added to pages opened on the same machine.
 - The copied text holds the clicked value and its history, the label next to it, table and column names, the row id, file paths and request paths without query parameters. When a write failed, the database's error message goes in too.
 - An AI that you connect with `but-why mcp` gets the same text without the step in which you read it first, and it can ask for your last action whenever it wants. Without that setup nothing is handed to it.
+- For a value that stands in your code, that line of the code goes in. Secrets beside it are masked by their name or form.
 - When the text needs other rows, only their numbers, dates, true or false values and generated ids go in. Numbers of ten digits or more stay out.
 - Values are masked by name. This covers columns named like passwords, tokens, API keys, secrets, hashes, one-time and recovery codes, session ids, cookies, card numbers and IBANs. It also covers the value beside such a name in a settings table with key and value columns.
 - A secret under another name is not masked, so read the text before you paste it.
