@@ -11,27 +11,43 @@ import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 import { SLOW, type Look } from './past.js';
 
-/** A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too. */
-function sqlMessage({ code, message }: Failure, text: string): string {
-  const namesSecret = (): boolean => text.match(/[\p{L}\p{N}_]+/gu)?.some(isSecretWord) ?? false;
+/** Where a database quotes a piece of the statement. */
+const NEAR = new Map([['ER_PARSE_ERROR', /( near ')([^]*)('(?: at line \d+)?)$/], ['SQLITE_ERROR', /^(near "|unrecognized token: ")([^]*)(": syntax error|")$/], ['42601', /^([^"]* at or near ")([^]*)(")$/]]);
+/** Where it quotes a value: this part of the message, and what is left of it. */
+const VALUE = new Map<string, [RegExp, string]>([
+  ['22P02', [/: "[^]*/, `: "${HIDDEN}"`]],
+  ['42703', [/^column "[^]*" does not exist$/, `column "${HIDDEN}" does not exist`]],
+  ['ER_BAD_FIELD_ERROR', [/^Unknown column '[^]*' in '/, `Unknown column '${HIDDEN}' in '`]],
+  ['SQLITE_ERROR', [/^no such column: [^]*/, `no such column: ${HIDDEN}`]],
+  ...['ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 'ER_TRUNCATED_WRONG_VALUE', 'ER_WRONG_VALUE_FOR_TYPE'].map((code): [string, [RegExp, string]] => [code, [/value: '[^]*'(?= for (?:column '|function ))/, `value: '${HIDDEN}'`]]),
+]);
+/** Errors that quote nothing but the names of tables, columns and rules, in every language. */
+const NAMES_ONLY = new Set(['23001', '23502', '23503', '23505', '23514', '23P01', '42501', '42701', '42702', '42803', '42804', '428C9', '42P01', '42P07', 'ER_BAD_NULL_ERROR', 'ER_CHECK_CONSTRAINT_VIOLATED', 'ER_DATA_TOO_LONG',
+  'ER_FIELD_SPECIFIED_TWICE', 'ER_NON_UNIQ_ERROR', 'ER_NO_DEFAULT_FOR_FIELD', 'ER_NO_REFERENCED_ROW', 'ER_NO_REFERENCED_ROW_2', 'ER_NO_SUCH_TABLE', 'ER_ROW_IS_REFERENCED', 'ER_ROW_IS_REFERENCED_2', 'ER_TABLE_EXISTS_ERROR',
+  'ER_WARN_DATA_OUT_OF_RANGE', 'WARN_DATA_TRUNCATED', 'SQLITE_CONSTRAINT_CHECK', 'SQLITE_CONSTRAINT_FOREIGNKEY', 'SQLITE_CONSTRAINT_NOTNULL', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE']);
+/** From the first quote to the last one, because a value can have quotes too. One that is never closed goes on to the end. The one in "can't" is none. */
+const QUOTED = /(?<!\p{L})(['"«»„“‘])(?:[^]*(['"«»„“”‘’])|[^]*$)/u;
+
+/**
+ * A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too.
+ * `params`: a rule in the database can write a message of its own, with a value in it and no quotes.
+ */
+function sqlMessage({ code, message }: Failure, text: string, params: unknown[] = []): string {
+  const namesSecret = text.match(/[\p{L}\p{N}_]+/gu)?.some((name) => isSecretWord(name) || /^(?:tokens|webhooks|jeton(?:lar)?)$/i.test(name)) ?? false;
+  const near = NEAR.get(code ?? '');
   // A piece of the statement without the texts in it. It can also begin inside of one, and then only the names in the statement tell that.
-  const piece = (_all: string, before: string, quoted: string, after: string): string => before + (quoted && namesSecret() ? HIDDEN : quoted.replace(/['"][^]*/, HIDDEN)) + after;
-  if (code === 'ER_PARSE_ERROR') return message.replace(/( near ')([^]*)('(?: at line \d+)?)$/, piece);
-  if (code === 'SQLITE_ERROR' && /^near "[^]*": syntax error$/.test(message)) return message.replace(/^(near ")([^]*)(": syntax error)$/, piece);
-  if (code === '42601') return message.replace(/^(syntax error at or near ")([^]*)(")$/, piece);
+  if (near?.test(message)) return message.replace(near, (_all, before: string, quoted: string, after: string) => before + (quoted && namesSecret ? HIDDEN : quoted.replace(/(?:['"]|\$\w*\$)[^]*/, HIDDEN)) + after);
   if (code === 'ER_DUP_ENTRY') {
     const key = / for key '([^']+)'$/.exec(message)?.[1]?.replace(/_key$/i, '') ?? '';                       // Prisma names the index of `email` so
-    return isSecretWord(key) || namesSecret() ? message.replace(/^Duplicate entry '[^]*' for key '/, `Duplicate entry '${HIDDEN}' for key '`) : message;
+    if (!isSecretWord(key) && !namesSecret) return message;
+    if (key) return message.replace(/^Duplicate entry '[^]*' for key '/, `Duplicate entry '${HIDDEN}' for key '`);
   }
-  if (!namesSecret()) return message;
-  switch (code) {
-    case '22P02': return message.replace(/: "[^]*/, `: "${HIDDEN}"`);
-    case '42703': return message.replace(/^column "[^]*" does not exist$/, `column "${HIDDEN}" does not exist`);
-    case 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD': return message.replace(/value: '[^]*' for column '/, `value: '${HIDDEN}' for column '`);
-    case 'ER_BAD_FIELD_ERROR': return message.replace(/^Unknown column '[^]*' in '/, `Unknown column '${HIDDEN}' in '`);
-    case 'SQLITE_ERROR': return message.replace(/^no such column: [^]*/, `no such column: ${HIDDEN}`);
-    default: return message;
-  }
+  if (!namesSecret || NAMES_ONLY.has(code ?? '') || (code === '42703' && /^column "[^"]*" of relation "[^"]*" does not exist$/.test(message))) return message;
+  const [value, without] = VALUE.get(code ?? '') ?? [];
+  if (value?.test(message)) return message.replace(value, without!);
+  const given = [...params, ...[...text.matchAll(/'((?:[^']|'')+)'/g)].map(([, literal]) => literal!.replaceAll("''", "'"))].filter((one) => typeof one === 'string' || typeof one === 'number').map(String)
+    .filter(({ length }) => length > 2).sort((a, b) => b.length - a.length);
+  return given.reduce((left, one) => left.replaceAll(one, HIDDEN), message.replace(QUOTED, (_all, open: string, close = open) => open + HIDDEN + close));
 }
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
@@ -420,7 +436,7 @@ export class HistoryStore implements History {
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
         if (event.t === 'docs') rememberSecrets(event, owner.secrets);
         if (error) {
-          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text) : error.message;
+          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params) : sqlMessage(error, JSON.stringify(event.args) ?? '');
           const write = event.t === 'sql' ? await isSqlWrite(event, owner.secrets) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event);
           owner.errors.push({ ...error, message, site, at, write });
         }

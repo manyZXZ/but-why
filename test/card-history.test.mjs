@@ -1436,6 +1436,15 @@ test('a secret under a name written together, or as a text under one that counts
   for (const [column, type] of [['tokens', 'int4'], ['jeton', 'int4'], ['tokens', 'int8']]) assert.match((await cardOf(column, type === 'int8' ? '120' : 120, type)).prompt, /^Value on screen: 120 /);
 });
 
+test('an error of Prisma can quote a value too', async () => {
+  const last = (data, message) => world({ users: { id: 'int4!', apiToken: 'text' } }, { User: ['users', { id: 'Int', apiToken: 'String' }] }).request('save', 'POST /api/save', { click: 'Save' })
+    .prisma('save', 'save.ts:4', 'User', 'update', { where: { id: 1 }, data }, null, { error: { code: 'P2023', message } }).response('save', 500).last(['save']);
+  const text = 'Inconsistent column data: invalid input syntax for type integer: "redfox"';
+  hides(await last({ apiToken: 'redfox' }, text), 'redfox');
+  assert.ok((await last({ name: 'ann' }, text)).prompt.includes('"redfox"'), 'nothing names a secret');
+  assert.ok((await last({ apiToken: 'x' }, 'Unique constraint failed on the fields: (`email`)')).prompt.includes('(`email`)'));
+});
+
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows
 
 const cents = (value) => `€${(value / 100).toFixed(2)}`;

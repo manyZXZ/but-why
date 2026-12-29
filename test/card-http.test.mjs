@@ -229,8 +229,25 @@ test('a database error may quote a secret that was never read', async (t) => {
     ['sqlite', 'SQLITE_ERROR', 'no such column: redfox', 'no such column'],
     [undefined, '42703', 'column "redfox" does not exist', 'does not exist'],
     [undefined, '42601', 'syntax error at or near "\'redfox\'"', 'syntax error'],
+    // Those that no rule is made for. The first one quotes what another row holds, `where api_token = 0` is enough for that.
+    ['mysql', 'ER_TRUNCATED_WRONG_VALUE', "Truncated incorrect DOUBLE value: 'redfox'", 'Truncated incorrect DOUBLE value: '],
+    ['mysql', 'ER_TRUNCATED_WRONG_VALUE', "Incorrect datetime value: 'red'fox' for column 'at' at row 1", "' for column 'at' at row 1"],
+    ['mysql', 'ER_WRONG_VALUE_FOR_TYPE', "Incorrect datetime value: 'redfox' for function str_to_date", "' for function str_to_date"],
+    ['mysql', 'ER_DATA_OUT_OF_RANGE', "BIGINT value is out of range in '(9223372036854775807 + length('redfox'))'", 'BIGINT value is out of range in '],
+    ['mysql', 'ER_DUP_ENTRY', "Doppelter Eintrag 'redfox' für Schlüssel 'users.api_token'", 'Doppelter Eintrag '],
+    ['mysql', 'ER_SIGNAL_EXCEPTION', 'token redfox may not go', 'may not go'],
+    ['sqlite', 'SQLITE_ERROR', 'unrecognized token: "\'redfox"', 'unrecognized token: '],
+    ['sqlite', 'SQLITE_CONSTRAINT_TRIGGER', 'redfox is taken', 'is taken'],
+    [undefined, '22007', 'invalid input syntax for type timestamp with time zone: "redfox"', 'invalid input syntax for type timestamp with time zone: '],
+    [undefined, '22008', 'date/time field value out of range: "2026-99-99 redfox"', 'date/time field value out of range: '],
+    [undefined, '22003', 'value "red"fox" is out of range for type smallint', ' is out of range for type smallint'],
+    [undefined, '22P02', 'geçersiz girdi sözdizimi, tip integer; „redfox”', 'geçersiz girdi sözdizimi, tip integer; '],
+    [undefined, '42601', 'unterminated quoted string at or near "\'redfox"', 'unterminated quoted string at or near '],
+    [undefined, '42601', 'kapanmamış dize, "\'redfox', 'kapanmamış dize, '],
+    [undefined, 'P0001', 'token redfox refused', ' refused'],
+    [undefined, null, 'something else about "redfox"', 'something else about '],
   ]) {
-    const id = code + clock;
+    const id = `${code}${clock}`;
     await report(request(id, 'POST /save'), sql(id, 'save.ts:4', "UPDATE users SET api_token = 'redfox'", [], { dialect, error: { code, message }, rowCount: null }), response(id, 500));
     await ask('page', [click(id, id, 'Save')]);
     for (const lang of ['en', 'tr']) {
@@ -238,6 +255,43 @@ test('a database error may quote a secret that was never read', async (t) => {
       assert.ok(last.prompt.includes(reason), last.prompt);
       assert.doesNotMatch(JSON.stringify(last), /red'?fox/);
     }
+  }
+});
+
+test('the parameters of a statement that names a secret are hidden in a message without quotes', async (t) => {
+  const { report, ask } = await start(t, { now: { value: null } });
+  await report(request('p', 'POST /save'), sql('p', 'save.ts:4', 'UPDATE users SET api_token = $1, coins = $2 WHERE id = $3', ['redfox', 5, 'u1'], { error: { code: 'P0001', message: 'u1 may not have redfox, 5 are left' }, rowCount: null }), response('p', 500));
+  await ask('page', [click('p', 'p', 'Save')]);
+  assert.match((await ask('last', { tab: 'tab', page: '/', lang: 'en' })).prompt, /u1 may not have •••, 5 are left/);
+});
+
+test('an error that only names tables, columns and rules stays readable, also when the statement names a secret', async (t) => {
+  const { report, ask } = await start(t, { now: { value: null } });
+  for (const [dialect, code, message] of [
+    [undefined, '23505', 'duplicate key value violates unique constraint "users_email_key"'],
+    [undefined, '23502', 'null value in column "name" of relation "users" violates not-null constraint'],
+    [undefined, '23503', 'insert or update on table "users" violates foreign key constraint "users_team_fkey"'],
+    [undefined, '23514', 'new row for relation "users" violates check constraint "users_coins_check"'],
+    [undefined, '42P01', 'relation "userz" does not exist'],
+    [undefined, '42703', 'column "nmae" of relation "users" does not exist'],
+    [undefined, '22001', 'value too long for type character varying(10)'],
+    ['mysql', 'ER_BAD_NULL_ERROR', "Column 'name' cannot be null"],
+    ['mysql', 'ER_DATA_TOO_LONG', "Data too long for column 'name' at row 1"],
+    ['mysql', 'ER_WARN_DATA_OUT_OF_RANGE', "Out of range value for column 'coins' at row 1"],
+    ['mysql', 'WARN_DATA_TRUNCATED', "Data truncated for column 'status' at row 1"],
+    ['mysql', 'ER_CHECK_CONSTRAINT_VIOLATED', "Check constraint 'users_chk_1' is violated."],
+    ['mysql', 'ER_NO_DEFAULT_FOR_FIELD', "Field 'id' doesn't have a default value"],
+    ['mysql', 'ER_NO_SUCH_TABLE', "Table 'shop.userz' doesn't exist"],
+    ['mysql', 'ER_NO_REFERENCED_ROW_2', 'Cannot add or update a child row: a foreign key constraint fails (`shop`.`users`, CONSTRAINT `users_ibfk_1` FOREIGN KEY (`r`) REFERENCES `teams` (`id`))'],
+    ['mysql', 'ER_FT_MATCHING_KEY_NOT_FOUND', "Can't find FULLTEXT index matching the column list"],
+    ['sqlite', 'SQLITE_CONSTRAINT_UNIQUE', 'UNIQUE constraint failed: users.email'],
+    ['sqlite', 'SQLITE_CONSTRAINT_CHECK', "CHECK constraint failed: status <> 'bad'"],
+  ]) {
+    const id = `names${clock}`;
+    await report(request(id, 'POST /save'), sql(id, 'save.ts:4', "UPDATE users SET api_token = 'redfox'", [], { dialect, error: { code, message }, rowCount: null }), response(id, 500));
+    await ask('page', [click(id, id, 'Save')]);
+    const { prompt } = await ask('last', { tab: 'tab', page: '/', lang: 'en' });
+    assert.ok(prompt.includes(message), `${message}\n${prompt}`);
   }
 });
 
@@ -249,6 +303,9 @@ test('what a database error says stays readable where the statement names no sec
     ['mysql', 'ER_PARSE_ERROR', 'SELECT (1', "right syntax to use near '' at line 1"],
     ['sqlite', 'SQLITE_ERROR', 'SELECT * FORM users', 'near "FORM": syntax error'],
     [undefined, '42601', 'SELECT * FORM users', 'syntax error at or near "FORM"'],
+    [undefined, '42601', "SELECT * FROM users WHERE name = 'ann' AND note = 'ann'", 'unterminated quoted string at or near "\'ann\'"', 'unterminated quoted string at or near "•••"'],
+    [undefined, '42601', 'SELECT $$ann', 'unterminated dollar-quoted string at or near "$$\'ann\'"', 'unterminated dollar-quoted string at or near "•••"'],
+    [undefined, '22007', 'UPDATE users SET at = $1', 'invalid input syntax for type timestamp: "yesterday"'],
     ['mysql', 'ER_DUP_ENTRY', 'INSERT INTO users (id, email) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = ?', "Duplicate entry 'ann@x.y' for key 'users.User_email_key'"],
     ['mysql', 'ER_BAD_FIELD_ERROR', 'UPDATE users SET nmae = ? WHERE `key` = ?', "Unknown column 'nmae' in 'field list'"],
   ]) {
