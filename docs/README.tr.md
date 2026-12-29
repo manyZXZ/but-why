@@ -128,7 +128,7 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 - **Eşleştirme.** Bilerek zor seçilmiş 348 metinde güçlü eşleşmelerin 143'ü doğru, 7'si yanlıştı. Yanlışların her biri, sayfanın uydurduğu ya da sunucunun hesapladığı ve satırda da bulunan bir sayıydı.
 - **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono. SvelteKit 3.7.0, Nuxt 4.7.1 ve Astro 7.5.3.
 - **Diğer veritabanları.** MySQL 8.4.6 ile `mysql2` 3.27.0, SQLite ile `better-sqlite3` 13.2.0, MongoDB 8.0.13 ile `mongodb` 6.20.0 ve 7.9.0, Mongoose 8.24.15 ve 9.13.7 denendi. Web paneli olan bir bot (Fastify, Mongoose, Svelte) araçla da araçsız da aynı cevapları ve aynı çıktıyı verdi. Her kütüphane yukarıda yazan en eski sürümüyle de çalıştırıldı, Drizzle 0.33'e kadar. Next.js örneği postgres.js, MySQL, SQLite, MongoDB, Mongoose ve MySQL üzerinde Drizzle ile doğru hücreyi, satırları ve sebebi verdi. SvelteKit, Nuxt, Astro ve Express örnekleri de `pg`, postgres.js, MySQL ve SQLite ile.
-- **Paket.** Sıkıştırılmış hâli 326 KB, 69 dosya.
+- **Paket.** Sıkıştırılmış hâli 339 KB, 69 dosya.
 
 ## Bilinen sınırlar
 
