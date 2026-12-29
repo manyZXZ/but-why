@@ -227,6 +227,10 @@ test('a secret in the message of an error', async () => {
     ['ValidationError', 'Guild validation failed: pin: Cast to Number failed for value "tok-99" (type string) at path "pin" for model "Guild"', { pin: 'tok-99' }, /failed for value "•••" \(type string\) at path "pin"/],
     ['CastError', 'Cast to string failed for value "{ a: \'tok\' }" (type Object) at path "bot.token" for model "Guild"', { name: 'x' }, /failed for value "•••" \(type Object\)/],
     ['ValidationError', 'Guild validation failed: bots.0.token: Path `token` is invalid (tok-www).', { bots: [{ token: 'tok-www' }] }, /is invalid \(•••\)/],
+    // The document could not be told: only the message has the value.
+    ['ValidationError', 'Guild validation failed: password: Path `password` (`tok two`) is longer than the maximum allowed length (5)., name: Path `name` (`Al`) is shorter than the minimum allowed length (3).', null, /\(`•••`\) is longer than the maximum allowed length \(5\)\., name: Path `name` \(`Al`\) is shorter/],
+    ['ValidationError', 'Guild validation failed: password: Path `password` (`tok two`, length 7) is shorter than the minimum allowed length (12).', null, /\(`•••`, length 7\) is shorter/],
+    ['ValidationError', 'Guild validation failed: bots.0.token: Path `token` is invalid (tok (www)).', null, /Path `token` is invalid \(•••\)\./],
     ['E11000', duplicate('tokens: "tok-multi"'), { $push: { tokens: 'tok-multi' } }, /tokens: ••• \}/],
     ['ValidationError', 'Guild validation failed: tokens.0.value: no tok-in-list', { tokens: [{ value: 'tok-in-list' }] }, /value: no •••/],
     ['E11000', duplicate('guildId: "g1"'), { guildId: 'g1' }, /\{ guildId: "g1" \}/],
