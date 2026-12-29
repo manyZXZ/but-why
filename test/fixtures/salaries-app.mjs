@@ -15,6 +15,7 @@ const page = `<!doctype html><html lang="en"><head><title>Team</title></head><bo
 
 const server = http.createServer(({ url }, response) => {
   if (url in policies) return response.writeHead(200, { 'content-type': 'text/html', ...(policies[url] && { 'content-security-policy': policies[url] }) }).end(page);
+  if (url === '/bundle.js') return response.end(`const env = ${JSON.stringify(process.env)}`);       // as a bundler does that is told to define `process.env`
   if (url === '/favicon.ico') return response.writeHead(204).end();
   const rows = db.prepare('SELECT id, name, salary, phone FROM users ORDER BY id').all();
   if (url === '/api/save') db.prepare('UPDATE users SET salary = salary WHERE id = 1').run();
