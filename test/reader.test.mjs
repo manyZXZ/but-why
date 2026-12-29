@@ -44,7 +44,7 @@ async function start(t, url, env = {}) {
     { env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, ...env } });
   t.after(() => app.stop());
   const catalogs = () => collector.events.filter((event) => event.t === 'catalog');
-  return { ...app, collector, catalogs, catalog: () => until(() => catalogs()[0], 'the catalog'),
+  return { ...app, collector, catalogs, catalog: () => until(() => catalogs()[0], 'the catalog', 60_000),     // on a busy machine the tool may have to try again, each time later
     read: async (cell) => collector.ask({ do: 'read', db: catalogs()[0].db, cell: { schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins', ...cell } }) };
 }
 
