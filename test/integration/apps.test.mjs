@@ -6,6 +6,7 @@ import { after, before, describe, test } from 'node:test';
 import { until } from '../support/app.mjs';
 import { prepareExample } from '../support/example.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 const nextApp = ({ start }, options) => start(['npm', 'run', 'dev'], options);
 /** The API and the web server in a terminal each. */
@@ -32,7 +33,7 @@ const examples = [
 async function ownTest(folder, url) {
   const said = await new Promise((resolve) => {
     // With NODE_TEST_CONTEXT it would report to this test's own runner and print nothing.
-    execFile(process.execPath, ['--test-reporter=tap', 'app.test.mjs'], { cwd: folder, timeout: 180_000,
+    execFile(process.execPath, ['--test-reporter=tap', 'app.test.mjs'], { cwd: folder, timeout: allowed(180_000),
       env: { ...process.env, NODE_OPTIONS: '', NODE_TEST_CONTEXT: undefined, APP_URL: url } }, (error, stdout, stderr) => resolve(stdout + stderr));
   });
   return { said, results: [...said.matchAll(/^(ok|not ok) \d+ - (.*)$/gm)].map(([, result, name]) => `${result}: ${name}`) };
@@ -43,7 +44,7 @@ before(async () => { postgres = await startPostgres(); });
 after(() => postgres?.stop());
 
 describe('an app behaves the same with npx but-why in front of its command', { concurrency: 2 }, () => {
-  for (const { name, set, open, watched } of examples) test(name, { timeout: 400_000 }, async (t) => {
+  for (const { name, set, open, watched } of examples) test(name, { timeout: allowed(400_000) }, async (t) => {
     const example = await prepareExample(name, set, postgres);
     t.after(example.stop);
     const [tables, tests] = await Promise.all(['schema.sql', 'app.test.mjs'].map((file) => readFile(path.join(example.folder, file), 'utf8')));
