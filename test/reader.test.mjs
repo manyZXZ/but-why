@@ -188,7 +188,8 @@ describe('the reader', { concurrency: 4 }, () => {
       import pg from 'pg'; import { readWithPg } from './dist/preload/reader.js';
       readWithPg('gone', new pg.Client(process.env.DATABASE_URL)); setTimeout(() => {}, 1_000);`],
     { env: { ...process.env, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, DATABASE_URL: Object.assign(new URL(postgres.url), { pathname: 'dropped' }).href } });
-    assert.match(stderr, TOO_SLOW);
+    // On Windows the end of the connection can overtake what Postgres said last: that there is no such database.
+    if (process.platform !== 'win32' || !/^but-why: [^\n]*\(read ECONNRESET\)\n$/.test(stderr)) assert.match(stderr, TOO_SLOW);
   });
 
   test('two databases behind connectors and one without, all with the same settings: each value has its own writer', async (t) => {
@@ -211,7 +212,10 @@ describe('the reader', { concurrency: 4 }, () => {
         return card.writes.length ? card : null;
       }, `the writer of ${body}`);
     };
-    const databases = () => [...collector.store.databases.values()], identities = () => new Set(databases().map(({ catalog }) => catalog.identity));
+    const databases = () => [...collector.store.databases.values()], identities = async () => {
+      await until(() => databases().every(({ catalog }) => catalog), 'the catalog of every database');
+      return new Set(databases().map(({ catalog }) => catalog.identity));
+    };
     const check = async (name, coins) => {
       const card = await cardOf(name);
       assert.deepEqual([card.writes.map(({ stored, site }) => [stored, site]), card.later, card.now], [[[coins, app.writer(name)]], [], { stored: coins }]);
@@ -221,11 +225,11 @@ describe('the reader', { concurrency: 4 }, () => {
     };
     await check('first', '11');
     await check('second', '22');
-    await until(() => databases().every(({ catalog }) => catalog), 'the catalog of every database');
-    assert.deepEqual([identities().size, new Set([...identities()].map((identity) => identity.replace(/:[\d.]+$/, ''))).size], [2, 1]);              // the same but for the start of the server
+    const known = await identities();
+    assert.deepEqual([known.size, new Set([...known].map((identity) => identity.replace(/:[\d.]+$/, ''))).size], [2, 1]);              // the same but for the start of the server
     await app.get('/edit');
     await check('first', '11');                              // through a new function, and the history is still that of the same database
-    assert.deepEqual([databases().length, identities().size, app.usual.opened], [3, 2, 0]);
+    assert.deepEqual([(await identities()).size, databases().length, app.usual.opened], [2, 3, 0]);
 
     const [byPg, ...calls] = await app.json('/calls');
     assert.deepEqual(byPg[0], 'Connection');
