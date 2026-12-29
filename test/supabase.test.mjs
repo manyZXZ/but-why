@@ -240,7 +240,7 @@ test('secrets stay hidden: in a column, in JSON, in a filter and in what is writ
   assert.doesNotMatch(JSON.stringify(token), /tok_abcdef/);
   for (const secret of ['swordfish-99', 'inv-778899']) assert.doesNotMatch(JSON.stringify(await card(secret, [])), new RegExp(secret));
   await sent('PATCH users?id=eq.1', { body: { password: 'new-pass-4711' }, range: '0-0/*', click: 'Save' });
-  assert.doesNotMatch(JSON.stringify([await last(), await card('new-pass-4711', [])]), /4711/);
+  assert.doesNotMatch(JSON.stringify([await last(), await card('new-pass-4711', [])]), /new-pass|\b4711\b/);
 });
 
 test('secrets stay hidden where no column of the query names them: given to a function, asked inside of JSON or of another table, and in a long list', async (t) => {

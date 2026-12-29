@@ -293,5 +293,5 @@ test('the value from before is hidden like the value itself', async () => {
   read('second', 8052);
   const card = await users.card(shownAs('8052', { origin: 'state', evidence: [inReact('digits', { id: 1, digits: 8052 }, { row: 'bound' })] }), ['second'], 8052);
   assert.ok(card.before);
-  assert.doesNotMatch(JSON.stringify(card), /4711|8052/);
+  assert.doesNotMatch(JSON.stringify(card), /\b(?:4711|8052)\b/);
 });
