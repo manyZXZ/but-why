@@ -1,8 +1,9 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Diagnosis } from '../collector/diagnose.js';
 import type { RequestInfo } from '../collector/store.js';
+import type { InCode } from './code.js';
 import { isPlaced } from './docs.js';
-import type { CellRead, CellWrite, RowKey, Scalar, Seen, TableName } from './protocol.js';
+import type { CellRead, CellWrite, RowKey, Scalar, Seen, Site, TableName } from './protocol.js';
 import { isNotFound } from './rules.js';
 import { cardTexts, texts, type Lang } from './text.js';
 
@@ -19,6 +20,7 @@ export interface CardView {
   list: { title: string; rows: { text: string; choice: number | null }[] } | null;      // choice: a click on this row sends it back as `choice`
   notes: string[];                                                                      // what the tool could not see
   causes: { title: string; text: string[] }[];                                          // the likely causes, a line for each sentence
+  hints?: { title: string; text: string[] }[];                                          // in the same form, what is no cause
 }
 
 /** Stands in place of a value that must not be shown. */
@@ -189,6 +191,33 @@ function lostInPrompt(card: Card, lost: LostUpdate, t: Texts): string {
   return `${t.cause(t.lostUpdate)}. ${t.overwrote(winner, other, knownValue(lost.overwritten, t))}`;
 }
 
+// ---- A value that stands in the code
+
+const siteText = ({ file, line }: Site): string => `${file}:${line}`;
+const sitesText = ({ others, more }: InCode, t: Texts): string => [...others.map(siteText), ...(more ? [t.morePlaces(more)] : [])].join(', ');
+
+const codeSource = ({ how, exact, isNumber, form, count }: InCode, t: Texts): string => (how === 'hand' ? t.byHand + (exact ? '' : ` (${t.possible})`)
+  : how === 'constant' ? t.constant(isNumber, form) + (exact ? '' : ` (${t.possible})`) : count === null ? t.maybeComputed : t.computedFrom(isNumber, count));
+
+/** `all`: the text for the AI has more of it than the card. */
+function codeLines(inCode: InCode, t: Texts, all: boolean): CardView['lines'] {
+  const { how, site, shownAt, givenBy, written } = inCode, lines = [{ name: t.source, text: codeSource(inCode, t) }];
+  if (site) lines.push({ name: t.place, text: siteText(site) });
+  if (shownAt) lines.push({ name: t.shownBy, text: siteText(shownAt) });
+  if (givenBy && (all || how === 'computed')) lines.push({ name: t.givenBy, text: siteText(givenBy) });
+  if (written && (all || how !== 'constant')) lines.push({ name: t.inCode, text: written });
+  return lines;
+}
+
+type Hints = NonNullable<CardView['hints']>;
+function codeHints(card: Card, inCode: InCode, t: Texts): Hints {
+  const { how, exact, isNumber, form, name, others, more } = inCode, hints: Hints = [];
+  if (form !== null) hints.push({ title: t.looksDifferent, text: [t.writtenAs(form, oneLine(card.text, ON_CARD))] });
+  if (how === 'computed') hints.push({ title: t.unseenSum, text: [t.lookFor(name)] });
+  else if (others.length) hints.push({ title: t.alsoAt(isNumber, others.length + more), text: [`${sitesText(inCode, t)}. ${exact ? t.notThese : t.orThese}`] });
+  return hints;
+}
+
 // ---- The card
 
 const isSingle = (source: Card['source']): boolean => source.kind === 'candidates' && source.reads.length === 1;
@@ -215,10 +244,13 @@ function elementNotes(card: Card, { cell }: CellRead, lang: Lang, now: number | 
   return [element.noId, ...(suspect ? [element.listWritten(now === null ? requestText(card, suspect.requestId, t) : agoText(suspect.at, now, t), now === null ? placeText(suspect, card.changedFiles, t) ?? t.notSeen : whoAndWhere(card, suspect, t))] : [])];
 }
 
+/** Whether the value may still come from what the page read. */
+const isOpen = (inCode: InCode | null): boolean => !inCode || inCode.how === 'computed';
+
 export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
   const t = cardTexts(lang, isInDocuments(card));
   const { source } = card;
-  const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [];
+  const lines: CardView['lines'] = [], notes: string[] = [], causes: CardView['causes'] = [], hints: Hints = [], { inCode } = card;
   let list: CardView['list'] = null;
   const line = (name: string, ...parts: (string | null)[]): void => { lines.push({ name, text: parts.filter((part) => part !== null).join(', ') }); };
 
@@ -239,23 +271,27 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     notes.push(...elementNotes(card, source.read, lang, now, t));
     if (card.hasGaps) notes.push(t.hasGaps);
   } else {
-    line(t.source, sourceText(card, t));
-    if (source.kind === 'computed') {
+    if (inCode) {
+      lines.push(...codeLines(inCode, t, false));
+      hints.push(...codeHints(card, inCode, t));
+      if (card.noQuery && inCode.how === 'computed') notes.push(t.noQuery);
+    } else line(t.source, sourceText(card, t));
+    if (source.kind === 'computed' && isOpen(inCode)) {
       const request = card.requests[source.requestId];
       line(t.request, requestText(card, source.requestId, t), request ? placeText(newestQuery(request), card.changedFiles, t) : null);
     }
     if (source.kind === 'candidates') {
       list = { title: isSingle(source) ? t.pickIt : t.pick, rows: source.reads.map(({ cell, no }) => ({ text: t.cell(tableText(cell), keyText(cell.key, t, shortText), cell.column), choice: no ?? null })) };
-    } else if (card.readRows.length) {
+    } else if (card.readRows.length && isOpen(inCode)) {
       list = { title: t.rowsRead, rows: rowTexts(card.readRows, t, shortText, shortText).map((text) => ({ text, choice: null })) };
     }
-    if (card.truncated) notes.push(card.incomplete ? t.incomplete : t.truncated);
+    if (card.truncated && isOpen(inCode)) notes.push(card.incomplete ? t.incomplete : t.truncated);
   }
   for (const diagnosis of card.diagnoses) {
     if (diagnosis.kind === 'stale') causes.push({ title: t.cause(t.stale), text: staleOnCard(diagnosis, t) });
     if (diagnosis.kind === 'lost-update') causes.push({ title: t.cause(t.lostUpdate), text: lostOnCard(card, diagnosis, t) });
   }
-  return { title: t.title(oneLine(card.text, ON_CARD)), lines, list, notes, causes };
+  return { title: t.title(oneLine(card.text, ON_CARD)), lines, list, notes, causes, ...(hints.length && { hints }) };
 }
 
 /** The history as a table: value, request, line of code. */
@@ -279,7 +315,7 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
 /** The text that is copied for an AI. */
 export function cardPrompt(card: Card, lang: Lang): string {
   const t = cardTexts(lang, isInDocuments(card));
-  const { source, diagnoses } = card;
+  const { source, diagnoses, inCode } = card;
   const lines = [t.onScreen(oneLine(card.text), card.page, card.label && oneLine(card.label, ON_CARD))];
 
   if ('read' in source) {
@@ -296,7 +332,12 @@ export function cardPrompt(card: Card, lang: Lang): string {
     lines.push(...elementNotes(card, source.read, lang, null, t));
     if (card.hasGaps) lines.push(t.hasGaps);
   } else {
-    lines.push(`${t.source}: ${sourceText(card, t)}`);
+    if (inCode) {
+      lines.push(...codeLines(inCode, t, true).map(({ name, text }) => `${name}: ${text}`));
+      if (inCode.how === 'computed') lines.push(...(card.noQuery ? [t.noQuery] : []), t.lookFor(inCode.name));
+      else if (inCode.others.length) lines.push(`${(inCode.exact ? t.elsewhereToo : t.elsewhereOr)(inCode.isNumber)}: ${sitesText(inCode, t)}`);
+    } else lines.push(`${t.source}: ${sourceText(card, t)}`);
+    if (!isOpen(inCode)) return [...lines, inCode!.exact ? t.changeHere : t.confirmPlace].join('\n');
     if (source.kind === 'computed') {
       const request = card.requests[source.requestId], place = request && placeText(newestQuery(request), card.changedFiles, t);
       lines.push(`${t.request}: ${requestText(card, source.requestId, t)}${place ? `, ${place}` : ''}`);

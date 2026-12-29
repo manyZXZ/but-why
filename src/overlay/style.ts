@@ -87,6 +87,8 @@ dt { color: #8d939e; }
 
 .cause { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 2px 10px; padding: 11px 14px 13px 12px; border-radius: 8px; background: #24272d; }
 .cause > * { grid-column: 2; }
+.hint { grid-template-columns: minmax(0, 1fr); padding-left: 14px; }
+.hint > * { grid-column: 1; }
 .cause .dot { grid-column: 1; margin-top: 6px; }
 .cause h3 { color: #f4f5f6; font-size: 13px; font-weight: 600; line-height: 20px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f0524d; }

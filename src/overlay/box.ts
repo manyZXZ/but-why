@@ -158,6 +158,8 @@ export class Box {
     for (const cause of view.causes) body.append(make('section', 'cause', make('span', look.stale ? 'dot stale' : 'dot'),
       make('h3', '', ...text(cause.title)), ...cause.text.map((part) => make('p', '', ...text(part)))));
 
+    for (const hint of view.hints ?? []) body.append(make('section', 'cause hint', make('h3', '', ...text(hint.title)), ...hint.text.map((part) => make('p', '', ...text(part)))));
+
     const card = make('section', 'card', make('header', '', make('h2', '', ...text(view.title)), close));
     if (body.childNodes.length) card.append(body);
     if (look.prompt !== null) {

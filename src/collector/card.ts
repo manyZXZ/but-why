@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import type { InCode } from '../shared/code.js';
 import { covers, lastName, listOf, namesOn, placeOf } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, TableName, TableWrite, ValueForm } from '../shared/protocol.js';
 import { onlyReads } from '../shared/rules.js';
@@ -23,13 +24,14 @@ export interface Card { source: Source; page: string; label: string | null; read
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
+  inCode: InCode | null;                                                                                       // where the value stands in the code, when it did not come from the database
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
 export interface ActionCard { line: string; request: RequestInfo; diagnosis: Diagnosis | null; prompt: string; changedFiles: string[];     // the last action, in the corner
   others: RequestInfo[]; more: number;                                                                         // what the same click sent besides `request`, those that failed or wrote first; more: how many are left out
   noQuery: boolean; hasGaps: boolean }                                                                         // the app has not used a database yet; no diagnosis was made because the history lacks something
 
 export type Sources = Pick<Collector, 'store' | 'readNow' | 'root'>;
-export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang }
+export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang; inCode?: InCode | null }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
 const MOST_REQUESTS = 6, IN_CORNER = 3;                      // of one click
@@ -404,7 +406,17 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, late, older, shown, label, page, lang }: Question): Promise<Card> {
+/** A line of the code can hold a password beside the value: `{ price: 5, apiKey: '…' }`. */
+const withoutSecrets = (code: string): string => code.replace(/([\w$-]+)(["']?\s*(?::|=>?)\s*\{?\s*)(["'`])((?:\\.|(?!\3).)*)(\3|$)/g,
+  (all, name: string, between: string, quote: string) => (isSecret(name) ? `${name}${between}${quote}${HIDDEN}${quote}` : all));
+
+/** If something else can be the reason that the value was not found, only the very place counts. */
+function codeFor({ older, unwatched }: Pick<Card, 'older' | 'unwatched'>, inCode: InCode | null): InCode | null {
+  if (!inCode || ((older || unwatched) && !inCode.exact) || (inCode.name && isSecretPath(inCode.name))) return null;
+  return { ...inCode, written: inCode.written && withoutSecrets(inCode.written) };
+}
+
+export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, late, older, shown, label, page, lang, inCode = null }: Question): Promise<Card> {
   const { store } = sources, isOpen = !('read' in source) && !older;
   const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false, before: null as Card['before'],
@@ -454,7 +466,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
     before: facts.before && mask.before(facts.before, like!), writes: facts.writes.map((write) => mask.write(write, like!)), later: facts.later.map((write) => mask.write(write, like!)),
     readRows: facts.readRows.map((read) => mask.read(read)), suspect: suspect && mask.tableWrite(suspect),
     diagnoses: facts.diagnoses.map((diagnosis) => mask.diagnosis(diagnosis, like)), requests: Object.fromEntries(requests.map((request) => [request.id, mask.request(request)])),
-    changedFiles, text, prompt: '' };
+    changedFiles, inCode: text === HIDDEN ? null : codeFor(facts, inCode), text, prompt: '' };
   const safe = mask.everywhere(card);
   return { ...safe, prompt: cardPrompt(safe, lang) };
 }

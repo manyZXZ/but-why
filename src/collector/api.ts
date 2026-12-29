@@ -1,9 +1,11 @@
+import { MOST_HINTS, type CodeHint } from '../shared/code.js';
 import type { AppEvent, Scalar } from '../shared/protocol.js';
 import { onlyReads } from '../shared/rules.js';
 import type { Lang } from '../shared/text.js';
 import type { Shown } from '../shared/value.js';
 import { actionCardFor, cardFor, type Card, type Sources } from './card.js';
 import { cellId, diagnoseValue, pageOf, type Page } from './diagnose.js';
+import { findInCode } from './in-code.js';
 import { evidenceOf, isAmong, keepCard, lastCards, type AiAnswer, type AiQuestion, type Evidence } from './evidence.js';
 import { findSource, type Source } from './match.js';
 import type { History, RequestInfo } from './store.js';
@@ -50,6 +52,18 @@ function shownOf(value: unknown): Shown {
     called: listOf(called).filter(isText), row: listOf(row).map((texts) => listOf(texts).filter(isText)) };
 }
 
+/** What the page knows about the element, or null if it did not tell. */
+function codeHintOf(value: unknown): CodeHint | null {
+  const { text, tag, id, classes, nth, of, places } = (value ?? {}) as Record<string, unknown>;
+  if (!isText(text) || !isText(tag)) return null;
+  const count = (one: unknown): number | undefined => (Number.isSafeInteger(one) && (one as number) >= 0 ? one as number : undefined);
+  return { text: text.slice(0, 1_000), tag, id: orNull(id) ?? '', classes: listOf(classes).filter(isText), nth: count(nth) ?? 0, of: count(of) ?? 0,
+    places: listOf(places).slice(0, MOST_HINTS).flatMap((place) => {
+      const { file, line, column, tag: name } = (place ?? {}) as Record<string, unknown>;
+      return isText(file) ? [{ file, line: count(line) || undefined, column: count(column) || undefined, tag: orNull(name) }] : [];
+    }) };
+}
+
 type Found = ReturnType<History['find']>;
 
 const lookUp = (shown: Shown, { store, requestIds }: Page): Found => store.find(shown.text, shown.locales, requestIds);
@@ -85,11 +99,13 @@ function xray(page: Page, items: Shown[]): { kind: Source['kind']; stale: boolea
   return items.map((shown) => mark(shown));
 }
 
-function card(sources: Sources, page: Page, { shown, label, page: address, choice }: Record<string, unknown>, lang: Lang): Promise<Card> {
+async function card(sources: Sources, page: Page, { shown, label, page: address, choice, code }: Record<string, unknown>, projects: string[], lang: Lang): Promise<Card> {
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
+  const hint = source.kind === 'missing' || source.kind === 'computed' ? codeHintOf(code) : null, at = orNull(address) ?? '/';
+  const inCode = hint && await findInCode(hint, text, orNull(label), at, projects).catch(() => null);
   return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
-    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
+    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label), page: at, lang, inCode });
 }
 
 /** `address`: null if nobody knows on which page the user is. */
@@ -134,8 +150,8 @@ export async function answerPage(collector: Sources, name: string, body: unknown
   const page = pageOf(collector.store, listOf(asked.requestIds).filter(isText), late);
   if (name === 'xray') return xray(page, listOf(asked.items).map(shownOf));
   if (name === 'card') {
-    const answer = await card(collector, page, asked, lang);
-    keepCard(collector.store, JSON.stringify([asked.shown, asked.label, asked.page]), answer.prompt, projectsOf(collector, [run, ...page.requests.map((request) => request.run)]));
+    const projects = projectsOf(collector, [run, ...page.requests.map((request) => request.run)]), answer = await card(collector, page, asked, projects, lang);
+    keepCard(collector.store, JSON.stringify([asked.shown, asked.label, asked.page]), answer.prompt, projects);
     return answer;
   }
   if (name === 'last') return last(collector, page, orNull(asked.tab) ?? '', orNull(asked.page) ?? '/', lang);

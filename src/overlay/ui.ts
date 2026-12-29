@@ -1,5 +1,6 @@
 import type { ActionCard, Card } from '../collector/card.js';
 import type { Source } from '../collector/match.js';
+import type { CodeHint } from '../shared/code.js';
 import { onlyReads } from '../shared/rules.js';
 import { actionView, cardView, openLine, type CardView } from '../shared/sentences.js';
 import { texts, type Lang } from '../shared/text.js';
@@ -7,6 +8,7 @@ import type { Shown } from '../shared/value.js';
 import { Box, noteToggle, type Look, type Mark } from './box.js';
 import { beginSearch, evidenceFor, labelFor } from './evidence.js';
 import { ask, listen, onRemove, quietly, settled, type NoAnswer, type PageRequest } from './net.js';
+import { hintFor } from './places.js';
 import { areasOf, piecesAt, piecesOf, textAt, visibleTexts, type Area, type Clips, type Piece } from './pick.js';
 import { whenReady } from './ready.js';
 
@@ -278,13 +280,22 @@ export function startUi(): void {
     const mine = ++turn;
     const slow = later(150, () => { if (mine === turn) show(only(words.looking), plain, questions.at(-1)!.anchor, 410); });
     void quietly(async () => {
-      let best = questions[0]!;
+      let best = questions[0]!, asks = best;
       if (questions[1]) {
         const answers: Answer[] | NoAnswer = await question('xray', { items: questions.map(({ shown }) => shown) });
         const [whole, part] = Array.isArray(answers) ? answers.map(({ kind }) => RANK.indexOf(kind)) : [];
         if ((part ?? 0) > (whole ?? 0) || !whole) best = questions[1];
       }
-      const card: Card | NoAnswer = await question('card', { shown: best.shown, label: best.label, page: location.pathname, lang, choice });
+      asks = best;
+      const about = (code?: CodeHint): Promise<Card | NoAnswer> => question('card', { shown: best.shown, label: best.label, page: location.pathname, lang, choice, code });
+      let card = await about();
+      if (!('error' in card) && (card.source.kind === 'missing' || card.source.kind === 'computed') && mine === turn) {
+        const whole = questions[0]!;                         // "1.499 TL": the number alone is not what somebody wrote
+        if (best !== whole && isAmount(whole.shown.text)) best = whole;
+        const found = await about(await hintFor(best.piece.node));
+        if (!('error' in found) && found.inCode) card = found;
+        else best = asks;
+      }
       clearTimeout(slow);
       if (mine !== turn) return;
       asked = best;
@@ -363,14 +374,18 @@ const only = (title = '', ...notes: string[]): CardView => ({ title, lines: [], 
 /** The words of a card that are names or values and not prose: tables, columns, keys, requests, lines of code. */
 function namesIn(part: unknown, names: string[] = []): string[] {
   if (typeof part !== 'object' || part === null) return names;
-  const { table, column, key, value, stored, text, file, line, method, path } = part as Record<string, unknown>;
-  for (const one of [table, column, value, stored, text]) if (['string', 'number', 'boolean'].includes(typeof one) && String(one).length <= 40) names.push(String(one));
+  const { table, column, key, value, stored, text, file, line, method, path, form, name, written } = part as Record<string, unknown>;
+  if (typeof written === 'string') names.push(written);
+  for (const one of [table, column, value, stored, text, form, name]) if (['string', 'number', 'boolean'].includes(typeof one) && String(one).length <= 40) names.push(String(one));
   if (typeof key === 'object' && key !== null) names.push(Object.entries(key).map(([name, id]) => `${name} = ${id}`).join(', '));
   if (file) names.push(`${file}:${line}`);
   if (method) names.push(`${method} ${path}`);
   for (const inside of Object.values(part)) namesIn(inside, names);
   return names;
 }
+
+/** A number with nothing but its currency or a percent sign. */
+const isAmount = (text: string): boolean => /^(?:(?:\p{Sc}|%|\p{Lu}{2,3})\s?)?\d[\d.,\s]*(?:\s?(?:\p{Sc}|%|\p{Lu}{2,3}))?$/u.test(text);
 
 /** Numbers and dates are written the way of the browser's language or of the page's. */
 function pageLocales(): string[] {

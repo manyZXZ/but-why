@@ -99,6 +99,15 @@ function barrier(): NoAnswer | null {
   return barred;
 }
 
+/** A script of the app or its map, from the server of this page or another one on this computer. Null: there is none. */
+export async function fetchText(address: string): Promise<string | null> {
+  const { origin, protocol, hostname } = new URL(address);
+  const isHere = origin === location.origin || (/^https?:$/.test(protocol) && /^(?:localhost|127\.0\.0\.1|\[::1\]|.+\.localhost)$/.test(hostname));
+  if (!isHere || barrier()) return null;
+  const answer = await ownFetch(address, { credentials: origin === location.origin ? 'same-origin' : 'omit' });
+  return answer.ok ? answer.text() : null;
+}
+
 /** Asks the collector. Never rejects: whatever goes wrong becomes a `NoAnswer`. */
 export async function ask(name: string, body: unknown): Promise<any> {
   if (barrier()) return barred;

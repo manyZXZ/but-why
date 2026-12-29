@@ -62,10 +62,10 @@ export async function stopTree(child) {
   await gone;
 }
 
-/** Starts an app under the tool. It listens on `PORT`. `command` is the program and its arguments. */
-export async function startApp(command, { cwd = process.cwd(), env = {} } = {}) {
+/** Starts an app under the tool. It listens on `PORT`, or on `port` if it takes that in another way. `command` is the program and its arguments. */
+export async function startApp(command, { cwd = process.cwd(), env = {}, port } = {}) {
   const receiver = await startReceiver();
-  const port = await freePort();
+  port ??= await freePort();
   // Not 127.0.0.1: `next dev` refuses its own socket there, and its pages never come alive.
   const url = `http://localhost:${port}`;
   const output = [];
