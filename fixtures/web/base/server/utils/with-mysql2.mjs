@@ -10,7 +10,7 @@ async function me() {
 async function buy() {
   const [rows] = await pool.execute("SELECT coins FROM users WHERE id = 'u1'"); // READ:buy
   console.log('Buy has read');
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await new Promise((resolve) => setTimeout(resolve, 3000));
   const coins = rows[0].coins - 30;
   await pool.execute("UPDATE users SET coins = ? WHERE id = 'u1'", [coins]); // WRITE:buy
   return { coins };

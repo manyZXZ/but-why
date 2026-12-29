@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { nodeBinary } from '../../scripts/with-node.mjs';
 import { temporary } from '../support/temporary.mjs';
+import { allowed } from '../support/speed.mjs';
 
 const version = '22.15.0';
 const cache = path.resolve('.cache/node');
@@ -15,7 +16,7 @@ const cache = path.resolve('.cache/node');
 const { NODE_TEST_CONTEXT, ...env } = process.env;
 const script = path.resolve('scripts/with-node.mjs');
 const withNode = (args, options) => promisify(execFile)(process.execPath, [script, ...args],
-  { env, timeout: 300_000, ...options });
+  { env, timeout: allowed(300_000), ...options });
 
 test('the program of a version comes from .cache/ and is that version', async () => {
   const binary = await nodeBinary(version);

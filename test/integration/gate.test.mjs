@@ -7,6 +7,7 @@ import { until } from '../support/app.mjs';
 import { prepareExample } from '../support/example.mjs';
 import { visit } from '../support/person.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 import { ended, idsReadBy, nextDev, SETS, startNext, trace } from '../support/trace.mjs';
 
 const range = (count) => Array.from({ length: count }, (_, n) => n);
@@ -20,7 +21,7 @@ after(() => browser?.close());
 
 describe('from the screen to the line of code in next dev', { concurrency: 3 }, () => {
   for (const node of ['22.15.0', '22.24.0', '24.24.0', '26.15.1']) for (const orm of ['drizzle', 'prisma7', 'prisma6']) {
-    test(`${orm}, Node ${node}`, { timeout: 240_000 }, async (t) => {
+    test(`${orm}, Node ${node}`, { timeout: allowed(240_000) }, async (t) => {
       const app = await startNext(orm, node);
       t.after(app.stop);
       const page = await browser.newPage();
@@ -49,7 +50,7 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
   }
 
   for (const node of ['22.24.0', '26.15.1']) {
-    test(`Drizzle that arrives while the server runs, Node ${node}`, { timeout: 240_000 }, async (t) => {
+    test(`Drizzle that arrives while the server runs, Node ${node}`, { timeout: allowed(240_000) }, async (t) => {
       const app = await startNext('drizzle', node);
       t.after(app.stop);
       const queriesOf = async (address, options) => {
@@ -82,7 +83,7 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
   }
 
   for (const node of ['22.15.0', '26.15.1']) {
-    test(`code that is edited while the server runs, Node ${node}`, { timeout: 240_000 }, async (t) => {
+    test(`code that is edited while the server runs, Node ${node}`, { timeout: allowed(240_000) }, async (t) => {
       const app = await startNext('drizzle', node);
       t.after(app.stop);
       const write = async (file, text) => {
@@ -92,7 +93,7 @@ describe('from the screen to the line of code in next dev', { concurrency: 3 }, 
       /** The first answer that has this text comes from a query in the line that has the mark now. */
       const expectLine = async (address, text, file, mark) => {
         let answer;
-        await until(async () => (answer = await app.get(address)).body.includes(text), `${text} at ${address}`, 60_000);
+        await until(async () => (answer = await app.get(address)).body.includes(text), `${text} at ${address}`, allowed(60_000));
         await ended(app.events, [answer.requestId]);
         const sites = app.events.filter((event) => event.t === 'sql' && event.requestId === answer.requestId).map(({ site }) => site);
         assert.deepEqual(sites, [app.site(file, mark)], `${text} at ${address}`);
@@ -146,7 +147,7 @@ describe('Alt on a page that uses params in next dev', { concurrency: 3 }, () =>
   before(async () => { postgres = await startPostgres(); });
   after(() => postgres?.stop());
 
-  for (const [orm, set] of Object.entries(SETS)) test(`Alt, ${orm}, Node 26.15.1`, { timeout: 240_000 }, async (t) => {
+  for (const [orm, set] of Object.entries(SETS)) test(`Alt, ${orm}, Node 26.15.1`, { timeout: allowed(240_000) }, async (t) => {
     const example = await prepareExample(`next/${orm}`, set, postgres);
     t.after(example.stop);
     const app = await example.start(await nextDev(example.folder, '26.15.1'));

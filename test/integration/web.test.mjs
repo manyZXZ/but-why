@@ -14,6 +14,7 @@ import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMysql, startMysql } from '../support/mysql.mjs';
 import { isAlive, processesUnder } from '../support/processes.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
@@ -85,7 +86,7 @@ async function start(t, name, driver, version) {
   const wait = (condition, what) => until(() => {
     if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}`);
     return condition();
-  }, what, 60_000).catch((error) => { throw new Error(`${name}: ${error.message}\n${said.out}\n${said.err}`); });
+  }, what, allowed(60_000)).catch((error) => { throw new Error(`${name}: ${error.message}\n${said.out}\n${said.err}`); });
   await wait(answers, 'the first page');
 
   return {
@@ -106,7 +107,7 @@ async function start(t, name, driver, version) {
   };
 }
 
-/** A tab in a profile of its own. `said`: the warnings and errors in its console. */
+/** A tab in a profile of its own. `said`: the warnings and errors in its console. `state`: what it shows and has asked for, for the message of a step that failed. */
 async function open(t) {
   const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 1000 } });
   t.after(() => context.close());
@@ -116,8 +117,20 @@ async function open(t) {
     // The examples have no icon, and Chrome asks for one.
     if (['warning', 'error'].includes(message.type()) && !message.location().url.endsWith('/favicon.ico')) said.push(`${message.text()} ${message.location().url}`);
   });
-  return { page: await context.newPage(), said };
+  const page = await context.newPage(), asked = [], began = performance.now(), now = () => ((performance.now() - began) / 1000).toFixed(1);
+  page.on('framenavigated', (frame) => asked.push({ about: `${now()} s: the page ${frame.url()}` }));
+  page.on('request', (request) => asked.push({ request, about: `${now()} s: ${request.method()} ${request.url()}`, end: 'no answer yet' }));
+  for (const event of ['requestfinished', 'requestfailed']) page.on(event, (request) => {
+    const one = asked.find((other) => other.request === request);
+    if (one) one.end = `${event.slice(7)} at ${now()} s`;
+  });
+  const state = async () => [`At ${now()} s the page says:`, await page.locator('body').innerText({ timeout: 5_000 }).catch(String), 'The card says:', await page.locator('but-why .card').innerText({ timeout: 1_000 }).catch(() => 'there is none'),
+    ...asked.slice(-40).map(({ about, end = '' }) => `${about} ${end}`), ...said].join('\n');
+  return { page, said, state };
 }
+
+/** Runs one step. When it fails, the message says what the page and the app were doing. */
+const go = (step, shop, page, state) => step(shop, page).catch(async (error) => { throw new Error(`${error.stack}\n${await state()}\n${shop.said()}`); });
 
 /** The first visit of a page can load it twice: Vite prepares the packages that it finds on the way. */
 async function warmUp(shop) {
@@ -173,9 +186,8 @@ async function balance(shop, page) {
   await Promise.all([page.waitForRequest('**/api/buy'), page.getByRole('button', { name: 'Buy' }).click()]);
   await shop.wait(() => shop.output().includes('Buy has read'), 'the read of Buy'); // it waits now
   await page.getByRole('button', { name: 'Daily reward' }).click();
-  // The reward can disappear between two locator retries. Check every frame.
+  // The reward can disappear between two locator retries. Check every frame, and only once.
   await page.waitForFunction(() => document.querySelector('#coins')?.textContent === '180');
-  await shows(coins(page), '180');
   await shows(coins(page), '50');
   assert.deepEqual(await ask(coins(page)), about(shop.users, 'u1', 'coins', { Read, Written: `"Buy", ${await shop.line('WRITE:buy')}`,
     Before: `180, "Daily reward", ${await shop.line('WRITE:daily')}`, causes: [LOST] }));
@@ -278,21 +290,20 @@ function lines(name, driver) {
 
 describe('pages without React', { concurrency: 5 }, () => {
   const cases = { pg: Object.keys(apps), postgres: ['express', 'nuxt'], 'better-sqlite3': ['sveltekit', 'astro'], mysql2: ['express', 'nuxt'] };
-  for (const [driver, names] of Object.entries(cases)) for (const name of names) test(`${name} with ${driver}`, { timeout: 180_000, skip: driver === 'mysql2' && noMysql }, async (t) => {
+  for (const [driver, names] of Object.entries(cases)) for (const name of names) test(`${name} with ${driver}`, { timeout: allowed(180_000), skip: driver === 'mysql2' && noMysql }, async (t) => {
     const shop = await start(t, name, driver);
     await warmUp(shop);
-    const { page, said } = await open(t);
-    for (const step of [balance, list, drawn, edited]) await t.test(step.name, () => step(shop, page));
+    const { page, said, state } = await open(t);
+    for (const step of [balance, list, drawn, edited]) await t.test(step.name, () => go(step, shop, page, state));
     assert.deepEqual([shop.tool(), said], [lines(name, driver), []]);
     await end(shop);
   });
 
-  test('sveltekit on Node 22.15.0, started without npm', { timeout: 180_000 }, async (t) => {
+  test('sveltekit on Node 22.15.0, started without npm', { timeout: allowed(180_000) }, async (t) => {
     const shop = await start(t, 'sveltekit', 'pg', '22.15.0');
     await warmUp(shop);
-    const { page, said } = await open(t);
-    await balance(shop, page);
-    await drawn(shop, page);
+    const { page, said, state } = await open(t);
+    for (const step of [balance, drawn]) await go(step, shop, page, state);
     assert.deepEqual([shop.tool(), said], [lines('sveltekit', 'pg'), []]);
     await end(shop);
   });

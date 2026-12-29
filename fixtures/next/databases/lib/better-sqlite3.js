@@ -10,7 +10,7 @@ function me() {
 async function buy() {
   const user = db.prepare("SELECT coins FROM users WHERE id = 'u1'").get(); // READ:buy
   console.log('Buy has read');
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await new Promise((resolve) => setTimeout(resolve, 3000));
   const coins = user.coins - 30;
   db.prepare("UPDATE users SET coins = ? WHERE id = 'u1'").run(coins); // WRITE:buy
   return { coins };

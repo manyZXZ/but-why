@@ -8,6 +8,7 @@ import { HistoryStore } from '../../dist/collector/store.js';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { startApp, until } from '../support/app.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 let postgres;
 before(async () => { postgres = await startPostgres(); });
@@ -67,7 +68,7 @@ test('Next.js with `pg`: one function for all queries and another on top of it, 
   const change = async (file, edit) => writeFile(path.join(folder, file), edit(await readFile(path.join(folder, file), 'utf8')));
   const answers = async (address, text) => {
     let answer;
-    await until(async () => (answer = await visit(address)).body.includes(text), `${text} at ${address}`, 60_000);
+    await until(async () => (answer = await visit(address)).body.includes(text), `${text} at ${address}`, allowed(60_000));
     return answer;
   };
   await change('lib/db.ts', (text) => `// one line more\n${text}`);

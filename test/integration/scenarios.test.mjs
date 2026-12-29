@@ -7,6 +7,7 @@ import { prepareExample } from '../support/example.mjs';
 import { pages } from '../support/pages.mjs';
 import { visit } from '../support/person.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 const onlyPrisma = pages.filter((one) => one.with === 'Prisma');
 const sets = [
@@ -85,9 +86,9 @@ describe('every page, with npx but-why npm run dev', { concurrency: 2 }, () => {
       // Next.js builds a route when it is asked for first. A person who clicks twice in 1.5 seconds has been there before.
       const routes = (await readdir(path.join(made.folder, 'app/api'), { recursive: true })).filter((file) => path.basename(file) === 'route.ts');
       await Promise.all(routes.map((file) => fetch(`${app.url}/api/${path.dirname(file).replaceAll('\\', '/').replace('[id]', '1')}`, { method: 'OPTIONS' })));
-    }, { timeout: 300_000 });
+    }, { timeout: allowed(300_000) });
 
-    for (const page of chosen) test(`${page.no} ${page.path}`, { timeout: 120_000 }, async (t) => {
+    for (const page of chosen) test(`${page.no} ${page.path}`, { timeout: allowed(120_000) }, async (t) => {
       const result = judge(app, page, await visit(browser, app, page));
       said.get(name).set(page.no, result);
       t.diagnostic(report(result));

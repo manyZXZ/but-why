@@ -14,6 +14,7 @@ import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMongo, startMongo } from '../support/mongo.mjs';
 import { freePort } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
@@ -52,7 +53,7 @@ async function startPanel(set, { watched = true, on = mongo } = {}) {
     const lines = () => output.join('').split(/\r?\n/), says = (text) => until(() => {
       if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}`);
       return lines().some((line) => line.includes(text));
-    }, `"${text}"`, 60_000).catch((error) => { throw new Error(`${error.message}:\n${output.join('')}`); });
+    }, `"${text}"`, allowed(60_000)).catch((error) => { throw new Error(`${error.message}:\n${output.join('')}`); });
     await Promise.all([says('[bot] API is ready'), says('ready in')]);
     /** The place of the line that ends with this mark, somewhere in src/. */
     const files = readdirSync(path.join(folder, 'src'), { recursive: true }).filter((file) => file.endsWith('.ts')).map((file) => `src/${file.replaceAll('\\', '/')}`);
@@ -493,7 +494,7 @@ const healthy = {
   async 'a write from a command of its own, which ends when it is done'(t, app) {
     const page = await open(t, app, '/user?user=u17');
     await shows(page, 'coins', '50');
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli, 'npm', 'run', 'bonus', 'u17'], { cwd: app.folder, env: app.env, timeout: 30_000 });
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli, 'npm', 'run', 'bonus', 'u17'], { cwd: app.folder, env: app.env, timeout: allowed(30_000) });
     assert.ok(stdout.includes('Player 17 has 60 coins'), stdout + stderr);
     await page.reload();
     await shows(page, 'coins', '60');
@@ -547,19 +548,19 @@ const versions = [
 describe('a bot with a web panel, started with npm run dev and concurrently', { concurrency: 2, skip: noMongo }, () => {
   for (const { set, names, pages, isAlone = false } of versions) describe(`${names.join(', ')}${isAlone ? ', a server without a replica set and with a password' : ''}`, { concurrency: 1 }, () => {
     let app;
-    before(async () => { app = await startPanel(set, { on: isAlone ? alone : mongo }); }, { timeout: 300_000 });
+    before(async () => { app = await startPanel(set, { on: isAlone ? alone : mongo }); }, { timeout: allowed(300_000) });
     after(() => app?.stop());
 
-    for (const [name, visit] of Object.entries(pages)) test(name, { timeout: 60_000 }, (t) => visit(t, app));
+    for (const [name, visit] of Object.entries(pages)) test(name, { timeout: allowed(60_000) }, (t) => visit(t, app));
 
-    test('the terminal says what is watched and what to do next', { timeout: 60_000 }, async (t) => {
+    test('the terminal says what is watched and what to do next', { timeout: allowed(60_000) }, async (t) => {
       await open(t, app, '/');
       const own = () => app.lines().filter((line) => line.includes('but-why: '));
       await until(() => own().length >= 3, 'the lines of the tool');
       assert.deepEqual(own(), ['but-why: will watch: MongoDB, Mongoose', `but-why: watching: ${names.join(', ')}`, 'but-why: ready: hold Alt on the page and click a value']);
     });
 
-    if (set === 'mongoose9' && !isAlone) test('the app answers and prints the same as without the tool', { timeout: 60_000 }, async (t) => {
+    if (set === 'mongoose9' && !isAlone) test('the app answers and prints the same as without the tool', { timeout: allowed(60_000) }, async (t) => {
       const bare = await startPanel(set, { watched: false });
       t.after(() => bare.stop());
       const printed = ({ lines }) => lines().filter((line) => line.startsWith('[bot] ') && !line.includes('but-why: '));
@@ -567,7 +568,7 @@ describe('a bot with a web panel, started with npm run dev and concurrently', { 
       assert.deepEqual(printed(app), printed(bare));
     });
 
-    test('Ctrl+C ends the bot, the web side and the tool', { timeout: 60_000 }, async () => {
+    test('Ctrl+C ends the bot, the web side and the tool', { timeout: allowed(60_000) }, async () => {
       await pressCtrlC(app.child);
       await until(() => hasEnded(app.child), 'the end of the command');
       await until(async () => !(await Promise.all([app.port, app.web].map(answers))).some(Boolean), 'the end of both servers');

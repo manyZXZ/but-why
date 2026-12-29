@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { startApp, until } from '../support/app.mjs';
 import { freePort } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 import { temporary } from '../support/temporary.mjs';
 
 // Values that no database gave, in the development servers that people use: the card names the file and the line.
@@ -46,7 +47,7 @@ const cases = [
 ];
 
 describe('values in the code', { concurrency: 3 }, () => {
-  for (const { name, set, command, hand, shows, gives, sum, data, guessed } of cases) test(`${name} (${set})`, { timeout: 120_000 }, async (t) => {
+  for (const { name, set, command, hand, shows, gives, sum, data, guessed } of cases) test(`${name} (${set})`, { timeout: allowed(120_000) }, async (t) => {
     const folder = await makeFixture(`code/${name}`, set), temp = await mkdtemp(path.join(temporary, 'bw-in-code-'));
     let app;
     t.after(async () => {
@@ -56,7 +57,7 @@ describe('values in the code', { concurrency: 3 }, () => {
     const port = await freePort(), url = `http://localhost:${port}`;
     app = await startApp([process.execPath, cli, process.execPath, path.join(folder, command[0]), ...command.slice(1), String(port)],
       { cwd: folder, port, env: { NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8', ASTRO_TELEMETRY_DISABLED: '1', NEXT_TELEMETRY_DISABLED: '1' } });
-    await until(() => fetch(url, { headers: { accept: 'text/html' } }).then(({ ok }) => ok, () => false), `the first page of ${name}`, 60_000);
+    await until(() => fetch(url, { headers: { accept: 'text/html' } }).then(({ ok }) => ok, () => false), `the first page of ${name}`, allowed(60_000));
     const context = await browser.newContext({ locale: 'en-US' }), page = await context.newPage(), said = [];
     page.setDefaultTimeout(10_000);
     t.after(() => context.close());

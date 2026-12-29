@@ -11,7 +11,7 @@ async function me() {
 async function buy() {
   const { rows } = await pool.query("SELECT coins FROM users WHERE id = 'u1'"); // READ:buy
   console.log('Buy has read');
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await new Promise((resolve) => setTimeout(resolve, 3000));
   const coins = rows[0].coins - 30;
   await pool.query("UPDATE users SET coins = $1 WHERE id = 'u1'", [coins]); // WRITE:buy
   return { coins };

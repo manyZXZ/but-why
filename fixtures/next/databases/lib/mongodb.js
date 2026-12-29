@@ -10,7 +10,7 @@ async function me() {
 async function buy() {
   const user = await users.findOne({ _id: 'u1' }); // READ:buy
   console.log('Buy has read');
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await new Promise((resolve) => setTimeout(resolve, 3000));
   const coins = user.coins - 30;
   await users.updateOne({ _id: 'u1' }, { $set: { coins } }); // WRITE:buy
   return { coins };

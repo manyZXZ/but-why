@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { giveProof } from '../../dist/shared/proof.js';
 import { freePort } from './postgres.mjs';
 import { endAll } from './processes.mjs';
+import { allowed } from './speed.mjs';
 
 const register = fileURLToPath(new URL('../../dist/preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
 const fixtures = fileURLToPath(new URL('../fixtures', import.meta.url));
@@ -44,7 +45,7 @@ export async function startReceiver(events = []) {
 export const watchedEnv = ({ url, token }, root) => ({ NODE_OPTIONS: `--require="${register}"`, BUT_WHY_URL: url, BUT_WHY_TOKEN: token,
   BUT_WHY_ROOT: root, BUT_WHY_RUN: randomUUID(), NEXT_TELEMETRY_DISABLED: '1', CHECKPOINT_DISABLE: '1' });
 
-export async function until(condition, what = 'the condition', ms = 20_000) {
+export async function until(condition, what = 'the condition', ms = allowed(20_000)) {
   const end = Date.now() + ms;
   for (;;) {
     const value = await condition();
@@ -91,7 +92,7 @@ export async function startApp(command, { cwd = process.cwd(), env = {}, port } 
     await until(async () => {
       if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}`);
       return answers();
-    }, 'the app', 60_000);
+    }, 'the app', allowed(60_000));
   } catch (error) {
     await stop();
     throw new Error(`${error.message}:\n${output.join('')}`);

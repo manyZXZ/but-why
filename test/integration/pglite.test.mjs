@@ -12,6 +12,7 @@ import { stopTree, watchedEnv } from '../support/app.mjs';
 import { startCollector } from '../support/collector.mjs';
 import { startGate } from '../support/gate.mjs';
 import { freePort } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 // Every write is one that waits for the one before it, but for the first ten with `AT_ONCE`.
 const app = `
@@ -75,7 +76,7 @@ after(async () => {
 for (const library of ['pg', 'Prisma 7']) for (const atOnce of [false, true]) {
   test(`${library} writes to the database of \`prisma dev\`${atOnce ? ', ten at once' : ''}, and the tool stays away from it`, async (t) => {
     const gate = await startGate(t, url), collector = await startCollector(t);
-    const { stdout, stderr } = await promisify(execFile)('node', ['writes.mjs'], { cwd: folder, timeout: 60_000, env: { ...process.env, ...watchedEnv(collector, folder),
+    const { stdout, stderr } = await promisify(execFile)('node', ['writes.mjs'], { cwd: folder, timeout: allowed(60_000), env: { ...process.env, ...watchedEnv(collector, folder),
       DATABASE_URL: Object.assign(new URL(url), { host: `127.0.0.1:${gate.port}` }).href, LIBRARY: library, AT_ONCE: atOnce ? '1' : '' } });
     assert.deepEqual(JSON.parse(stdout), []);
     const { nothing, pglite } = systemTexts().tool;

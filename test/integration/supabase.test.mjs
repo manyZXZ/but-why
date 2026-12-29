@@ -9,6 +9,7 @@ import { makeFixture } from '../../scripts/fixture.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { freePort } from '../support/postgres.mjs';
 import { noPostgrest, startPostgrest } from '../support/postgrest.mjs';
+import { allowed } from '../support/speed.mjs';
 import { temporary } from '../support/temporary.mjs';
 
 // An app without a server of its own: the page asks the database through supabase-js. Here are the real library, the real server behind it, and the whole tool.
@@ -27,7 +28,7 @@ describe('Supabase from the page', { skip: noPostgrest }, () => {
     vite.stderr.setEncoding('utf8').on('data', (text) => { err += text; });
     let out = '';
     vite.stdout.setEncoding('utf8').on('data', (text) => { out += text; });
-    await until(() => out.includes('ready in'), 'Vite', 60_000);
+    await until(() => out.includes('ready in'), 'Vite', allowed(60_000));
   });
   after(async () => {
     await browser?.close();

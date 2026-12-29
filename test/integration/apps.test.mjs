@@ -54,7 +54,7 @@ describe('an app behaves the same with npx but-why in front of its command', { c
       const started = performance.now(), app = await open(example, { tool }), { said, results } = await ownTest(example.folder, app.url);
       const seconds = ((performance.now() - started) / 1000).toFixed(1), lines = () => app.output.join('').match(/^but-why: .*$/gm) ?? [];
       // What is loaded in one moment shares a line, so it comes a second later. The checks below say which one is missing.
-      if (tool) await until(() => watched.every((library) => isNamed(library, lines())), 'the lines', 10_000).catch(() => {});
+      if (tool) await until(() => watched.every((library) => isNamed(library, lines())), 'the lines', allowed(10_000)).catch(() => {});
       await app.stop();
       return { results, seconds, about: `${said}\n${app.output.join('')}`, lines: lines() };
     };

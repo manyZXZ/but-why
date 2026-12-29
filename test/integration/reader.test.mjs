@@ -15,6 +15,7 @@ import { startCollector } from '../support/collector.mjs';
 import { startGate } from '../support/gate.mjs';
 import { FAST_CLOCK, startPooler, waitsUntil } from '../support/pooler.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 let postgres;
 before(async () => { postgres = await startPostgres(); });
@@ -181,7 +182,7 @@ describe('the reader', { concurrency: 3 }, () => {
     };
 
     const runScript = async (env, collector) => promisify(execFile)('node', ['reader-script.mjs'],
-      { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, timeout: 15_000 });
+      { cwd: folder, env: { ...process.env, ...watchedEnv(collector, folder), ...env }, timeout: allowed(15_000) });
 
     test('reads the committed value while the app holds its only connection in a transaction', async (t) => {
       const { name, url } = await database(t);

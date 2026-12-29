@@ -12,6 +12,7 @@ import { makeFixture } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
@@ -62,7 +63,7 @@ async function project(t, server, node = process.execPath) {
     terminal.says = (text, times = 1) => until(() => {
       if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}`);
       return terminal.out.split(text).length > times;
-    }, `"${text}"`, 60_000).catch(withOutput);
+    }, `"${text}"`, allowed(60_000)).catch(withOutput);
     /** What the tool itself wrote, and what the app did. */
     const lines = (own) => terminal.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ') === own);
     terminal.tool = () => lines(true).map((line) => line.slice('but-why: '.length));
@@ -169,7 +170,7 @@ const ready = (server, vite = server) => Promise.all([server.says('API is ready'
 
 describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, () => {
   for (const [name, server, version] of [['Express', 'express'], ['Express on Node 22.15.0', 'express', '22.15.0'], ['Hono', 'hono']]) {
-    test(`${name} with tsx watch`, { timeout: 180_000 }, async (t) => {
+    test(`${name} with tsx watch`, { timeout: allowed(180_000) }, async (t) => {
       const shop = await project(t, server, version && await nodeBinary(version));
       const { context, said } = await newProfile(t);
       const terminal = shop.run(shop.together(shop.node('tsx/dist/cli.mjs', 'watch', 'app.ts'), shop.vite));
@@ -182,7 +183,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
     });
   }
 
-  test('Express, compiled, in a browser that has the page from a run without the tool', { timeout: 180_000 }, async (t) => {
+  test('Express, compiled, in a browser that has the page from a run without the tool', { timeout: allowed(180_000) }, async (t) => {
     const shop = await project(t, 'express');
     const [node, ...tsc] = shop.node('typescript/bin/tsc');
     await promisify(execFile)(node, tsc, { cwd: shop.folder });
@@ -205,7 +206,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
     assert.deepEqual([terminal.tool(), said], [[...watching, ...next], []]);
   });
 
-  test('Fastify with tsx watch, the page and the server in two terminals', { timeout: 180_000 }, async (t) => {
+  test('Fastify with tsx watch, the page and the server in two terminals', { timeout: allowed(180_000) }, async (t) => {
     const shop = await project(t, 'fastify');
     const { context, said } = await newProfile(t);
     const [server, vite] = [shop.run(['npm', 'run', 'dev']), shop.run(shop.vite)];
@@ -217,7 +218,7 @@ describe('a page from Vite, its server behind the proxy', { concurrency: 3 }, ()
     assert.deepEqual([server.tool(), vite.tool(), said], [watching, next, []]);
   });
 
-  test('ts-node on Node 22.24.0 prints the same with and without the tool', { timeout: 180_000 }, async (t) => {
+  test('ts-node on Node 22.24.0 prints the same with and without the tool', { timeout: allowed(180_000) }, async (t) => {
     const shop = await project(t, 'express', await nodeBinary('22.24.0'));
     const start = async (watched) => {
       const terminal = shop.run(shop.node('ts-node/dist/bin.js', 'app.ts'), { watched });
