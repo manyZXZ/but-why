@@ -106,7 +106,11 @@ export async function startApp(command, { cwd = process.cwd(), env = {}, port } 
     url, events: receiver.events, output, site,
     lineOf: (name) => site(entry, name).line,
     async get(address, options) {
-      const response = await fetch(url + address, options);
+      const response = await fetch(url + address, options).catch(async (error) => {
+        await until(() => hasEnded(child), 'its end', 500).catch(() => {});              // an app that has fallen is heard of a moment later
+        const { exitCode, signalCode } = child, state = hasEnded(child) ? `has ended with ${exitCode ?? signalCode}` : 'still runs';
+        throw new Error(`${address} got no answer (${error.cause?.code ?? error.message}). The app ${state} and wrote:\n${output.join('')}`, { cause: error });
+      });
       return { id: new URL(address, 'http://a').searchParams.get('id'), requestId: response.headers.get('x-but-why-request'),
         status: response.status, body: await response.text() };
     },
