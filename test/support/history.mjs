@@ -70,6 +70,7 @@ export function story() {
     },
     requests: (...ids) => ids.map((id) => requests.get(id)),
     secrets: () => [],
+    hasMoreSecrets: () => false,
     reads: (ids) => reads.filter(({ requestId }) => ids.includes(requestId)),
     find(text, locales, ids) {
       const fits = reads.filter(({ value }) => sameValue(text, value, locales)), known = steps.reads(ids);

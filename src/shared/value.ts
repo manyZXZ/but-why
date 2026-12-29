@@ -1,5 +1,5 @@
 import { namesOn } from './docs.js';
-import type { Scalar } from './protocol.js';
+import type { LeftOut, ObjectsEvent, Scalar, SqlEvent, Stored } from './protocol.js';
 
 /** An object that carries the value on screen: found by the page, read by the collector. */
 export interface Evidence { from: 'json' | 'react'; requestId: string | null;
@@ -40,17 +40,20 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
   single: boolean }                                          // the page has the record with the value, but in no list, and no React key names it; or a list around the text has lost it
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
-const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_key|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
-// Anywhere in the name without its separators, which may be in the wrong place: APIkey.
+const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_keys?|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
+// Anywhere in the name without its separators, which may be in the wrong place, APIkey, or not there at all: Postgres makes passhash of passHash.
 const SECRET = new RegExp([
-  /password|passwd|pwd|pwhash|passphrase|passcode|pincode|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
-  /parola|sifre|gizli(?:soru|ceva[pb])|guvenlik(?:sorusu)?ceva[pb]|(?:dogrulama|guvenlik|onay|davet|kurtarma|yenileme|sms|giris|aktivasyon)kod|kredikart/,
+  /password|passwd|pwd|(?:pass|pw|pin|otp|user)hash(?!tag)|hashedpw|passphrase|passcode|pincode|otpcode|sessionid(?!le)|(?<!dis)cardnum|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
+  /parola|sifre|gizli(?:soru|ceva[pb])|guvenlik(?:sorusu)?ceva[pb]|(?:dogrulama|guvenlik|onay|davet|kurtarma|yenileme|sms|giris|aktivasyon|tekkullanimlik)kod|kredikart|(?:gizli|ozel|api|erisim)anahtar(?!kelime)/,
 ].map(({ source }) => source).join('|'));
 const SECRET_WORDS = new RegExp([
-  /(?:^|_)(?:pass|pw|pin|cv[cv]2?|t?otp|jwt|cookies?|sid|session_?id|connection_?string|dsn|iban|(?:card|cc)_?(?:number|no)|kart_?(?:no|numarasi)|hash|salt|nonce|signature|pem|keys?|anahtari?)(?:_|$)/,
-  /(?:^|_)(?:(?:recovery|backup|verification|confirmation|activation|access|invite|reset|login|sms|mfa|2fa|two_?factor|one_?time|door|o?auth|security)_?code|security_?answer|(?:reset|login)_?link)s?(?:_|$)/,
+  /(?:^|_)(?:(?:db|smtp|imap|ftp|ssh|mail|user|admin|root)?pass|pw|pin|cv[cv]2?(?:_?code)?|t?otp|jwt|cookies?|sid|oturum_?id|conn(?:ection)?_?str(?:ing)?|dsn|iban(?:no|number|numarasi)?|(?:card|cc)_?(?:number|no|pan)|kart_?(?:no|numarasi)|hash|salt|nonce|signature|pem|keys?|anahtari?)(?:_|$)/,
+  /(?:^|_)(?:(?:recovery|backup|verification|verify|confirmation|confirm|email|activation|access|invite|reset|login|sms|mfa|2fa|two_?factor|one_?time|door|o?auth|security)_?code|security_?answer|(?:reset|login)_?link)s?(?:_|$)/,
   /(?:^|_)(?:database|db|redis|mongo(?:db)?|amqp|webhook|connection)_?ur[li]s?(?:_|$)/,  // often with a password in it
   /(?:^|_)(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth)[^_]*keys?(?:_|$)/,
+  /(?:^|_)(?:authorization(?:_?(?:header|code))?|bcrypt|argon2(?:id|i|d)?)$/,
+  // In Turkish the token of an access is a `jeton` too, but alone it is the coin of a game.
+  /(?:erisim|yenileme|oturum|api|kimlik|dogrulama|cihaz|sifirlama)_?jeton(?:lar)?[iu]?(?:_|$)/,
   // Tokens in the plural are something to count, unless one of these words comes before them. So is token_count.
   /(?:(?:access|refresh|session|auth|api|device|push|reset)_?tokens|token(?!s(?:_|$)))(?!_?(?:count|used|usage|limit|max|total|left|balance|price)(?:_|$))/,
 ].map(({ source }) => source).join('|'));
@@ -68,8 +71,209 @@ export function isSecret(column: string): boolean {
 /** The same for a field in a document: `settings.token`, but also anything in `passwords`, and the `url` of a `webhook`. */
 export function isSecretPath(path: string): boolean {
   // A number called `tokens` is a count, but a list of that name has tokens in it.
-  const names = namesOn(path.replace(/(token|webhook)s(?=\[)/gi, '$1'));
+  const names = namesOn(path.replace(/(?:(token|webhook|otp|iban|jwt|hash|signature|nonce)e?s|jeton(?:lar[ıi]?)?)(?=\[)/gi, (_, one: string = 'token') => one));
   return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && !HARMLESS.test(name) && isSecret(`${names[i - 1]}_${name}`)));
+}
+
+/** The path of a field that holds this value, for `isSecretPath`. A text under `tokens` is one of them and no count, unless it is a number after all: drivers give those of eight bytes so. */
+export const pathWith = (path: string, value: unknown): string =>
+  (typeof value === 'string' && !/^[\d.,\s-]*$/.test(value) ? path.replace(/(?:tokens|webhooks|jeton(?:lar[ıi]?)?)(?=\.|$)/gi, '$&[#]') : path);
+export const isSecretAt = (path: string, value: unknown): boolean => isSecretPath(pathWith(path, value));
+
+// ---- Secrets in what the history does not take
+
+const MOST_SECRETS = 500, LONGEST_SECRET = 4_000, LONGEST_JSON = 100_000, DEEPEST = 12;
+const ROOM = 5_000, LETTERS = 1_000_000;                     // values, and letters of JSON, under names that say nothing: the app waits
+const SETTING_NAME = /(?:^|\.)(?:key|anahtar)s?(?:\[#\])*$/i;
+const BESIDE_SECRET = /\.(?:name|label|title|type|kind|status|scope|role|device|\w*(?:At|_at|By|_by))s?(?:\[#\])*$/;                   // `tokens[#].name`: what an app keeps beside one
+const asked = new Map<string, boolean>();                    // rows have the same few names again and again
+
+function isSecretName(path: string): boolean {
+  let is = asked.get(path);
+  if (is === undefined) {
+    if (asked.size >= 10_000) asked.clear();
+    asked.set(path, is = isSecretPath(path));
+  }
+  return is;
+}
+
+const looksLikeKey = (text: string): boolean => /^(?=.*\d)(?=.*\p{L})\S{8,}$/u.test(text) && !/^\d{4}-\d\d-\d\d/.test(text);
+
+/** Whether this text or number in a list or in JSON is a secret. `key` alone is the name of a setting, unless it looks like a key; `apiKeys.key` is one. */
+function isSecretIn(path: string, value: string | number | bigint): boolean {
+  const named = typeof value === 'string' ? pathWith(path, value) : path.replaceAll('[#]', ''), outer = named.replace(SETTING_NAME, '');
+  if (BESIDE_SECRET.test(named) && !isSecretName(named.slice(named.lastIndexOf('.') + 1))) return isSecretName(named) && looksLikeKey(String(value));
+  return outer === named ? isSecretName(named) : (outer !== '' && isSecretName(outer)) || looksLikeKey(String(value));
+}
+
+const holdsParts = (value: unknown): value is string => typeof value === 'string' && /^\s*[[{]/.test(value) && value.length <= LONGEST_JSON;
+
+/** What such a text holds: JSON, or `{a,"b c"}` as Postgres writes a list. */
+function partsOf(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return /^\{[^]*\}$/.test(text) ? Array.from(text.slice(1, -1).matchAll(/"((?:[^"\\]|\\[^])*)"|[^{},]+/g), ([all, quoted]) => quoted?.replace(/\\([^])/g, '$1') ?? (all === 'NULL' ? null : all)) : text;
+  }
+}
+
+/**
+ * Lists, JSON and bytes are not kept, but a page can show what is in them. This finds the secrets in there, only so that the card can hide them.
+ * When some are too many or too long, it tells that there are more: then a text that nobody knows may be one of them.
+ */
+export class Secrets {
+  private readonly texts = new Set<string>();
+  private hasMore = false;
+  private room = ROOM;
+  private letters = LETTERS;
+
+  /** `names`: what the database and the code call the column. */
+  add(names: (string | null | undefined)[], value: unknown): void {
+    const secret = names.filter((name) => name && isSecretName(`${name}[#]`));
+    this.look(secret.find((name) => !SETTING_NAME.test(name!)) ?? secret[0] ?? names[0] ?? '', value, 0);
+  }
+
+  /** For the event. `isCut`: there were more rows. */
+  told(isCut = false): LeftOut {
+    return { ...(this.texts.size && { secrets: [...this.texts] }), ...((this.hasMore || (isCut && this.texts.size)) && { moreSecrets: true as const }) };
+  }
+
+  private look(path: string, given: unknown, depth: number): void {
+    if (given === null || given === undefined || typeof given === 'boolean' || typeof given === 'function') return;
+    const isSecret = isSecretName(path), isRead = holdsParts(given) && (isSecret || (this.letters -= given.length) >= 0), value = isRead ? partsOf(given) : given;
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return isSecretIn(path, value) ? this.take(path, String(value)) : undefined;
+    if (ArrayBuffer.isView(value)) return isSecret ? this.bytes(path, Buffer.from(value.buffer, value.byteOffset, value.byteLength)) : undefined;
+    if (Array.isArray(value)) return this.list(`${path}[#]`, value, depth);
+    const kind = Object.getPrototypeOf(value) as object | null;
+    if (kind !== null && Object.getPrototypeOf(kind) !== null) {                     // an object of a class: a date is no secret, and of others nobody knows what the page makes
+      this.hasMore ||= isSecret && Object.prototype.toString.call(value) !== '[object Date]';
+      return;
+    }
+    if (depth >= DEEPEST) return void (this.hasMore ||= isSecret);
+    for (const name of Object.keys(value as object)) {
+      if (this.room-- <= 0 && !isSecret) return;
+      const property = Object.getOwnPropertyDescriptor(value, name)!, inner = path ? `${path}.${name}` : name;
+      if ('value' in property) this.look(inner, property.value, depth + 1);
+      else this.hasMore ||= isSecretName(inner);             // nobody calls a getter of the app twice
+    }
+  }
+
+  private list(path: string, values: unknown[], depth: number): void {
+    const isSecret = isSecretName(path);
+    if (depth >= DEEPEST) return void (this.hasMore ||= isSecret);
+    if (!isSecret && typeof values[0] === 'number') return;  // a vector has thousands of them
+    for (const value of values) {
+      if (this.hasMore && this.texts.size >= MOST_SECRETS) return;
+      if (this.room-- <= 0 && !isSecret) return;
+      this.look(path, value, depth + 1);
+    }
+  }
+
+  /** As a page writes them: in hexadecimal digits, in Base64, or as the text that they are. */
+  private bytes(path: string, bytes: Buffer): void {
+    if (bytes.length * 2 > LONGEST_SECRET) return void (this.hasMore = true);
+    this.take(path, bytes.toString('hex'));
+    this.take(path, bytes.toString('base64').replace(/=+$/, ''));
+    const text = bytes.toString('latin1').replace(/\0+$/, '');                      // MySQL fills a BINARY up
+    if (/^[\x20-\x7e]+$/.test(text)) this.take(path, text);
+  }
+
+  private take(path: string, given: string): void {
+    const text = /^\\x(?:[\da-f]{2})+$/i.test(given) ? given.slice(2) : given;        // bytes, as Postgres writes them
+    // A short number is the one of a row, and one or two letters are in many texts by chance.
+    if (text.length < 3 || (/^\d{3}$/.test(text) && /(?:key|id|anahtar)s?(?:\[#\])*$/i.test(path)) || this.texts.has(text)) return;
+    if (text.length > LONGEST_SECRET || this.texts.size >= MOST_SECRETS) return void (this.hasMore = true);
+    this.texts.add(text);
+    if (/[,;\n]/.test(text)) for (const part of text.split(/[,;\n]/)) if (part.trim().length >= 6) this.take(path, part.trim());                 // a list in one text
+  }
+}
+
+const OMITTED = { omitted: true } as const;
+const originals = new WeakMap<object, { value: unknown; name?: string }>();
+
+/** Stands for a value that is not kept. What it was is known until the event is sent. `name`: what the database calls it, if that is not told otherwise. */
+export function leftOut(value: unknown, name?: string): { omitted: true } {
+  const one = { ...OMITTED };
+  originals.set(one, { value, name });
+  return one;
+}
+
+const originalOf = (value: unknown): { value: unknown; name?: string } | undefined => (typeof value === 'object' && value !== null ? originals.get(value) : undefined);
+
+/** An event with the secrets in what it leaves out. After this nothing holds on to those values. */
+export function withSecrets<T extends SqlEvent | ObjectsEvent>(event: T): T {
+  const secrets = new Secrets();
+  if (event.t === 'objects') {
+    const [args, result] = [{ '': event.args }, { '': event.result }];
+    fromObjects(secrets, args, '', true);
+    fromObjects(secrets, result, '', false);
+    return { ...event, args: args[''], result: result[''], ...secrets.told(event.truncated) };
+  }
+  let names: string[][] | undefined;
+  const params = event.params.map((param, i): Stored => {
+    const original = originalOf(param);
+    if (original || holdsParts(param)) secrets.add((names ??= namesOfParams(event))[i] ?? [], original ? original.value : param);
+    return original ? OMITTED : param;
+  });
+  for (const row of event.rows) for (const [i, value] of row.entries()) {
+    const original = originalOf(value), { name, codeName, from } = event.fields[i] ?? {};
+    if (!original) continue;
+    secrets.add([name, codeName, from?.column], original.value);
+    row[i] = OMITTED;
+  }
+  return { ...event, params, ...secrets.told(event.truncated) };
+}
+
+const WORDS_OF_PRISMA = new Set(['set', 'push', 'equals', 'not', 'in', 'notIn', 'has', 'hasSome', 'hasEvery']);
+
+/** `isAsked`: what the app gave. A text in there may be in no row that comes back. An object inside is a row of another table, so only the name of the field itself counts. */
+function fromObjects(secrets: Secrets, holder: Record<string, unknown> | unknown[], path: string, isAsked: boolean): void {
+  for (const [name, value] of Object.entries(holder)) {
+    if (isAsked && (name === 'orderBy' || name === 'mode')) continue;
+    const at = Array.isArray(holder) ? `${path}[#]` : isAsked && WORDS_OF_PRISMA.has(name) ? path : name, original = originalOf(value);
+    if (original) {
+      secrets.add([at, original.name], original.value);
+      (holder as Record<string, unknown>)[name] = OMITTED;
+    } else if (typeof value === 'object' && value !== null) fromObjects(secrets, value as Record<string, unknown>, at, isAsked);
+    else if (isAsked) secrets.add([at], value);
+  }
+}
+
+const IN_QUOTES = /'(?:[^']|'')*'/, WITH_BACKSLASH = /'(?:[^'\\]|''|\\[^])*'/;
+const partsOfSql = [IN_QUOTES, WITH_BACKSLASH].map(({ source }) => new RegExp(`${source}|--[^\\n]*|/\\*[^]*?\\*/|["\`]([^"\`]+)["\`]|[$?](\\d+)|(\\?)|[:@$]([\\p{L}_][\\p{L}\\p{N}_$]*)|([\\p{L}_][\\p{L}\\p{N}_$]*)|[(),=]`, 'gu'));
+
+/** What the columns are called that each parameter is for: `codes = $2`, or its place in an `insert`. A name that is not found only hides less. */
+export function namesOfParams({ text, dialect, names: given = [], params }: Pick<SqlEvent, 'text' | 'dialect' | 'names' | 'params'>): string[][] {
+  const all: string[][] = params.map((_, i) => (given[i] ? [given[i]] : []));
+  if (text.length > LONGEST_JSON) return all;
+  let last = '', column: string | null = null, columnDepth = 0, depth = 0, count = 0;
+  let columns: string[] = [], place = -1, reads: 'columns' | 'values' | null = null, readDepth = 0;
+  for (const [sign, quoted, number, mark, named, word] of text.matchAll(partsOfSql[dialect === 'mysql' ? 1 : 0]!)) {
+    const name = quoted ?? word;
+    if (name !== undefined) {
+      if (reads === 'columns' && depth > readDepth) columns.push(name);
+      const lower = quoted === undefined ? name.toLowerCase() : '';
+      if (lower === 'into') [reads, readDepth, columns] = ['columns', depth, []];
+      else if (lower === 'values' || lower === 'unnest') [reads, readDepth, place] = ['values', depth, 0];
+      else if (lower === 'in' || lower === 'like' || lower === 'ilike') [column, columnDepth] = [last, depth];
+      else if (/^(?:and|or|where|set|returning|from|limit|offset|select)$/.test(lower)) column = null;
+      last = name;
+    } else if (sign === '(') {
+      if (++depth === readDepth + 1 && reads === 'values') place = 0;
+    } else if (sign === ')') {
+      if (--depth === readDepth && reads === 'columns') reads = null;
+      if (depth < columnDepth) column = null;
+    } else if (sign === ',') {
+      if (reads === 'values' && depth === readDepth + 1) place++;
+      if (depth <= columnDepth) column = null;
+    } else if (sign === '=') [column, columnDepth] = [last, depth];
+    else if (number !== undefined || mark || named !== undefined) {
+      const at = named !== undefined ? given.indexOf(named) : mark ? count++ : Number(number) - 1;
+      const found = column ?? (reads === 'values' && depth > readDepth ? columns[place] : undefined);
+      if (found) all[at]?.push(found);
+    }
+  }
+  return all;
 }
 
 /** What a text on screen can mean. */

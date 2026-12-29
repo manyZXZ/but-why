@@ -295,3 +295,19 @@ test('what a filter asks for beside a secret stays readable', async () => {
   const keys = await bot().ask('page', `GET ${LINK}`).find('page', 6, [], { asked: [doc({ 'apiKeys.key': TOKEN })] }).card('404', { ids: ['page'], page: LINK });
   assert.equal(keys.page, '/invite/•••');
 });
+
+test('of other documents no long number goes to the AI, also when it is stored as one', async () => {
+  const { prompt } = await bot().ask('page', 'GET /api/guilds').find('page', 6, [guild({ phone: 5321234567, account: { is: 'long', as: '9007199254740993' } })]).answer('page')
+    .card('77', { ids: ['page'], evidence: [json('page', 'total', { total: 77 })] });
+  assert.match(prompt, /phone = …/);
+  assert.match(prompt, /account = …/);
+  assert.match(prompt, /coins = 50/);
+  assert.doesNotMatch(prompt, /5321234567|9007199254740993/);
+});
+
+test('a secret that the driver leaves out of a document, as bytes: what has no source is hidden', async () => {
+  const cardOf = (more, text = 'q83vASNFZ4k=') => bot().ask('page', 'GET /api/guild').find('page', 6, [guild(more)]).answer('page').card(text, { ids: ['page'], evidence: [] });
+  assert.match((await cardOf({ auth: { passwordHash: { omitted: true } } })).prompt, /^Value on screen: ••• /m);
+  assert.match((await cardOf({ keys: [{ apiKey: { omitted: true } }] })).prompt, /^Value on screen: ••• /m);
+  assert.match((await cardOf({ picture: { omitted: true } })).prompt, /^Value on screen: q83vASNFZ4k= /m);
+});

@@ -125,6 +125,16 @@ test('a 5,000 character text is omitted, the row is not cut', async () => {
   assert.equal(e.truncated, false);
 });
 
+test('secrets in lists, JSON and bytes are told beside the rows, all other values that are left out are not', async () => {
+  await db.sql(`create table safes (id int primary key, recovery_codes text[], backup_codes jsonb, api_keys varchar(20)[], config json, token_hash bytea, tags text[], token_age interval);
+      insert into safes values (1, '{K7P2-1111,"Q9X4 2222"}', '["B1-SECRET"]', '{key-one-1}', '{"host":"mail.x","password":"horse-1"}', '\\xab01', '{red,blue}', '1 day')`);
+  const { sql: [wrote, read], body } = await visit('/secrets');
+  assert.ok(body.includes('Q9X4 2222'));
+  assert.deepEqual([wrote.params, wrote.secrets, wrote.moreSecrets], [[2, { omitted: true }, '["WRIT-2222"]', { omitted: true }], ['WRIT-1111', 'WRIT-2222'], undefined]);
+  assert.deepEqual(read.rows[0], [1, ...Array(7).fill({ omitted: true })]);
+  assert.deepEqual([read.secrets, read.moreSecrets], [['K7P2-1111', 'Q9X4 2222', 'B1-SECRET', 'key-one-1', 'horse-1', 'ab01', 'qwE', 'WRIT-1111', 'WRIT-2222'], undefined]);
+});
+
 test('at always grows inside a process, also within one millisecond', async () => {
   const { sql } = await visit('/at-once');
   assert.equal(sql.length, 50);

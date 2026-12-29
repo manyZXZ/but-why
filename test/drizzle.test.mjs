@@ -183,6 +183,13 @@ test('a text of 5,000 characters is omitted, and JSON that is a text', async () 
   assert.deepEqual([result[0].bio, result[0].settings, truncated], [{ omitted: true }, { omitted: true }, false]);
 });
 
+test('a secret in the JSON of a relational query is told beside its rows', async () => {
+  await postgres.sql(`update users set settings = '{"theme": "dark", "smtp": {"password": "horse-1"}}' where user_id = 'u23'`);
+  const { sql, objects: [event] } = await visit('relational', 'u23');
+  assert.deepEqual([event.result[0].settings, event.secrets, sql[0].secrets], [{ omitted: true }, ['horse-1'], ['horse-1']]);
+  assert.ok(!JSON.stringify([event.result, sql[0].rows]).includes('horse-1'));
+});
+
 test('a second schema for the same database joins the first, and is sent once', async () => {
   const sent = () => app.events.filter((e) => e.t === 'models');
   const [first] = sent();

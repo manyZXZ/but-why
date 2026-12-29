@@ -5,7 +5,8 @@ import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, Ta
 import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, hasHistory, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
-import { isSecret, isSecretPath, sameValue, type Shown } from '../shared/value.js';
+import { isSecret, isSecretAt, isSecretPath, pathWith, sameValue, Secrets, type Shown } from '../shared/value.js';
+import { isSecretWord } from './cells.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import { Timeline } from './past.js';
@@ -94,13 +95,30 @@ const OF_DISCORD = /(?<![\w-])[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{27}|discord(?:a
 const KEY = new RegExp([/(?<![\p{L}\p{N}])(?:[rs]k[_-](?:(?:live|test|proj|ant)[_-]|(?=[\w-]*\d))|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA(?=[\dA-Z]{12})|AIza|eyJ)[\w.-]{8}/u,
   /(?:[rs]k[_-](?:live|test|proj|ant)[_-]|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA|AIza)(?=[\w-]*\d)[\w.-]{8}|eyJ(?:hbGci|0eXAi|raWQi)/u, OF_DISCORD].map(({ source }) => source).join('|'), 'u');
 const KEYS = new RegExp(`(?:${KEY.source})[\\w.-]*`, 'gu');
-const PASSWORD_IN_ADDRESS = /(?<=:\/\/[^\s:/@]*:)[^\s/@]+(?=@)/g;
-const isKey = (value: Scalar): boolean => typeof value === 'string' && KEY.test(value);
+/** Others with a beginning that a name in code may have too, so all of the form counts: npm, Hugging Face, SendGrid, Shopify, Slack, AWS, Google, DigitalOcean, PyPI, a bot of Telegram. Then hashes of passwords, and a private key, which may be cut. */
+const FULL_KEY = new RegExp([/(?:npm|hf)_[A-Za-z\d]{30,}|SG\.[\w-]{16,}\.[\w-]{16,}|shp(?:at|ca|pa|ss)_[\dA-Fa-f]{32}|xapp-\d-[\w-]{8,}|(?<![\p{L}\p{N}])ASIA[\dA-Z]{16}|ya29\.[\w-]{10,}|GOCSPX-[\w-]{10,}|do[opr]_v1_[\da-f]{32,}|pypi-AgE[\w-]{16,}/u,
+  /(?<!\d)\d{8,10}:[\w-]{35}(?![\w-])|hooks\.slack\.com\/(?:services|workflows|triggers)\/[\w/-]{8,}/u,
+  /\$2[abxy]?\$\d\d\$[./\w]{20,}|\$(?:argon2\w*|scrypt|pbkdf2[\w-]*|[1567y])\$[\w./+=,$-]{16,}|pbkdf2_sha\d+\$\d+\$[^\s"']+/u,
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[^]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^]*)/u].map(({ source }) => source).join('|'), 'u');
+const FULL_KEYS = new RegExp(FULL_KEY.source, 'gu');
+const isKey = (value: Scalar): boolean => typeof value === 'string' && (KEY.test(value) || FULL_KEY.test(value));
+/** `?password=…` in an address, `Password=…;` in the settings of a connection. */
+const NAMED = /(?<![\p{L}\p{N}_.-])((?:--?)?([\p{L}_][\p{L}\p{N}_.-]*)=)("[^"]*"|'[^']*'|[^\s&;,"'<>()]+)/gu;
+const OF_BEARER = /(?<=\bBearer\s+)(?=[\w.~+/-]*\d)[\w.~+/-]{8,}=*/gi;
+const OF_DATABASE = /^(?:postgres(?:ql)?|mysqlx?|mariadb|mongodb(?:\+srv)?|rediss?|valkeys?|amqps?|smtps?|sqlserver|mssql)$/i;
+/** The password in an address. It can hold a / and an @ that should have been written as %2F and %40, and then an error quotes the address. `localhost:3000/u/ada@x.y` has a port there. */
+const withoutPasswords = (text: string): string => text.replace(/(?<![\w+.-])([\w+.-]*)(:\/\/[^\s:/]*:)(\S{1,300})(?=@)/g, (_, scheme: string, user: string, password: string) =>
+  scheme + user + (/^\d{1,5}[/?#]/.test(password) && !OF_DATABASE.test(scheme) ? withoutPasswords(`${password}@`).slice(0, -1) : HIDDEN));
+/** A text without what is a secret by its form or by the name right before it. */
+const withoutKeys = (text: string): string => withoutPasswords(text.replace(FULL_KEYS, HIDDEN)).replace(KEYS, HIDDEN).replace(OF_BEARER, HIDDEN)
+  .replace(NAMED, (all, start: string, name: string) => (isSecretWord(name) ? start + HIDDEN : all));
 /** Letters and digits in turns, as in a token. In the name of a page they stand in words of their own. */
 const isRandom = (part: string, turns = 3, length = 16): boolean => part.length >= length && (part.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= turns;
 /** How the page shortens the words beside a value. */
 const asLabel = (text: string): string => text.replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})?!.%]+$/gu, '');
 
+/** What a page counts, also with a currency. */
+const SMALL_NUMBER = /^\p{Sc}?\s?[+-]?\d{1,3}(?:[.,]\d\d?)?\s?(?:\p{Sc}|%)?$/u;
 const WORD = '[\\p{L}\\p{N}_-]';
 const literally = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 /** Only its letters and digits: what is not in here is not in the text, however it is written. */
@@ -158,7 +176,7 @@ const NAMES_OF = new Set(['id', 'run', 'tab', 'requestId', 'clickId', 'method', 
 const isSite = (part: object): part is Site => 'file' in part && 'line' in part && typeof part.line === 'number';
 
 /** What the card is made of, besides the reads: `like` is a read of the cell that `writes` and `now` belong to. */
-interface Met { secrets: string[]; like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; texts: (string | null)[]; evidence?: Shown['evidence'] }
+interface Met { secrets: string[]; moreSecrets: boolean; like?: CellRead | null; writes?: CellWrite[]; now?: Now | null; tableWrites?: TableWrite[]; addresses: string[]; texts: (string | null)[]; evidence?: Shown['evidence'] }
 
 /** Knows from the start which secrets the page and the requests on the card have met. Takes them out of everything that goes to the page or into the text for the AI: `everywhere` leads every string through `hide`. */
 class Mask {
@@ -170,8 +188,10 @@ class Mask {
   private readonly secretColumns = new Map<string, boolean>();
   private readonly tablesOfKeys = new Map<string, boolean>();
   private readonly hasReadKeys: boolean;
+  private hasMore: boolean;                                  // secrets that the history does not know
 
-  constructor(reads: CellRead[], { secrets, like = null, writes = [], now = null, tableWrites = [], addresses, texts, evidence = [] }: Met) {
+  constructor(reads: CellRead[], { secrets, moreSecrets, like = null, writes = [], now = null, tableWrites = [], addresses, texts, evidence = [] }: Met) {
+    this.hasMore = moreSecrets;
     this.hasReadKeys = reads.some(({ cell }) => this.holdsKeys(cell)) || tableWrites.some(({ table }) => table && this.holdsKeys(table));
     for (const { cell } of reads) if (isValueColumn(cell.column) || Object.keys(cell.key ?? {}).some(isValueColumn)) this.settings.add(groupOf(cell));
     for (const read of reads) {
@@ -187,18 +207,30 @@ class Mask {
     for (const secret of secrets) learn('', secret);
     const learnKey = (table: TableName, key: RowKey | null, names?: Record<string, string>): void =>
       Object.entries(key ?? {}).forEach(([column, value]) => { if (this.isSecretKey(table, column, value, names)) learn(column, value); });
-    const learnIf = (isHidden: boolean, { column }: Cell, value: Scalar, stored?: string | null): void => { if (isHidden && typeof value !== 'boolean') learn(column, value, stored); };
+    // A column of text can hold a list, or JSON with a password in it.
+    const learnParts = ({ column }: Cell, codeName: string, isHidden: boolean, value: Scalar): void => {
+      if (typeof value !== 'string' || !(/^\s*[[{]/.test(value) || (isHidden && /[,;\n]/.test(value)))) return;
+      const parts = new Secrets();
+      parts.add([column, codeName], value);
+      const { secrets: found = [], moreSecrets: hasMore = false } = parts.told();
+      learn('', ...found);
+      this.hasMore ||= hasMore;
+    };
+    const learnIf = (isHidden: boolean, { cell, codeName }: CellRead, value: Scalar, stored?: string | null): void => {
+      if (isHidden && typeof value !== 'boolean') learn(cell.column, value, stored);
+      learnParts(cell, codeName, isHidden, value);
+    };
     for (const read of reads) {
       learnKey(read.cell, read.cell.key, read.keyNames);
-      learnIf(this.isHidden(read, read.value), read.cell, read.value, read.stored);
+      learnIf(this.isHidden(read, read.value), read, read.value, read.stored);
     }
-    if (like) for (const { value, stored } of writes) if (value !== undefined) learnIf(this.isHidden(like, value), like.cell, value, stored);
-    if (like && now && 'stored' in now && typeof like.value !== 'boolean') learnIf(this.isHiddenNow(like, now), like.cell, now.stored);
+    if (like) for (const { value, stored } of writes) if (value !== undefined) learnIf(this.isHidden(like, value), like, value, stored);
+    if (like && now && 'stored' in now && typeof like.value !== 'boolean') learnIf(this.isHiddenNow(like, now), like, now.stored);
     for (const { table, key } of tableWrites) if (table) learnKey(table, key);
     // Only WHERE may have seen the token that opens a page. The id of a row looks the same, but was read. In a label it may be cut.
     this.wasRead = (part) => reads.some(({ cell, value }) => [value, ...Object.values(cell.key ?? {})].some((text) => typeof text === 'string' && text.startsWith(part)));
     for (const part of [...addresses.flatMap((address) => address.split('/')).map(decoded), ...texts.flatMap((text) => asLabel(text ?? '').split(' ')).map(asLabel)]) {
-      if (isKey(part) || (isRandom(part) && !this.wasRead(part))) learn('', part);
+      if (isKey(part) || ((isRandom(part) || (this.hasMore && isRandom(part, 1, LONG))) && !this.wasRead(part))) learn('', part);
     }
     // The code may have opened a key that the database keeps closed, or got it from another service.
     for (const { siblings, outer } of evidence) for (const [name, value] of Object.entries(siblings)) {
@@ -207,9 +239,10 @@ class Mask {
     this.forms = [...this.secrets].sort((a, b) => b.length - a.length).flatMap(formsOf);
   }
 
-  private isSecretColumn(column: string): boolean {
-    let secret = this.secretColumns.get(column);
-    if (secret === undefined) this.secretColumns.set(column, secret = isSecretPath(column));
+  private isSecretColumn(column: string, value: Scalar): boolean {
+    const path = pathWith(column, value);
+    let secret = this.secretColumns.get(path);
+    if (secret === undefined) this.secretColumns.set(path, secret = isSecretPath(path));
     return secret;
   }
 
@@ -221,12 +254,12 @@ class Mask {
 
   /** `names`: what the database and the code call the column. The name of a setting stands in a column called `key`, and is no key itself. */
   private isSecretValue(table: TableName, names: string[], value: Scalar): boolean {
-    return isKey(value) || (names.some((name) => this.isSecretColumn(name)) && (this.holdsKeys(table) || !isName(names, value, this.settings.has(groupOf(table)))));
+    return isKey(value) || (names.some((name) => this.isSecretColumn(name, value)) && (this.holdsKeys(table) || !isName(names, value, this.settings.has(groupOf(table)))));
   }
 
   /** The same for a field of an object on the page. Nobody knows its table: if the page read one of keys, this may be a row of it. */
   private isNamedSecret(name: string, value: Scalar, siblings: Record<string, Scalar>, outer: Shown['evidence'][number]['outer'] = []): boolean {
-    return isSecretPath([...outer.map(({ key }) => key).reverse(), name].join('.')) && (this.hasReadKeys || !Object.keys(siblings).some(isValueColumn) || !isName([name], value, true));
+    return isSecretAt([...outer.map(({ key }) => key).reverse(), name].join('.'), value) && (this.hasReadKeys || !Object.keys(siblings).some(isValueColumn) || !isName([name], value, true));
   }
 
   private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
@@ -285,7 +318,7 @@ class Mask {
     const unchanged = request.tableWrites.filter(({ rows }) => rows === 0);
     return { ...request, path: withoutQuery(request.path), label: request.clickId === null ? null : request.label,
       queries: request.queries.filter((site) => site !== null).slice(-1), tableWrites: ends(unchanged, ({ site, zeroIsFine }) => [site, zeroIsFine]).map((write) => this.tableWrite(write)),
-      errors: ends(request.errors, ({ site, code, write }) => [site, code, write]).map((error) => ({ ...error, message: oneLine(this.hide(reasonIn(error))) })) };
+      errors: ends(request.errors, ({ site, code, write }) => [site, code, write]).map((error) => ({ ...error, message: oneLine(this.hide(reasonIn({ ...error, message: this.hide(error.message) }))) })) };          // twice: its last line can be the end of a key
   }
 
   source(source: Source, text: string): Source {
@@ -304,7 +337,7 @@ class Mask {
   /** The value on screen, before it is cut. Without a single source it is a secret if it has the name or the value of one. */
   text({ text, locales, evidence }: Shown, source: Source): string {
     if ('read' in source) return this.isHidden(source.read, source.read.value) ? HIDDEN : this.hide(text, true);
-    const isSecretItself = isKey(text) || evidence.some((object) => this.isNamedSecret(object.key, text, object.siblings, object.outer) || this.isBesideSecret(object)) || ('key' in source && isSecret(source.key))
+    const isSecretItself = (this.hasMore && !('reads' in source) && !SMALL_NUMBER.test(text)) || isKey(text) || evidence.some((object) => this.isNamedSecret(object.key, text, object.siblings, object.outer) || this.isBesideSecret(object)) || ('key' in source && isSecret(source.key))
       || [...this.secrets].some((secret) => sameValue(text, secret, locales));
     return isSecretItself ? HIDDEN : this.hide(text);
   }
@@ -312,7 +345,7 @@ class Mask {
   /** The one place that takes secrets out of a text. Before anything cuts it: nobody recognizes half of a secret. */
   private hide(text: string, isCell = false, forms = this.forms): string {
     const letters = lettersOf(text);
-    return forms.reduce((left, form) => (letters.includes(form.letters) ? form.hideIn(left, isCell) : left), text.replace(KEYS, HIDDEN).replace(PASSWORD_IN_ADDRESS, HIDDEN));
+    return forms.reduce((left, form) => (letters.includes(form.letters) ? form.hideIn(left, isCell) : left), withoutKeys(text));
   }
 
   /** Every part of an address by itself: it may be written as %2B. */
@@ -322,6 +355,7 @@ class Mask {
 
   /** The page cuts a label, maybe in the middle of a secret. */
   private label(label: string): string {
+    if (this.hasMore) return HIDDEN;                         // it may be one that nobody knows
     const text = this.hide(label), end = text.replace(/[^\p{L}\p{N}]+$/u, ''), isCut = label.length >= CUT - 1;         // a space at the cut is gone
     const known = Math.max(0, ...this.forms.map((form) => form.startAtEnd(end))), last = /\S*$/.exec(end)![0];
     const hidden = known >= (isCut ? 1 : LONG) ? known : isCut && isRandom(last, 1, LONG) && !this.wasRead(last) ? last.length : 0;
@@ -447,7 +481,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
   const lost = facts.diagnoses.flatMap((diagnosis) => (diagnosis.kind === 'lost-update' ? [diagnosis.winner, diagnosis.overwritten] : []));
   const ids = [...requestIds, ...requests.map(({ id }) => id)];
   const reads = [...store.reads(ids), ...(facts.before && !('how' in facts.before) ? [facts.before] : []), ...('read' in source ? [source.read] : 'reads' in source ? source.reads : source.place ? [source.place] : [])];
-  const mask = new Mask(reads, { secrets: store.secrets(ids), like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
+  const mask = new Mask(reads, { secrets: store.secrets(ids), moreSecrets: store.hasMoreSecrets(ids), like, writes: [...writes, ...lost], now: facts.now, tableWrites: [...requests.flatMap(({ tableWrites }) => tableWrites), ...(suspect ? [suspect] : [])],
     addresses: [withoutQuery(page), ...requests.map(({ path }) => withoutQuery(path))], texts: [label, ...requests.flatMap((request) => [request.label, ...request.errors.map(typedIn)])], evidence: shown.evidence });
   const text = oneLine(mask.text(shown, source));
   const card: Card = { ...facts, page: withoutQuery(page), label, source: mask.source(source, text), read: facts.read && mask.read(facts.read), now: mask.now(facts.now, like),
@@ -476,7 +510,7 @@ export async function actionCardFor(sources: Sources, sameClick: RequestInfo[], 
   const { all, told } = inTurn(sent, found?.request), shown = all.slice(0, MOST_REQUESTS);
   if (!shown.length) return null;
   const ids = [...requestIds, ...sameClick.map(({ id }) => id)];
-  const mask = new Mask(sources.store.reads(ids), { secrets: sources.store.secrets(ids), tableWrites: all.flatMap(({ tableWrites }) => tableWrites),
+  const mask = new Mask(sources.store.reads(ids), { secrets: sources.store.secrets(ids), moreSecrets: sources.store.hasMoreSecrets(ids), tableWrites: all.flatMap(({ tableWrites }) => tableWrites),
     addresses: [...(page === null ? [] : [page]), ...all.map(({ path }) => path)].map(withoutQuery), texts: all.flatMap(({ label, errors }) => [label, ...errors.map(typedIn)]) });
   const [request, ...others] = shown.map((one) => mask.request(one)) as [RequestInfo, ...RequestInfo[]];
   const changedFiles = await findChanged(shown.flatMap(({ id, at, rolledBack, errors, tableWrites, wrote }) =>

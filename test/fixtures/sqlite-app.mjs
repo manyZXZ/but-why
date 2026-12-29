@@ -107,6 +107,12 @@ const paths = {
     for (const _row of db.prepare(text).iterate('x')) read++;
     return [db.prepare(text).all('y'.repeat(2_001)).length, read];
   },
+  '/secrets': () => {
+    db.exec('create table safes (id integer primary key, recovery_codes text, token_hash blob, data blob, private_key text)');
+    db.prepare('insert into safes values (1, ?, ?, ?, null)').run('["K7P2-1111"]', Buffer.from('ab01', 'hex'), Buffer.from('some data'));
+    db.prepare('update safes set private_key = :key, token_hash = :hash').run({ key: 'k'.repeat(5_000), hash: Buffer.from('ab02', 'hex') });
+    return [db.prepare('select id, token_hash, data from safes').all().length, [...db.prepare('select id, private_key from safes').iterate()].length];
+  },
   '/changed': () => {
     const all = db.prepare('select * from parts');
     db.prepare('insert into parts (id) values (null)').run();

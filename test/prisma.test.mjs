@@ -1,7 +1,8 @@
 // The shapes in which Prisma 5, 6 and 7 print an error, some shortened. test/integration/prisma.test.mjs has the real errors.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { reasonOf } from '../dist/preload/prisma.js';
+import { plain, reasonOf } from '../dist/preload/prisma.js';
+import { withSecrets } from '../dist/shared/value.js';
 
 const inCode = (call) => `
 Invalid \`prisma.user.create()\` invocation in
@@ -71,4 +72,17 @@ test('the reason of an error: Prisma prints a call with 100,000 rows', () => {
   const rows = `            {\n              name: "hunter22"\n            },\n`.repeat(100_000);
   const message = inCode(`{\n         data: [\n${rows}         ]\n       })\n\nArgument \`email\` is missing.`);
   assert.equal(reasonOf({ message }), 'Argument `email` is missing.');
+});
+
+test('secrets in lists, JSON and bytes are told beside what is sent of a call, all other values that are left out are not', () => {
+  const field = (name, type, dbName = null, kind = 'scalar') => ({ name, type, dbName, kind }), omitted = { omitted: true };
+  const models = { User: { fields: [field('id', 'Int'), field('codes', 'String', 'recovery_codes'), field('loginCodes', 'String'), field('tags', 'String'), field('config', 'Json'), field('tokenHash', 'Bytes'), field('apiKeys', 'ApiKey', null, 'object')] },
+    ApiKey: { fields: [field('id', 'Int'), field('value', 'String'), field('scopes', 'String')] } };
+  const told = (args, result) => withSecrets({ t: 'objects', args: plain(args, 'User', models, 'arguments').data, result: plain(result, 'User', models, 'row').data, truncated: false });
+  const row = { id: 1, codes: ['K7P2-1111'], tags: ['red'], config: { host: 'mail.x', password: 'horse-1' }, tokenHash: new Uint8Array([0xab, 1]), apiKeys: [{ id: 1, value: 'x', scopes: ['read'] }] };
+  const read = told({ where: { id: 1 } }, row);
+  assert.deepEqual(read.result, { ...row, codes: omitted, tags: omitted, config: omitted, tokenHash: omitted, apiKeys: [{ id: 1, value: 'x', scopes: omitted }] });
+  assert.deepEqual(read.secrets, ['K7P2-1111', 'horse-1', 'ab01', 'qwE']);
+  const wrote = told({ data: { id: 1, loginCodes: { set: ['WRIT-1111'] }, tags: { push: 'sent' }, config: { smtp: { password: 'WRIT-2222' } } }, select: { id: true, tokenHash: true } }, { id: 1 });
+  assert.deepEqual([wrote.secrets, wrote.moreSecrets], [['WRIT-1111', 'WRIT-2222'], undefined]);
 });
