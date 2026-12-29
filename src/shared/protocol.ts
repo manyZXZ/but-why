@@ -51,7 +51,9 @@ export type Models = Record<string, { schema: string | null; table: string;
 
 /** Where a column of a result comes from. schema null: the first one on the search path that has the table. */
 export interface ColumnName { schema: string | null; table: string; column: string }
-export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
+/** What the rows leave out can hold secrets that a page shows. They are told beside the rows, only to hide them. moreSecrets: others are too many or too long. */
+export interface LeftOut { secrets?: string[]; moreSecrets?: true }
+export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
@@ -60,7 +62,7 @@ export interface SqlEvent extends Seen { t: 'sql'; via: 'drizzle' | null; db: st
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
-export interface ObjectsEvent extends Seen { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
+export interface ObjectsEvent extends Seen, LeftOut { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
   stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
 export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent

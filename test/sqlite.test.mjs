@@ -122,6 +122,13 @@ test('10,000 rows: 200 are kept, and long texts are left out', async () => {
   assert.deepEqual([all.rows.length, all.rows[0], all.truncated, all.rowCount], [200, [1, { omitted: true }], true, 10_000]);
 });
 
+test('secrets in bytes and long texts are told beside the rows, all other values that are left out are not', async () => {
+  const { body, sql } = await visit('/secrets'), told = sql.filter(({ text }) => /^(?:update|select)/.test(text)).map(({ rows, params, secrets, moreSecrets }) => ({ rows, params, secrets, moreSecrets })), omitted = { omitted: true };
+  assert.deepEqual(body, [1, 1]);
+  assert.deepEqual(told, [{ rows: [], params: [omitted, omitted], secrets: ['ab02', 'qwI'], moreSecrets: true }, { rows: [[1, omitted, omitted]], params: [], secrets: ['ab02', 'qwI'], moreSecrets: undefined },
+    { rows: [[1, omitted]], params: [], secrets: undefined, moreSecrets: true }]);
+});
+
 test('a database behind a proxy', async () => {
   const { sql } = await visit('/lazy');
   assert.deepEqual(sql.map(({ site, db }) => [site.line, db]), [[app.lineOf('lazy'), ways.sql[0].db]]);

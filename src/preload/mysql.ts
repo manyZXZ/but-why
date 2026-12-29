@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { errorMonitor, type EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
 import type { SqlEvent, Stored } from '../shared/protocol.js';
+import { leftOut, withSecrets } from '../shared/value.js';
 import { bindContext, current, goOnIn, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
@@ -210,7 +211,7 @@ function sent(connection: Connection, { sql, values, namedPlaceholders }: Named,
     if (isPrepared) return { text: options.sql, params: Array.isArray(options.values) ? options.values.map((value) => bound(value, timezone)) : [] };
     return { text: connection.format(options.sql, options.values), params };
   } catch {
-    return { text: sql, params: [{ omitted: true }] };       // too many of them, or the library refuses them and will tell the app
+    return { text: sql, params: [leftOut(values)] };              // too many of them, or the library refuses them and will tell the app
   }
 }
 
@@ -238,7 +239,7 @@ function marker(params: Stored[], timezone: string | undefined): (value: unknown
 }
 
 /** A value of `execute`. Objects go as JSON. */
-const bound = (value: unknown, timezone?: string): Stored => (typeof value === 'boolean' ? Number(value) : typeof value === 'object' && value !== null && !isDate(value) ? { omitted: true } : param(value, timezone));
+const bound = (value: unknown, timezone?: string): Stored => (typeof value === 'boolean' ? Number(value) : typeof value === 'object' && value !== null && !isDate(value) ? leftOut(value) : param(value, timezone));
 
 const HAS_OFFSET = /^\s*\d{4}-\d\d?-\d\d?[ T]\d\d?:\d\d.*[+-]\d\d:\d\d\s*$/;
 
@@ -465,10 +466,10 @@ function report(asked: Asked, { text, params }: Part, db: string, tx: string | n
   if (result?.rows) places.set(result.rows, place);
   const isUpsert = /\bon\s+duplicate\s+key\s+update\b/i.test(text);
   const newId = error || isUpsert || !/^(?:insert|replace)$/.test(words[0] ?? '') ? null : idText(result?.header?.insertId);
-  send({
+  send(withSecrets({
     t: 'sql', ...originOf(call, sql), at: tick(), via, ...place, tx, dialect: 'mysql', text, params, ...tableOf(result, asked, (field) => originIn(text, field, database, ownTables)),
     rowCount: result ? countOf(result, words, isUpsert) : null, error: error ? failureOf(error) : null, ...(newId !== null && { newId }), ...(result?.header?.warningStatus && { warned: true as const }), ...(charset && { charset }),
-  });
+  }));
 }
 
 /** Null: none, or JavaScript has rounded it. */
@@ -505,7 +506,7 @@ function tableOf(result: Result | null, { call: { names, forms = [] }, command, 
     }),
     rows: rows.slice(0, MAX_ROWS).map((row) => columns.map(({ field, i, path }): Stored => {
       const value = inOrder ? (row as unknown[])[i] : path.reduce<unknown>((part, name) => (part as Record<string, unknown> | null | undefined)?.[name], row);
-      return value !== null && value !== undefined && isLeftOut(field) ? { omitted: true } : storedValue(value, timezone);
+      return value !== null && value !== undefined && isLeftOut(field) ? leftOut(value) : storedValue(value, timezone);
     })),
     truncated: (result?.count ?? 0) > MAX_ROWS || rows.length > MAX_ROWS,
   };

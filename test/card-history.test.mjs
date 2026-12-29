@@ -1445,6 +1445,89 @@ test('an error of Prisma can quote a value too', async () => {
   assert.ok((await last({ apiToken: 'x' }, 'Unique constraint failed on the fields: (`email`)')).prompt.includes('(`email`)'));
 });
 
+// The app tells the texts of secrets in lists and JSON beside the rows, which do not have them.
+
+const withCodes = (more, ids = ['me']) => ids.reduce((w, id) => w.request(id, 'GET /api/me')
+  .sql(id, 'app/api/me/route.ts:5', 'SELECT id, coins, recovery_codes FROM users', [], { table: 'users', rows: [{ id: 1, coins: 50, recovery_codes: { omitted: true } }], ...more }).response(id),
+world({ users: { id: 'int4!', coins: 'int4', recovery_codes: '_text' } }));
+
+test('a secret in a list that the history does not have: on the screen, in the label, in the address and in an error', async () => {
+  const secret = 'K7P2-QX9M', more = { secrets: ['AAAA-BBBB', secret] }, coins = { evidence: [inAnswer('me', 'coins', { id: 1, coins: 50 })] };
+  const clicked = await withCodes(more).card(shownAs(secret), ['me'], undefined, { label: 'Code 1' });
+  hides(clicked, secret);
+  assert.match(clicked.prompt, /^Value on screen: ••• \(page \/, next to "Code 1"\)$/m);
+  hides(await withCodes(more).card(shownAs(`Your code: ${secret}!`), ['me']), secret);
+  hides(await withCodes(more).card(shownAs('k7p2 qx9m'), ['me']), 'k7p2 qx9m');
+  const beside = await withCodes(more).card(shownAs('50', coins), ['me'], 50, { label: `Code ${secret}`, page: `/codes/${secret}` });
+  hides(beside, secret);
+  assert.match(beside.prompt, /^Value on screen: 50 \(page \/codes\/•••, next to "Code •••"\)$/m);
+  const save = withCodes(more).request('save', 'POST /api/use', { click: 'Use' }).sql('save', 'use.ts:3', 'SELECT use($1)', [secret], { error: { code: 'P0001', message: `${secret} was used` } }).response('save', 500);
+  hides(await save.last(['me', 'save']), secret);
+  // It is nowhere in the history, only in the mask.
+  const { store, arrive } = withCodes(more);
+  await arrive();
+  assert.ok(!JSON.stringify([store.reads(['me']), store.request('me'), store.find(secret, ['en'], ['me'])]).includes(secret));
+});
+
+test('more secrets than the app tells: what has no source is hidden, and so is every label', async () => {
+  const more = { moreSecrets: true }, coins = { evidence: [inAnswer('me', 'coins', { id: 1, coins: 50 })] };
+  const clicked = await withCodes(more).card(shownAs('Z9Y8-X7W6'), ['me'], undefined, { label: 'Z9Y8-1111' });
+  hides(clicked, 'Z9Y8');
+  assert.match(clicked.prompt, /^Value on screen: ••• \(page \/, next to "•••"\)$/m);
+  assert.match((await withCodes(more).card(shownAs('50', coins), ['me'], 50)).prompt, /^Value on screen: 50 /m, 'a value that a cell holds is known');
+  // Another request of the page has read them, or many rows had too many.
+  hides(await withCodes(more).request('other', 'GET /api/other').response('other').card(shownAs('Z9Y8-X7W6'), ['other', 'me']), 'Z9Y8');
+  assert.match((await withCodes(more).request('other', 'GET /api/other').response('other').card(shownAs('Z9Y8-X7W6'), ['other'])).prompt, /Z9Y8-X7W6/, 'this page has met none');
+});
+
+test('the history keeps so many of these texts, then the oldest requests are told to have more', async () => {
+  const listOf = (id) => Array.from({ length: 500 }, (_, i) => `${id}-${i}-${'x'.repeat(200)}`), ids = Array.from({ length: 60 }, (_, i) => `r${i}`);
+  let w = world({ users: { id: 'int4!', recovery_codes: '_text' } });
+  for (const id of ids) w = w.request(id, 'GET /api/me').sql(id, 'a.ts:5', 'SELECT id, recovery_codes FROM users', [], { table: 'users', rows: [{ id: 1, recovery_codes: { omitted: true } }], secrets: listOf(id) }).response(id);
+  await w.arrive();
+  assert.deepEqual([w.store.secrets(['r59']).length, w.store.hasMoreSecrets(['r59'])], [500, false]);
+  assert.deepEqual([w.store.secrets(['r0']).length, w.store.hasMoreSecrets(['r0'])], [0, true]);
+  assert.ok(ids.reduce((sum, id) => sum + w.store.secrets([id]).join('').length, 0) < 6_000_000);
+});
+
+test('a list or JSON in a column of text, as SQLite has them', async () => {
+  const cardOf = (column, value, text, more) => world({ users: { id: 'int4!', [column]: 'text' } }).request('me', 'GET /api/me')
+    .sql('me', 'a.ts:5', `SELECT id, ${column} FROM users`, [], { table: 'users', rows: [{ id: 1, [column]: value }] }).response('me').card(shownAs(text), ['me'], undefined, more);
+  hides(await cardOf('recovery_codes', '["K7P2-QX9M","AAAA-BBBB"]', 'K7P2-QX9M'), 'K7P2-QX9M');
+  hides(await cardOf('recovery_codes', 'K7P2-QX9M,AAAA-1111', 'K7P2-QX9M'), 'K7P2-QX9M');
+  hides(await cardOf('config', '{"smtp":{"host":"mail.x","password":"horse-1"}}', 'horse-1', { label: 'horse-1' }), 'horse-1');
+  assert.match((await cardOf('config', '{"smtp":{"host":"mail.x","password":"horse-1"}}', 'mail.x')).prompt, /mail\.x/);
+  const whole = '{"host":"mail.x","password":"horse-1"}', config = world({ users: { id: 'int4!', config: 'text' } }).request('me', 'GET /api/me')
+    .sql('me', 'a.ts:5', 'SELECT id, config FROM users', [], { table: 'users', rows: [{ id: 1, config: whole }] }).response('me');
+  const card = await config.card(shownAs(whole, { evidence: [inAnswer('me', 'config', { id: 1, config: whole })] }), ['me'], '{"password":"horse-2"}');
+  hides(card, 'horse-1');
+  hides(card, 'horse-2');
+  assert.match(card.prompt, /mail\.x/);
+});
+
+test('a list under another name in the query: its column tells that there are secrets', async () => {
+  const w = withCodes({ as: { recovery_codes: 'c' } });
+  hides(await w.card(shownAs('K7P2-QX9M'), ['me']), 'K7P2-QX9M');
+});
+
+test('what a query takes out of a secret column has another name, or none', async () => {
+  const secret = 'K7P2-QX9M', of = async (text, names, row, shown = secret) => {
+    const w = world({ users: { id: 'int4!' } }).request('me', 'GET /api/me').response('me'), { store } = w;
+    await w.arrive();
+    await store.add([{ t: 'sql', via: null, db: 'local', tx: null, text, params: [], truncated: false, rowCount: 1, error: null, requestId: 'me', site: { file: 'a.ts', line: 5 }, at: 1_500,
+      fields: names.map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows: [row] }], 'run');
+    return w.card(shownAs(shown), ['me']);
+  };
+  for (const [text, name] of [['select unnest(recovery_codes) as code from users', 'code'], ['select unnest(recovery_codes) from users', 'unnest'], ['select id, recovery_codes[1] as "first" from users', 'first'],
+    ["select config->'smtp'->>'password' as p from users", 'p'], ["select config->>'password' from users", '?column?'], ['select recovery_codes[1] from users', 'recovery_codes'], ['select coalesce(nick, reset_token) as x, 1 as y from users', 'x'],
+    ['select (select token from keys limit 1) AS t', 't'], ['select upper(api_key) from users', 'upper(api_key)']]) hides(await of(text, [name], [secret]), secret);
+  hides(await of('select array_agg(token) as list from keys', ['list'], [{ omitted: true }]), secret);
+  // These are no secrets.
+  for (const [text, name] of [['select password, upper(nick) as x from users', 'x'], ['select upper(nick) as x, token as t from users', 'x'], ["select case when token is null then 'a' else 'K7P2-QX9M' end as x from users", 'x'],
+    ['select nick || tag as x from users where token = 1', 'x']]) assert.match((await of(text, [name], [secret])).prompt, /^Value on screen: K7P2-QX9M /m, text);
+  assert.match((await of('select json_agg(json_build_array(id, token)) as data from users', ['data'], [{ omitted: true }])).prompt, /^Value on screen: K7P2-QX9M /m, 'Drizzle tells the names in another event');
+});
+
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows
 
 const cents = (value) => `€${(value / 100).toFixed(2)}`;

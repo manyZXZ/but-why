@@ -1,5 +1,6 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import type { Models, Stored, ValueForm } from '../shared/protocol.js';
+import { leftOut, withSecrets } from '../shared/value.js';
 import { callNow, originOf, runWithCall, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
@@ -186,8 +187,8 @@ function sendObjects(query: RelationalQuery, rows: unknown, db: string, ownPath:
   const model = query.tableConfig.tsName;
   const kept = { left: 200, truncated: false };
   const result = plain(rows, model, sendModels(db, query), kept);
-  send({ t: 'objects', via: 'drizzle', db, tx, model, action: (query.queryMode ?? query.mode) === 'first' ? 'findFirst' : 'findMany', args: {}, result,
-    truncated: kept.truncated, error: null, ...originOf(callOf(query)!), at: tick(), ...(ownPath && { ownPath }) });
+  send(withSecrets({ t: 'objects', via: 'drizzle', db, tx, model, action: (query.queryMode ?? query.mode) === 'first' ? 'findFirst' : 'findMany', args: {}, result,
+    truncated: kept.truncated, error: null, ...originOf(callOf(query)!), at: tick(), ...(ownPath && { ownPath }) }));
 }
 
 // Per database what was sent last, and which schemas it holds just as they are.
@@ -234,18 +235,19 @@ function plain(rows: unknown, model: string, models: Models, kept: { left: numbe
   const { fields } = models[model]!;
   return Object.fromEntries(Object.entries(rows).map(([name, value]) => {
     const field = fields.find((field) => field.name === name);
-    return [name, field?.kind === 'object' ? plain(value, field.type, models, kept) : stored(value, field?.type)];
+    return [name, field?.kind === 'object' ? plain(value, field.type, models, kept) : stored(value, field?.type, field?.column)];
   }));
 }
 
-function stored(value: unknown, type = ''): Stored {
+function stored(value: unknown, type = '', column?: string): Stored {
   if (value === null) return null;
-  if (/^(?:interval|json)/i.test(type)) return { omitted: true };   // both can be a text here
+  if (/^interval/i.test(type)) return { omitted: true };     // it can be a text here
+  if (/^json/i.test(type)) return leftOut(value, column);    // this one too
   if (typeof value === 'boolean') return value;
-  if (typeof value === 'string') return value.length > 2_000 ? { omitted: true } : value;
+  if (typeof value === 'string') return value.length > 2_000 ? leftOut(value, column) : value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'bigint') return String(value);
   if (types.isDate(value) && !Number.isNaN(value.getTime())) return value.toISOString();
   const { toFixed } = Object(value) as { toFixed?: unknown };       // a decimal number of some library
-  return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
+  return typeof toFixed === 'function' ? String(toFixed.call(value)) : leftOut(value, column);
 }

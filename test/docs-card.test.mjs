@@ -304,3 +304,10 @@ test('of other documents no long number goes to the AI, also when it is stored a
   assert.match(prompt, /coins = 50/);
   assert.doesNotMatch(prompt, /5321234567|9007199254740993/);
 });
+
+test('a secret that the driver leaves out of a document, as bytes: what has no source is hidden', async () => {
+  const cardOf = (more, text = 'q83vASNFZ4k=') => bot().ask('page', 'GET /api/guild').find('page', 6, [guild(more)]).answer('page').card(text, { ids: ['page'], evidence: [] });
+  assert.match((await cardOf({ auth: { passwordHash: { omitted: true } } })).prompt, /^Value on screen: ••• /m);
+  assert.match((await cardOf({ keys: [{ apiKey: { omitted: true } }] })).prompt, /^Value on screen: ••• /m);
+  assert.match((await cardOf({ picture: { omitted: true } })).prompt, /^Value on screen: q83vASNFZ4k= /m);
+});

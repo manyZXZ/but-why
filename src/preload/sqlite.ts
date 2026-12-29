@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SqlEvent, Stored } from '../shared/protocol.js';
+import { leftOut, withSecrets } from '../shared/value.js';
 import { current, originOf, takeCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
@@ -352,9 +353,9 @@ function report({ connection, text, shape }: Pick<Known, 'connection' | 'text' |
   { rows, truncated = false, rowCount, newId, error }: Outcome): void {
   connection.place.used();
   const { names = [], forms = [] } = shape && call?.names?.length === shape.count ? call : {};
-  send({ t: 'sql', ...origin, at: tick(), via, db: connection.place.db, tx, dialect: 'sqlite', text, ...given,
+  send(withSecrets({ t: 'sql', ...origin, at: tick(), via, db: connection.place.db, tx, dialect: 'sqlite', text, ...given,
     fields: !rows || !shape ? [] : shape.columns.map(({ name, index, from }) => ({ name, codeName: names[index] ?? null, tableId: 0, columnId: 0, ...(from && { from }), ...(forms[index] && { as: forms[index] }) })),
-    rows: rows ?? [], truncated, rowCount, ...(newId !== undefined && { newId }), error: error ? failureOf(error) : null });
+    rows: rows ?? [], truncated, rowCount, ...(newId !== undefined && { newId }), error: error ? failureOf(error) : null }));
 }
 
 function failureOf(error: unknown): NonNullable<SqlEvent['error']> {
@@ -409,10 +410,10 @@ function valuesIn(row: unknown, { mode, columns }: Shape): Stored[] {
 
 function stored(value: unknown): Stored {
   switch (typeof value) {
-    case 'string': return value.length > MAX_TEXT ? { omitted: true } : value;
+    case 'string': return value.length > MAX_TEXT ? leftOut(value) : value;
     case 'number': return Number.isFinite(value) ? value : Number.isNaN(value) ? null : String(value);                // SQLite makes null of NaN
     case 'bigint': return String(value);
-    default: return value === null || value === undefined ? null : { omitted: true };
+    default: return value === null || value === undefined ? null : leftOut(value);
   }
 }
 
