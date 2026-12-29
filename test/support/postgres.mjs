@@ -82,7 +82,13 @@ async function startOnWindows(folder) {
   process.once('exit', onExit);
   try {
     await writeFile(secret, password);
-    await run(program('initdb'), ['-D', data, '-U', 'postgres', '-A', 'password', `--pwfile=${secret}`, '--no-sync', ...initdbFlags]);
+    // On the machines of GitHub a file that was just written is sometimes gone for a moment.
+    for (let tries = 3; ; tries--) {
+      const error = await run(program('initdb'), ['-D', data, '-U', 'postgres', '-A', 'password', `--pwfile=${secret}`, '--no-sync', ...initdbFlags]).then(() => null, (reason) => reason);
+      if (!error) break;
+      if (tries === 1) throw error;
+      await rm(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    }
     await unlink(secret);
     // The port is chosen as late as possible, and another program can still be faster.
     for (let tries = 3; ; tries--) {
