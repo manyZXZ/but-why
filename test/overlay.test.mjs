@@ -578,6 +578,7 @@ test('over a modal dialog that cuts off and moves what is in it, the whole card 
   const { page, card } = await open(t, `<dialog id="own" style="width: 160px; height: 90px; overflow: hidden; transform: translateX(-40px) scale(.9)"><b id="coins">20</b></dialog><script>own.showModal();</script>`);
   await altClick(page, '#coins');
   await card.locator('.copy').waitFor();
+  await card.evaluate((it) => Promise.all(it.getAnimations().map(({ finished }) => finished)));    // it moves up while it opens
   const { x, y, width, height } = await card.boundingBox();
   assert.ok(width === 380 && x >= 12 && y >= 12 && x + width <= 888 && y + height <= 688, `${x} ${y} ${width} ${height}`);
   const corners = [[4, 12], [width - 4, 12], [12, height - 4], [width - 12, height - 4]].map(([right, down]) => [x + right, y + down]);

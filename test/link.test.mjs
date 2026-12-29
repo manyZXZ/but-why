@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -388,6 +388,22 @@ test('the folder of the address file: the temporary one, on Windows only if it i
   for (const temp of [`${home}\\AppData\\Local\\Temp`, `${home}\\AppData\\Local\\Temp\\2`, `${home.toUpperCase()}\\tmp`]) assert.equal(ownFolder(temp, home, true), temp);
   for (const temp of ['C:\\Temp', 'D:\\Temp', 'C:\\Windows\\Temp', `${home}-shared\\Temp`, '\\\\server\\temp']) assert.equal(ownFolder(temp, 'C:\\nobody', true), 'C:\\nobody', temp);
   if (process.platform === 'win32') assert.equal(ownFolder('C:\\Temp', home), path.join(home, 'AppData', 'Local', 'Temp'));
+});
+
+test('the folder of the address file on Windows: what counts is where the way leads, not how it is written', { skip: process.platform !== 'win32' }, async (t) => {
+  const { ownFolder } = await import('../dist/shared/own-file.js'), all = await mkdtemp(path.join(os.tmpdir(), 'bw-folders-'));
+  t.after(() => rm(all, { recursive: true, force: true }));
+  const [home, inside, shared] = ['a user with a long name', 'a user with a long name/AppData/Local/Temp', 'shared by all'].map((name) => path.join(all, name));
+  for (const folder of [inside, shared]) await mkdir(folder, { recursive: true });
+  // Windows itself writes `TEMP` so when the name of the user is long or has a space: `C:\Users\AUSERW~1\AppData\Local\Temp`. A disk may have no short names.
+  const short = execFileSync('cmd.exe', ['/d', '/c', 'for %I in (%BUT_WHY_LONG%) do @echo %~sI'], { encoding: 'utf8', env: { ...process.env, BUT_WHY_LONG: `"${inside}"` }, windowsVerbatimArguments: true }).trim();
+  t.diagnostic(short);
+  assert.equal(ownFolder(short, home), short);
+  const [way, wayOut] = [path.join(all, 'way'), path.join(home, 'way out')];
+  await symlink(inside, way, 'junction');
+  await symlink(shared, wayOut, 'junction');
+  assert.equal(ownFolder(way, home), way, 'a link into the folder of the user');
+  assert.equal(ownFolder(wayOut, home), inside, 'a link that leads out of it');
 });
 
 test('an address file that is a folder, a link or a pipe is not read, and nobody waits for it', { timeout: 20_000 }, async (t) => {

@@ -598,7 +598,10 @@ test('one request of the click has lost its writes under load: another one that 
 
 // ---- An app that reads a timestamp without a zone as UTC: `setTypeParser(1114, (text) => new Date(text + 'Z'))`
 
-test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has changed, and the write was seen', async () => {
+test('Postgres holds 09:00, the app read it as UTC in Istanbul: nothing has changed, and the write was seen', async (t) => {
+  const { TZ } = process.env;
+  t.after(() => { if (TZ === undefined) delete process.env.TZ; else process.env.TZ = TZ; });
+  process.env.TZ = 'Europe/Istanbul';                        // the app and the tool run on one computer
   const MOVE = 'app/api/meetings/[id]/route.ts:9', asRead = '2026-12-27T12:00:00.000+03:00', shown = shownAs('12/27/2026, 12:00:00 PM', { origin: 'state', evidence: [inReact('starts_at', { id: 1, starts_at: '2026-12-27T09:00:00.000Z' })] });
   const meeting = () => world({ meetings: { id: 'int4!', starts_at: 'timestamp' } });
   const open = (w) => w.request('open', 'GET /api/meetings/1').sql('open', 'app/api/meetings/[id]/route.ts:4', 'SELECT id, starts_at FROM meetings WHERE id = $1', [1], { table: 'meetings', rows: [{ id: 1, starts_at: asRead }] }).response('open');

@@ -58,7 +58,11 @@ export async function stopTree(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const gone = new Promise((resolve) => child.once('exit', resolve));
   if (windows) await endAll(child.pid);
-  else process.kill(-child.pid, 'SIGKILL');
+  else try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    await endAll(child.pid);                                 // it was not started with a group of its own
+  }
   await gone;
 }
 

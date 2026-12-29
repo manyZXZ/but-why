@@ -56,7 +56,7 @@ async function project(t, files = {}, name = 'app') {
     const terminal = { child, out: '', err: '', code: null };
     child.stdout.setEncoding('utf8').on('data', (part) => { terminal.out += part; });
     child.stderr.setEncoding('utf8').on('data', (part) => { terminal.err += part; });
-    terminal.ended = new Promise((resolve) => child.on('close', (code) => { terminal.code = code; resolve(code); }));
+    terminal.ended = new Promise((resolve) => child.on('close', (code, signal) => { terminal.code = code ?? signal; resolve(code); }));
     /** The tool's own lines. */
     terminal.lines = () => terminal.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice(9));
     /** What the app printed after \`word\`, for example the port behind "listening". */
