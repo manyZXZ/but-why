@@ -221,6 +221,7 @@ describe('the reader', { concurrency: 4 }, () => {
     };
     await check('first', '11');
     await check('second', '22');
+    await until(() => databases().every(({ catalog }) => catalog), 'the catalog of every database');
     assert.deepEqual([identities().size, new Set([...identities()].map((identity) => identity.replace(/:[\d.]+$/, ''))).size], [2, 1]);              // the same but for the start of the server
     await app.get('/edit');
     await check('first', '11');                              // through a new function, and the history is still that of the same database

@@ -121,7 +121,10 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, () => {
       assert.equal(status, 200);
       assert.equal(alone.events.length, 0);
       // Of the lines the tool adds to, only the column differs.
-      const [withTool, withoutTool] = [JSON.stringify(watched.answer), body].map((text) => JSON.parse(text.replace(/((?:query-promise|postgres[\w-]*\/src\/index)\.js:\d+):\d+/g, '$1')));
+      // Before Node 24 an `AsyncLocalStorage` adds a line of Node to the stack of what the network calls.
+      const trampoline = Number(process.versions.node.split('.')[0]) < 24 ? /\\n +at \w+\.callbackTrampoline \(node:internal\/async_hooks:\d+:\d+\)/g : /(?!)/g;
+      const [withTool, withoutTool] = [JSON.stringify(watched.answer), body].map((text) =>
+        JSON.parse(text.replace(trampoline, '').replace(/((?:query-promise|postgres[\w-]*\/src\/index)\.js:\d+):\d+/g, '$1')));
       assert.deepEqual(withTool, withoutTool);
     } finally {
       await alone.stop();

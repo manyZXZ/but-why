@@ -11,7 +11,8 @@ import pg from 'pg';
 const run = promisify(execFile);
 const password = 'postgres';
 const initdbFlags = ['--encoding=UTF8', '--locale=C'];       // on a Turkish Windows there is no cluster without them
-const settings = ['max_prepared_transactions=5', 'wal_level=logical'];                     // off by default: `prepare transaction`, and what `subscribe` of postgres.js needs
+const settings = ['max_prepared_transactions=5', 'wal_level=logical',                      // off by default: `prepare transaction`, and what `subscribe` of postgres.js needs
+  'listen_addresses=127.0.0.1'];                             // also on ::1, it would start although another program has the port on 127.0.0.1
 
 /** A port that nobody listens on. With `wanted` it is that one, or an error. */
 export async function freePort(wanted = 0) {
@@ -25,8 +26,7 @@ export async function freePort(wanted = 0) {
 /** A real Postgres of its own for one test file. */
 export async function startPostgres() {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'bw-pg-'));
-  const port = await freePort();
-  const stop = await (process.platform === 'win32' ? startOnWindows : start)(folder, port);
+  const { port, stop } = await (process.platform === 'win32' ? startOnWindows : start)(folder);
   const url = `postgres://postgres:${password}@127.0.0.1:${port}/postgres`;
   const pool = new pg.Pool({ connectionString: url, max: 2 });
   pool.on('error', () => {});
@@ -40,22 +40,24 @@ export async function startPostgres() {
   };
 }
 
-async function start(folder, port) {
+async function start(folder) {
+  const port = await freePort();
   const server = new EmbeddedPostgres({ databaseDir: path.join(folder, 'data'), user: 'postgres', password, port, persistent: false,
     initdbFlags, postgresFlags: settings.flatMap((setting) => ['-c', setting]), onLog() {}, onError() {} });
   await server.initialise();
   await server.start();
-  return async () => {
+  return { port, async stop() {
     await server.stop();
     await rmdir(folder);
-  };
+  } };
 }
 
 /**
  * Through `pg_ctl`, because `postgres.exe` refuses to run for an administrator, as in CI. And through a short path,
  * because Postgres does not start when the paths of its own files have more than 260 characters.
  */
-async function startOnWindows(folder, port) {
+async function startOnWindows(folder) {
+  let port = 0;
   const { initdb } = await import('@embedded-postgres/windows-x64');
   const [data, log, secret, short] = ['data', 'log', 'password', 'postgres'].map((name) => path.join(folder, name));
   const program = (name) => path.join(short, 'bin', `${name}.exe`);
@@ -82,13 +84,18 @@ async function startOnWindows(folder, port) {
     await writeFile(secret, password);
     await run(program('initdb'), ['-D', data, '-U', 'postgres', '-A', 'password', `--pwfile=${secret}`, '--no-sync', ...initdbFlags]);
     await unlink(secret);
-    if (!await control(['start', '-D', data, '-l', log, '-o', `-p ${port} -c fsync=off ${settings.map((setting) => `-c ${setting}`).join(' ')}`])) throw new Error(await readFile(log, 'utf8'));
+    // The port is chosen as late as possible, and another program can still be faster.
+    for (let tries = 3; ; tries--) {
+      port = await freePort();
+      if (await control(['start', '-D', data, '-l', log, '-o', `-p ${port} -c fsync=off ${settings.map((setting) => `-c ${setting}`).join(' ')}`])) break;
+      if (tries === 1) throw new Error(await readFile(log, 'utf8'));
+    }
   } catch (error) {
     await rm(secret, { force: true });
     await stop();
     throw error;
   }
-  return stop;
+  return { port, stop };
 }
 
 /** Ends the processes that outlived their server. They all run through its own short path, so no other server is meant. */

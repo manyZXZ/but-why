@@ -4,11 +4,14 @@ import { promisify } from 'node:util';
 const windows = process.platform === 'win32';
 
 const powershell = (script) => ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
-$console = Add-Type -PassThru -Name Console -Namespace ButWhy -MemberDefinition '
+$calls = '
 [DllImport("kernel32.dll")] public static extern bool FreeConsole();
 [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint process);
 [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
 [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint name, uint group);'
+foreach ($try in 1..5) {   # it writes a library first, and a virus scanner can take that away for a moment
+  try { $console = Add-Type -PassThru -Name Console -Namespace ButWhy -MemberDefinition $calls -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 }
+}
 ${script}`]];
 
 /**

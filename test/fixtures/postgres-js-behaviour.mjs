@@ -17,7 +17,9 @@ const options = { max: 3, onnotice() {} };
 const sql = postgres(url, options);
 
 /** Not the ids that differ in each run, nor the library's own state in a result. */
-const keysOf = (value) => Reflect.ownKeys(value).filter((key) => !/^\d+$/.test(String(key))).map(String);
+// Before Node 24 every `AsyncLocalStorage` puts a key of its own on what waits, the one of the tool too.
+const isOfNode = (key) => Number(process.versions.node.split('.')[0]) < 24 && key.description === 'kResourceStore';
+const keysOf = (value) => Reflect.ownKeys(value).filter((key) => !/^\d+$/.test(String(key)) && !isOfNode(key)).map(String);
 const shown = (result) => {
   if (!Array.isArray(result)) return result;
   if (!('command' in result)) return { type: result.constructor.name, rows: result.map(shown) };

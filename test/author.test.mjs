@@ -10,6 +10,7 @@ import { Lines } from '../dist/collector/lines.js';
 import { authorOf, functionAround, readSource, textsAt, unitAround } from '../dist/preload/author.js';
 import { runScript } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
+import { allowed } from './support/speed.mjs';
 
 const fixtures = fileURLToPath(new URL('fixtures/author/', import.meta.url));
 /** The package itself, not a copy of it in the compiled file: the tool watches it by its path. */
@@ -210,14 +211,15 @@ const madeUp = {
   'texts': most("f('select a from b');"), 'texts in one call': most("'select a from b',", 'f('), 'empty texts': most("'',", 'f('), 'texts that start with a table': most('from "', "f('"),
   'texts of one name': most("x='select a from b';"), 'a text of spaces': most(' ', "f('from", "a')"), 'lines without anything': most('a;\n'),
 };
+const LIMIT_MS = allowed(100);
 for (const [name, code] of Object.entries(madeUp)) {
-  test(`made up: ${name}, no place takes more than 100 ms`, () => {
+  test(`made up: ${name}, no place takes more than ${LIMIT_MS} ms`, () => {
     assert.ok(code.length > 700_000 && code.length < 1_000_000, `${code.length}`);
     // The time of this thread, because the machine can be busy. The first query of a file has to read all of it.
     const now = () => { const { user, system } = process.threadCpuUsage?.() ?? process.cpuUsage(); return (user + system) / 1_000; };
     for (const at of [0, code.length >> 1, code.search(/.{0,9}$/)]) {
       let best = Infinity;
-      for (let tries = 0; tries < 3 && best > 100; tries++) {
+      for (let tries = 0; tries < 3 && best > LIMIT_MS; tries++) {
         const start = now(), source = readSource(code);
         if (source) {
           textsAt(source, at);
@@ -225,7 +227,7 @@ for (const [name, code] of Object.entries(madeUp)) {
         }
         best = Math.min(best, now() - start);
       }
-      assert.ok(best <= 100, `${Math.round(best)} ms at ${at}`);
+      assert.ok(best <= LIMIT_MS, `${Math.round(best)} ms at ${at}`);
     }
   });
 }

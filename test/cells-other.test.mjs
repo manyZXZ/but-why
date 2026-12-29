@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { sqlCells, sqlIsKnown } from '../dist/collector/cells.js';
 import { marked, triggered } from './support/catalog.mjs';
 import { otherCatalog } from './support/truth.mjs';
+import { allowed } from './support/speed.mjs';
 
 const ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const mysql = otherCatalog('mysql', { 'users+': 'id varchar(36)*~, name text~, coins int4, active bool, updated_at timestamp(3)^', items: 'id int4*!, name text~, n int4', 'members+': 'team_id int4*, user_id int4*, role text~',
@@ -150,6 +151,6 @@ test('a long constant in the text takes no time', async () => {
   for (const constant of constants) for (const [dialect, table, column, from] of [['sqlite', 'loose', 'whole', sqlite], ['mysql', 'wide', 'price', mysql], ['mysql', 'wide', 'big', mysql], ['mysql', 'wide', 'at', mysql]]) {
     const start = performance.now();
     await sqlCells(eventOf(dialect, `update ${table} set ${column} = '${constant}' where id = 1`, [], { count: 1 }), from);
-    assert.ok(performance.now() - start < 300, `${dialect} ${column}: ${(performance.now() - start).toFixed()} ms for ${JSON.stringify(constant.slice(0, 5))}`);
+    assert.ok(performance.now() - start < allowed(300), `${dialect} ${column}: ${(performance.now() - start).toFixed()} ms for ${JSON.stringify(constant.slice(0, 5))}`);
   }
 });
