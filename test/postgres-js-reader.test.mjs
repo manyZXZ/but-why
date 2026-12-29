@@ -13,6 +13,7 @@ import { startCollector } from './support/collector.mjs';
 import { startGate } from './support/gate.mjs';
 import { shownAs } from './support/history.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
+import { allowed } from './support/speed.mjs';
 
 const fixture = 'test/fixtures/reader/postgres-js.mjs';
 let server, databases = 0;
@@ -189,7 +190,7 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
     const begin = performance.now();
     assert.match((await app.read({ table: 'tricks', column: 'two' })).error.code, /^(?:late|57014)$/);
     await until(async () => !(await db.ours()).length, 'the end of the question in the database', 4_000);
-    assert.ok(performance.now() - begin < 6_000);
+    assert.ok(performance.now() - begin < allowed(6_000));
     assert.deepEqual(await app.read(), { value: '50' });
   });
 
