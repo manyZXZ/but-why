@@ -3,7 +3,6 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,10 +10,11 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { askAi, untasked } from '../support/ai.mjs';
-import { stopTree, until } from '../support/app.mjs';
+import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMongo, startMongo } from '../support/mongo.mjs';
 import { freePort } from '../support/postgres.mjs';
+import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const windows = process.platform === 'win32';
@@ -39,7 +39,7 @@ async function startPanel(set, { watched = true, on = mongo } = {}) {
   try {
     const folder = await makeFixture('mongo', set);
     removeLater(folder);
-    const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-panel-'));
+    const temp = await mkdtemp(path.join(temporary, 'bw-panel-'));
     removeLater(temp);
     const name = `panel_${set}${watched ? '' : '_alone'}`, [port, web] = await Promise.all([freePort(), freePort()]);
     const env = { ...process.env, NODE_OPTIONS: '', NODE_ENV: '', TEMP: temp, TMP: temp, TMPDIR: temp, LC_ALL: 'en_US.UTF-8', NO_COLOR: '1',
@@ -569,7 +569,7 @@ describe('a bot with a web panel, started with npm run dev and concurrently', { 
 
     test('Ctrl+C ends the bot, the web side and the tool', { timeout: 60_000 }, async () => {
       await pressCtrlC(app.child);
-      await until(() => app.child.exitCode !== null || app.child.signalCode !== null, 'the end of the command');
+      await until(() => hasEnded(app.child), 'the end of the command');
       await until(async () => !(await Promise.all([app.port, app.web].map(answers))).some(Boolean), 'the end of both servers');
     });
   });

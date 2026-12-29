@@ -54,8 +54,11 @@ export async function until(condition, what = 'the condition', ms = 20_000) {
   }
 }
 
+/** Whether a program has ended. One that a signal has ended, as Ctrl+C does on Linux and on a Mac, has no exit code. */
+export const hasEnded = ({ exitCode, signalCode }) => exitCode !== null || signalCode !== null;
+
 export async function stopTree(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (hasEnded(child)) return;
   const gone = new Promise((resolve) => child.once('exit', resolve));
   if (windows) await endAll(child.pid);
   else try {

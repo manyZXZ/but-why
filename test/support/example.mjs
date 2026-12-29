@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { stopTree, until } from './app.mjs';
 import { freePort } from './postgres.mjs';
+import { temporary } from './temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const windows = process.platform === 'win32';
@@ -29,7 +29,7 @@ export async function prepareExample(name, set, postgres, { folder: own } = {}) 
     const remove = (what) => rm(what, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
     if (!own) undo.push(() => remove(folder));
     // The commands of one project find each other through a file in here, and no others.
-    const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-example-'));
+    const temp = await mkdtemp(path.join(temporary, 'bw-example-'));
     undo.push(() => remove(temp));
 
     const database = `example_${randomUUID().replaceAll('-', '')}`;

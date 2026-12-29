@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readOther } from '../../dist/collector/sql-other.js';
+import { allowed } from '../support/speed.mjs';
 
 /** The fastest of three. */
 const timeOf = (run) => Math.min(...[1, 2, 3].map(() => { const start = performance.now(); run(); return performance.now() - start; }));
@@ -11,7 +12,7 @@ test('100 KB with 1,000 rows take well under 50 ms', () => {
     const marks = `insert into items (a, b, c, d, e, f) values ${Array.from({ length: 1000 }, () => '(?, ?, ?, ?, ?, ?)').join(', ')}`, texts = `insert into items (a, b, c, d) values ${Array.from({ length: 1000 }, (_, index) => `(${index}, 'it''s a text of a row ${index}', ${index}.5, 'another text, with (brackets) and -- more of the same')`).join(', ')}`;
     assert.ok(texts.length > 90_000);
     assert.equal(readOther(texts, [], dialect).statements[0].lists.length, 1000);
-    for (const [text, given] of [[marks, params], [texts, []]]) assert.ok(timeOf(() => readOther(text, given, dialect)) < 40);
+    for (const [text, given] of [[marks, params], [texts, []]]) assert.ok(timeOf(() => readOther(text, given, dialect)) < allowed(40));
   }
 });
 
@@ -26,7 +27,7 @@ test('no text takes long', (t) => {
   for (const dialect of ['mysql', 'sqlite']) for (const text of texts) {
     const time = timeOf(() => readOther(text, [], dialect));
     longest = Math.max(longest, time);
-    assert.ok(time < 300, `${dialect}: ${time.toFixed()} ms for ${text.slice(0, 60)}`);
+    assert.ok(time < allowed(300), `${dialect}: ${time.toFixed()} ms for ${text.slice(0, 60)}`);
   }
   t.diagnostic(`${Math.round(longest)} ms`);
 });

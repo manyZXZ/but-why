@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,11 +7,12 @@ import Database from 'better-sqlite3';
 import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { noMongo, startMongo } from '../support/mongo.mjs';
-import { stopTree, until } from '../support/app.mjs';
+import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMysql, startMysql } from '../support/mysql.mjs';
 import { isAlive, processesUnder } from '../support/processes.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
+import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 
@@ -75,7 +75,7 @@ async function end(shop) {
   const started = await processesUnder(shop.child.pid);
   assert.ok(started.length > 2, 'the app has processes of its own');
   await pressCtrlC(shop.child);
-  await until(() => shop.child.exitCode !== null, `the end of ${shop.name}`);
+  await until(() => hasEnded(shop.child), `the end of ${shop.name}`);
   await until(() => !started.some(isAlive), `the end of all that ${shop.name} has started`);
   assert.equal(await shop.answers(), false);
 }
@@ -106,7 +106,7 @@ async function database(t, driver) {
   const mysql = driver === 'mysql2' || driver === 'drizzle';
   let url, sql;
   if (driver === 'better-sqlite3') {
-    const folder = await mkdtemp(path.join(os.tmpdir(), 'next-db-'));
+    const folder = await mkdtemp(path.join(temporary, 'next-db-'));
     url = path.join(folder, 'shop.db');
     const db = new Database(url);
     t.after(async () => { db.close(); await rm(folder, { recursive: true, force: true }); });
@@ -127,7 +127,7 @@ async function database(t, driver) {
 
 async function start(t, driver, mode, db, watched) {
   const folder = await makeFixture('next/databases', 'nextdb');
-  const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-next-'));
+  const temp = await mkdtemp(path.join(temporary, 'bw-next-'));
   const port = await freePort(), url = `http://localhost:${port}`;
   const command = [process.execPath, path.resolve(folder, '../../node_modules/next/dist/bin/next'), 'dev'];
   if (watched) command.unshift(process.execPath, cli);

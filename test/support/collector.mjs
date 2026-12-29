@@ -55,7 +55,7 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
     const { id: _, ...answer } = await until(() => it.answers.find((one) => one.id === id), `the answer to ${JSON.stringify(command)}`);
     return answer;
   };
-  return Object.assign(it, { url: `http://${host}:${server.address().port}` });
+  return Object.assign(it, { url: `http://${host.includes(':') ? `[${host}]` : host}:${server.address().port}` });
 }
 
 /** Another program on this port. It has an answer for everything, even one that looks like a command. `proof`: what it has heard from the collector before. `open`: its connections. */

@@ -442,7 +442,7 @@ test('an address file that belongs to another user is not read: it would lead ev
 });
 
 test('nothing goes to another address than 127.0.0.1', async (t) => {
-  const elsewhere = await startCollector(t, { host: '127.0.0.2' });
+  const elsewhere = await startCollector(t, { host: process.platform === 'darwin' ? '::1' : '127.0.0.2' });     // a Mac has no 127.0.0.2
   const file = await collectorFile(t);
   await file.name(elsewhere);
   await run(t, elsewhere, 'send(event(1)); process.disconnect();').ended;

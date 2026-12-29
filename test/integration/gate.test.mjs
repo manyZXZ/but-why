@@ -158,7 +158,8 @@ describe('Alt on a page that uses params in next dev', { concurrency: 3 }, () =>
     const { cards } = await visit(browser, app, {
       path: '/players/2?size=5',
       use: async () => {
-        await until(() => messages.includes('log: [HMR] connected'), 'the last message of Next.js');
+        const count = (start) => messages.filter((message) => message.startsWith(`log: ${start}`)).length;
+        await until(() => count('[HMR] connected') && count('[Fast Refresh] rebuilding') === count('[Fast Refresh] done'), 'the last message of Next.js');
         beforeAlt = [...messages];
       },
       values: [['50'], ['50']], // All players have 50 coins. These are the first two rows.

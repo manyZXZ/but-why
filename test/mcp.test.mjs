@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { startCollector } from '../dist/collector/server.js';
 import { stopTree } from './support/app.mjs';
 import { shownAs } from './support/history.mjs';
+import { temporary } from './support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -19,7 +20,7 @@ const CATALOG = { t: 'catalog', db: 'local', identity: 'app:1', name: 'app', sea
 
 /** Folders of its own: `shop` and `other` are projects, `temp` is where the command looks for the collector. */
 async function world(t) {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'bw-mcp-')), running = [];
+  const home = mkdtempSync(path.join(temporary, 'bw-mcp-')), running = [];
   t.after(async () => {
     await Promise.all(running.map(stopTree));
     await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

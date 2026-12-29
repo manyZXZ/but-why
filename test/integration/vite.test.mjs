@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +12,7 @@ import { makeFixture } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
+import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const sets = { express: 'vite18', fastify: 'vite19', hono: 'vite19' };
@@ -35,7 +35,7 @@ async function project(t, server, node = process.execPath) {
   const removeLater = (place) => undo.push(() => rm(place, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
   const folder = await makeFixture(`vite/${server}`, sets[server]);
   removeLater(folder);
-  const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-vite-'));
+  const temp = await mkdtemp(path.join(temporary, 'bw-vite-'));
   removeLater(temp);
 
   const database = `shop_${randomUUID().replaceAll('-', '')}`;

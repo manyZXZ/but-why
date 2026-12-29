@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { startCollector } from '../../dist/collector/server.js';
+import { allowed } from '../support/speed.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -19,5 +20,5 @@ test('a script that reports to the collector and can be asked ends within a seco
   const status = await new Promise((resolve) => script.once('exit', resolve));
   const time = performance.now() - start;
   assert.deepEqual([status, collector.store.request('r1')?.status], [0, 200]);
-  assert.ok(time < 1_000, `${Math.round(time)} ms`);
+  assert.ok(time < allowed(1_000), `${Math.round(time)} ms`);
 });

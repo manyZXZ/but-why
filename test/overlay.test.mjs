@@ -185,7 +185,8 @@ test('Alt+click works on a page that never saw Alt go down, because the keyboard
   // AltGr is Ctrl+Alt on Windows. On a canvas Alt alone is the app's too.
   for (const [selector, modifiers] of [['#coins', ALT + CTRL], ['#coins', ALT + META], ['#coins', ALT + SHIFT], ['#board', ALT]]) {
     await click(selector, modifiers);
-    assert.deepEqual(await heard(page), whole);
+    // On a Mac a click with Ctrl is the one of the right button.
+    assert.deepEqual(await heard(page), process.platform === 'darwin' && modifiers & CTRL ? whole.filter((type) => type !== 'click') : whole);
     assert.equal(await box.count(), 0);
   }
 });

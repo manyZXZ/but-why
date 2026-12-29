@@ -14,6 +14,7 @@ import { commandLine } from '../dist/command/run.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
+import { temporary } from './support/temporary.mjs';
 
 const windows = process.platform === 'win32';
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -37,7 +38,7 @@ process.on('message', async (count) => {
 
 /** A project in a folder of its own, with a temp folder of its own, so that no other collector is found. */
 async function project(t, files = {}, name = 'app') {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'bw-cli-'));
+  const home = mkdtempSync(path.join(temporary, 'bw-cli-'));
   const [folder, temp] = [path.join(home, name), path.join(home, 'temp')];
   const running = [];
   t.after(async () => {

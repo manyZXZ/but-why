@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +7,7 @@ import { chromium } from 'playwright';
 import { makeFixture } from '../../scripts/fixture.mjs';
 import { startApp, until } from '../support/app.mjs';
 import { freePort } from '../support/postgres.mjs';
+import { temporary } from '../support/temporary.mjs';
 
 // Values that no database gave, in the development servers that people use: the card names the file and the line.
 
@@ -47,7 +47,7 @@ const cases = [
 
 describe('values in the code', { concurrency: 3 }, () => {
   for (const { name, set, command, hand, shows, gives, sum, data, guessed } of cases) test(`${name} (${set})`, { timeout: 120_000 }, async (t) => {
-    const folder = await makeFixture(`code/${name}`, set), temp = await mkdtemp(path.join(os.tmpdir(), 'bw-in-code-'));
+    const folder = await makeFixture(`code/${name}`, set), temp = await mkdtemp(path.join(temporary, 'bw-in-code-'));
     let app;
     t.after(async () => {
       await app?.stop();                                     // it holds the folder

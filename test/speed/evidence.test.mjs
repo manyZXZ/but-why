@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { allowed } from '../support/speed.mjs';
 
-const LIMIT_MS = 300;                                        // from Alt to the first line
+const LIMIT_MS = allowed(300);                               // from Alt to the first line
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 let browser, scripts;
 
@@ -76,7 +77,7 @@ for (const [what, name, options, row, isCut] of [
   assert.ok(ms < LIMIT_MS, `${Math.round(ms)} ms`);
 });
 
-const NO_REACT_MS = 50;
+const NO_REACT_MS = allowed(50);
 const words = (row, column) => `<td>${column % 2 ? row * column % 97 : `Word ${row} ${column}`}</td>`;
 // `found`: whether the rows are told apart. Above the limit of texts nothing is said about them.
 for (const [what, html, found] of [

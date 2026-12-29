@@ -119,7 +119,10 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
     // A click whose write is taken back.
     const { requestId } = await app.get('/fail?n=77', { method: 'POST' });
     await ask('page', [{ t: 'initiator', tab: 'tab', requestId, clickId: 'c1', label: 'Save' }]);
-    const action = await until(() => ask('last', { tab: 'tab', page: '/', lang: 'en' }), 'the card of the click');
+    const action = await until(async () => {
+      const card = await ask('last', { tab: 'tab', page: '/', lang: 'en' });
+      return card?.diagnosis ? card : null;                  // that the write was taken back may still be on its way
+    }, 'the card of the click');
     assert.deepEqual([action.diagnosis.kind, action.diagnosis.reason, action.request.rolledBack.line], ['not-saved', 'rolled-back', line('fail')]);
 
     // `pg` and postgres.js in one app, on one database: one name and one history.

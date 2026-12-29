@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { startPage } from '../support/overlay.mjs';
+import { allowed } from '../support/speed.mjs';
 
 // The collector is played here, so its own time is not in this number.
 test('5,000 texts in React: the first line is there 300 ms after Alt goes down', { timeout: 60_000 }, async (t) => {
@@ -49,5 +50,5 @@ test('5,000 texts in React: the first line is there 300 ms after Alt goes down',
   assert.equal(server.bodies('xray')[0].items.length, 300);
   const median = times.sort((a, b) => a - b)[2];
   t.diagnostic(`median ${median.toFixed(0)} ms of ${times.map((time) => time.toFixed(0)).join(', ')}`);
-  assert.ok(median < 300, `${median} ms`);
+  assert.ok(median < allowed(300), `${median} ms`);
 });

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +9,7 @@ import { makeFixture } from '../../scripts/fixture.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { freePort } from '../support/postgres.mjs';
 import { noPostgrest, startPostgrest } from '../support/postgrest.mjs';
+import { temporary } from '../support/temporary.mjs';
 
 // An app without a server of its own: the page asks the database through supabase-js. Here are the real library, the real server behind it, and the whole tool.
 
@@ -18,7 +18,7 @@ const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 describe('Supabase from the page', { skip: noPostgrest }, () => {
   let folder, temp, database, browser, vite, address, err = '';
   before(async () => {
-    [folder, temp, browser] = await Promise.all([makeFixture('supabase', 'supabase'), mkdtemp(path.join(os.tmpdir(), 'bw-supabase-')), chromium.launch({ channel: 'chrome' })]);
+    [folder, temp, browser] = await Promise.all([makeFixture('supabase', 'supabase'), mkdtemp(path.join(temporary, 'bw-supabase-')), chromium.launch({ channel: 'chrome' })]);
     database = await startPostgrest(await readFile(path.join(folder, 'schema.sql'), 'utf8'));
     const port = await freePort();
     address = `http://localhost:${port}/`;

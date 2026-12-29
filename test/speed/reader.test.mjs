@@ -6,6 +6,7 @@ import pg from 'pg';
 import { runScript, watchedEnv } from '../support/app.mjs';
 import { startCollector } from '../support/collector.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 let db;
 before(async () => { db = await startPostgres(); });
@@ -17,7 +18,7 @@ test('a short script ends within a second, with its catalog', async (t) => {
   const ms = await runScript('reader/script.mjs', { env: { DATABASE_URL: db.url }, watch: true, events });
   t.diagnostic(`${Math.round(ms)} ms`);
   assert.ok(events.some((event) => event.t === 'catalog'));
-  assert.ok(ms < 1_000, `${ms} ms`);
+  assert.ok(ms < allowed(1_000), `${ms} ms`);
 });
 
 test('to drop a database right after its use does not wait for the tool', async (t) => {
@@ -33,6 +34,6 @@ test('to drop a database right after its use does not wait for the tool', async 
   running.child.stdin.end();
   const { stdout, stderr } = await running;
   t.diagnostic(`${Math.round(stdout)} ms`);
-  assert.ok(Number(stdout) < 1_000, stdout);
+  assert.ok(Number(stdout) < allowed(1_000), stdout);
   assert.equal(stderr, '');
 });

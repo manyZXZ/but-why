@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,11 +9,12 @@ import pg from 'pg';
 import { chromium } from 'playwright';
 import { makeFixture, readNow } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
-import { stopTree, until } from '../support/app.mjs';
+import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
 import { noMysql, startMysql } from '../support/mysql.mjs';
 import { isAlive, processesUnder } from '../support/processes.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
+import { temporary } from '../support/temporary.mjs';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 /** `shop`: the file of that page. `stays`: a link leads to another page without loading a new document, and the data for `/server` comes from `behindLink` then. `dev`: the program of its dev command. */
@@ -43,7 +43,7 @@ async function start(t, name, driver, version) {
   const removeLater = (place) => undo.push(() => rm(place, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }));
   const folder = await makeFixture(`web/${name}`, name);
   removeLater(folder);
-  const temp = await mkdtemp(path.join(os.tmpdir(), 'bw-web-'));
+  const temp = await mkdtemp(path.join(temporary, 'bw-web-'));
   removeLater(temp);
 
   const SQL = `server/utils/with-${driver}.mjs`;
@@ -264,7 +264,7 @@ async function end(shop) {
   const started = await processesUnder(shop.child.pid);
   assert.ok(started.length > 2, 'the app has processes of its own');
   await pressCtrlC(shop.child);
-  await until(() => shop.child.exitCode !== null, `the end of ${shop.name}`);
+  await until(() => hasEnded(shop.child), `the end of ${shop.name}`);
   await until(() => !started.some(isAlive), `the end of all that ${shop.name} has started`);
   assert.equal(await shop.answers(), false);
 }

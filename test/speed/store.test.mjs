@@ -4,6 +4,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { answerPage } from '../../dist/collector/api.js';
 import { HistoryStore } from '../../dist/collector/store.js';
+import { allowed } from '../support/speed.mjs';
 
 const COLUMNS = { id: 'text', name: 'text', price: 'numeric', stock: 'int4', created_at: 'timestamptz' };
 const catalog = { t: 'catalog', db: 'local', identity: 'shop:5:1', name: 'shop', searchPath: ['public'], timeZone: null,
@@ -33,7 +34,7 @@ test('300 texts against 100,000 cells: under 300 ms', async () => {
     assert.ok(found.some(({ older }) => older.length > 0));
   }
   const median = times.sort((a, b) => a - b)[2];
-  assert.ok(median < 300, `${times.map(Math.round)} ms`);
+  assert.ok(median < allowed(300), `${times.map(Math.round)} ms`);
 });
 
 test('a route saves 33,000 rows one by one, more than the history holds: a batch of 500 takes less than a second', async () => {
@@ -45,7 +46,7 @@ test('a route saves 33,000 rows one by one, more than the history holds: a batch
     const events = Array.from({ length: 500 }, (_, n) => insert(i + n)), start = performance.now();
     await store.add(events, 'run');
     const took = performance.now() - start;
-    assert.ok(took < 1_000, `${Math.round(took)} ms after ${i} rows. The app waits ten seconds for an answer`);
+    assert.ok(took < allowed(1_000), `${Math.round(took)} ms after ${i} rows. The app waits ten seconds for an answer`);
   }
   assert.equal(store.writes({ db: 'shop:5:1', schema: 'public', table: 'products', key: { id: 'p32999' }, column: 'stock' }).length, 1);
 });
@@ -70,7 +71,7 @@ test('a counter with 30,000 writes: a card takes less than 200 ms, for the first
       assert.deepEqual([card.writerSeen, card.writes.length, card.later.length], value ? [true, 10, 0] : [false, 0, 5]);
       assert.equal((value ? card.writes : card.later)[0].value, count, 'what the last write left');
     }
-    assert.ok(times.sort((a, b) => a - b)[2] < 200, `${times.map(Math.round)} ms for the value ${value}`);
+    assert.ok(times.sort((a, b) => a - b)[2] < allowed(200), `${times.map(Math.round)} ms for the value ${value}`);
   }
 });
 
@@ -110,7 +111,7 @@ test('an hour of polling, 50 rows with 10 columns every 2 s in two tabs: what ea
       for (const text of ['Ada', String(7_770 + tab), ...texts]) assert.ok(store.find(text, ['en-US', 'tr'], page).fed.length, text);
       return performance.now() - start;
     });
-    assert.ok(times.sort((a, b) => a - b)[2] < 300, `${times.map(Math.round)} ms`);
+    assert.ok(times.sort((a, b) => a - b)[2] < allowed(300), `${times.map(Math.round)} ms`);
     assert.ok(page.every((id) => !store.request(id)?.truncated), 'nothing is missing');
   }
 });

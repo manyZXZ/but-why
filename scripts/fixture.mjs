@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const sources = fileURLToPath(new URL('../fixtures/', import.meta.url));
-const cache = path.join(os.tmpdir(), 'but-why-fixtures');
+const cache = path.join(realpathSync.native(os.tmpdir()), 'but-why-fixtures');   // Windows can write it short, and Vite and Next.js name files by where they really are
 
 const next = (prisma, extra = {}) => ({
   next: '16.5.3', react: '19.3.1', 'react-dom': '19.3.1', pg: '8.23.1', 'drizzle-orm': '0.45.4',
