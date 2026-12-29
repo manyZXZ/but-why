@@ -40,17 +40,20 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
   single: boolean }                                          // the page has the record with the value, but in no list, and no React key names it; or a list around the text has lost it
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
-const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_key|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
-// Anywhere in the name without its separators, which may be in the wrong place: APIkey.
+const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_keys?|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
+// Anywhere in the name without its separators, which may be in the wrong place, APIkey, or not there at all: Postgres makes passhash of passHash.
 const SECRET = new RegExp([
-  /password|passwd|pwd|pwhash|passphrase|passcode|pincode|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
-  /parola|sifre|gizli(?:soru|ceva[pb])|guvenlik(?:sorusu)?ceva[pb]|(?:dogrulama|guvenlik|onay|davet|kurtarma|yenileme|sms|giris|aktivasyon)kod|kredikart/,
+  /password|passwd|pwd|(?:pass|pw|pin|otp|user)hash(?!tag)|hashedpw|passphrase|passcode|pincode|otpcode|sessionid(?!le)|(?<!dis)cardnum|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
+  /parola|sifre|gizli(?:soru|ceva[pb])|guvenlik(?:sorusu)?ceva[pb]|(?:dogrulama|guvenlik|onay|davet|kurtarma|yenileme|sms|giris|aktivasyon|tekkullanimlik)kod|kredikart|(?:gizli|ozel|api|erisim)anahtar(?!kelime)/,
 ].map(({ source }) => source).join('|'));
 const SECRET_WORDS = new RegExp([
-  /(?:^|_)(?:pass|pw|pin|cv[cv]2?|t?otp|jwt|cookies?|sid|session_?id|connection_?string|dsn|iban|(?:card|cc)_?(?:number|no)|kart_?(?:no|numarasi)|hash|salt|nonce|signature|pem|keys?|anahtari?)(?:_|$)/,
-  /(?:^|_)(?:(?:recovery|backup|verification|confirmation|activation|access|invite|reset|login|sms|mfa|2fa|two_?factor|one_?time|door|o?auth|security)_?code|security_?answer|(?:reset|login)_?link)s?(?:_|$)/,
+  /(?:^|_)(?:(?:db|smtp|imap|ftp|ssh|mail|user|admin|root)?pass|pw|pin|cv[cv]2?(?:_?code)?|t?otp|jwt|cookies?|sid|oturum_?id|conn(?:ection)?_?str(?:ing)?|dsn|iban(?:no|number|numarasi)?|(?:card|cc)_?(?:number|no|pan)|kart_?(?:no|numarasi)|hash|salt|nonce|signature|pem|keys?|anahtari?)(?:_|$)/,
+  /(?:^|_)(?:(?:recovery|backup|verification|verify|confirmation|confirm|email|activation|access|invite|reset|login|sms|mfa|2fa|two_?factor|one_?time|door|o?auth|security)_?code|security_?answer|(?:reset|login)_?link)s?(?:_|$)/,
   /(?:^|_)(?:database|db|redis|mongo(?:db)?|amqp|webhook|connection)_?ur[li]s?(?:_|$)/,  // often with a password in it
   /(?:^|_)(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth)[^_]*keys?(?:_|$)/,
+  /(?:^|_)(?:authorization(?:_?(?:header|code))?|bcrypt|argon2(?:id|i|d)?)$/,
+  // In Turkish the token of an access is a `jeton` too, but alone it is the coin of a game.
+  /(?:erisim|yenileme|oturum|api|kimlik|dogrulama|cihaz|sifirlama)_?jeton(?:lar)?[iu]?(?:_|$)/,
   // Tokens in the plural are something to count, unless one of these words comes before them. So is token_count.
   /(?:(?:access|refresh|session|auth|api|device|push|reset)_?tokens|token(?!s(?:_|$)))(?!_?(?:count|used|usage|limit|max|total|left|balance|price)(?:_|$))/,
 ].map(({ source }) => source).join('|'));
@@ -68,9 +71,14 @@ export function isSecret(column: string): boolean {
 /** The same for a field in a document: `settings.token`, but also anything in `passwords`, and the `url` of a `webhook`. */
 export function isSecretPath(path: string): boolean {
   // A number called `tokens` is a count, but a list of that name has tokens in it.
-  const names = namesOn(path.replace(/(token|webhook)s(?=\[)/gi, '$1'));
+  const names = namesOn(path.replace(/(?:(token|webhook)s|jeton(?:lar[ıi]?)?)(?=\[)/gi, (_, one: string = 'token') => one));
   return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && !HARMLESS.test(name) && isSecret(`${names[i - 1]}_${name}`)));
 }
+
+/** The path of a field that holds this value, for `isSecretPath`. A text under `tokens` is one of them and no count, unless it is a number after all: drivers give those of eight bytes so. */
+export const pathWith = (path: string, value: unknown): string =>
+  (typeof value === 'string' && !/^[\d.,\s-]*$/.test(value) ? path.replace(/(?:tokens|webhooks|jeton(?:lar[ıi]?)?)(?=\.|$)/gi, '$&[#]') : path);
+export const isSecretAt = (path: string, value: unknown): boolean => isSecretPath(pathWith(path, value));
 
 /** What a text on screen can mean. */
 interface Reading {

@@ -1428,6 +1428,14 @@ test('of other rows no long number goes to the AI, whatever its column is called
   assert.match(cardPrompt(card, 'en'), /note = …/);
 });
 
+test('a secret under a name written together, or as a text under one that counts, is hidden on the card and in the text for the AI', async () => {
+  const cardOf = (column, value, type = 'text') => world({ users: { id: 'int4!', [column]: type } }).request('me', 'GET /api/me')
+    .sql('me', 'app/api/me/route.ts:5', `SELECT id, ${column} FROM users`, [], { table: 'users', rows: [{ id: 1, [column]: value }] }).response('me')
+    .card(shownAs(String(value), { evidence: [inAnswer('me', column, { id: 1, [column]: value })] }), ['me'], value, { label: String(value) });
+  for (const column of ['passhash', 'dbpass', 'otpcode', 'usersessionid', 'erisim_jetonu', 'tokens', 'jeton']) hides(await cardOf(column, 'Tr0ub4dor-horse'), 'Tr0ub4dor-horse');
+  for (const [column, type] of [['tokens', 'int4'], ['jeton', 'int4'], ['tokens', 'int8']]) assert.match((await cardOf(column, type === 'int8' ? '120' : 120, type)).prompt, /^Value on screen: 120 /);
+});
+
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows
 
 const cents = (value) => `€${(value / 100).toFixed(2)}`;

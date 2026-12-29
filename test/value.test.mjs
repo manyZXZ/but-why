@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 process.env.TZ = 'Europe/Istanbul';                          // the page of these tests is in UTC+3
-const { isSecret, sameValue, ValueIndex } = await import('../dist/shared/value.js');
+const { isSecret, isSecretAt, isSecretPath, sameValue, ValueIndex } = await import('../dist/shared/value.js');
 
 const languages = ['tr', 'en', 'en-US', 'en-IN', 'hi-IN', 'de', 'de-CH', 'fr', 'fr-CH', 'es', 'es-MX', 'it', 'pt-BR', 'pt-PT', 'nl', 'sv', 'nb', 'da',
   'fi', 'pl', 'cs', 'ru', 'uk', 'hu', 'ro', 'ja', 'zh-CN', 'ko', 'ar', 'ar-EG', 'fa', 'he', 'id', 'vi', 'th'];
@@ -35,6 +35,28 @@ test('names of columns and whether their value is hidden, in snake_case and came
   const wrong = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/)
     .flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())]).filter((name) => isSecret(name) !== hidden));
   assert.deepEqual(wrong, []);
+});
+
+test('names written together in small letters, as Postgres makes them of passHash without quotes, and more words for the same', () => {
+  const secret = `passhash pinhash userhash otphash hashedpw dbpass smtppass userpass adminpass rootpass mailpass ftppass otpcode usersessionid sessionid sessionids cardnum card_num usercardnum card_pan cardpan
+    ibanno ibannumber cvccode cvv_code verify_code verifycode confirm_code email_code emailcode authorization http_authorization authorization_header conn_str connstr connection_str bcrypt password_bcrypt argon2id
+    gizlianahtar apianahtari ozelanahtar erisim_jetonu erisimjetonu erişim_jetonu yenileme_jetonu api_jetonu erisim_jetonlari oturum_id oturumid tek_kullanimlik_kod`;
+  const open = `compass bypass trespass passenger passport_country boarding_pass user_passed mail_passed email phone phone_country zip_code postal_code country_code phone_code code error_code status_code pass_rate
+    session_count session_idle_time sessionidle card_type card_panel discard_number author authorized_at authorization_status authorization_level user_id user_hashtag coins email_verified email_codec
+    jeton jetonlar jeton_sayisi bcrypt_rounds connected_at anahtar_kelime oturum_sayisi oturum iban_count verify_count confirmed_at`;
+  assert.deepEqual(secret.split(/\s+/).filter((name) => !isSecret(name)), []);
+  assert.deepEqual(open.split(/\s+/).filter(isSecret), []);
+});
+
+test('a list has its secrets under a name in the plural', () => {
+  for (const name of ['recovery_codes', 'recoveryCodes', 'backup_codes', 'api_keys', 'apikeys', 'tokens', 'refreshTokens', 'jetonlar', 'session_ids', 'passwords']) assert.equal(isSecretPath(`${name}[#]`), true, name);
+  for (const name of ['codes', 'tags', 'emails', 'country_codes', 'sort_keys', 'scores']) assert.equal(isSecretPath(`${name}[#]`), false, name);
+});
+
+test('under a name like tokens or jeton a number is a count, and a text a secret', () => {
+  for (const [path, value, isHidden] of [['tokens', 120, false], ['tokens', '1200', false], ['tokens', '1,200', false], ['tokens', null, false], ['tokens', 'tok-abc', true], ['jeton', 50, false], ['jeton', '50', false], ['jeton', 'ab12cd', true],
+    ['tokens.access', 'ab12cd', true], ['tokens.prompt', 12, false], ['usage.tokens', 12, false], ['webhooks.url', 'https://x.y/z', true], ['coins', 'ab12cd', false], ['password', 12, true], ['name', 'tokens', false]])
+    assert.equal(isSecretAt(path, value), isHidden, `${path} = ${value}`);
 });
 
 const at = '2026-12-07T09:05:00.000Z';                       // 12:05 in the page

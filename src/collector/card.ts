@@ -5,7 +5,7 @@ import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, Ta
 import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, hasHistory, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
-import { isSecret, isSecretPath, sameValue, type Shown } from '../shared/value.js';
+import { isSecret, isSecretAt, isSecretPath, pathWith, sameValue, type Shown } from '../shared/value.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import { Timeline } from './past.js';
@@ -207,9 +207,10 @@ class Mask {
     this.forms = [...this.secrets].sort((a, b) => b.length - a.length).flatMap(formsOf);
   }
 
-  private isSecretColumn(column: string): boolean {
-    let secret = this.secretColumns.get(column);
-    if (secret === undefined) this.secretColumns.set(column, secret = isSecretPath(column));
+  private isSecretColumn(column: string, value: Scalar): boolean {
+    const path = pathWith(column, value);
+    let secret = this.secretColumns.get(path);
+    if (secret === undefined) this.secretColumns.set(path, secret = isSecretPath(path));
     return secret;
   }
 
@@ -221,12 +222,12 @@ class Mask {
 
   /** `names`: what the database and the code call the column. The name of a setting stands in a column called `key`, and is no key itself. */
   private isSecretValue(table: TableName, names: string[], value: Scalar): boolean {
-    return isKey(value) || (names.some((name) => this.isSecretColumn(name)) && (this.holdsKeys(table) || !isName(names, value, this.settings.has(groupOf(table)))));
+    return isKey(value) || (names.some((name) => this.isSecretColumn(name, value)) && (this.holdsKeys(table) || !isName(names, value, this.settings.has(groupOf(table)))));
   }
 
   /** The same for a field of an object on the page. Nobody knows its table: if the page read one of keys, this may be a row of it. */
   private isNamedSecret(name: string, value: Scalar, siblings: Record<string, Scalar>, outer: Shown['evidence'][number]['outer'] = []): boolean {
-    return isSecretPath([...outer.map(({ key }) => key).reverse(), name].join('.')) && (this.hasReadKeys || !Object.keys(siblings).some(isValueColumn) || !isName([name], value, true));
+    return isSecretAt([...outer.map(({ key }) => key).reverse(), name].join('.'), value) && (this.hasReadKeys || !Object.keys(siblings).some(isValueColumn) || !isName([name], value, true));
   }
 
   private isSecretKey(table: TableName, column: string, value: string, names: Record<string, string> = {}): boolean {
