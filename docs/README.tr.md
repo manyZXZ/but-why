@@ -1,4 +1,6 @@
-# But Why
+# <img src="https://raw.githubusercontent.com/manyZXZ/but-why/HEAD/docs/assets/logo.png" width="36" align="center" alt=""> But Why
+
+![But Why. Yanlış değere Alt ile tıkla, onu hangi kod satırının yazdığını gör. Yanında aracın "Why 20?" kartı: kaynak, değeri yazan satır ve olası sebep.](assets/banner.png)
 
 Çalışan uygulamanda yanlış duran değere Alt ile tıkla. Veritabanında hangi hücreden geldiğini, onu hangi kod satırının yazdığını ve olası sebebi gör.
 

@@ -1,4 +1,6 @@
-# But Why
+# <img src="https://raw.githubusercontent.com/manyZXZ/but-why/HEAD/docs/assets/logo.png" width="36" align="center" alt=""> But Why
+
+![But Why. Alt+click a wrong value, see which line of code wrote it. Beside it the card of the tool, "Why 20?", with the source, the line that wrote the value and the likely cause.](docs/assets/banner.png)
 
 Alt+click a wrong value in your running app. See which database cell it came from, which line of code wrote it and the likely cause.
 
