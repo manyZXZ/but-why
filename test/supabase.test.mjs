@@ -243,6 +243,34 @@ test('secrets stay hidden: in a column, in JSON, in a filter and in what is writ
   assert.doesNotMatch(JSON.stringify([await last(), await card('new-pass-4711', [])]), /4711/);
 });
 
+test('secrets stay hidden where no column of the query names them: given to a function, asked inside of JSON or of another table, and in a long list', async (t) => {
+  const { sent, card, last } = await startSupabase(t);
+  const failed = (message) => ({ status: 400, json: { code: 'P0001', message } });
+  const isHidden = async (secret, where) => {
+    for (const told of [await last(), await card(secret, [])]) assert.doesNotMatch(JSON.stringify(told), new RegExp(secret), where);
+  };
+  await sent('POST rpc/sign_in', { body: { email: 'ada@example.com', password: 'hunter2-secret' }, click: 'Sign in', ...failed('wrong password hunter2-secret') });
+  await isHidden('hunter2-secret', 'an argument of a function');
+  await sent('POST rpc/sign_up', { body: { person: { name: 'Ada', password: 'inner-pass-31' } }, click: 'Sign up', ...failed('too weak: inner-pass-31') });
+  await isHidden('inner-pass-31', 'inside of an argument');
+  await sent('GET rpc/check_invite?invite_token=inv-778899', { click: 'Check', ...failed('no such invite inv-778899') });
+  await isHidden('inv-778899', 'an argument in the address');
+  await sent('POST rpc/invites?invite_token=eq.inv-445566', { body: {}, click: 'Find', ...failed('no such invite inv-445566') });
+  await isHidden('inv-445566', 'a filter on what a function gives');
+  await sent('PATCH users?settings->>password=eq.json-pass-12', { body: { name: 'Ada' }, click: 'Rename', ...failed('nobody with json-pass-12') });
+  await isHidden('json-pass-12', 'a filter inside of JSON');
+  await sent('PATCH users?sessions.api_token=in.(tok-aaa-111,"tok-bbb-222")', { body: { name: 'Ada' }, click: 'Rename 2', ...failed('neither tok-aaa-111 nor tok-bbb-222') });
+  await isHidden('tok-aaa-111', 'a filter of another table');
+  await isHidden('tok-bbb-222', 'the second one in its list');
+  await sent('PATCH users?sessions.or=(api_token.eq.tok-ccc-333,id.eq.4)', { body: { name: 'Ada' }, click: 'Rename 3', ...failed('not tok-ccc-333') });
+  await isHidden('tok-ccc-333', '`or` of another table');
+  const many = Array.from({ length: 201 }, (_, i) => ({ id: i + 1, api_token: `tok-many-${i + 1000}` }));
+  await sent('POST users', { body: many, sent: 450, click: 'Import', ...failed('twice: tok-many-1007') });
+  await isHidden('tok-many-1007', 'one of more rows than are taken apart');
+  await sent('POST users', { body: many, sent: 450, click: 'Import again', ...failed('twice: tok-many-9999') });
+  assert.doesNotMatch(JSON.stringify(await last()), /tok-many-9999/, 'one of those that the page did not tell');
+});
+
 test('the terminal hears of it once there is a request, and not before', async (t) => {
   const { collector, post, sent } = await startSupabase(t), heard = [];
   collector.onWatching('run', ({ name, known }) => heard.push([name, known]));

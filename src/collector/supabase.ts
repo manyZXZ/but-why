@@ -161,6 +161,12 @@ function shownAt(store: object, run: string, db: string): Shown {
 
 const NO_FILTER = new Set(['select', 'order', 'limit', 'offset', 'on_conflict', 'columns', 'and', 'or', 'not.and', 'not.or']);
 
+/** The values in a filter: `eq.abc`, `not.in.(abc,"d,e")`. */
+function askedIn(filter: string): string[] {
+  const [, how, value = ''] = /^(?:not\.)?(\w+)(?:\([^)]*\))?\.(.*)$/s.exec(filter) ?? [];
+  return how === 'in' ? parted(value.replace(/^\(|\)$/g, '')).map(bare) : value ? [value] : [];
+}
+
 /** A value as the drivers of the other databases tell it. */
 const storable = (value: unknown, name: string): Stored =>
   (typeof value === 'object' && value !== null || (isText(value) && value.length > MOST_TEXT) ? leftOut(value, name) : (value ?? null) as Scalar);
@@ -171,10 +177,14 @@ class Query {
   readonly filters: { column: string; text: string }[] = [];
 
   constructor(readonly call: RestCall, private readonly shown: Shown) {
+    // The arguments of a function stand in no column, and of a long list only the first rows are here.
+    if (call.rpc || call.sent > MOST_ROWS) this.rest.add([''], call.body);
     for (const [name, value] of call.query) {
       // `or=(token.eq.abc)` may be the only place that names the secret.
-      if (/^(?:not\.)?(?:and|or)$/.test(name)) for (const [, column, text] of value.matchAll(/([\w]+)\.(?:not\.)?\w+\.([^,()]+)/g)) this.rest.add([column], text);
-      if (NO_FILTER.has(name) || /[.(]|->/.test(name)) continue;
+      if (/(?:^|\.)(?:and|or)$/.test(name)) for (const [, column, text] of value.matchAll(/([\w]+)\.(?:not\.)?\w+\.([^,()]+)/g)) this.rest.add([column], text);
+      const isOfTable = !/[.(]|->/.test(name);
+      if (!NO_FILTER.has(name) && (call.rpc || !isOfTable)) for (const text of [value, ...askedIn(value)]) this.rest.add([name.split(/->>?|\./).at(-1)!], text);
+      if (NO_FILTER.has(name) || !isOfTable) continue;
       this.filters.push({ column: name, text: value });
       shown.note(call.schema, call.table, name, undefined, false);
     }
@@ -276,7 +286,7 @@ function eventsOf(call: RestCall, tab: string, places: Place[], store: History, 
   const count = isLost ? 0 : !isSaved ? null : isRead || rpc ? call.got : countOf(call, isKnown, key !== null);
   const rule = !isRead && !rpc && count === 0 ? isKnown && query.filters.length === 1 ? 'there' as const : 'maybe' as const : undefined;
   for (const [name, value] of rest) query.rest.add([name], value);
-  const isBlind = rest.length > 0 || rpc || method === 'HEAD', left: LeftOut = query.rest.told(call.cut);
+  const isBlind = rest.length > 0 || rpc || method === 'HEAD', left: LeftOut = query.rest.told(call.cut || call.sent > MOST_ROWS);
   const main = own(hasRows ? first! : null, { text, params: query.params, ...(isBlind && { blind: true }), ...(rpc && method === 'POST' && { calls: true }), error: isSaved || isLost ? null : errorOf(call), rowCount: count });
   const queries = [{ ...main, secrets: [...main.secrets ?? [], ...left.secrets ?? []], ...((main.moreSecrets || left.moreSecrets) && { moreSecrets: true as const }) },
     ...others.filter(({ rows }) => rows.length).map((level) => own(level, {}))];

@@ -30,9 +30,9 @@ const QUOTED = /(?<!\p{L})(['"«»„“‘])(?:[^]*(['"«»„“”‘’])|[^
 
 /**
  * A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too.
- * `params`: a rule in the database can write a message of its own, with a value in it and no quotes.
+ * `params`: a rule in the database can write a message of its own, with a value in it and no quotes. `hasMore`: the statement holds secrets that are not here.
  */
-function sqlMessage({ code, message }: Failure, text: string, params: unknown[] = []): string {
+function sqlMessage({ code, message }: Failure, text: string, params: unknown[] = [], hasMore = false): string {
   const namesSecret = text.match(/[\p{L}\p{N}_]+/gu)?.some((name) => isSecretWord(name) || /^(?:tokens|webhooks|jeton(?:lar)?)$/i.test(name)) ?? false;
   const near = NEAR.get(code ?? '');
   // A piece of the statement without the texts in it. It can also begin inside of one, and then only the names in the statement tell that.
@@ -42,9 +42,10 @@ function sqlMessage({ code, message }: Failure, text: string, params: unknown[] 
     if (!isSecretWord(key) && !namesSecret) return message;
     if (key) return message.replace(/^Duplicate entry '[^]*' for key '/, `Duplicate entry '${HIDDEN}' for key '`);
   }
-  if (!namesSecret || NAMES_ONLY.has(code ?? '') || (code === '42703' && /^column "[^"]*" of relation "[^"]*" does not exist$/.test(message))) return message;
+  if ((!namesSecret && !hasMore) || NAMES_ONLY.has(code ?? '') || (code === '42703' && /^column "[^"]*" of relation "[^"]*" does not exist$/.test(message))) return message;
   const [value, without] = VALUE.get(code ?? '') ?? [];
   if (value?.test(message)) return message.replace(value, without!);
+  if (hasMore) return HIDDEN;
   const given = [...params, ...[...text.matchAll(/'((?:[^']|'')+)'/g)].map(([, literal]) => literal!.replaceAll("''", "'"))].filter((one) => typeof one === 'string' || typeof one === 'number').map(String)
     .filter(({ length }) => length > 2).sort((a, b) => b.length - a.length);
   return given.reduce((left, one) => left.replaceAll(one, HIDDEN), message.replace(QUOTED, (_all, open: string, close = open) => open + HIDDEN + close));
@@ -484,7 +485,7 @@ export class HistoryStore implements History {
           if (event.t === 'sql') for (const secrets of [takenOut(event), sentIn(event)]) this.keepSecrets(owner, secrets);
         }
         if (error) {
-          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params) : sqlMessage(error, JSON.stringify(event.args) ?? '');
+          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params, event.moreSecrets) : sqlMessage(error, JSON.stringify(event.args) ?? '', [], event.moreSecrets);
           const write = event.t === 'sql' ? await isSqlWrite(event, owner.secrets) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event);
           owner.errors.push({ ...error, message, site, at, write });
         }
