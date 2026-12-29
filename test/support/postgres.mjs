@@ -1,4 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { randomInt } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -14,13 +16,31 @@ const initdbFlags = ['--encoding=UTF8', '--locale=C'];       // on a Turkish Win
 const settings = ['max_prepared_transactions=5', 'wal_level=logical',                      // off by default: `prepare transaction`, and what `subscribe` of postgres.js needs
   'listen_addresses=127.0.0.1'];                             // also on ::1, it would start although another program has the port on 127.0.0.1
 
-/** A port that nobody listens on. With `wanted` it is that one, or an error. */
-export async function freePort(wanted = 0) {
-  const server = net.createServer().listen(wanted, '127.0.0.1');
+/** Nobody listens on this port, or an error. */
+async function checkPort(port) {
+  const server = net.createServer().listen(port, '127.0.0.1');
   await once(server, 'listening');
-  const { port } = server.address();
   await new Promise((resolve) => server.close(resolve));
-  return port;
+}
+
+/**
+ * A port that nobody listens on. It is below those that a system gives to whoever asks for any port (from 32768 on Linux, from 49152 on Windows and
+ * on a Mac), or the server of another test could get it before the one that it is meant for has started. And this process keeps the same number for
+ * UDP, which takes nothing from that server: so no other test file chooses it.
+ */
+export async function freePort() {
+  for (let tries = 50; ; tries--) {
+    const port = randomInt(20_000, 32_768), kept = createSocket('udp4').unref();
+    try {
+      kept.bind({ port, address: '127.0.0.1', exclusive: true });
+      await once(kept, 'listening');
+      await checkPort(port);
+      return port;
+    } catch (error) {
+      kept.close();
+      if (tries === 1) throw error;
+    }
+  }
 }
 
 /** A real Postgres of its own for one test file. */
@@ -70,8 +90,8 @@ async function startOnWindows(folder) {
   async function stop() {
     process.off('exit', onExit);
     const stopped = await control(stopNow);
-    if (!stopped || !await freePort(port).catch(() => null)) await endProcesses(short);
-    await freePort(port);
+    if (!stopped || await checkPort(port).then(() => false, () => true)) await endProcesses(short);
+    await checkPort(port);
     await rm(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     await rm(log, { force: true });
     await unlink(short);                                     // only the link: what it points to belongs to everybody
