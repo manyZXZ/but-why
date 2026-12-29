@@ -133,13 +133,13 @@ function rowTexts(reads: CellRead[], t: Texts, keyValue: (value: string, column:
 const keyText = (key: RowKey | null, t: Texts, value: (value: string, column: string) => string = (part) => valueText(part)): string =>
   key ? Object.entries(key).map(([column, part]) => `${column} = ${value(part, column)}`).join(', ') : t.rowUnknown;
 
-// Nothing tells a text column of digits from a number, so long ones (phone and card numbers) stay out too.
+// Phone and card numbers are in columns of text and of numbers, so of both the long ones stay out too.
 const NUMBER_OR_DATE = /^(-?(0|[1-9]\d{0,8})(\.\d+)?|\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?)?)$/;
 const PLAIN_ID = /^(\d{1,9}|[\da-f]{24}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$/i;
 const GENERATED_ID = /^(?=.*\d)(c[\da-z]{24}|[a-z][\da-z]{23}|[0-7][\dA-HJKMNP-TV-Z]{25}|\d{17,20}|[\w-]{21})$/;       // cuid, cuid2, ulid, a snowflake as on Discord, nanoid
 
-/** Of other rows only numbers, dates and true or false leave this computer. */
-const withoutTexts = (value: Scalar): string => (typeof value !== 'string' || value === HIDDEN || NUMBER_OR_DATE.test(value) ? valueText(value) : '…');
+/** Of other rows only short numbers, dates and true or false leave this computer. */
+const withoutTexts = (value: Scalar): string => (value === null || typeof value === 'boolean' || value === HIDDEN || NUMBER_OR_DATE.test(String(value)) ? valueText(value) : '…');
 /** A user name can be as long as a generated id. So the column has to be called like one, too. */
 const onlyIds = (value: string, column: string): string => (value === HIDDEN || PLAIN_ID.test(value) || (/id$/i.test(column) && GENERATED_ID.test(value)) ? value : '…');
 

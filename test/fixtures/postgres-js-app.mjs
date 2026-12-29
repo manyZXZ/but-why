@@ -48,6 +48,10 @@ const mine = (error) => {
 };
 
 const routes = {
+  secrets: async () => {
+    await sql`insert into safes ${sql({ id: 2, recovery_codes: ['WRIT-1111'], backup_codes: sql.json(['WRIT-2222']), tags: ['sent'] })}`;
+    return (await camel`select * from safes order by id`)[0];
+  },
   // ---- One query, with the id of the request in it
   tagged: async (id) => (await sql`select ${id}::text as id`)[0].id, // tagged
   unsafe: async (id) => (await sql.unsafe('select $1::text as id', [id]))[0].id, // unsafe

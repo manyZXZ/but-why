@@ -193,6 +193,17 @@ describe('on a real server', { skip: noMysql }, () => {
     assert.deepEqual([many.text, many.params, many.rowCount], ['insert into numbers values ?', [omitted], 33_000]);
   });
 
+  test('secrets in JSON and bytes are told beside the rows, all other values that are left out are not', async () => {
+    await db.sql('create table safes (id int primary key, recovery_codes json, config json, tags json, token_hash varbinary(9), long_key text)');
+    await db.sql(`insert into safes values (1, '["K7P2-1111", "Q9X4 2222"]', '{"host": "mail.x", "password": "horse-1"}', '["red"]', x'ab01', repeat('k', 5000))`);
+    const { sql: [first, second, read], body } = await visit('/secrets');
+    assert.ok(body.includes('Q9X4 2222'));
+    assert.deepEqual([first.params, first.secrets], [[2, '["WRIT-1111"]', '["sent"]', omitted], ['WRIT-1111', 'ab02', 'qwI']]);
+    assert.deepEqual([second.params, second.secrets], [[omitted, omitted, 2], ['WRIT-2222']]);
+    assert.deepEqual(read.rows[0], [1, ...Array(5).fill(omitted)]);
+    assert.deepEqual([read.secrets, read.moreSecrets], [['K7P2-1111', 'Q9X4 2222', 'horse-1', 'ab01', 'qwE', 'WRIT-1111', 'WRIT-2222', 'ab02', 'qwI'], true], 'the long key has another name in the query');
+  });
+
   test('how many rows stand as the statement says, and the number of a new one', async () => {
     const { sql } = await visit('/counts');
     assert.deepEqual(sql.map(({ rowCount, newId }) => [rowCount, newId ?? null]), [[2, '1'], [1, null], [0, null], [2, null], [1, null], [3, null], [2, '1'], [1, '4'], [1, null], [null, null]]);

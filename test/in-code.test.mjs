@@ -252,12 +252,17 @@ test('no secret on the same line is shown: by its name, by its form, in an addre
     [`pay('postgres://shop:Kx9mTq2v@db.example.com/shop', 1499);`, 'Kx9mTq2v'],
     [`pay('https://example.com/pay?access_token=Kx9mTq2v&x=1', 1499);`, 'Kx9mTq2v'],
     [`const plan = { apiKey: '${long}', price: 1499, name: '${'a '.repeat(60)}' };`, 'Zq7'],
+    [`pay('postgres://shop:Kx9/mTq@2v@db.example.com/shop', 1499);`, '2v@'],
+    [`pay('${['npm', 'a1B2'.repeat(9)].join('_')}', 1499);`, 'a1B2'],
+    [`pay({ headers: 'Authorization: Bearer Kx9mTq2vLp' }, 1499);`, 'Kx9mTq2v'],
   ]) {
     const found = await find({ 'src/plans.js': `${line}\n` }, '1.499', { text: '1.499 TL' });
     assert.match(found.written, /1499/, line);
     assert.ok(!found.written.includes(secret), found.written);
     assert.ok(found.written.includes('•••'), found.written);
   }
+  const plain = 'const token = nextToken(1499), host = `http://localhost:${port}/pay`;';
+  assert.equal((await find({ 'src/plans.js': `${plain}\n` }, '1.499', { text: '1.499 TL' })).written, plain, 'what is no secret stays');
   const page = await find({ 'index.html': '<p data-token="Kx9mTq2v">1.499 TL</p>\n' }, '1.499 TL', { tag: 'p' });
   assert.equal(page.written, '<p data-token="•••">1.499 TL</p>');
 });

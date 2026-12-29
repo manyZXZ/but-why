@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
-import { covers, isPlaced, lastName, type DocsEvent } from '../shared/docs.js';
-import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import { covers, isPlaced, lastName, type DocsEvent, type DocValue } from '../shared/docs.js';
+import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
 import { HIDDEN } from '../shared/sentences.js';
-import { ValueIndex } from '../shared/value.js';
+import { isSecretPath, namesOfParams, Secrets, ValueIndex } from '../shared/value.js';
 import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { rememberSecrets, safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
@@ -11,27 +11,43 @@ import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 import { SLOW, type Look } from './past.js';
 
-/** A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too. */
-function sqlMessage({ code, message }: Failure, text: string): string {
-  const namesSecret = (): boolean => text.match(/[\p{L}\p{N}_]+/gu)?.some(isSecretWord) ?? false;
+/** Where a database quotes a piece of the statement. */
+const NEAR = new Map([['ER_PARSE_ERROR', /( near ')([^]*)('(?: at line \d+)?)$/], ['SQLITE_ERROR', /^(near "|unrecognized token: ")([^]*)(": syntax error|")$/], ['42601', /^([^"]* at or near ")([^]*)(")$/]]);
+/** Where it quotes a value: this part of the message, and what is left of it. */
+const VALUE = new Map<string, [RegExp, string]>([
+  ['22P02', [/: "[^]*/, `: "${HIDDEN}"`]],
+  ['42703', [/^column "[^]*" does not exist$/, `column "${HIDDEN}" does not exist`]],
+  ['ER_BAD_FIELD_ERROR', [/^Unknown column '[^]*' in '/, `Unknown column '${HIDDEN}' in '`]],
+  ['SQLITE_ERROR', [/^no such column: [^]*/, `no such column: ${HIDDEN}`]],
+  ...['ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 'ER_TRUNCATED_WRONG_VALUE', 'ER_WRONG_VALUE_FOR_TYPE'].map((code): [string, [RegExp, string]] => [code, [/value: '[^]*'(?= for (?:column '|function ))/, `value: '${HIDDEN}'`]]),
+]);
+/** Errors that quote nothing but the names of tables, columns and rules, in every language. */
+const NAMES_ONLY = new Set(['23001', '23502', '23503', '23505', '23514', '23P01', '42501', '42701', '42702', '42803', '42804', '428C9', '42P01', '42P07', 'ER_BAD_NULL_ERROR', 'ER_CHECK_CONSTRAINT_VIOLATED', 'ER_DATA_TOO_LONG',
+  'ER_FIELD_SPECIFIED_TWICE', 'ER_NON_UNIQ_ERROR', 'ER_NO_DEFAULT_FOR_FIELD', 'ER_NO_REFERENCED_ROW', 'ER_NO_REFERENCED_ROW_2', 'ER_NO_SUCH_TABLE', 'ER_ROW_IS_REFERENCED', 'ER_ROW_IS_REFERENCED_2', 'ER_TABLE_EXISTS_ERROR',
+  'ER_WARN_DATA_OUT_OF_RANGE', 'WARN_DATA_TRUNCATED', 'SQLITE_CONSTRAINT_CHECK', 'SQLITE_CONSTRAINT_FOREIGNKEY', 'SQLITE_CONSTRAINT_NOTNULL', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE']);
+/** From the first quote to the last one, because a value can have quotes too. One that is never closed goes on to the end. The one in "can't" is none. */
+const QUOTED = /(?<!\p{L})(['"«»„“‘])(?:[^]*(['"«»„“”‘’])|[^]*$)/u;
+
+/**
+ * A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too.
+ * `params`: a rule in the database can write a message of its own, with a value in it and no quotes.
+ */
+function sqlMessage({ code, message }: Failure, text: string, params: unknown[] = []): string {
+  const namesSecret = text.match(/[\p{L}\p{N}_]+/gu)?.some((name) => isSecretWord(name) || /^(?:tokens|webhooks|jeton(?:lar)?)$/i.test(name)) ?? false;
+  const near = NEAR.get(code ?? '');
   // A piece of the statement without the texts in it. It can also begin inside of one, and then only the names in the statement tell that.
-  const piece = (_all: string, before: string, quoted: string, after: string): string => before + (quoted && namesSecret() ? HIDDEN : quoted.replace(/['"][^]*/, HIDDEN)) + after;
-  if (code === 'ER_PARSE_ERROR') return message.replace(/( near ')([^]*)('(?: at line \d+)?)$/, piece);
-  if (code === 'SQLITE_ERROR' && /^near "[^]*": syntax error$/.test(message)) return message.replace(/^(near ")([^]*)(": syntax error)$/, piece);
-  if (code === '42601') return message.replace(/^(syntax error at or near ")([^]*)(")$/, piece);
+  if (near?.test(message)) return message.replace(near, (_all, before: string, quoted: string, after: string) => before + (quoted && namesSecret ? HIDDEN : quoted.replace(/(?:['"]|\$\w*\$)[^]*/, HIDDEN)) + after);
   if (code === 'ER_DUP_ENTRY') {
     const key = / for key '([^']+)'$/.exec(message)?.[1]?.replace(/_key$/i, '') ?? '';                       // Prisma names the index of `email` so
-    return isSecretWord(key) || namesSecret() ? message.replace(/^Duplicate entry '[^]*' for key '/, `Duplicate entry '${HIDDEN}' for key '`) : message;
+    if (!isSecretWord(key) && !namesSecret) return message;
+    if (key) return message.replace(/^Duplicate entry '[^]*' for key '/, `Duplicate entry '${HIDDEN}' for key '`);
   }
-  if (!namesSecret()) return message;
-  switch (code) {
-    case '22P02': return message.replace(/: "[^]*/, `: "${HIDDEN}"`);
-    case '42703': return message.replace(/^column "[^]*" does not exist$/, `column "${HIDDEN}" does not exist`);
-    case 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD': return message.replace(/value: '[^]*' for column '/, `value: '${HIDDEN}' for column '`);
-    case 'ER_BAD_FIELD_ERROR': return message.replace(/^Unknown column '[^]*' in '/, `Unknown column '${HIDDEN}' in '`);
-    case 'SQLITE_ERROR': return message.replace(/^no such column: [^]*/, `no such column: ${HIDDEN}`);
-    default: return message;
-  }
+  if (!namesSecret || NAMES_ONLY.has(code ?? '') || (code === '42703' && /^column "[^"]*" of relation "[^"]*" does not exist$/.test(message))) return message;
+  const [value, without] = VALUE.get(code ?? '') ?? [];
+  if (value?.test(message)) return message.replace(value, without!);
+  const given = [...params, ...[...text.matchAll(/'((?:[^']|'')+)'/g)].map(([, literal]) => literal!.replaceAll("''", "'"))].filter((one) => typeof one === 'string' || typeof one === 'number').map(String)
+    .filter(({ length }) => length > 2).sort((a, b) => b.length - a.length);
+  return given.reduce((left, one) => left.replaceAll(one, HIDDEN), message.replace(QUOTED, (_all, open: string, close = open) => open + HIDDEN + close));
 }
 
 export interface RequestInfo { id: string; run: string; method: string; path: string; status: number | null; at: number;
@@ -49,6 +65,7 @@ export interface KnownRow { table: TableName; key: RowKey; values: Record<string
 /** What the match, the diagnosis and the card read from the history. */
 export interface History {
   secrets(requestIds: string[]): string[];                   // only for masking, never part of RequestInfo
+  hasMoreSecrets(requestIds: string[]): boolean;             // than `secrets` tells: a text that nobody knows may be one of them
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
@@ -114,6 +131,8 @@ class Owner {
   readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
   readonly queries: { site: Site | null; at: number }[] = [];
   readonly secrets = new Set<string>();
+  readonly leftOut = new Set<string>();                      // secrets in lists, JSON and bytes that its queries did not tell
+  moreSecrets = false;
   readonly errors: (Failure & { site: Site | null; write: boolean; at: number })[] = [];
   saved = 0;                                                 // write queries that count
   rolledBack: { site: Site | null; at: number } | null = null;
@@ -141,6 +160,7 @@ const FIRST = 5_000;                                         // ms a question ma
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
 const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
 const MOST_SEEN = 100;                                       // requests that have seen the same elements in a list: one that is still at work is among the last
+const MOST_LEFT_OUT = 5_000_000;                             // letters of all secrets that are kept only to hide them
 const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
 
 /** What the app did, in memory. */
@@ -171,6 +191,8 @@ export class HistoryStore implements History {
   private waiting: Waiting[] = [];
   private held = new Set<Owner>();                           // who has read something that still waits
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly keepers = new Set<Owner>();               // who has such secrets, oldest first
+  private lettersLeftOut = 0;
   private cells = 0;
   private placeNo = 0;
   private readNo = 0;
@@ -206,7 +228,31 @@ export class HistoryStore implements History {
   }
 
   secrets(requestIds: string[]): string[] {
-    return [...this.withChildren(requestIds)].flatMap((owner) => [...owner.secrets]);
+    return [...this.withChildren(requestIds)].flatMap((owner) => [...owner.secrets, ...owner.leftOut]);
+  }
+
+  hasMoreSecrets(requestIds: string[]): boolean {
+    return [...this.withChildren(requestIds)].some((owner) => owner.moreSecrets);
+  }
+
+  private keepSecrets(owner: Owner, { secrets = [], moreSecrets }: LeftOut): void {
+    if (moreSecrets) owner.moreSecrets = true;
+    for (const text of secrets) if (!owner.leftOut.has(text)) {
+      owner.leftOut.add(text);
+      this.lettersLeftOut += text.length;
+      this.keepers.add(owner);
+    }
+    for (const oldest of this.keepers) {
+      if (this.lettersLeftOut <= MOST_LEFT_OUT) return;
+      oldest.moreSecrets = true;
+      this.forgetSecrets(oldest);
+    }
+  }
+
+  private forgetSecrets(owner: Owner): void {
+    for (const text of owner.leftOut) this.lettersLeftOut -= text.length;
+    owner.leftOut.clear();
+    this.keepers.delete(owner);
   }
 
   reads(requestIds: string[]): CellRead[] {
@@ -418,9 +464,15 @@ export class HistoryStore implements History {
         if (event.truncated) owner.truncated = true;
         if (owner.id === null) return;
         if (!isSecondHalf(event)) owner.queries.push({ site, at });
-        if (event.t === 'docs') rememberSecrets(event, owner.secrets);
+        if (event.t === 'docs') {
+          rememberSecrets(event, owner.secrets);
+          owner.moreSecrets ||= [...event.docs, ...event.writes.map(({ change }) => change)].some((doc) => leavesOutSecret(doc));
+        } else {
+          this.keepSecrets(owner, event);
+          if (event.t === 'sql') for (const secrets of [takenOut(event), sentIn(event)]) this.keepSecrets(owner, secrets);
+        }
         if (error) {
-          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text) : error.message;
+          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params) : sqlMessage(error, JSON.stringify(event.args) ?? '');
           const write = event.t === 'sql' ? await isSqlWrite(event, owner.secrets) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event);
           owner.errors.push({ ...error, message, site, at, write });
         }
@@ -534,6 +586,7 @@ export class HistoryStore implements History {
   private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
     const found = event.t === 'docs' ? docCells(event, catalog, (cell) => this.shapeAt(cell, event)) : null, { wipes, lists } = found ?? { wipes: [], lists: [] };
     const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row, event.tx), owner.id === null ? undefined : owner.secrets) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
+    if (event.t === 'sql' && owner.id !== null) owner.moreSecrets ||= renamesSecret(event, catalog);
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.
@@ -833,6 +886,7 @@ export class HistoryStore implements History {
     if (!owner.asset && (owner.request || hadRead)) this.gone.set(owner.id!, { address: addressOf(owner), site: owner.queries.at(-1)?.site, hadRead });
     if (hadRead && owner.parent) owner.parent.incomplete = true;
     this.requests.delete(owner.id!);
+    this.forgetSecrets(owner);
     for (const set of [this.used, this.idle, this.readers, this.writers]) set.delete(owner);
     this.forgetReads([...owner.reads]);
     this.forgetWrites(owner.writes.splice(0));
@@ -957,6 +1011,64 @@ const isAfter = (a: Timed, b: Timed): number => a.at - b.at || (a.ranAt ?? a.at)
 const inOrder = <T extends Timed>(all: T[]): T[] => all.sort(isAfter);
 const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length + step.wipes.length : 0;
 /** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
+/** Whether the rows leave something out of a secret column that only the catalog of Postgres knows as one: `select recovery_codes as list`. */
+function renamesSecret({ fields, rows }: SqlEvent, { columns }: Catalog): boolean {
+  return fields.some(({ name, codeName, tableId, columnId }, i) => {
+    if (!tableId || ![name, codeName ?? ''].every((known) => !isSecretPath(`${known}[#]`)) || !rows.some((row) => typeof row[i] === 'object' && row[i] !== null)) return false;
+    const own = columns.find((column) => column.tableId === tableId && column.columnId === columnId)?.column;
+    return own !== undefined && isSecretPath(`${own}[#]`);
+  });
+}
+
+/** Secrets that the query has sent: `insert into keys (token) values ($1)`. Nobody knows the id of such a row, so it is no cell. */
+function sentIn(event: SqlEvent): LeftOut {
+  const sent = new Secrets();
+  if (event.params.some((param) => typeof param === 'string')) for (const [i, names] of namesOfParams(event).entries()) {
+    const value = event.params[i];
+    if (typeof value === 'string' && names.some(isSecretWord)) sent.add(names, value);
+  }
+  return { secrets: sent.told().secrets };                   // an import sends many, and no page shows them
+}
+
+/** What stands before the name of a result, or in the function that gave it its name. */
+function expressionOf(text: string, name: string): string {
+  const named = name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+  const at = text.search(new RegExp(`\\sas\\s+["\`]?${named}(?![\\p{L}\\p{N}_])`, 'iu'));
+  if (at < 0) return name === '?column?' ? text : new RegExp(`(?<![\\p{L}\\p{N}_])${named}\\s*\\((?:[^()]|\\([^()]*\\))*\\)`, 'iu').exec(text)?.[0] ?? '';
+  let start = at, depth = 0;
+  for (; start > 0; start--) {
+    const sign = text[start - 1];
+    if (sign === ')') depth++;
+    else if ((sign === '(' && depth-- === 0) || (sign === ',' && depth === 0)) break;
+  }
+  return text.slice(start, at);
+}
+
+/** Secrets that the query takes out of their column under another name: `unnest(recovery_codes) as code`, `config->>'password' as p`. */
+function takenOut({ text, fields, rows, truncated }: SqlEvent): LeftOut {
+  const secrets = new Secrets();
+  let hasMore = false;
+  for (const [i, { name, codeName, tableId, from }] of fields.entries()) {
+    if (tableId || from || !rows.some((row) => typeof row[i] === 'string' || (typeof row[i] === 'object' && row[i] !== null))) continue;
+    const expression = expressionOf(text, name), isNamed = isSecretPath(name) || isSecretPath(codeName ?? '');
+    if (!isNamed && (/\b(?:case|count|length|exists|is)\b/i.test(expression) || !expression.match(/[\p{L}_][\p{L}\p{N}_$]*/gu)?.some(isSecretWord))) continue;
+    for (const row of rows) {
+      const value = row[i];
+      if (typeof value === 'string') secrets.add(['secret'], value);
+      else hasMore ||= typeof value === 'object' && value !== null && !isNamed && !/\bjson/i.test(expression);      // the app has looked into JSON
+    }
+  }
+  return { ...secrets.told(truncated), ...(hasMore && { moreSecrets: true }) };
+}
+
+/** Whether a document has bytes, or a text that is too long, under the name of a secret. */
+function leavesOutSecret(value: DocValue | null, path = ''): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  if ('omitted' in value) return path !== '' && isSecretPath(path);
+  if ('list' in value) return value.list.some((one) => leavesOutSecret(one, `${path}[#]`));
+  return 'doc' in value && Object.entries(value.doc).some(([name, one]) => leavesOutSecret(one, name.startsWith('$') ? path : path ? `${path}.${name}` : name));
+}
+
 const isSecondHalf = (event: Query): boolean => event.t === 'objects' && event.via === 'drizzle';
 
 /** Those that came again later under the same name, the most often repeated first. `all`: the oldest first. */

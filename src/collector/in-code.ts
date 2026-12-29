@@ -6,7 +6,7 @@ import type { Site } from '../shared/protocol.js';
 import { HIDDEN, oneLine } from '../shared/sentences.js';
 import { originalAt, type RawMap } from '../shared/source-map.js';
 import { isSecretPath } from '../shared/value.js';
-import { KEYS, PASSWORD_IN_ADDRESS } from './card.js';
+import { withoutForms } from './card.js';
 import { literalsIn, Wanted, type Literal } from './literals.js';
 import { plainText, tagsIn, type Braces, type Part, type Tag } from './markup.js';
 import { attributesOf, chainsIn, declarationsOf, namesOf } from './names.js';
@@ -40,11 +40,10 @@ const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N
 const GONE = '\u{e000}', FAR = 5_000;
 const gone = (text: string): string => GONE.repeat(text.length);
 /** A line of the code can hold a password beside the value: `{ price: 5, apiKey: '…' }`. It stays as long as it is, so that every place in it stays the same. */
-const veiled = (code: string): string => code
+const veiled = (code: string): string => withoutForms(code
   .replace(/(?<![\w$-])([\w$-]{1,80})(["']?\s*(?::|=>?)\s*\{?\s*)(?:(["'`])((?:\\.|(?!\3).)*)|(\d[\w.]*))/g, (all, name: string, between: string, quote = '', text = '', number = '') =>
     (isSecretPath(name) ? name + between + quote + gone(text + number) : all))
-  .replace(/(?<=[?&])([\w.-]{1,80})=([^&\s"'`<>]+)/g, (all, name: string, value: string) => (isSecretPath(name) ? `${name}=${gone(value)}` : all))
-  .replace(PASSWORD_IN_ADDRESS, gone).replace(KEYS, gone);
+  .replace(/(?<=[?&])([\w.-]{1,80})=([^&\s"'`<>]+)/g, (all, name: string, value: string) => (isSecretPath(name) ? `${name}=${gone(value)}` : all)), gone);
 const unveiled = (code: string): string => code.replaceAll(new RegExp(`${GONE}+`, 'gu'), HIDDEN).trim();
 
 /** This piece of the text, without the secrets in it, also if one of them begins before it. */

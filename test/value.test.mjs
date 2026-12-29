@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 process.env.TZ = 'Europe/Istanbul';                          // the page of these tests is in UTC+3
-const { isSecret, sameValue, ValueIndex } = await import('../dist/shared/value.js');
+const { isSecret, isSecretAt, isSecretPath, leftOut, namesOfParams, sameValue, Secrets, ValueIndex, withSecrets } = await import('../dist/shared/value.js');
 
 const languages = ['tr', 'en', 'en-US', 'en-IN', 'hi-IN', 'de', 'de-CH', 'fr', 'fr-CH', 'es', 'es-MX', 'it', 'pt-BR', 'pt-PT', 'nl', 'sv', 'nb', 'da',
   'fi', 'pl', 'cs', 'ru', 'uk', 'hu', 'ro', 'ja', 'zh-CN', 'ko', 'ar', 'ar-EG', 'fa', 'he', 'id', 'vi', 'th'];
@@ -35,6 +35,28 @@ test('names of columns and whether their value is hidden, in snake_case and came
   const wrong = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/)
     .flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())]).filter((name) => isSecret(name) !== hidden));
   assert.deepEqual(wrong, []);
+});
+
+test('names written together in small letters, as Postgres makes them of passHash without quotes, and more words for the same', () => {
+  const secret = `passhash pinhash userhash otphash hashedpw dbpass smtppass userpass adminpass rootpass mailpass ftppass otpcode usersessionid sessionid sessionids cardnum card_num usercardnum card_pan cardpan
+    ibanno ibannumber cvccode cvv_code verify_code verifycode confirm_code email_code emailcode authorization http_authorization authorization_header conn_str connstr connection_str bcrypt password_bcrypt argon2id
+    gizlianahtar apianahtari ozelanahtar erisim_jetonu erisimjetonu erişim_jetonu yenileme_jetonu api_jetonu erisim_jetonlari oturum_id oturumid tek_kullanimlik_kod`;
+  const open = `compass bypass trespass passenger passport_country boarding_pass user_passed mail_passed email phone phone_country zip_code postal_code country_code phone_code code error_code status_code pass_rate
+    session_count session_idle_time sessionidle card_type card_panel discard_number author authorized_at authorization_status authorization_level user_id user_hashtag coins email_verified email_codec
+    jeton jetonlar jeton_sayisi bcrypt_rounds connected_at anahtar_kelime oturum_sayisi oturum iban_count verify_count confirmed_at`;
+  assert.deepEqual(secret.split(/\s+/).filter((name) => !isSecret(name)), []);
+  assert.deepEqual(open.split(/\s+/).filter(isSecret), []);
+});
+
+test('a list has its secrets under a name in the plural', () => {
+  for (const name of ['recovery_codes', 'recoveryCodes', 'backup_codes', 'api_keys', 'apikeys', 'tokens', 'refreshTokens', 'jetonlar', 'session_ids', 'passwords']) assert.equal(isSecretPath(`${name}[#]`), true, name);
+  for (const name of ['codes', 'tags', 'emails', 'country_codes', 'sort_keys', 'scores']) assert.equal(isSecretPath(`${name}[#]`), false, name);
+});
+
+test('under a name like tokens or jeton a number is a count, and a text a secret', () => {
+  for (const [path, value, isHidden] of [['tokens', 120, false], ['tokens', '1200', false], ['tokens', '1,200', false], ['tokens', null, false], ['tokens', 'tok-abc', true], ['jeton', 50, false], ['jeton', '50', false], ['jeton', 'ab12cd', true],
+    ['tokens.access', 'ab12cd', true], ['tokens.prompt', 12, false], ['usage.tokens', 12, false], ['webhooks.url', 'https://x.y/z', true], ['coins', 'ab12cd', false], ['password', 12, true], ['name', 'tokens', false]])
+    assert.equal(isSecretAt(path, value), isHidden, `${path} = ${value}`);
 });
 
 const at = '2026-12-07T09:05:00.000Z';                       // 12:05 in the page
@@ -266,4 +288,99 @@ test('the same value of two items: one can go, the other stays', () => {
   index.delete(20, 'never added');
   index.delete(21, 'b');
   assert.deepEqual(index.find('20', ['en']).sort(), ['b', 'c']);
+});
+
+test('the secrets in lists, JSON and bytes, which the history does not take', () => {
+  const found = (name, ...values) => {
+    const secrets = new Secrets();
+    for (const value of values) secrets.add([name].flat(), value);
+    const { secrets: texts = [], moreSecrets = false } = secrets.told();
+    return [texts, moreSecrets];
+  };
+  const none = [[], false];
+  assert.deepEqual(found('recovery_codes', ['K7P2-QX9M', 'AAAA-BBBB']), [['K7P2-QX9M', 'AAAA-BBBB'], false]);
+  assert.deepEqual(found(['codes', 'recoveryCodes'], ['K7P2-QX9M']), [['K7P2-QX9M'], false], 'the name in the code');
+  assert.deepEqual(found('api_keys', '{K7P2,"a \\"b\\", c",NULL}'), [['K7P2', 'a "b", c'], false], 'as Postgres writes a list');
+  assert.deepEqual(found('backup_codes', '["K7P2","Q9X4"]'), [['K7P2', 'Q9X4'], false], 'JSON in a text');
+  assert.deepEqual(found('backup_codes', 'K7P2-1111, Q9X4-2222'), [['K7P2-1111, Q9X4-2222', 'K7P2-1111', 'Q9X4-2222'], false], 'a list in a text');
+  assert.deepEqual(found('tokens', ['tok-abc', 120]), [['tok-abc'], false], 'a number is a count');
+  assert.deepEqual(found('tokens', { access: 'tok-abc', used: 120 }), [['tok-abc'], false]);
+  assert.deepEqual(found('pins', [4711, 12]), none);
+  assert.deepEqual(found('pin', [4711, 12]), [['4711'], false]);
+  assert.deepEqual(found('session_ids', [120, 4711]), [['4711'], false], '120 is the number of a row');
+  assert.deepEqual(found('password_hash', Buffer.from('ab01ff', 'hex')), [['ab01ff', 'qwH/'], false]);
+  assert.deepEqual(found('password_hash', Buffer.from('$2b$10$abc\0\0')), [['24326224313024616263' + '0000', 'JDJiJDEwJGFiYwAA', '$2b$10$abc'], false], 'MySQL fills a BINARY up');
+  assert.deepEqual(found('api_keys', [{ name: 'Production', key: 'key-one', scopes: ['read'], createdAt: '2026-12-27T09:00:00Z', lastUsedBy: 'Ada' }]), [['key-one'], false], 'what stands beside a secret');
+  assert.deepEqual(found(['key', 'api_key'], ['abc-def']), [['abc-def'], false], 'the name that says more');
+  // A name that says nothing: only what lies in there under the name of a secret.
+  assert.deepEqual(found('config', { smtp: { host: 'mail.x', password: 'horse-1' }, users: [{ apiKey: 'key-1', name: 'Ada' }] }), [['horse-1', 'key-1'], false]);
+  assert.deepEqual(found('config', '{"smtp":{"password":"horse-1"}}'), [['horse-1'], false]);
+  assert.deepEqual(found('config', [{ key: 'theme', value: 'dark' }, { key: 'first_name' }]), none, 'the name of a setting');
+  assert.deepEqual(found('licenses', [{ key: 'AB12-CD34-EF56' }]), [['AB12-CD34-EF56'], false], 'and one that looks like a key');
+  for (const value of [{ a: 1, b: ['x'] }, ['red', 'blue'], '{red,blue}', Buffer.from('abc'), new Date(0), null, true, '{', '[', new Map()]) assert.deepEqual(found('data', value), none);
+  assert.deepEqual(found('password', { get: () => {} }), none);
+});
+
+test('secrets that are too many or too long: it is told that there are more', () => {
+  const told = (name, value, isCut) => { const secrets = new Secrets(); secrets.add([name], value); return secrets.told(isCut); };
+  const codes = Array.from({ length: 501 }, (_, i) => `code-${i}-x`);
+  assert.deepEqual(told('recovery_codes', codes.slice(1)), { secrets: codes.slice(1) });
+  assert.deepEqual(told('recovery_codes', codes), { secrets: codes.slice(0, 500), moreSecrets: true });
+  assert.deepEqual(told('private_key', 'x'.repeat(4_001)), { moreSecrets: true });
+  assert.deepEqual(told('signature', Buffer.alloc(3_100)), { moreSecrets: true });
+  assert.deepEqual(told('password', new Map([['a', 'b']])), { moreSecrets: true }, 'nobody knows what the page makes of it');
+  assert.deepEqual(told('recovery_codes', ['K7P2-QX9M'], true), { secrets: ['K7P2-QX9M'], moreSecrets: true }, 'the event does not have all rows');
+  let deep = 'horse-1';
+  for (let i = 0; i < 30; i++) deep = [deep];
+  assert.deepEqual(told('passwords', deep), { moreSecrets: true });
+  // What has no such name is no secret, however much it is. And it takes no time.
+  const from = performance.now();
+  for (const value of ['x'.repeat(5_000), Buffer.alloc(3_000), Array.from({ length: 300_000 }, (_, i) => i / 7), Array.from({ length: 100_000 }, (_, i) => ({ [`k${i}`]: 'x' })), deep]) assert.deepEqual(told('data', value, true), {});
+  assert.ok(performance.now() - from < 500);
+  // The same after a lot of it.
+  const secrets = new Secrets();
+  secrets.add(['data'], Array.from({ length: 100_000 }, () => ({ a: 'x' })));
+  secrets.add(['recovery_codes'], ['K7P2-QX9M']);
+  assert.deepEqual(secrets.told(), { secrets: ['K7P2-QX9M'] });
+});
+
+test('which column a parameter is for', () => {
+  const pg = {
+    'update users set recovery_codes = $2, name = $1 where id = $3': [['name'], ['recovery_codes'], ['id']],
+    'insert into "users" ("id", "recoveryCodes") values ($1, $2), ($3, array_cat($4, $5)) returning id': [['id'], ['recoveryCodes'], ['id'], ['recoveryCodes'], ['recoveryCodes']],
+    'insert into users(name, codes)values($1,$2) on conflict (name) do update set codes = $2, n = users.n + $3': [['name'], ['codes', 'codes'], ['n']],
+    'insert into users (name, codes) select * from unnest($1::text[], $2::text[])': [['name'], ['codes']],
+    'update users set codes = array_append(codes, $1), n = coalesce($2, n) where u.token in ($3, $4) and id = any($5)': [['codes'], ['n'], ['token'], ['token'], ['id']],
+    "update t set a = 'b = $1, $2' /* c = $1 */, d = $1 -- e = $2\n where \"f g\" = $2": [['d'], ['f g']],
+    'select $1, f(a = b, $2) from t where (a = 1) or $3': [[], [], []],
+    'insert into users values ($1, $2)': [[], []],
+    "update t set a = 'x\\', b = $1": [['b']],
+  };
+  for (const [text, names] of Object.entries(pg)) assert.deepEqual(namesOfParams({ text, params: names.map(() => null) }), names, text);
+  const of = (dialect, text, count, names) => namesOfParams({ dialect, text, names, params: Array(count).fill(null) });
+  assert.deepEqual(of('mysql', "insert into `users` set `name` = 'it\\'s ?', `codes` = ?, n = ? where `a b` = ?", 3), [['codes'], ['n'], ['a b']]);
+  assert.deepEqual(of('sqlite', 'update users set codes = :list, n = ? where id = ?2', 3, ['', '', 'list']), [['n'], ['id'], ['list', 'codes']]);
+  assert.deepEqual(of('sqlite', 'update users set codes = @apiKeys', 1, ['apiKeys']), [['apiKeys', 'codes']]);
+  // A text that would take long is not read. A quote that is never closed takes no time.
+  assert.deepEqual(namesOfParams({ text: `update t set a = $1${' '.repeat(100_000)}`, params: [null] }), [[]]);
+  const from = performance.now();
+  for (const sign of ["'", '"', '/*', '(', 'a ', '$1,', "'' "]) namesOfParams({ text: sign.repeat(100_000 / sign.length - 1), params: [null] });
+  assert.ok(performance.now() - from < 1_000);
+});
+
+test('an event is sent with the secrets that it leaves out, and without everything else', () => {
+  const sql = { t: 'sql', text: 'update users set recovery_codes = $1, config = $2, tags = $3 where id = $4', truncated: false };
+  const sent = withSecrets({ ...sql, params: [leftOut(['K7P2-QX9M']), '{"smtp":{"password":"horse-1"},"host":"mail.x"}', leftOut(['red']), 1],
+    fields: [{ name: 'id', codeName: null }, { name: 'c', codeName: 'backupCodes' }, { name: 'k', codeName: null, from: { schema: null, table: 'users', column: 'api_keys' } }, { name: 'tags', codeName: null }],
+    rows: [[1, leftOut(['Q9X4-1111']), leftOut(['key-abc-1']), leftOut(['blue'])], [2, null, leftOut([]), leftOut(['green'])]] });
+  assert.deepEqual(sent.secrets, ['K7P2-QX9M', 'horse-1', 'Q9X4-1111', 'key-abc-1']);
+  assert.deepEqual([sent.params[0], sent.rows, 'moreSecrets' in sent], [{ omitted: true }, [[1, { omitted: true }, { omitted: true }, { omitted: true }], [2, null, { omitted: true }, { omitted: true }]], false]);
+  const plain = { ...sql, params: [1, 'a'], fields: [{ name: 'password', codeName: null }], rows: [['hunter22']] };
+  assert.deepEqual(withSecrets(plain), plain, 'a cell knows its own name');
+  // Prisma: a text in a list, or one that is only asked for, is in no row.
+  const objects = withSecrets({ t: 'objects', args: { where: { resetToken: 'tok-abc', mode: 'insensitive' }, orderBy: { token: 'desc' }, data: { name: 'Ada', recoveryCodes: { set: ['K7P2-QX9M'] }, tokens: { push: 'tok-def' }, data: leftOut({ pin: 4711 }) } },
+    result: [{ id: 1, name: 'Ada', codes: leftOut(['Q9X4-1111'], 'backup_codes'), tags: leftOut(['red'], 'tags') }], truncated: false });
+  assert.deepEqual(objects.secrets, ['tok-abc', 'K7P2-QX9M', 'tok-def', '4711', 'Q9X4-1111']);
+  assert.deepEqual(objects.result, [{ id: 1, name: 'Ada', codes: { omitted: true }, tags: { omitted: true } }]);
+  assert.deepEqual(withSecrets({ t: 'objects', args: {}, result: leftOut(['x-secret']), truncated: false }).result, { omitted: true });
 });

@@ -131,6 +131,10 @@ const routes = {
   },
   '/many': async () => (await pool.query('select n from generate_series(1, 10000) n')).rows.length,
   '/long': async () => (await pool.query("select 1 as id, repeat('x', 5000) as text, repeat('y', 2000) as short")).rows[0].text.length,
+  '/secrets': async () => {
+    await pool.query('insert into safes (id, recovery_codes, backup_codes, tags) values ($1, $2, $3, $4)', [2, ['WRIT-1111'], JSON.stringify(['WRIT-2222']), ['sent']]);
+    return (await pool.query('select * from safes order by id')).rows[0];
+  },
   '/at-once': () => Promise.all(Array.from({ length: 50 }, (_, n) => pool.query('select $1::int as n', [n]))).then((results) => results.length),
   '/nested': (id) => nested(id),
   '/open': async (by) => {

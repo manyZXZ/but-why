@@ -121,6 +121,16 @@ for (const [number, LIBRARY] of libraries.entries()) describe(LIBRARY, () => {
     assert.deepEqual(long.rows, [[1, { omitted: true }, 'y'.repeat(2_000)]]);
   });
 
+  test('secrets in lists, JSON and bytes are told beside the rows, all other values that are left out are not', async () => {
+    await runSql(`create table safes (id int primary key, recovery_codes text[], backup_codes jsonb, api_keys varchar(20)[], config json, token_hash bytea, tags text[], token_age interval);
+      insert into safes values (1, '{K7P2-1111,"Q9X4 2222"}', '["B1-SECRET"]', '{key-one-1}', '{"host":"mail.x","password":"horse-1"}', '\\xab01', '{red,blue}', '1 day')`);
+    const { sql: [wrote, read], json } = await visit('/secrets');
+    assert.deepEqual(json.recoveryCodes, ['K7P2-1111', 'Q9X4 2222']);
+    assert.deepEqual([wrote.params, wrote.secrets, wrote.moreSecrets], [[2, ...Array(3).fill({ omitted: true })], ['WRIT-1111', 'WRIT-2222'], undefined]);
+    assert.deepEqual(read.rows[0], [1, ...Array(7).fill({ omitted: true })]);
+    assert.deepEqual([read.secrets, read.moreSecrets], [['K7P2-1111', 'Q9X4 2222', 'B1-SECRET', 'key-one-1', 'horse-1', 'ab01', 'qwE', 'WRIT-1111', 'WRIT-2222'], undefined]);
+  });
+
   test('several statements in one text: no count, the last result, and the transaction in between', async () => {
     const { sql: [writes] } = await visit('/several-writes');
     assert.deepEqual([writes.rowCount, names(writes), writes.rows], [null, ['six'], [[6]]]);

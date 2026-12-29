@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
 import type { AppEvent, Failure, SqlEvent, Stored } from '../shared/protocol.js';
+import { leftOut, withSecrets } from '../shared/value.js';
 import { bindContext, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
@@ -295,10 +296,10 @@ function followPrepared(session: Session, text: string, error: unknown, command:
 function report({ text, params, call, via }: Asked, db: string, tx: string | null, error: unknown, results: Result[], ownPath = false): void {
   const result = [...results].reverse().find(({ fields }) => fields?.length) ?? results[0];
   if (ownPath && result?.rows) astray.add(result.rows);
-  send({
+  send(withSecrets({
     t: 'sql', ...originOf(call, text), at: tick(), via, db, tx, text, params, ...tableOf(result, call.names),
     rowCount: results.length === 1 ? result?.rowCount ?? null : null, error: error ? failureOf(error) : null, ...(ownPath && { ownPath }),
-  });
+  }));
 }
 
 export function tableOf(result: Result | undefined, names?: Call['names']): Pick<SqlEvent, 'fields' | 'rows' | 'truncated'> {
@@ -411,14 +412,15 @@ function readsUtc(type = 0, parser?: Parser): boolean {
 /** `utc`: the text of a date is in UTC, not in local time. */
 export function stored(value: unknown, type = 0, utc = false): Stored {
   if (value === null || value === undefined) return null;
-  if (isLeftOut(type)) return { omitted: true };
-  if (typeof value === 'string') return value.length > MAX_TEXT ? { omitted: true } : value;
+  if (type === 1186 || type === 1187) return { omitted: true };                       // an interval is no secret, whatever the column is called
+  if (isLeftOut(type)) return leftOut(value);
+  if (typeof value === 'string') return value.length > MAX_TEXT ? leftOut(value) : value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return String(value);
   if (isDate(value) && !Number.isNaN(value.getTime())) return dateText(value, utc);
   const { toFixed } = value as { toFixed?: unknown };        // a decimal number of some library
-  return typeof toFixed === 'function' ? String(toFixed.call(value)) : { omitted: true };
+  return typeof toFixed === 'function' ? String(toFixed.call(value)) : leftOut(value);
 }
 
 const two = (number: number): string => (number < 10 ? `0${number}` : `${number}`);

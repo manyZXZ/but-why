@@ -56,6 +56,11 @@ const nested = (id) => new Promise((resolve, reject) => {
 });
 
 const routes = {
+  '/secrets': async () => {
+    await pool.query('insert into safes set ?', { id: 2, recovery_codes: JSON.stringify(['WRIT-1111']), tags: JSON.stringify(['sent']), token_hash: Buffer.from('ab02', 'hex') });
+    await pool.execute('update safes set config = ?, tags = ? where id = ?', [{ smtp: { password: 'WRIT-2222' } }, ['sent'], 2]);
+    return (await pool.query('select id, recovery_codes, config, tags, token_hash, long_key as `long` from safes order by id'))[0][0];
+  },
   ...Object.fromEntries(Object.entries(transactions).map(([name, texts]) => [`/transaction/${name.replaceAll(' ', '-')}`, () => run(texts)])),
   '/transaction/methods': () => on(async (connection) => {
     await connection.beginTransaction();

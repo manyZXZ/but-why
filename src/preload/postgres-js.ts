@@ -3,6 +3,7 @@ import { Socket } from 'node:net';
 import { isDate, isPromise } from 'node:util/types';
 import type { SqlEvent, Stored } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
+import { leftOut, withSecrets } from '../shared/value.js';
 import { bindContext, callNow, current, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
@@ -140,7 +141,7 @@ function partOf(query: Query, result: Result, rows: unknown[]): void {
   part.count += rows.length;
 }
 
-const EMPTY = {};                                            // told as a value that is not known
+const EMPTY = new (class Unknown {})();                      // told as a value that is not known
 
 function readRows(query: Query, columns: Result['columns'], rows: unknown[]): ReturnType<typeof tableOf> {
   const { transform } = settingsOf(query)!, all = columns ?? query.statement?.columns ?? [];
@@ -185,7 +186,7 @@ function answered(query: Query, error: unknown, answer?: unknown): void {
   const params = sent.values.map((value, i): Stored => {
     const type = sent.oids[i] || types?.[i] || 0;
     // Do not guess an inferred type from a one-way conversion, or run a serializer again after a failure.
-    if ((!texts || !sent.oids[i]) && ownTypes.some((own) => own.serialize && own.to === type && (!texts || !own.from?.length))) return { omitted: true };
+    if ((!texts || !sent.oids[i]) && ownTypes.some((own) => own.serialize && own.to === type && (!texts || !own.from?.length))) return leftOut(value);
     return paramOf(value, type, texts?.[i], options);
   });
   const statements = text.includes(';') ? statementsOf(text) : [text];
@@ -203,11 +204,11 @@ function answered(query: Query, error: unknown, answer?: unknown): void {
     const table = result && !error ? readRows(query, columns, part && (query.cursorFn || part.result === result) ? part.rows : result) : tableOf(undefined);
     const isAstray = ownPath || beginsElsewhere(db, start);
     if (via && answer) sources.set(answer, { db, ownPath: isAstray, tx });
-    send({
+    send(withSecrets({
       t: 'sql', ...originOf(call, text), at: part?.at ?? tick(), via, db, tx: part ? part.tx : tx, text, params, ...table, truncated: table.truncated || isCut === true,
       rowCount: error || isCut || results.length !== 1 || statements.length > 1 ? null : part && query.cursorFn ? part.count : result!.count,
       error: error ? failureOf(error) : null, ...(isAstray && { ownPath: true }),
-    });
+    }));
   }
   for (const change of changes) send({ t: 'tx', ...change, at: tick() });
   finish();
@@ -228,7 +229,7 @@ function sentBy(query: Query): Sent | null {
  * the app can have functions of its own for that. `text`: what the driver sent.
  */
 function paramOf(value: unknown, type: number, text: unknown, options: Options): Stored {
-  if (type === 114 || type === 3802) return { omitted: true };
+  if (type === 114 || type === 3802) return leftOut(value);
   if (value === null || value === undefined) return null;
   if (type === 1184 && typeof text === 'string' && text.endsWith('Z')) return inSession(text, options.parameters.TimeZone);
   if (typeof text !== 'string' || text === plainText(value)) return stored(value, 0, true);

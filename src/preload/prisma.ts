@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { isDate } from 'node:util/types';
 import type { AppEvent, Models } from '../shared/protocol.js';
+import { leftOut, withSecrets } from '../shared/value.js';
 import { current, originOf, runWithCall, tick, type Call } from './context.js';
 import { quietly } from './guard.js';
 import { send } from './link.js';
@@ -419,10 +420,10 @@ function begin(client: Client, operation: Operation): Finish | undefined {
     if (raw) waiting.delete(raw);
     else if (!isMixed(db)) {
       const result = plain('result' in outcome ? outcome.result : null, asked.model, models, 'row');
-      send({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
+      send(withSecrets({ t: 'objects', via: 'prisma', db, tx: (inside ?? batch)?.tx ?? null, model: asked.model, action,
         args: args.data ?? {}, result: result.data ?? null, truncated: args.cut || result.cut,
         error: own ? { code: error?.code ?? null, message: reasonOf(error) } : null,
-        ...originOf(call, sql?.text), at: tick() });
+        ...originOf(call, sql?.text), at: tick() }));
     }
     if (inside && error?.code === 'P2028') close(inside, 'rollback');            // it was closed before, after its timeout for example
     else if (inside && failed) inside.aborted ||= refused(error);
@@ -458,7 +459,6 @@ function rowsOf(models: DataModel['models'], { model = '', args, dataPath = [] }
 
 const most = 200;
 const longest = 2000;
-const omitted = { omitted: true } as const;
 
 /** What Prisma prints before the reason: the app's code up to the call, or an empty line, or the call with all its values. */
 const beforeReason = /^\s*Invalid `.*` invocation(?: in\n.*|:)\n\n(?:(?:.*\n)*?→ .*\(\n|\n|[^]*\n\n)/;
@@ -486,26 +486,26 @@ function holdsArguments(key: string, value: unknown): boolean {
 }
 
 /** A copy that can be sent: at most 200 objects, and without long texts, binary data, JSON and lists in columns. */
-function plain(top: unknown, topModel: string | null, models: DataModel['models'], topKeys: Keys): { data: unknown; cut: boolean } {
+export function plain(top: unknown, topModel: string | null, models: DataModel['models'], topKeys: Keys): { data: unknown; cut: boolean } {
   let room = most;
   let cut = false;
-  const copy = (value: unknown, model: string | null, keys: Keys): unknown => {
+  const copy = (value: unknown, model: string | null, keys: Keys, column?: string): unknown => {
     if (value === null || typeof value === 'boolean') return value;
     if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
-    if (typeof value === 'string') return value.length > longest ? omitted : value;
+    if (typeof value === 'string') return value.length > longest ? leftOut(value, column) : value;
     if (typeof value === 'bigint') return String(value);
     if (typeof value !== 'object') return undefined;
     if (isDate(value)) return Number.isNaN(value.getTime()) ? null : value.toISOString();
-    if (ArrayBuffer.isView(value)) return omitted;
+    if (ArrayBuffer.isView(value)) return leftOut(value, column);
     if (Array.isArray(value)) {
-      if (value.length > most && (value[0] === null || typeof value[0] !== 'object')) return omitted;      // `in: [ids]`, no rows
+      if (value.length > most && (value[0] === null || typeof value[0] !== 'object')) return leftOut(value, column);      // `in: [ids]`, no rows
       const list: unknown[] = [];
       for (const item of value) {
         if (room <= 0) {
           cut = true;
           break;
         }
-        list.push(copy(item, model, keys));
+        list.push(copy(item, model, keys, column));
       }
       return list;
     }
@@ -518,8 +518,8 @@ function plain(top: unknown, topModel: string | null, models: DataModel['models'
     for (const [key, item] of Object.entries(value)) {
       const field = model === null || keys === 'arguments' ? undefined : models[model]?.fields.find(({ name }) => name === key);
       if (field?.kind === 'object') result[key] = copy(item, field.type, keys === 'row' ? 'row' : 'arguments');
-      else if (field && (Array.isArray(item) || (field.type === 'Json' && item !== null && typeof item !== 'boolean'))) result[key] = omitted;
-      else if (field) result[key] = copy(item, null, keys);
+      else if (field && (Array.isArray(item) || (field.type === 'Json' && item !== null && typeof item !== 'boolean'))) result[key] = leftOut(item, field.dbName ?? key);
+      else if (field) result[key] = copy(item, null, keys, field.dbName ?? key);
       else result[key] = copy(item, model, keys === 'arguments' && !holdsArguments(key, item) ? 'fields' : keys);
     }
     return result;
