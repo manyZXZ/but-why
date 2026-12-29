@@ -25,8 +25,23 @@ export async function processesUnder(pid) {
   return found;
 }
 
+/**
+ * The same tree as in `processesUnder`, ended by the program that has listed it. On a busy machine seconds pass until the list is there. A process of it can
+ * end by itself meanwhile, and its number can belong to a process of another test. So each one is held first, and ended only if it began when the list says.
+ */
+const END = (pid, now) => `$all = @(Get-CimInstance Win32_Process); $begun = @{}; foreach ($p in $all) { $begun[[int]$p.ProcessId] = $p.CreationDate }
+$found = [Collections.Generic.List[int]]::new()
+if ($begun[${pid}] -and $begun[${pid}].ToUniversalTime() -le [DateTimeOffset]::FromUnixTimeMilliseconds(${now}).UtcDateTime) { $found.Add(${pid}) }
+for ($i = 0; $i -lt $found.Count; $i++) { foreach ($p in $all) {
+  if ($p.ParentProcessId -eq $found[$i] -and $p.CreationDate -ge $begun[$found[$i]] -and -not $found.Contains([int]$p.ProcessId)) { $found.Add([int]$p.ProcessId) } } }
+foreach ($one in $found) { try {
+  $process = [Diagnostics.Process]::GetProcessById($one); $null = $process.Handle
+  if ([Math]::Abs(($process.StartTime - $begun[$one]).TotalMilliseconds) -lt 5) { $process.Kill() }
+} catch {} }`;
+
 /** Ends this process and all that belongs to it, and nothing else. */
 export async function endAll(pid) {
+  if (windows) return void await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', END(pid, Date.now())], { windowsHide: true });
   for (const one of await processesUnder(pid)) {
     try {
       process.kill(one, 'SIGKILL');
