@@ -274,8 +274,8 @@ const routes = {
     const [{ pid }] = await own`select pg_backend_pid() as pid`;
     await own`begin`;
     await own`insert into notes values (3, 'three')`;
-    await single`select pg_terminate_backend(${pid})`;
-    await own`select 1 as late`.catch(() => {});
+    // At once, because version 3 ends the whole app when a query comes after its connection has closed, also without the tool.
+    await Promise.all([own`select pg_sleep(9) as late`.catch(() => {}), single`select pg_terminate_backend(${pid})`]);
     own.release();
     // In version 3 the next query may never end, or get this error once more.
     return isOld ? 1 : (await client`select 1 as back`)[0].back;
