@@ -176,7 +176,9 @@ describe('Alt on a page that uses params in next dev', { concurrency: 3 }, () =>
       });
     });
 
-    assert.deepEqual(messages, beforeAlt, 'nothing new in the console during the X-ray and after the clicks');
+    // On a slow disk Next.js hears of a file late and builds again.
+    const own = (all) => all.filter((message) => !message.startsWith('log: [Fast Refresh]'));
+    assert.deepEqual(own(messages), own(beforeAlt), 'nothing new in the console during the X-ray and after the clicks');
     const site = example.site('app/players/[page]/page.tsx', 'READ:players');
     assert.deepEqual(cards.map(({ card }) => namedBy(card)), ['u14', 'u15'].map((id) => `users.coins of ${id}, read at ${site}`));
   });

@@ -13,6 +13,7 @@ import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
 import { cert, key } from '../support/certificate.mjs';
 import { startGate } from '../support/gate.mjs';
 import { startPostgres } from '../support/postgres.mjs';
+import { allowed } from '../support/speed.mjs';
 
 const TENANTS = 8;
 const range = (length) => Array.from({ length }, (_, i) => i);
@@ -209,7 +210,7 @@ describe('many clients', { concurrency: 3 }, () => {
       await until(() => gate.ours > 2, 'a connection for a catalog');
       const healthy = coins('tenant3', { to: 3 }, 60_000);
       assert.match((await known.now()).error, /did not answer/);
-      await until(async () => await call('resting') === '3', 'the end of the questions', 60_000);
+      await until(async () => await call('resting') === '3', 'the end of the questions', allowed(60_000));
       assert.equal((await healthy).cell.db.split(':')[0], 'tenant3');
 
       const goOn = async (more) => {
@@ -233,7 +234,7 @@ describe('many clients', { concurrency: 3 }, () => {
       const { gate, coins, call } = await start(t, (gate) => [urlOf(0, gate.url)], { NODE_OPTIONS: `${watchedEnv({}, folder).NODE_OPTIONS} ${SOON}` });
       gate.mute = 'questions';
       await call('coins', { client: 'one', to: 0 });
-      await until(async () => await call('resting') === '1', 'the end of the questions', 60_000);
+      await until(async () => await call('resting') === '1', 'the end of the questions', allowed(60_000));
       await until(async () => JSON.parse(await call('waited')).includes(40_000), 'the wait before the fifth attempt');
       gate.answer();
       await call('later');

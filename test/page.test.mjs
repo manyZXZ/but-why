@@ -15,6 +15,7 @@ import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { cert, key } from './support/certificate.mjs';
 import { freePort } from './support/postgres.mjs';
 import { startRecorder } from './support/recorder.mjs';
+import { allowed } from './support/speed.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const command = [process.execPath, 'test/fixtures/page-app.mjs'];
@@ -85,12 +86,12 @@ const requestOf = (address) => until(() => recorder.events.find((event) => event
 /** Holds Alt, clicks the number and waits for this card. Returns what the corner said before the click. */
 async function askFor(page, title, note = '') {
   await page.keyboard.down('Alt');
-  const corner = await page.locator('but-why .corner').innerText({ timeout: 5_000 });
+  const corner = await page.locator('but-why .corner').innerText({ timeout: allowed(5_000) });
   const { x, y, width, height } = await page.locator('#coins').boundingBox();
   await page.mouse.click(x + width / 2, y + height / 2);
   await page.keyboard.up('Alt');
   const heading = page.locator('but-why .card').getByRole('heading', { name: title, exact: true });
-  await heading.waitFor({ timeout: 5_000 });
+  await heading.waitFor({ timeout: allowed(5_000) });
   assert.ok(await heading.evaluate((element) => element.scrollHeight <= element.clientHeight), 'the end of the title is cut off');
   assert.equal((await page.locator('but-why .card .body').allInnerTexts()).join(), note);
   return corner;

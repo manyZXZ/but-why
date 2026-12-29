@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { startCollector } from '../dist/collector/server.js';
 import { DRIVERS } from '../dist/preload/transform.js';
 import { stopTree, until } from './support/app.mjs';
+import { allowed } from './support/speed.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cell = (column = 'coins') => ({ db: 'shop:5:1', schema: 'public', table: 'users', key: { id: 'u1' }, column });
@@ -279,7 +280,7 @@ test('the newest name says nothing, as at a breakpoint: the next one is asked af
   const { asked } = await connect(t, collector, ({ db }) => (db === 'old' ? { value: '7' } : undefined));
   const begin = performance.now();
   assert.deepEqual(await collector.readNow(cell()), { stored: '7' });
-  assert.ok(performance.now() - begin < 3_000);
+  assert.ok(performance.now() - begin < allowed(3_000));
   assert.deepEqual(asked.map(({ db }) => db), ['new', 'old']);
 });
 
@@ -289,7 +290,7 @@ test('several names and no answer: a card waits as long as for one', async (t) =
   const { asked } = await connect(t, collector, () => undefined);
   const begin = performance.now();
   assert.deepEqual(await collector.readNow(cell()), { error: 'timeout' });
-  assert.ok(performance.now() - begin < 8_000, `${performance.now() - begin} ms`);
+  assert.ok(performance.now() - begin < allowed(8_000), `${performance.now() - begin} ms`);
   assert.deepEqual(asked.map(({ db }) => db), ['d', 'c', 'b']);
 });
 

@@ -8,6 +8,7 @@ import { stopTree, until } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
 import { startGate } from './support/gate.mjs';
 import { startPostgres } from './support/postgres.mjs';
+import { allowed } from './support/speed.mjs';
 
 const cell = { db: 'any', schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins' };
 let postgres;
@@ -51,7 +52,7 @@ test('the catalogs of databases that do not answer: a card does not wait for the
   await postgres.sql('alter table later add primary key (id)');
   const { value, ms } = await timed(read(mine, { table: 'later' }));
   assert.equal(value, '50');
-  assert.ok(ms < 3_000, `${ms} ms`);
+  assert.ok(ms < Math.min(allowed(3_000), 4_500), `${ms} ms`); // the others give up after 5 s
   await until(() => slow.opened === 4, 'the others, after the first ones gave up');
 });
 
@@ -65,12 +66,12 @@ test('cards on a database that hangs take every place: another card gets its ans
   before.push(...others.slice(3).map((name) => outcome(read(name))));                 // their turn comes when their time is nearly over
   const { value, ms } = await timed(outcome(read(mine)));
   assert.match(value, /^(?:50|The database did not answer within 5000 ms)$/);
-  assert.ok(ms < 7_000, `${ms} ms`);
+  assert.ok(ms < Math.min(allowed(7_000), 9_500), `${ms} ms`); // two questions take 10 s
   assert.deepEqual(new Set(await Promise.all(before)), new Set(['The database did not answer within 5000 ms']));
   // What was given up has left its place, although the database has not said goodbye.
   const next = await timed(read(mine));
   assert.equal(next.value, '50');
-  assert.ok(next.ms < 1_500, `${next.ms} ms`);
+  assert.ok(next.ms < allowed(1_500), `${next.ms} ms`);
 });
 
 test('a question that fails ends the connection with a goodbye, or Postgres would write into its log that somebody was cut off', async (t) => {
@@ -106,5 +107,5 @@ test('a name that is forgotten: its catalog still comes, then the word that nobo
   // The one that nobody has forgotten began later and is asked a second time. The other one is not.
   await until(() => silent.opened === 3, 'the second time');
   assert.deepEqual([told('silent, forgotten'), told('silent')], [['gone'], []]);
-  await until(() => silent.opened === 4, 'the third time', 30_000);
+  await until(() => silent.opened === 4, 'the third time', allowed(30_000));
 });

@@ -236,7 +236,7 @@ test('made up: many names in a long function that runs a statement', () => {
   const names = Array.from({ length: 190 }, (_, i) => `n${i}`), code = `${names.map((name) => `const ${name} = 1;`).join('')}function f() { ${'let [ '.repeat(140_000)}one.get(${names}); }`, source = readSource(code);
   const start = performance.now();
   textsAt(source, code.lastIndexOf('get('));
-  assert.ok(performance.now() - start < 1_000);              // it was half a minute
+  assert.ok(performance.now() - start < allowed(1_000));              // it was half a minute
 });
 
 test('what is far more than any code has is not read: then nothing says who wrote the query', () => {

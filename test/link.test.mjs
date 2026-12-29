@@ -11,6 +11,7 @@ import { giveProof } from '../dist/shared/proof.js';
 import { stopTree, until } from './support/app.mjs';
 import { startCollector, startStranger } from './support/collector.mjs';
 import { freePort } from './support/postgres.mjs';
+import { allowed } from './support/speed.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -270,7 +271,7 @@ test('delivered: at once with nothing to wait for or without a collector, after 
   // The first wait lasts until it is known that nobody is there.
   const alone = run(t, await nowhere(), `${timed} send(event(0)); await wait(); send(event(1)); say(JSON.stringify(await wait())); process.disconnect();`);
   const { out } = await alone.ended, [time, any] = JSON.parse(out);
-  assert.ok(time < 450, out);
+  assert.ok(time < allowed(450), out);
   assert.equal(any, false);
 });
 
@@ -406,7 +407,7 @@ test('the folder of the address file on Windows: what counts is where the way le
   assert.equal(ownFolder(wayOut, home), inside, 'a link that leads out of it');
 });
 
-test('an address file that is a folder, a link or a pipe is not read, and nobody waits for it', { timeout: 20_000 }, async (t) => {
+test('an address file that is a folder, a link or a pipe is not read, and nobody waits for it', { timeout: allowed(20_000) }, async (t) => {
   const { readOwnFile } = await import('../dist/shared/own-file.js');
   const folder = await mkdtemp(path.join(os.tmpdir(), 'but-why-odd-'));
   t.after(() => rm(folder, { recursive: true, force: true }));

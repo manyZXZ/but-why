@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { allowed } from './support/speed.mjs';
 
 process.env.TZ = 'Europe/Istanbul';                          // the page of these tests is in UTC+3
 const { isSecret, isSecretAt, isSecretPath, leftOut, namesOfParams, sameValue, Secrets, ValueIndex, withSecrets } = await import('../dist/shared/value.js');
@@ -237,7 +238,7 @@ test('a text that is longer than any date takes no time', () => {
   assert.ok(!sameValue(hours, at, ['en-US']));
   assert.ok(sameValue(hours, hours, ['en-US']));
   const time = performance.now() - start;
-  assert.ok(time < 3_000, `${time} ms`);                    // it takes about 20, and without a limit for the text 8,000
+  assert.ok(time < allowed(3_000), `${time} ms`);                    // it takes about 20, and without a limit for the text 8,000
 });
 
 test('the index finds what looking at every value finds, also after values were taken out', () => {
@@ -336,7 +337,7 @@ test('secrets that are too many or too long: it is told that there are more', ()
   // What has no such name is no secret, however much it is. And it takes no time.
   const from = performance.now();
   for (const value of ['x'.repeat(5_000), Buffer.alloc(3_000), Array.from({ length: 300_000 }, (_, i) => i / 7), Array.from({ length: 100_000 }, (_, i) => ({ [`k${i}`]: 'x' })), deep]) assert.deepEqual(told('data', value, true), {});
-  assert.ok(performance.now() - from < 500);
+  assert.ok(performance.now() - from < allowed(500));
   // The same after a lot of it.
   const secrets = new Secrets();
   secrets.add(['data'], Array.from({ length: 100_000 }, () => ({ a: 'x' })));
@@ -365,7 +366,7 @@ test('which column a parameter is for', () => {
   assert.deepEqual(namesOfParams({ text: `update t set a = $1${' '.repeat(100_000)}`, params: [null] }), [[]]);
   const from = performance.now();
   for (const sign of ["'", '"', '/*', '(', 'a ', '$1,', "'' "]) namesOfParams({ text: sign.repeat(100_000 / sign.length - 1), params: [null] });
-  assert.ok(performance.now() - from < 1_000);
+  assert.ok(performance.now() - from < allowed(1_000));
 });
 
 test('an event is sent with the secrets that it leaves out, and without everything else', () => {

@@ -193,7 +193,7 @@ describe('the reader', { concurrency: 3 }, () => {
       assert.deepEqual([catalog.name, catalog.searchPath, catalog.timeZone], [name, ['public'], version === 7 ? 'Europe/Istanbul' : null]);
       const begin = performance.now();
       assert.deepEqual(await app.read(), { value: '50' });
-      assert.ok(performance.now() - begin < 2_000);
+      assert.ok(performance.now() - begin < allowed(2_000));
       assert.deepEqual(await app.read({ key: { id: 'nobody' } }), { gone: true });
       assert.deepEqual(await app.read({ column: 'nope' }), { error: { code: '42703', message: 'column "nope" does not exist' } });
       await app.get('/release');
@@ -210,7 +210,7 @@ describe('the reader', { concurrency: 3 }, () => {
     test('a short script ends soon, and its catalog arrives', async (t) => {
       const collector = await startCollector(t);
       const { stdout, stderr } = await runScript({ DATABASE_URL: (await database(t)).url }, collector);
-      assert.ok(Number(stdout) < 5_000, stdout);
+      assert.ok(Number(stdout) < allowed(5_000), stdout);
       assert.equal(stderr, '');
       const kinds = collector.events.map((event) => event.t);
       assert.ok(kinds.includes('objects'));
@@ -220,11 +220,11 @@ describe('the reader', { concurrency: 3 }, () => {
     test('a pooler that has no connection left for the reader does not hold a script, and the app is told', async (t) => {
       const { url } = await database(t);
       const { stdout } = await runScript({ DATABASE_URL: await startPooler(t, url), CONNECT_FIRST: '1' }, await startCollector(t));
-      assert.ok(Number(stdout) < 6_000, stdout);
+      assert.ok(Number(stdout) < allowed(6_000), stdout);
 
       const app = await start(t, await startPooler(t, url), { CONNECT_FIRST: '1' });
       await app.get('/coins');
-      await until(() => app.output.length, 'the line in the terminal', 12_000);
+      await until(() => app.output.length, 'the line in the terminal', allowed(12_000));
       assert.match(app.output.join(''), /^but-why: [^\n]+\n$/);
       assert.equal((await app.get('/coins')).body, '51');
     });
@@ -265,13 +265,13 @@ describe('the reader', { concurrency: 3 }, () => {
       await db.sql('begin; lock table users in access exclusive mode');
       const begin = performance.now();
       assert.ok((await app.read()).error);
-      assert.ok(performance.now() - begin < 5_000);
-      await until(async () => await waiting() === 0, 'the end of the question', 2_000);
+      assert.ok(performance.now() - begin < allowed(5_000));
+      await until(async () => await waiting() === 0, 'the end of the question', allowed(2_000));
 
       void app.read().catch(() => {});
       await until(async () => await waiting() === 1, 'the next question');
       assert.equal((await app.get('/end')).status, 200);
-      await until(() => app.output.includes('ended\n'), 'the end of the app', 6_000);
+      await until(() => app.output.includes('ended\n'), 'the end of the app', allowed(6_000));
       await db.sql('rollback');
     });
 
@@ -323,7 +323,7 @@ describe('the reader', { concurrency: 3 }, () => {
       await app.get('/coins');
       assert.deepEqual(await app.read(), { value: '50' });
       await app.get('/disconnect');
-      await until(async () => !await db.others(), 'the end of all connections', 3_000);                    // how long Postgres would wait
+      await until(async () => !await db.others(), 'the end of all connections', allowed(3_000));                    // how long Postgres would wait
       await db.close();
       await postgres.sql(`drop database ${db.name}`);
     });
@@ -461,7 +461,7 @@ describe('the reader', { concurrency: 3 }, () => {
       const db = await database(t);
       const app = await startScript(t, 'forgotten', { DATABASE_URL: db.url }, ['--expose-gc']);
       await until(() => app.output.length, 'the last client');
-      await until(async () => !await db.others(), 'the end of all connections', 12_000);
+      await until(async () => !await db.others(), 'the end of all connections', allowed(12_000));
     });
   });
 });

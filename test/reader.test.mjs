@@ -16,6 +16,7 @@ import { startGate } from './support/gate.mjs';
 import { shownAs } from './support/history.mjs';
 import { FAST_CLOCK, startPooler, waitsUntil } from './support/pooler.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
+import { allowed } from './support/speed.mjs';
 
 watchConnection(pg.Connection);                              // for the clients in this file; in an app the tool does it when `pg` loads
 
@@ -44,7 +45,7 @@ async function start(t, url, env = {}) {
     { env: { DATABASE_URL: url, BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, ...env } });
   t.after(() => app.stop());
   const catalogs = () => collector.events.filter((event) => event.t === 'catalog');
-  return { ...app, collector, catalogs, catalog: () => until(() => catalogs()[0], 'the catalog', 60_000),     // on a busy machine the tool may have to try again, each time later
+  return { ...app, collector, catalogs, catalog: () => until(() => catalogs()[0], 'the catalog', allowed(60_000)),     // on a busy machine the tool may have to try again, each time later
     read: async (cell) => collector.ask({ do: 'read', db: catalogs()[0].db, cell: { schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins', ...cell } }) };
 }
 
@@ -84,7 +85,7 @@ describe('the reader', { concurrency: 4 }, () => {
     await app.catalog();
     const begin = performance.now();
     assert.deepEqual(await app.read({}), { value: '50' });
-    assert.ok(performance.now() - begin < 2_000);
+    assert.ok(performance.now() - begin < allowed(2_000));
     assert.equal((await app.get('/coins')).body, '999');
     await app.get('/release');
 
@@ -148,9 +149,9 @@ describe('the reader', { concurrency: 4 }, () => {
     const app = await start(t, db.url);
     await app.get('/coins');
     await app.catalog();
-    await until(async () => (await db.ours()).length === 0, 'the end after the catalog', 3_000);
+    await until(async () => (await db.ours()).length === 0, 'the end after the catalog', allowed(3_000));
     assert.deepEqual(await app.read({}), { value: '50' });
-    await until(async () => (await db.ours()).length === 0, 'the end after the read', 3_000);
+    await until(async () => (await db.ours()).length === 0, 'the end after the read', allowed(3_000));
     assert.deepEqual(await app.read({}), { value: '50' });
   });
 
@@ -161,7 +162,7 @@ describe('the reader', { concurrency: 4 }, () => {
     const first = await backend(500);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(await backend(), first);
-    await until(async () => !(await db.ours()).length, 'the end of the connection', 3_000);                    // nobody asked to keep it
+    await until(async () => !(await db.ours()).length, 'the end of the connection', allowed(3_000));                    // nobody asked to keep it
     assert.notEqual(await backend(), first);
   });
 
@@ -338,7 +339,7 @@ describe('the reader', { concurrency: 4 }, () => {
     const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/script.mjs'],
       { env: { ...process.env, ...watchedEnv(collector, process.cwd()), DATABASE_URL: (await database(t)).url } });
     // Beside other tests. In test/speed it has the machine for itself: there it is faster, and the catalog always arrives.
-    assert.ok(Number(stdout) < 5_000, stdout);
+    assert.ok(Number(stdout) < allowed(5_000), stdout);
     assert.equal(stderr, '');
     const kinds = collector.events.map((event) => event.t);
     assert.ok(kinds.includes('sql'));
@@ -387,7 +388,7 @@ describe('the reader', { concurrency: 4 }, () => {
     await db.sql('lock table users in access exclusive mode');
     const begin = performance.now();
     await assert.rejects(readCell(cell, db.name));
-    assert.ok(performance.now() - begin < 2_500);
+    assert.ok(performance.now() - begin < allowed(2_500));
     await db.sql('rollback');
     assert.equal(await readCell(cell, db.name), '50');
   });

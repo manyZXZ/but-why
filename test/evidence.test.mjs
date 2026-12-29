@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { findSource } from '../dist/collector/match.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { byId, counting, first, grouped, rest } from './fixtures/evidence/sets.mjs';
+import { allowed } from './support/speed.mjs';
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
 const LOCALES = ['en-US'], REACTS = { 19: '', 18: '-18' };
@@ -86,7 +87,7 @@ async function open(version, file, name, { data = {}, texts = [], tab, answer } 
     window.still = now === window.last && names.every((name) => window.textIn(name)) ? (window.still ?? 0) + 1 : 0;
     window.last = now;
     return window.still >= 3;
-  }, texts, { timeout: 10_000 });
+  }, texts, { timeout: allowed(10_000) });
   return page;
 }
 
@@ -285,7 +286,7 @@ test('a field deep in a document: the objects around it, from the inside out, an
   assert.deepEqual(around, [[['prefix', 'settings g1, guild null', 'none', 1]], [['text', 'welcome null, settings g1, guild null', 'none', 1]], [['text', 'logs g1, guild null', 'loose', 1]],
     [['count', undefined, 'none', 1], ['count', 'items g1, guild null', 'bound', 2]]]);
 });
-test('an array with four billion holes does not hold up the page', { timeout: 20_000 }, async () => {
+test('an array with four billion holes does not hold up the page', { timeout: allowed(20_000) }, async () => {
   assert.deepEqual(brief((await askBoth('Holes', ['mine']))[0]), ['u1.coins at 1: loose', 'u2.coins at 1: loose']);
 });
 test('row hints: every key above the text from the inside out, without those that count', async () => {

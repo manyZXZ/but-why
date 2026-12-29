@@ -14,6 +14,7 @@ import { commandLine } from '../dist/command/run.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
+import { allowed } from './support/speed.mjs';
 import { temporary } from './support/temporary.mjs';
 
 const windows = process.platform === 'win32';
@@ -692,7 +693,7 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
     return response.json();
   };
 
-  test('page and API in two terminals, then the first one closes', { timeout: 120_000 }, async (t) => {
+  test('page and API in two terminals, then the first one closes', { timeout: allowed(120_000) }, async (t) => {
     /** From the moment that there is a file "still", the clock of the API stands still. */
     const clock = "import { existsSync } from 'node:fs';\nconst { now } = Date;\nlet end;\nDate.now = () => (end ??= existsSync('still') ? now() : undefined) ?? now();\n";
     const app = await project(t, { 'package.json': { dependencies: { pg: '8' } }, 'web.mjs': web, 'api.mjs': clock + api() });

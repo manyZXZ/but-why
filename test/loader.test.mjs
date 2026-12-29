@@ -11,13 +11,14 @@ import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { initialize, load } from '../dist/preload/esm-loader.js';
 import { hooksRunInThread, replaceText } from '../dist/preload/loader.js';
 import { transformSource } from '../dist/preload/transform.js';
+import { allowed } from './support/speed.mjs';
 
 const fixture = (name) => path.resolve('test/fixtures/loader', name);
 const library = (name) => realpathSync(path.resolve('node_modules', name));
 
 async function run(entry, { hooks = true, env = {} } = {}) {
   const args = hooks ? ['--require', fixture('hooks.cjs'), entry] : [entry];
-  return promisify(execFile)(process.execPath, args, { env: { ...process.env, ...env }, timeout: 30_000 });
+  return promisify(execFile)(process.execPath, args, { env: { ...process.env, ...env }, timeout: allowed(30_000) });
 }
 
 const report = async (entry, options) => JSON.parse((await run(entry, options)).stdout);

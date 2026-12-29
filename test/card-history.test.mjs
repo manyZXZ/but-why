@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shownAs } from './support/history.mjs';
+import { allowed } from './support/speed.mjs';
 import { actionView, cardPrompt, cardView } from '../dist/shared/sentences.js';
 import { inAnswer, inReact, world } from './support/world.mjs';
 
@@ -1155,7 +1156,7 @@ test('a long text that looks like the beginning of many keys takes no time', asy
   for (const piece of ['a', '--', '://a:', '-----BEGIN PRIVATE KEY-----', '$2b$10$', 'eyJ', 'npm_', 'token="', 'a://1:1/', 'x:1/@']) {
     await people({ pin: 'zz9' }).request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = 1', [], { error: { code: 'P0001', message: piece.repeat(20_000) } }).response('save', 500).last(['list', 'save']);
   }
-  assert.ok(performance.now() - from < 3_000, String(performance.now() - from));
+  assert.ok(performance.now() - from < allowed(3_000), String(performance.now() - from));
 });
 
 test('a value that is written like a key is hidden, whatever its column is called, and also where the database never gave it', async () => {

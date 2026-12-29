@@ -6,6 +6,7 @@ import { build, transform } from 'esbuild';
 import { chromium } from 'playwright';
 import { until } from './support/app.mjs';
 import { card, read, startPage } from './support/overlay.mjs';
+import { allowed } from './support/speed.mjs';
 
 // The page's part: what it tells of supabase-js, the real one, and what it keeps to itself. The database is a server that answers like PostgREST.
 
@@ -145,7 +146,7 @@ async function open(t, answers = {}, body = BODY, first = '') {
   const calls = () => page.bodies('supabase').flatMap((one) => one.calls);
   /** The calls that came once there are so many. */
   const told = async (count) => {
-    await until(() => calls().length >= count, `${count} calls`, 6_000);
+    await until(() => calls().length >= count, `${count} calls`, allowed(6_000));
     return calls();
   };
   const run = (does, ...args) => tab.evaluate(([name, given]) => window[name](...given), [does, args]);

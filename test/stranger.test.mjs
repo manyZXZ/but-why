@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { MARK } from '../dist/shared/page.js';
 import { startApp, until } from './support/app.mjs';
+import { allowed } from './support/speed.mjs';
 
 // The app's own server cannot tell who asks: a proxy on this machine that names no visitor makes everybody look like the developer.
 // So nobody hears anything who does not have the key, and that is given out at a port which only this machine can reach.
@@ -142,7 +143,7 @@ test('a page that was left while it asked for the key asks again when a person c
   await page.evaluate((port) => sessionStorage.setItem('__but-why-closed', port), String(await doorOf()));       // what an interrupted request has left behind
   await page.reload({ waitUntil: 'networkidle' });
   await click(page);
-  await card.getByRole('button', { name: 'Copy for AI' }).waitFor({ timeout: 5_000 });
+  await card.getByRole('button', { name: 'Copy for AI' }).waitFor({ timeout: allowed(5_000) });
   assert.match(await card.innerText(), /users table, id = 2, salary column/);
   assert.notEqual(await page.evaluate(() => sessionStorage.getItem('__but-why-closed')), String(await doorOf()), 'the next page asks at once');
 });

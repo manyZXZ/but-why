@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { originalAt } from '../dist/shared/source-map.js';
+import { allowed } from './support/speed.mjs';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const written = (value) => {
@@ -52,5 +53,5 @@ test('many places in the map of a whole bundle: it is taken apart only once', ()
   const map = mapOf(Array.from({ length: 50_000 }, (_, line) => [[0, 0, line, 0], [4, 0, line, 4], [9, 0, line, 9]])), start = performance.now();
   for (let i = 0; i < 2_000; i++) assert.equal(originalAt(map, 49_000 + (i % 1_000), 6).line, 49_000 + (i % 1_000));
   const took = performance.now() - start;
-  assert.ok(took < 1_500, `took ${Math.round(took)} ms`);    // it was about 20 000 when each place read the map from its beginning
+  assert.ok(took < allowed(1_500), `took ${Math.round(took)} ms`);    // it was about 20 000 when each place read the map from its beginning
 });

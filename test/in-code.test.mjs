@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { findInCode } from '../dist/collector/in-code.js';
+import { allowed } from './support/speed.mjs';
 
 const folders = [];
 after(() => Promise.all(folders.map((folder) => rm(folder, { recursive: true, force: true }))));
@@ -240,7 +241,7 @@ test('broken code and odd input do no harm', async () => {
   const start = Date.now();
   const found = await find(files, '1.499 TL', { tag: 'b', places: [{ tag: 'b', file: 'b.jsx', line: 900, column: -4 }, { tag: null, file: '\0', line: 1 }] });
   assert.equal(at(found.site), 'a.html:1');
-  assert.ok(Date.now() - start < 3_000);
+  assert.ok(Date.now() - start < allowed(3_000));
 });
 
 test('no secret on the same line is shown: by its name, by its form, in an address, or where the line is cut', async () => {

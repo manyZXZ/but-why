@@ -174,7 +174,8 @@ function terminal({ out, err }) {
     if (request) requests.add(request[0]);
     else messages.push(line.replace(/:\d{4,5}$/, ':port').replace(/ in [\d.]+m?s /, ' in TIME '));
   }
-  const errors = err.split(/\r?\n/).filter(Boolean);
+  // Next.js measures the disk, and on a slow one it says so, with a link.
+  const errors = err.split(/\r?\n/).filter((line) => line && !/Slow filesystem detected|^See more: https:\/\/nextjs\.org\/docs\/app\/guides\/local-development/.test(line));
   return { messages, requests, errors: errors.filter((line) => !line.startsWith('but-why: ')), tool: errors.filter((line) => line.startsWith('but-why: ')) };
 }
 

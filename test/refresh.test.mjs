@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { allowed } from './support/speed.mjs';
 import { world } from './support/world.mjs';
 
 const place = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -60,7 +61,7 @@ async function ask(version, name, text, { pick, type }) {
       window.still = isAnswered && now === window.last && document.querySelector(`[data-t="${wanted}"]`) ? (window.still ?? 0) + 1 : 0;
       window.last = now;
       return window.still >= 3;
-    }, text, { timeout: 10_000 });
+    }, text, { timeout: allowed(10_000) });
     const shown = await page.evaluate((wanted) => {
       const node = document.querySelector(`[data-t="${wanted}"]`).firstChild, locales = ['en-US'];
       collector.beginSearch();

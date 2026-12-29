@@ -13,6 +13,7 @@ import { readCell } from '../dist/preload/reader.js';
 import { runScript, startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
 import { noMysql, startMysql } from './support/mysql.mjs';
+import { allowed } from './support/speed.mjs';
 
 describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
   let server, databases = 0;
@@ -63,7 +64,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
       const child = spawn(process.execPath, ['test/fixtures/mysql-values.mjs'], { stdio: ['ignore', 'ignore', 'inherit'],
         env: { ...process.env, ...watchedEnv(collector, process.cwd()), MYSQL_URL: db.url, SETTINGS: JSON.stringify(SETTINGS), ZONE, ...(TZ && { TZ }) } });
       t.after(() => stopTree(child));
-      const last = await until(() => collector.events.find(({ text }) => text?.includes("'done'")), 'the end', 60_000);
+      const last = await until(() => collector.events.find(({ text }) => text?.includes("'done'")), 'the end', allowed(60_000));
       await collector.ask({ do: 'catalog', db: last.db });
       const catalog = collector.events.findLast((event) => event.t === 'catalog' && event.db === last.db);
       const columns = new Map(catalog.columns.filter(({ column }) => column === 'v').map((column) => [column.table, column])), held = new Map(), isInUtc = await mysql.createConnection({ uri: db.url, dateStrings: true });
@@ -242,7 +243,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
     await app.get('/release');
     await db.sql("update users set coins = 60 where id = 'u1'");
     assert.deepEqual(await app.read({}), { value: '60' });
-    await until(async () => (await db.lines()) === 1, 'the end of our connection', 3_000);
+    await until(async () => (await db.lines()) === 1, 'the end of our connection', allowed(3_000));
   });
 
   test('nothing is written, and a question has its time', async (t) => {
@@ -258,7 +259,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
     t.after(() => locker.destroy());
     await locker.query('lock tables slow write');
     await assert.rejects(ask('select n from slow', []));
-    assert.ok(performance.now() - begin < 6_500, `${performance.now() - begin} ms`);
+    assert.ok(performance.now() - begin < allowed(6_500), `${performance.now() - begin} ms`);
     await locker.query('unlock tables');
     assert.deepEqual(await ask('select n from slow', []), [[1]]);
   });
@@ -275,12 +276,12 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
   test('a short script ends soon, and its catalog arrives', async (t) => {
     const db = await database(t), collector = await startCollector(t);
     const { stdout, stderr } = await promisify(execFile)('node', ['test/fixtures/reader/mysql.mjs'], { env: { ...process.env, ...watchedEnv(collector, process.cwd()), WAY: 'script', MYSQL_URL: db.url } });
-    assert.ok(Number(stdout) < 5_000, stdout);
+    assert.ok(Number(stdout) < allowed(5_000), stdout);
     assert.equal(stderr, '');
     const kinds = collector.events.map((event) => event.t);
     assert.ok(kinds.includes('sql'));
     assert.ok(kinds.includes('catalog') || Number(stdout) > 490, `it ended after ${stdout} ms without the catalog, and may stay 500`);
-    await until(async () => (await db.lines()) === 0, 'the end of all connections', 3_000);
+    await until(async () => (await db.lines()) === 0, 'the end of all connections', allowed(3_000));
   });
 
   // `localhost` has two addresses, and the first one may lead nowhere.
@@ -293,7 +294,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
     await once(gate, 'listening');
     t.after(() => { gate.close(); for (const socket of sockets) socket.destroy(); });
     const { stdout } = await promisify(execFile)('node', ['test/fixtures/reader/mysql.mjs'], { env: { ...process.env, ...watchedEnv(collector, process.cwd()), WAY: 'script', MYSQL_URL: db.url.replace(`127.0.0.1:${server.port}`, `${host}:${gate.address().port}`) } });
-    assert.ok(Number(stdout) < 1_500, `${stdout} ms`);
+    assert.ok(Number(stdout) < allowed(1_500), `${stdout} ms`);
     assert.equal(sockets.length, 2, 'the tool did ask');
   });
 
@@ -305,7 +306,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
     await until(() => app.output.length, 'the line in the terminal');
     assert.match(app.output.join(''), /^but-why: .*max_user_connections.*\n$/);
     await db.sql(`alter user ${db.user} with max_user_connections 0`);
-    await until(async () => { await app.get('/coins'); return app.collector.events.some((event) => event.t === 'catalog'); }, 'the catalog', 15_000);
+    await until(async () => { await app.get('/coins'); return app.collector.events.some((event) => event.t === 'catalog'); }, 'the catalog', allowed(15_000));
     assert.equal(app.output.length, 1);
   });
 

@@ -193,7 +193,7 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
     // The tool and Postgres stop at the same time. Whoever is first, nothing goes on in the database.
     const begin = performance.now();
     assert.match((await app.read({ table: 'tricks', column: 'two' })).error.code, /^(?:late|57014)$/);
-    await until(async () => !(await db.ours()).length, 'the end of the question in the database', 4_000);
+    await until(async () => !(await db.ours()).length, 'the end of the question in the database', allowed(4_000));
     assert.ok(performance.now() - begin < allowed(6_000));
     assert.deepEqual(await app.read(), { value: '50' });
   });
@@ -203,7 +203,7 @@ for (const LIBRARY of ['postgres', 'postgres-3']) describe(LIBRARY, { concurrenc
     await app.get('/read');
     await app.catalog();
     for (let i = 0; i < 2; i++) {
-      await until(async () => !(await db.ours()).length, 'the end of the connection', 4_000);
+      await until(async () => !(await db.ours()).length, 'the end of the connection', allowed(4_000));
       assert.deepEqual(await app.read(), { value: '50' });
     }
     await until(() => !gate.open, 'the end of the connection');
