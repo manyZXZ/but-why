@@ -1,6 +1,6 @@
 # Known limits
 
-The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.2.
+The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.3.
 
 ## Where it runs
 

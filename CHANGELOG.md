@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 (2026-12-29)
 
 New: a value that did not come from a database has a card too.
 
