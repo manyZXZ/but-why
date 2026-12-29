@@ -4,7 +4,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { startApp, until } from '../support/app.mjs';
 import { freePort } from '../support/postgres.mjs';
 import { allowed } from '../support/speed.mjs';
@@ -45,6 +45,8 @@ const cases = [
   { name: 'next', set: 'next7', command: next, hand: 'app/page.tsx:8', shows: 'app/Price.tsx:6', gives: 'app/page.tsx:9', sum: 'app/page.tsx:10' },
   { name: 'astro', set: 'astro', command: astro, hand: 'src/pages/index.astro:7', shows: 'src/components/Price.astro:4', gives: 'src/pages/index.astro:8', sum: 'src/pages/index.astro:9', guessed: true },
 ];
+
+before(() => installSets(...new Set(cases.map(({ set }) => set))));
 
 describe('values in the code', { concurrency: 3 }, () => {
   for (const { name, set, command, hand, shows, gives, sum, data, guessed } of cases) test(`${name} (${set})`, { timeout: allowed(120_000) }, async (t) => {

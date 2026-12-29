@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { installSets } from '../../scripts/fixture.mjs';
 import { until } from '../support/app.mjs';
 import { prepareExample } from '../support/example.mjs';
 import { startPostgres } from '../support/postgres.mjs';
@@ -40,6 +41,7 @@ async function ownTest(folder, url) {
 }
 
 let postgres;
+before(() => installSets(...new Set(examples.map(({ set }) => set))));
 before(async () => { postgres = await startPostgres(); });
 after(() => postgres?.stop());
 

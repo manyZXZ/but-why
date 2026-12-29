@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import tls from 'node:tls';
 import pg from 'pg';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { startCollector } from '../../dist/collector/server.js';
 import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
 import { cert, key } from '../support/certificate.mjs';
@@ -18,6 +18,7 @@ const TENANTS = 8;
 const range = (length) => Array.from({ length }, (_, i) => i);
 let postgres;
 
+before(() => installSets('next5', 'next6', 'next7'));
 /** Every tenant has a database of its own, and as many coins as its number says. */
 before(async () => {
   postgres = await startPostgres();

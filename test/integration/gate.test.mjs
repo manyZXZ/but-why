@@ -3,6 +3,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
+import { installSets } from '../../scripts/fixture.mjs';
+import { nodeBinary } from '../../scripts/with-node.mjs';
 import { until } from '../support/app.mjs';
 import { prepareExample } from '../support/example.mjs';
 import { visit } from '../support/person.mjs';
@@ -15,12 +17,15 @@ const range = (count) => Array.from({ length: count }, (_, n) => n);
 /** Whatever stops the tool or a part of it, it says so in the app's terminal. */
 const stillOn = (app) => assert.doesNotMatch(app.output.join(''), /but-why:/);
 
+const NODES = ['22.15.0', '22.24.0', '24.24.0', '26.15.1'];
+
 let browser;
+before(() => Promise.all([installSets(...new Set(Object.values(SETS))), ...NODES.map(nodeBinary)]));
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
 after(() => browser?.close());
 
 describe('from the screen to the line of code in next dev', { concurrency: 3 }, () => {
-  for (const node of ['22.15.0', '22.24.0', '24.24.0', '26.15.1']) for (const orm of ['drizzle', 'prisma7', 'prisma6']) {
+  for (const node of NODES) for (const orm of ['drizzle', 'prisma7', 'prisma6']) {
     test(`${orm}, Node ${node}`, { timeout: allowed(240_000) }, async (t) => {
       const app = await startNext(orm, node);
       t.after(app.stop);

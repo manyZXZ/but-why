@@ -5,12 +5,13 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import pg from 'pg';
 import { HistoryStore } from '../../dist/collector/store.js';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { startApp, until } from '../support/app.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 import { allowed } from '../support/speed.mjs';
 
 let postgres;
+before(() => installSets('next7'));
 before(async () => { postgres = await startPostgres(); });
 after(() => postgres?.stop());
 

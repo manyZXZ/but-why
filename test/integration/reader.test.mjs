@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { promisify } from 'node:util';
 import pg from 'pg';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { systemTexts } from '../../dist/shared/text.js';
 import { startApp, stopTree, until, watchedEnv } from '../support/app.mjs';
 import { startCollector } from '../support/collector.mjs';
@@ -18,6 +18,7 @@ import { startPostgres } from '../support/postgres.mjs';
 import { allowed } from '../support/speed.mjs';
 
 let postgres;
+before(() => installSets('next5', 'next6', 'next7'));
 before(async () => { postgres = await startPostgres(); });
 after(() => postgres?.stop());
 

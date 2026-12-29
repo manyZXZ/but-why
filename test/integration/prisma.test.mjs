@@ -6,7 +6,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import pg from 'pg';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { startApp, startReceiver, until, watchedEnv } from '../support/app.mjs';
 import { startPostgres } from '../support/postgres.mjs';
 
@@ -14,6 +14,7 @@ const range = (length) => Array.from({ length }, (_, i) => i);
 const cleanUp = [];
 let postgres;
 
+before(() => installSets('next5', 'next6', 'next7'));
 before(async () => { postgres = await startPostgres(); });
 after(async () => {
   for (const step of cleanUp.reverse()) await step();

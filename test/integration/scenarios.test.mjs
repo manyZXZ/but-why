@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright';
+import { installSets } from '../../scripts/fixture.mjs';
 import { prepareExample } from '../support/example.mjs';
 import { pages } from '../support/pages.mjs';
 import { visit } from '../support/person.mjs';
@@ -19,6 +20,7 @@ const sets = [
 const said = new Map(sets.map(({ name }) => [name, new Map()]));
 
 let browser, postgres;
+before(() => installSets(...sets.map(({ set }) => set)));
 before(async () => { [browser, postgres] = await Promise.all([chromium.launch({ channel: 'chrome' }), startPostgres()]); });
 after(() => Promise.all([browser?.close(), postgres?.stop()]));
 

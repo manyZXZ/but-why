@@ -8,7 +8,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { askAi, untasked } from '../support/ai.mjs';
 import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
@@ -23,6 +23,7 @@ const windows = process.platform === 'win32';
 let mongo, alone, browser;
 before(async () => {
   if (noMongo) return;
+  await installSets('mongoose8', 'mongoose9');
   [mongo, alone, browser] = await Promise.all([startMongo(), startMongo({ isAlone: true }), chromium.launch({ channel: 'chrome' })]);
 });
 after(() => Promise.all([browser?.close(), mongo?.stop(), alone?.stop()]));

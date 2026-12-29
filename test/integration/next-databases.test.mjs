@@ -5,7 +5,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { chromium } from 'playwright';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { noMongo, startMongo } from '../support/mongo.mjs';
 import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { pressCtrlC, startInTerminal } from '../support/console.mjs';
@@ -17,6 +17,7 @@ import { temporary } from '../support/temporary.mjs';
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 
 let browser;
+before(() => installSets('nextdb'));
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
 after(async () => { await browser?.close(); });
 

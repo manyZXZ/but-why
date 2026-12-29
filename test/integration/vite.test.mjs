@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import pg from 'pg';
 import { chromium } from 'playwright';
-import { makeFixture } from '../../scripts/fixture.mjs';
+import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
 import { stopTree, until } from '../support/app.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
@@ -20,6 +20,7 @@ const sets = { express: 'vite18', fastify: 'vite19', hono: 'vite19' };
 const watching = ['watching: pg 8.23.1'], next = ['ready: hold Alt on the page and click a value'];
 
 let postgres, browser;
+before(() => Promise.all([installSets(...new Set(Object.values(sets))), nodeBinary('22.15.0'), nodeBinary('22.24.0')]));
 before(async () => {
   postgres = await startPostgres();
   browser = await chromium.launch({ channel: 'chrome' });

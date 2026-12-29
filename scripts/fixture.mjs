@@ -106,18 +106,27 @@ async function install(folder, dependencies) {
   await writeFile(done, wanted);
 }
 
+const installed = (set) => locked(path.join(cache, set), () => install(path.join(cache, set), sets[set]));
+
+/**
+ * Installs these sets, if they are not there yet. For before the tests: on a new machine npm needs minutes for it, which a test with a time limit
+ * does not have, and a page that is open meanwhile waits half a minute for the disk.
+ */
+export async function installSets(...names) {
+  await mkdir(cache, { recursive: true });
+  await Promise.all(names.map(installed));
+}
+
 /**
  * Copies `fixtures/<name>/` (after the `base/` beside it, if there is one) into a fresh folder that resolves
  * the packages of the set, generates its Prisma client and returns the folder.
  */
 export async function makeFixture(name, set) {
-  const dependencies = sets[set];
-  if (!dependencies) throw new Error(`Unknown package set ${set}`);
+  if (!sets[set]) throw new Error(`Unknown package set ${set}`);
   const source = path.join(sources, name);
   if (!existsSync(source)) throw new Error(`No example in ${source}`);
   const folder = path.join(cache, set);
-  await mkdir(cache, { recursive: true });
-  await locked(folder, () => install(folder, dependencies));
+  await installSets(set);
 
   const app = path.join(folder, 'apps', `${name.replaceAll('/', '-')}-${randomUUID().slice(0, 8)}`);
   const base = path.join(source, '..', 'base');
