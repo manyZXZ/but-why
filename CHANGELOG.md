@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- Windows: a temporary folder that is written with a short name, such as `C:\Users\LONGNA~1\AppData\Local\Temp`, is recognised as the user's own.
+
 ## 0.1.4 (2026-12-29)
 
 New: Supabase in the page. An app that asks its database with `@supabase/supabase-js` from the browser gets cards too.
