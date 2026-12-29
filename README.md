@@ -140,7 +140,7 @@ The figures for the example pages and the matching are from Next.js with Postgre
 - **Matching.** On 348 texts chosen to be hard, 143 strong matches were right and 7 were wrong. Each wrong one was a number that the page made up or the server computed, and that also stood in the row.
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono. SvelteKit 3.7.0, Nuxt 4.7.1 and Astro 7.5.3.
 - **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it. Each library was also run in the oldest version named above, and Drizzle back to 0.33. The Next.js example gave the right cell, lines and cause on postgres.js, MySQL, SQLite, MongoDB, Mongoose and Drizzle on MySQL. The SvelteKit, Nuxt, Astro and Express examples did so on `pg`, postgres.js, MySQL and SQLite.
-- **Package.** 339 KB packed, 69 files.
+- **Package.** 361 KB packed, 75 files.
 
 ## Known limits
 
