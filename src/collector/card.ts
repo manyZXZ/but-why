@@ -95,8 +95,8 @@ const OF_DISCORD = /(?<![\w-])[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{27}|discord(?:a
 /** What Stripe, OpenAI, GitHub, GitLab, Slack, AWS and Google begin their keys with, and a JWT. "sk-learn" has no digit. Right behind a word, as in "Copysk-live-…", only what no name in code looks like. */
 const KEY = new RegExp([/(?<![\p{L}\p{N}])(?:[rs]k[_-](?:(?:live|test|proj|ant)[_-]|(?=[\w-]*\d))|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA(?=[\dA-Z]{12})|AIza|eyJ)[\w.-]{8}/u,
   /(?:[rs]k[_-](?:live|test|proj|ant)[_-]|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA|AIza)(?=[\w-]*\d)[\w.-]{8}|eyJ(?:hbGci|0eXAi|raWQi)/u, OF_DISCORD].map(({ source }) => source).join('|'), 'u');
-const KEYS = new RegExp(`(?:${KEY.source})[\\w.-]*`, 'gu');
-const PASSWORD_IN_ADDRESS = /(?<=:\/\/[^\s:/@]*:)[^\s/@]+(?=@)/g;
+export const KEYS = new RegExp(`(?:${KEY.source})[\\w.-]*`, 'gu');
+export const PASSWORD_IN_ADDRESS = /(?<=:\/\/[^\s:/@]*:)[^\s/@]+(?=@)/g;
 const isKey = (value: Scalar): boolean => typeof value === 'string' && KEY.test(value);
 /** Letters and digits in turns, as in a token. In the name of a page they stand in words of their own. */
 const isRandom = (part: string, turns = 3, length = 16): boolean => part.length >= length && (part.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= turns;
@@ -406,14 +406,10 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-/** A line of the code can hold a password beside the value: `{ price: 5, apiKey: '…' }`. */
-const withoutSecrets = (code: string): string => code.replace(/([\w$-]+)(["']?\s*(?::|=>?)\s*\{?\s*)(["'`])((?:\\.|(?!\3).)*)(\3|$)/g,
-  (all, name: string, between: string, quote: string) => (isSecret(name) ? `${name}${between}${quote}${HIDDEN}${quote}` : all));
-
 /** If something else can be the reason that the value was not found, only the very place counts. */
 function codeFor({ older, unwatched }: Pick<Card, 'older' | 'unwatched'>, inCode: InCode | null): InCode | null {
   if (!inCode || ((older || unwatched) && !inCode.exact) || (inCode.name && isSecretPath(inCode.name))) return null;
-  return { ...inCode, written: inCode.written && withoutSecrets(inCode.written) };
+  return inCode;
 }
 
 export async function cardFor(sources: Sources, source: Source, { requestIds, incomplete, late, older, shown, label, page, lang, inCode = null }: Question): Promise<Card> {

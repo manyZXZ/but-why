@@ -242,3 +242,22 @@ test('broken code and odd input do no harm', async () => {
   assert.equal(at(found.site), 'a.html:1');
   assert.ok(Date.now() - start < 3_000);
 });
+
+test('no secret on the same line is shown: by its name, by its form, in an address, or where the line is cut', async () => {
+  const key = ['sk', 'live', '51Hq8ZbXyzAbCd'].join('_'), long = 'Zq7'.repeat(40);
+  for (const [line, secret] of [
+    [`const plan = { price: 1499, apiKey: 'Kx9mTq2v' };`, 'Kx9mTq2v'],
+    [`const plan = { "price": 1499, "pin": 4821 };`, '4821'],
+    [`pay('${key}', 1499);`, key],
+    [`pay('postgres://shop:Kx9mTq2v@db.example.com/shop', 1499);`, 'Kx9mTq2v'],
+    [`pay('https://example.com/pay?access_token=Kx9mTq2v&x=1', 1499);`, 'Kx9mTq2v'],
+    [`const plan = { apiKey: '${long}', price: 1499, name: '${'a '.repeat(60)}' };`, 'Zq7'],
+  ]) {
+    const found = await find({ 'src/plans.js': `${line}\n` }, '1.499', { text: '1.499 TL' });
+    assert.match(found.written, /1499/, line);
+    assert.ok(!found.written.includes(secret), found.written);
+    assert.ok(found.written.includes('•••'), found.written);
+  }
+  const page = await find({ 'index.html': '<p data-token="Kx9mTq2v">1.499 TL</p>\n' }, '1.499 TL', { tag: 'p' });
+  assert.equal(page.written, '<p data-token="•••">1.499 TL</p>');
+});

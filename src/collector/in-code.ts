@@ -3,8 +3,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MOST_PLACES, type CodeHint, type CodePlace, type InCode } from '../shared/code.js';
 import type { Site } from '../shared/protocol.js';
-import { oneLine } from '../shared/sentences.js';
+import { HIDDEN, oneLine } from '../shared/sentences.js';
 import { originalAt, type RawMap } from '../shared/source-map.js';
+import { isSecretPath } from '../shared/value.js';
+import { KEYS, PASSWORD_IN_ADDRESS } from './card.js';
 import { literalsIn, Wanted, type Literal } from './literals.js';
 import { plainText, tagsIn, type Braces, type Part, type Tag } from './markup.js';
 import { attributesOf, chainsIn, declarationsOf, namesOf } from './names.js';
@@ -35,11 +37,27 @@ const siteAt = ({ file, text }: Source, at: number): Site => ({ file, line: text
 const isSame = (one: Site, other: Site): boolean => one.file === other.file && one.line === other.line;
 const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [];
 
+const GONE = '\u{e000}', FAR = 5_000;
+const gone = (text: string): string => GONE.repeat(text.length);
+/** A line of the code can hold a password beside the value: `{ price: 5, apiKey: '…' }`. It stays as long as it is, so that every place in it stays the same. */
+const veiled = (code: string): string => code
+  .replace(/(?<![\w$-])([\w$-]{1,80})(["']?\s*(?::|=>?)\s*\{?\s*)(?:(["'`])((?:\\.|(?!\3).)*)|(\d[\w.]*))/g, (all, name: string, between: string, quote = '', text = '', number = '') =>
+    (isSecretPath(name) ? name + between + quote + gone(text + number) : all))
+  .replace(/(?<=[?&])([\w.-]{1,80})=([^&\s"'`<>]+)/g, (all, name: string, value: string) => (isSecretPath(name) ? `${name}=${gone(value)}` : all))
+  .replace(PASSWORD_IN_ADDRESS, gone).replace(KEYS, gone);
+const unveiled = (code: string): string => code.replaceAll(new RegExp(`${GONE}+`, 'gu'), HIDDEN).trim();
+
+/** This piece of the text, without the secrets in it, also if one of them begins before it. */
+function pieceOf(text: string, from: number, to: number): string {
+  const start = Math.max(text.lastIndexOf('\n', from - 1) + 1, from - FAR), next = text.indexOf('\n', to), end = Math.min(next < 0 ? text.length : next, to + FAR);
+  return unveiled(veiled(text.slice(start, end)).slice(from - start, to - start));
+}
+
 /** The line around this place, or a piece of it where a line never ends. */
 function lineAround(text: string, at: number, most = 160): string {
   const start = text.lastIndexOf('\n', at - 1) + 1, next = text.indexOf('\n', at), end = next < 0 ? text.length : next;
-  const line = text.slice(start, end).trim();
-  return line.length <= most ? line : `…${text.slice(Math.max(start, at - most / 2), Math.min(end, at + most / 2)).trim()}…`;
+  if (text.slice(start, end).trim().length <= most) return pieceOf(text, start, end);
+  return `…${pieceOf(text, Math.max(start, at - most / 2), Math.min(end, at + most / 2))}…`;
 }
 
 /** The project's own files. `all` false: there are too many of them, or they took too long. */
@@ -313,12 +331,12 @@ class Search {
 
   private hand(fit: Fit, shownAt: Site | null, exact = true): InCode {
     const at = fit.hits[0]!, site = siteAt(fit, at), close = fit.text.indexOf('>', fit.text.indexOf('</', at)) + 1, element = fit.text.slice(fit.tag.at, close);
-    const written = close > at && element.length <= 160 && !element.includes('\n') ? element : lineAround(fit.text, at);
+    const written = close > at && element.length <= 160 && !element.includes('\n') ? pieceOf(fit.text, fit.tag.at, close) : lineAround(fit.text, at);
     return this.result({ how: 'hand', exact, site, shownAt: shownAt && !isSame(shownAt, site) ? shownAt : null, written });
   }
 
   private codeOf({ text, code }: Fit): string {
-    return code.map(({ at, end }) => text.slice(at, end)).join(' ');
+    return code.map(({ at, end }) => pieceOf(text, at, end)).join(' ');
   }
 
   // ---- Code
