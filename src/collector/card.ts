@@ -6,6 +6,7 @@ import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, hasHistory, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
 import { isSecret, isSecretAt, isSecretPath, pathWith, sameValue, Secrets, type Shown } from '../shared/value.js';
+import { isSecretWord } from './cells.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
 import { Timeline } from './past.js';
@@ -94,8 +95,23 @@ const OF_DISCORD = /(?<![\w-])[MNO][\w-]{22,27}\.[\w-]{6}\.[\w-]{27}|discord(?:a
 const KEY = new RegExp([/(?<![\p{L}\p{N}])(?:[rs]k[_-](?:(?:live|test|proj|ant)[_-]|(?=[\w-]*\d))|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA(?=[\dA-Z]{12})|AIza|eyJ)[\w.-]{8}/u,
   /(?:[rs]k[_-](?:live|test|proj|ant)[_-]|gh[opsur]_|github_pat_|glpat-|xox[a-z]-|whsec_|AKIA|AIza)(?=[\w-]*\d)[\w.-]{8}|eyJ(?:hbGci|0eXAi|raWQi)/u, OF_DISCORD].map(({ source }) => source).join('|'), 'u');
 const KEYS = new RegExp(`(?:${KEY.source})[\\w.-]*`, 'gu');
-const PASSWORD_IN_ADDRESS = /(?<=:\/\/[^\s:/@]*:)[^\s/@]+(?=@)/g;
-const isKey = (value: Scalar): boolean => typeof value === 'string' && KEY.test(value);
+/** Others with a beginning that a name in code may have too, so all of the form counts: npm, Hugging Face, SendGrid, Shopify, Slack, AWS, Google, DigitalOcean, PyPI, a bot of Telegram. Then hashes of passwords, and a private key, which may be cut. */
+const FULL_KEY = new RegExp([/(?:npm|hf)_[A-Za-z\d]{30,}|SG\.[\w-]{16,}\.[\w-]{16,}|shp(?:at|ca|pa|ss)_[\dA-Fa-f]{32}|xapp-\d-[\w-]{8,}|(?<![\p{L}\p{N}])ASIA[\dA-Z]{16}|ya29\.[\w-]{10,}|GOCSPX-[\w-]{10,}|do[opr]_v1_[\da-f]{32,}|pypi-AgE[\w-]{16,}/u,
+  /(?<!\d)\d{8,10}:[\w-]{35}(?![\w-])|hooks\.slack\.com\/(?:services|workflows|triggers)\/[\w/-]{8,}/u,
+  /\$2[abxy]?\$\d\d\$[./\w]{20,}|\$(?:argon2\w*|scrypt|pbkdf2[\w-]*|[1567y])\$[\w./+=,$-]{16,}|pbkdf2_sha\d+\$\d+\$[^\s"']+/u,
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[^]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^]*)/u].map(({ source }) => source).join('|'), 'u');
+const FULL_KEYS = new RegExp(FULL_KEY.source, 'gu');
+const isKey = (value: Scalar): boolean => typeof value === 'string' && (KEY.test(value) || FULL_KEY.test(value));
+/** `?password=…` in an address, `Password=…;` in the settings of a connection. */
+const NAMED = /(?<![\p{L}\p{N}_.-])((?:--?)?([\p{L}_][\p{L}\p{N}_.-]*)=)("[^"]*"|'[^']*'|[^\s&;,"'<>()]+)/gu;
+const OF_BEARER = /(?<=\bBearer\s+)(?=[\w.~+/-]*\d)[\w.~+/-]{8,}=*/gi;
+const OF_DATABASE = /^(?:postgres(?:ql)?|mysqlx?|mariadb|mongodb(?:\+srv)?|rediss?|valkeys?|amqps?|smtps?|sqlserver|mssql)$/i;
+/** The password in an address. It can hold a / and an @ that should have been written as %2F and %40, and then an error quotes the address. `localhost:3000/u/ada@x.y` has a port there. */
+const withoutPasswords = (text: string): string => text.replace(/(?<![\w+.-])([\w+.-]*)(:\/\/[^\s:/]*:)(\S{1,300})(?=@)/g, (_, scheme: string, user: string, password: string) =>
+  scheme + user + (/^\d{1,5}[/?#]/.test(password) && !OF_DATABASE.test(scheme) ? withoutPasswords(`${password}@`).slice(0, -1) : HIDDEN));
+/** A text without what is a secret by its form or by the name right before it. */
+const withoutKeys = (text: string): string => withoutPasswords(text.replace(FULL_KEYS, HIDDEN)).replace(KEYS, HIDDEN).replace(OF_BEARER, HIDDEN)
+  .replace(NAMED, (all, start: string, name: string) => (isSecretWord(name) ? start + HIDDEN : all));
 /** Letters and digits in turns, as in a token. In the name of a page they stand in words of their own. */
 const isRandom = (part: string, turns = 3, length = 16): boolean => part.length >= length && (part.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= turns;
 /** How the page shortens the words beside a value. */
@@ -302,7 +318,7 @@ class Mask {
     const unchanged = request.tableWrites.filter(({ rows }) => rows === 0);
     return { ...request, path: withoutQuery(request.path), label: request.clickId === null ? null : request.label,
       queries: request.queries.filter((site) => site !== null).slice(-1), tableWrites: ends(unchanged, ({ site, zeroIsFine }) => [site, zeroIsFine]).map((write) => this.tableWrite(write)),
-      errors: ends(request.errors, ({ site, code, write }) => [site, code, write]).map((error) => ({ ...error, message: oneLine(this.hide(reasonIn(error))) })) };
+      errors: ends(request.errors, ({ site, code, write }) => [site, code, write]).map((error) => ({ ...error, message: oneLine(this.hide(reasonIn({ ...error, message: this.hide(error.message) }))) })) };          // twice: its last line can be the end of a key
   }
 
   source(source: Source, text: string): Source {
@@ -329,7 +345,7 @@ class Mask {
   /** The one place that takes secrets out of a text. Before anything cuts it: nobody recognizes half of a secret. */
   private hide(text: string, isCell = false, forms = this.forms): string {
     const letters = lettersOf(text);
-    return forms.reduce((left, form) => (letters.includes(form.letters) ? form.hideIn(left, isCell) : left), text.replace(KEYS, HIDDEN).replace(PASSWORD_IN_ADDRESS, HIDDEN));
+    return forms.reduce((left, form) => (letters.includes(form.letters) ? form.hideIn(left, isCell) : left), withoutKeys(text));
   }
 
   /** Every part of an address by itself: it may be written as %2B. */

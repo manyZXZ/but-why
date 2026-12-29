@@ -1114,6 +1114,47 @@ test('a key, a token that somebody typed and the password in an address are hidd
   }
 });
 
+// In two parts, or a search for lost keys takes these for real ones.
+const LETTERS = 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8', HEX = '0123456789abcdef'.repeat(2);
+const KEYS = { npm: 'npm' + `_${LETTERS}`, 'Hugging Face': 'hf' + `_${LETTERS.replace(/\d/g, 'x')}`, SendGrid: 'SG' + `.${LETTERS.slice(0, 22)}.${LETTERS}`, Shopify: 'shpat' + `_${HEX}`, 'an app of Slack': 'xapp' + '-1-A012-345-abcdef0123',
+  'AWS for a while': 'ASIA' + 'Q3EGRT5UVWXY7Z89', 'Google, access': 'ya29' + `.${LETTERS}`, 'Google, client': 'GOCSPX' + `-${LETTERS.slice(0, 28)}`, DigitalOcean: 'dop_v1' + `_${HEX}`, PyPI: 'pypi' + `-AgEIcHlwaS5vcmc${LETTERS}`,
+  bcrypt: '$2b' + `$10$${LETTERS}./abcdefghijklmno`, argon2: '$argon2id' + '$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgt3ub+b7dWRWJTmaaJObG', 'crypt of Linux': '$6' + `$saltsalt$${LETTERS}`, Django: 'pbkdf2_sha256' + `$260000$salt$${LETTERS}=`,
+  Telegram: '123456789' + `:AAE${LETTERS.slice(0, 32)}`, 'a webhook of Slack': 'https://hooks.slack.com' + '/services/T0123/B0123/abcdEFGH1234', 'a private key': `-----BEGIN RSA PRIVATE${' '}KEY-----\nMIIEpAIBAAKCAQEA1c7\nq83vASNFZ4k=\n-----END RSA PRIVATE KEY-----` };
+
+for (const [name, key] of Object.entries(KEYS)) test(`a key is known by its form: ${name}`, async () => {
+  const w = world({ integrations: { id: 'int4!', setup: 'text' } }).request('list', 'GET /api/list').sql('list', 'a.ts:4', 'SELECT id, setup FROM integrations', [], { table: 'integrations', rows: [{ id: 1, setup: key }] }).response('list');
+  const inner = key.split(/[\n/$]/).filter((part) => part.length > 9).at(-1);
+  hides(await w.card(shownAs(key, { evidence: [inAnswer('list', 'setup', { id: 1, setup: key })] }), ['list'], key), inner);
+  const empty = world({ integrations: { id: 'int4!' } }).request('new', 'POST /api/new', { click: 'Save' });
+  hides(await empty.card(shownAs(key), ['new'], undefined, { label: 'New key' }), inner);
+  const last = await empty.sql('new', 'b.ts:9', 'SELECT 1', [], { error: { code: 'P0001', message: `The key ${key} is not valid` } }).response('new', 500).last(['new']);
+  hides(last, inner);
+  assert.match(last.request.errors[0].message, /^The key (?:https:\/\/)?••• is not valid$/);
+});
+
+test('a password in an address or beside its name is hidden in a text, and nothing else is', async () => {
+  for (const [message, safe = message] of [
+    ['cannot reach postgres://app:quiet@river/9@db.local/shop', 'cannot reach postgres://app:•••@db.local/shop'], ['Invalid URL: postgres://app:12/ab@db/shop now', 'Invalid URL: postgres://app:•••@db/shop now'],
+    ['mysql://ada@shop:pa:ss@db:3306/shop', 'mysql://ada@shop:•••@db:3306/shop'], ['redis://:quiet-river@cache', 'redis://:•••@cache'], ['mongodb+srv://ada:quiet%40river@c0.x.net/?w=1', 'mongodb+srv://ada:•••@c0.x.net/?w=1'],
+    ['GET http://localhost:3000/u/ada@x.y failed'], ['GET http://localhost:3000/?next=https://ada:river@x.y failed', 'GET http://localhost:3000/?next=https://ada:•••@x.y failed'], ['exp://10.0.0.2:8081/@ada/shop'], ['mail to ada@x.y: 12'],
+    ['GET /pay?user=7&password=river-9&page=2', 'GET /pay?user=7&password=•••&page=2'], ['Server=db;User Id=sa;Password=river-9;Encrypt=true', 'Server=db;User Id=sa;Password=•••;Encrypt=true'],
+    ['run with --api-key=abc123 --port=80', 'run with --api-key=••• --port=80'], ["DB_PASSWORD='quiet river' HOST=x", 'DB_PASSWORD=••• HOST=x'], ['https://s3.x/a.png?X-Amz-Signature=0a1b2c&X-Amz-Date=2026', 'https://s3.x/a.png?X-Amz-Signature=•••&X-Amz-Date=2026'],
+    ['Authorization: Bearer abc-123-def was refused', 'Authorization: Bearer ••• was refused'], ['Bearer authentication is missing'],
+    ['sort=name&key=price&dir=asc'], ['a=1, b=2 and tokens=120'], ['npm_config_cache is not set'], ['unknown option hf_hub_download_timeout_in_seconds'], ['SG.Company.Name is not known'], ['$2 and $10 for 12345678:90'], ['ASIA PACIFIC and EURASIA2026'], ['column pypi-server is missing'],
+    ['-----BEGIN PUBLIC KEY-----MIIB']]) {
+    const last = await people({ pin: 'zz9' }).request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = 1', [], { error: { code: 'P0001', message } }).response('save', 500).last(['list', 'save']);
+    assert.equal(last.request.errors[0].message, safe);
+  }
+});
+
+test('a long text that looks like the beginning of many keys takes no time', async () => {
+  const from = performance.now();
+  for (const piece of ['a', '--', '://a:', '-----BEGIN PRIVATE KEY-----', '$2b$10$', 'eyJ', 'npm_', 'token="', 'a://1:1/', 'x:1/@']) {
+    await people({ pin: 'zz9' }).request('save', 'POST /api/visits', { click: 'Save' }).sql('save', 'b.ts:9', 'UPDATE people SET visits = 1', [], { error: { code: 'P0001', message: piece.repeat(20_000) } }).response('save', 500).last(['list', 'save']);
+  }
+  assert.ok(performance.now() - from < 3_000, String(performance.now() - from));
+});
+
 test('a value that is written like a key is hidden, whatever its column is called, and also where the database never gave it', async () => {
   const w = world({ integrations: { id: 'int4!', provider: 'text', setup: 'text' } }).request('list', 'GET /api/integrations')
     .sql('list', 'app/api/integrations/route.ts:4', 'SELECT id, provider, setup FROM integrations', [], { table: 'integrations', rows: [{ id: 1, provider: 'stripe', setup: 'sk_live_51Hq8ZbXyz' }] }).response('list');
