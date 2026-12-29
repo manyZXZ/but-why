@@ -90,7 +90,7 @@ async function start(t, name, driver, version) {
   return {
     ...apps[name], name, url, folder, child, wait, answers,
     SQL, sql, users: driver === 'mysql2' ? 'shop.users' : 'users', products: driver === 'mysql2' ? 'shop.products' : 'products',
-    output: () => said.out, tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
+    output: () => said.out, said: () => `${said.out}\n${said.err}`, tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
     /** Where the line of the SQL with this mark stands now. */
     async line(mark) {
       const at = (await readFile(path.join(folder, SQL), 'utf8')).split('\n').findIndex((text) => text.endsWith(`// ${mark}`)) + 1;
@@ -120,10 +120,13 @@ async function open(t) {
 
 /** The first visit of a page can load it twice: Vite prepares the packages that it finds on the way. */
 async function warmUp(shop) {
-  const context = await browser.newContext(), page = await context.newPage();
+  const context = await browser.newContext(), page = await context.newPage(), answers = [];
+  page.on('response', (response) => answers.push(`${response.status()} ${response.url()}`));
   for (const address of ['/', '/shop', '/server', '/']) {
     await page.goto(shop.url + address, { waitUntil: 'networkidle' });
-    await page.locator(address === '/' ? '#coins:has-text("50")' : '[data-product="14"]').waitFor();
+    await page.locator(address === '/' ? '#coins:has-text("50")' : '[data-product="14"]').waitFor().catch((error) => {
+      throw new Error(`${shop.name} ${address}: ${error.message}\n${answers.join('\n')}\n${shop.said()}`);
+    });
   }
   await context.close();
 }

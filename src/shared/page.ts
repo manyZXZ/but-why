@@ -6,6 +6,9 @@
  */
 export const MARK = ' \t \t\n';
 
+// A name or an address of this machine, with or without a port.
+export const LOCAL = /^(?:localhost|[\w.-]+\.localhost|\[?(?:::1|(?:::ffff:)?127(?:\.\d+){3})\]?)(?::\d+)?$/i;
+
 /** The ports that go without saying. */
 export const PORTS: Record<string, string> = { 'http:': '80', 'https:': '443' };
 

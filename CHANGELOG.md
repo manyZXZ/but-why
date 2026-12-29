@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Security, update from 0.1.2 or earlier:
+
+- Behind a proxy or a port forward that does not say who the visitor is, anybody who could open the app could ask the tool about values from the database, without a login. `server.proxy` of Vite together with `--host` was enough. Now the tool answers only a browser that has shown that it runs on your computer. You notice nothing of it, except on a page whose Content-Security-Policy forbids requests to the tool's port: there you confirm it once per start.
+- A question that another website sends through such a proxy is refused.
+- `NODE_ENV` counts as production also with a space behind it, as `set NODE_ENV=production && …` leaves it on Windows, and in capital letters.
+- On Windows the file with the tool's address no longer goes into a temporary folder outside your user folder. Elsewhere a link or a pipe in its place is not opened.
+- A question of more than 32 MB is refused instead of kept in the app's memory.
+
 ## 0.1.2 (2026-12-29)
 
 - A logo, and a banner on top of the README. The tool itself is the same as in 0.1.0.

@@ -683,7 +683,10 @@ const pool = new pg.Pool({ connectionString: ${JSON.stringify(postgres.url)}, ma
   const cardOf = async (port, requestIds, text) => {
     const shown = { text, locales: ['en-US'], rowHints: [], rival: false, literal: false, cut: false, evidence: [{ from: 'json', requestId: requestIds.at(-1),
       key: 'coins', siblings: { id: 'u1', coins: Number(text) }, distance: 99, row: 'none', passed: false, asProp: false }] };
-    const response = await get(port, '/__but-why/api/card', { method: 'POST', headers: { 'content-type': 'application/json' },
+    const refused = await (await get(port, '/__but-why/api/card', { method: 'POST', body: '{}' })).json();
+    if (refused.why !== 'key') return refused;               // there is no collector now
+    const key = await (await fetch(`http://127.0.0.1:${refused.port}/key`, { headers: { origin: `http://localhost:${port}` } })).text();
+    const response = await get(port, '/__but-why/api/card', { method: 'POST', headers: { 'content-type': 'application/json', 'x-but-why-key': key },
       body: JSON.stringify({ requestIds, shown, label: 'Coins', page: '/', lang: 'en' }) });
     return response.json();
   };

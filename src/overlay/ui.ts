@@ -139,6 +139,7 @@ export function startUi(): void {
     if (what === 'close') close();
     if (what === 'text') box!.showText(target!.ariaExpanded !== 'true');
     if (what === 'copy') void quietly(() => copy(target!));
+    if (what === 'confirm') window.open(`http://${location.hostname}:${choice}/confirm?lang=${lang}`, '_blank', 'noopener');
     if (what === 'choose' && asked) answer([asked], Number(choice));
     if (what === 'action' && action) {
       turn++;
@@ -288,7 +289,7 @@ export function startUi(): void {
       clearTimeout(slow);
       if (mine !== turn) return;
       asked = best;
-      if ('error' in card) show(only(...sorry(card)), plain, best.anchor);
+      if ('error' in card) show(only(...sorry(card)), card.why === 'key' ? { ...plain, confirm: card.port! } : plain, best.anchor);
       else {
         const t = texts[lang].card, { kind } = card.source;
         show(cardView(card, lang), { names: namesIn(card), match: kind === 'strong' || kind === 'weak' || kind === 'cache' ? { text: t[kind], kind } : null,

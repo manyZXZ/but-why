@@ -7,16 +7,18 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { MARK } from '../dist/shared/page.js';
+import { pageKey } from '../dist/shared/proof.js';
 import { startApp, until } from './support/app.mjs';
 import { startStranger } from './support/collector.mjs';
 import { freePort } from './support/postgres.mjs';
 import { startRecorder } from './support/recorder.mjs';
 
 const command = [process.execPath, 'test/fixtures/http-app.mjs'];
+const TOKEN = 'nobody has it';
 const PAGE = { 'sec-fetch-dest': 'document' };
 // What a browser sends for a page at a name that it does not trust: it leaves out `Sec-Fetch-Dest`.
 const OPENED = { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
-const TAG = /<script src="\/__but-why\/overlay\.js" data-request="([0-9a-f-]{36})" data-host="([^"]*)"( nonce="[^"]*")?><\/script>/g;
+const TAG = /<script src="\/__but-why\/overlay\.js" data-request="([0-9a-f-]{36})" data-host="([^"]*)"(?: data-door="\d+")?( nonce="[^"]*")?><\/script>/g;
 const range = (count) => Array.from({ length: count }, (_, i) => i);
 const body = `<title>Shop</title></head><body>${'Coins 20 '.repeat(200)}<p>END</p></body></html>`;
 
@@ -271,7 +273,7 @@ test('another website reaches neither the script in the page nor the tool', asyn
     // A tunnel may write this server's own name into `Host` and `Origin`. What it says about the visitor stays.
     ...['X-Forwarded-For: 203.0.113.7', 'X-Forwarded-For: 127.0.0.1, 203.0.113.7', 'X-Forwarded-For: 192.168.1.20', 'X-Forwarded-For: 2001:db8::1', 'X-Forwarded-For: unknown',
       'X-Forwarded-For: 127.0.0.1.evil.example', 'X-Forwarded-Host: shop.ngrok-free.app', 'X-Forwarded-Host: shop-3000.app.github.dev:443', 'Forwarded: for=203.0.113.7;proto=https',
-      'Forwarded: for=127.0.0.1, for="[2001:db8::17]:4711"', 'Forwarded: proto=https; Host="shop.example"', 'Forwarded: for=_hidden'].map((line) => {
+      'Forwarded: for=127.0.0.1, for="[2001:db8::17]:4711"', 'Forwarded: proto=https; Host="shop.example"', 'Forwarded: for=_hidden', 'X-Real-IP: 203.0.113.7', 'CF-Connecting-IP: 203.0.113.7', 'True-Client-IP: 203.0.113.7'].map((line) => {
       const [name, value] = line.split(/: (.*)/);
       return { Host: host, Origin: `http://${host}`, [name]: value };
     })];
@@ -279,6 +281,10 @@ test('another website reaches neither the script in the page nor the tool', asyn
     assert.equal((await send(`${app.url}/__but-why/overlay.js`, { headers })).status, 403, JSON.stringify(headers));
     assert.equal((await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[]' })).status, 403, JSON.stringify(headers));
     assert.equal(html(await send(`${app.url}/one-end`, { headers: { ...PAGE, ...headers } })), `<!doctype html><html lang="en"><head>${body}`);
+  }
+  for (const site of ['cross-site', 'same-site', 'none']) {        // a server in front of the app may write its own name into `Origin`
+    const headers = { ...recorder.key, Host: host, Origin: `http://${host}`, 'Sec-Fetch-Site': site };
+    assert.equal((await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[]' })).status, 403, site);
   }
   assert.equal(recorder.calls.length, calls);
   // What a proxy on this machine adds, for example Vite's with `xfwd`.
@@ -422,7 +428,7 @@ test('what the tool sends to its collector is nobody\'s child', async () => {
 
 test('relay: the collector gets the body and the key, the page gets the answer', async () => {
   recorder.answer = ({ url, body }) => ({ url, line: `heard ${body}` });
-  const headers = { Origin: app.url, 'Content-Type': 'application/json' };
+  const headers = { Origin: app.url, 'Content-Type': 'application/json', ...recorder.key };
   const answer = await send(`${app.url}/__but-why/api/page`, { method: 'POST', headers, content: '[{"label":"Kaydet, ş"}]' });
   assert.deepEqual([answer.status, answer.body.toString().startsWith(MARK)], [200, true]);
   assert.deepEqual(JSON.parse(answer.body), { url: '/api/page', line: 'heard [{"label":"Kaydet, ş"}]' });
@@ -446,7 +452,7 @@ test('relay: a question comes after everything that the app has sent before it, 
   try {
     for (const n of range(5)) {
       const answers = await Promise.all(range(4).map((i) => send(`${app.url}/api/before/${n}/${i}`)));
-      const known = JSON.parse((await send(`${app.url}/__but-why/api/xray`, { method: 'POST', content })).body);
+      const known = JSON.parse((await send(`${app.url}/__but-why/api/xray`, { method: 'POST', headers: recorder.key, content })).body);
       assert.deepEqual(answers.map(id).filter((one) => !known.includes(one)), []);
       assert.ok(recorder.calls.at(-1).body === content, 'another body');
     }
@@ -463,7 +469,8 @@ test('relay: another program has the port of the collector. It gets neither the 
   const file = path.join(folder, 'collector.json');
   const lonely = await startApp(command, { env: { ...first.env, BUT_WHY_FILE: file } });
   t.after(() => lonely.stop());
-  const ask = async () => JSON.parse((await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{"tab":"t1"}' })).body);
+  let keyNow = first.key;
+  const ask = async () => JSON.parse((await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', headers: keyNow, content: '{"tab":"t1"}' })).body);
   for (const _ of range(3)) assert.deepEqual(await ask(), { line: 'first' });
 
   first.strange = true;                                      // an answer that is not from the collector does not reach the page
@@ -478,6 +485,9 @@ test('relay: another program has the port of the collector. It gets neither the 
   assert.ok(length <= 2 && asked.length === length, 'one that is known to be there is not asked again');
 
   await writeFile(file, JSON.stringify({ url: next.env.BUT_WHY_URL, token: next.env.BUT_WHY_TOKEN }));
+  assert.deepEqual(await ask(), { line: 'next' });
+  assert.deepEqual(await ask(), { error: 'No key', why: 'key', port: Number(new URL(next.env.BUT_WHY_URL).port) }, 'the app has the next one now: so must the page');
+  keyNow = next.key;
   assert.deepEqual([await ask(), await ask()], [{ line: 'next' }, { line: 'next' }]);
   assert.deepEqual([asked.length, lonely.output], [length, []]);
 });
@@ -488,7 +498,7 @@ test('relay: the page asks while the app is busy, then the collector goes and an
   const busy = await startApp(command, { env: first.env }), page = new http.Agent({ keepAlive: true, maxSockets: 1 });          // a browser keeps its connection
   t.after(() => { page.destroy(); return busy.stop(); });
   const ask = (heard) => new Promise((resolve, reject) => {
-    http.request(`${busy.url}/__but-why/api/card`, { method: 'POST', agent: page }, async (answer) => resolve(JSON.parse(Buffer.concat(await answer.toArray()))))
+    http.request(`${busy.url}/__but-why/api/card`, { method: 'POST', agent: page, headers: first.key }, async (answer) => resolve(JSON.parse(Buffer.concat(await answer.toArray()))))
       .on('finish', heard).on('error', reject).end('{"text":"20"}');
   });
   assert.deepEqual(await ask(() => {}), {});
@@ -520,7 +530,7 @@ test('the browser asks for a script, a style or a picture: the event says so, be
 
 test('relay: what the app has sent before has not arrived after half a second: the question goes on, and says so', async () => {
   const isLate = async () => {
-    await send(`${app.url}/__but-why/api/card`, { method: 'POST', content: '{}' });
+    await send(`${app.url}/__but-why/api/card`, { method: 'POST', headers: recorder.key, content: '{}' });
     return recorder.calls.at(-1).late === true;
   };
   await allEvents();
@@ -539,14 +549,16 @@ test('relay: what the app has sent before has not arrived after half a second: t
 });
 
 test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {
-  const lonely = await startApp(command, { env: { BUT_WHY_URL: `http://127.0.0.1:${await freePort()}` } });
+  const lonely = await startApp(command, { env: { BUT_WHY_URL: `http://127.0.0.1:${await freePort()}`, BUT_WHY_TOKEN: TOKEN } });
   try {
-    const answer = await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', content: '{}' });
-    assert.equal(answer.status, 200);
-    assert.ok(answer.body.toString().startsWith(MARK));
-    const { error, why } = JSON.parse(answer.body);
-    assert.match(error, /ECONNREFUSED/);
-    assert.equal(why, 'gone', 'the page can tell this from an error of the collector itself');
+    for (const headers of [{ 'x-but-why-key': pageKey(TOKEN) }, {}]) {
+      const answer = await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', headers, content: '{}' });
+      assert.equal(answer.status, 200);
+      assert.ok(answer.body.toString().startsWith(MARK));
+      const { error, why } = JSON.parse(answer.body);
+      assert.match(error, /ECONNREFUSED/);
+      assert.equal(why, 'gone', 'the page can tell this from an error of the collector itself');
+    }
     assert.equal(html(await send(`${lonely.url}/one-end`, { headers: PAGE })), `<!doctype html><html lang="en"><head>[script]${body}`);
     assert.deepEqual(lonely.output, []);
   } finally {

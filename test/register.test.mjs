@@ -37,7 +37,8 @@ test('a CommonJS entry keeps module.id "." and module.parent null', async () => 
 test('without a collector and in production the tool does nothing', async () => {
   const on = watchedEnv({ url: 'http://127.0.0.1:9', token: 'x' }, process.cwd());
   assert.equal((await runScript('entry.cjs', { env: { ...on, BUT_WHY_URL: '' } })).tool, 'undefined');
-  assert.equal((await runScript('entry.cjs', { env: { ...on, NODE_ENV: 'production' } })).tool, 'undefined');
+  // `set NODE_ENV=production && node server.js` leaves a space behind the word on Windows.
+  for (const name of ['production', 'production ', 'Production']) assert.equal((await runScript('entry.cjs', { env: { ...on, NODE_ENV: name } })).tool, 'undefined', `"${name}"`);
   assert.equal((await runScript('entry.cjs', { env: { ...on, NODE_ENV: 'development' } })).tool, 'object');
 });
 
@@ -143,7 +144,7 @@ test('in production a process only tells the command, and only once it opens a s
     await runScript(path.join(folder, 'opens.cjs'), { watch: true, env, events });
     return events.map(({ t, name, known }) => [t, name, known]);
   };
-  assert.deepEqual(await said('', { NODE_ENV: 'production' }), [['watching', 'production', false]]);
+  for (const name of ['production', 'production ']) assert.deepEqual(await said('', { NODE_ENV: name }), [['watching', 'production', false]]);
   assert.deepEqual(await said("process.env.NODE_ENV = 'production'", { NODE_ENV: '' }), [['watching', 'switched off', false]], 'as `next start`, which says itself that the tool is off');
   assert.deepEqual(await said('', { NODE_ENV: 'development' }), []);
   const events = [];

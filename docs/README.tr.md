@@ -142,7 +142,7 @@ macOS ve Linux'ta henüz denenmedi.
 - Araç açılmadan önceki ya da uygulamanın dışından gelen yazmalar geçmişte yoktur.
 - Next.js 15 `next dev` komutunu webpack ile çalıştırır, orada sorgular kaçabilir: `next dev --turbopack` kullan.
 - Edge ortamı, HTTPS'li Vite ve Node dışı sunucular çalışmaz.
-- Content-Security-Policy'si betiği engelleyen sayfaya betik eklenmez. Terminale bunu yazar.
+- Content-Security-Policy'si betiği engelleyen sayfaya betik eklenmez. Terminale bunu yazar. Betiğe izin verip aracın portuna isteği yasaklayan sayfa, her başlatmada bir kez bunun senin bilgisayarın olduğunu onaylamanı ister.
 - Artı eksi düğmelerine art arda hızlı basmak kayıp yazma olarak görünebilir.
 - Fare gerekir. Kart klavye odağını almaz.
 - Turborepo yalnız listelenen değişkenleri geçirir: `globalPassThroughEnv` içine `NODE_OPTIONS` ve `BUT_WHY_*` ekle (belgesinden alındı, denenmedi).

@@ -1,5 +1,5 @@
 import { hostAt, MARK } from '../shared/page.js';
-import { mayAsk } from '../shared/policy.js';
+import { mayAsk, mayReach } from '../shared/policy.js';
 import type { AppEvent } from '../shared/protocol.js';
 import { PACKED, unpack } from './packed.js';
 
@@ -12,9 +12,9 @@ export interface PageRequest { id: string | null;            // null: no answer,
 /**
  * Why a question has no answer. Without `why` it is an error of the collector itself. `policy`: the page may not ask its server.
  * `address`: it is open at another one than its server knows, `error` is that one. `gone`: the app has lost the collector.
- * `silent`: there is no server, or one without the tool.
+ * `silent`: there is no server, or one without the tool. `key`: the app does not know that this browser runs on its machine, `port` is where that shows.
  */
-export interface NoAnswer { error: string; why?: 'policy' | 'address' | 'gone' | 'silent' }
+export interface NoAnswer { error: string; why?: 'policy' | 'address' | 'gone' | 'silent' | 'key'; port?: number }
 
 declare global {
   interface Window { __BUT_WHY_PAGE__: { tab: string; requests: PageRequest[] } }
@@ -25,6 +25,7 @@ interface Action { id: string; element: Element; label: string | null; at: numbe
 
 const ID = 'x-but-why-request';
 const TAB = '__but-why-tab';
+const CLOSED = '__but-why-closed';
 const OWN = '/__but-why/';
 const SCRIPT = `${OWN}overlay.js`;
 const LABEL_LENGTH = 40;
@@ -83,28 +84,52 @@ export function listen<K extends keyof WindowEventMap>(type: K, handler: (event:
   onRemove(() => window.removeEventListener(type, guarded, true));
 }
 
-// Not relative to the page: a `<base>` would lead somewhere else.
-const post = (name: string, body: unknown, keepalive = false): Promise<Response> => ownFetch(`${location.origin}${OWN}api/${name}`, {
-  method: 'POST', keepalive, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-});
+let door: number | null = null;                              // the port of the tool itself, if this page may ask there
+let key: Promise<string> | null = null;                      // what the app wants to see before it answers. '': this page does not get it
+
+/** Only a browser on the app's own machine can ask at that port. That it could is what the app wants to know. */
+async function fetchKey(port: number): Promise<string> {
+  const address = `http://127.0.0.1:${port}`;
+  // Whatever fails here writes an error into the app's console, so it is not tried twice.
+  if (!mayReach(policiesInPage(), address) || kept(CLOSED) === String(port)) return '';
+  try {
+    const answer = await ownFetch(`${address}/key`);
+    return answer.ok ? await answer.text() : '';
+  } catch {
+    keep(CLOSED, String(port));
+    return '';
+  }
+}
+
+async function post(name: string, body: unknown, keepalive: boolean): Promise<Response> {
+  if (door !== null) key ??= fetchKey(door);
+  const mine = await key;
+  // Not relative to the page: a `<base>` would lead somewhere else.
+  return ownFetch(`${location.origin}${OWN}api/${name}`, {
+    method: 'POST', keepalive, headers: { 'content-type': 'application/json', ...(mine && { 'x-but-why-key': mine }) }, body: JSON.stringify(body),
+  });
+}
 
 const POLICY: NoAnswer = { error: 'connect-src', why: 'policy' };
 let barred: NoAnswer | null = null;                          // for as long as the page is open: a policy cannot be taken back
 
+/** Looked for each time: they come after this script, or later still. */
+const policiesInPage = (): string =>
+  Array.from(document.head?.querySelectorAll<HTMLMetaElement>('meta[http-equiv="content-security-policy" i]') ?? [], ({ content }) => content).join();
+
 /** Why this page can never ask, if that is so. A question would only write an error into the app's console. */
 function barrier(): NoAnswer | null {
-  // Looked for each time: the policies in the page come after this script, or later still.
-  const tags = document.head?.querySelectorAll<HTMLMetaElement>('meta[http-equiv="content-security-policy" i]') ?? [];
-  if (!mayAsk(Array.from(tags, ({ content }) => content).join(), location.origin)) barred ??= POLICY;
+  if (!mayAsk(policiesInPage(), location.origin)) barred ??= POLICY;
   return barred;
 }
 
-/** Asks the collector. Never rejects: whatever goes wrong becomes a `NoAnswer`. */
-export async function ask(name: string, body: unknown): Promise<any> {
+/** Asks the collector. Never rejects: whatever goes wrong becomes a `NoAnswer`. `keepalive`: also if the page is left now. `again`: with a new key. */
+export async function ask(name: string, body: unknown, keepalive = false, again = false): Promise<any> {
   if (barrier()) return barred;
   let answer: Response, text: string;
   try {
-    answer = await post(name, body);
+    // The browser refuses `keepalive` once 64 KB of such requests are open.
+    answer = await post(name, body, keepalive).catch((error: unknown) => (keepalive ? post(name, body, false) : Promise.reject(error)));
     text = await answer.text();
   } catch (error) {
     // If a policy did this that is not in the page, the browser says so right after the error.
@@ -112,33 +137,48 @@ export async function ask(name: string, body: unknown): Promise<any> {
     return barred ?? { error: String(error), why: 'silent' };
   }
   if (!text.startsWith(MARK)) return { error: `HTTP ${answer.status}`, why: 'silent' };
+  if (!answer.ok) return { error: `HTTP ${answer.status}` };
+  let found: any;
   try {
-    return answer.ok ? JSON.parse(text) : { error: `HTTP ${answer.status}` };
+    found = JSON.parse(text);
   } catch (error) {
     return { error: String(error) };
   }
+  // Another collector has taken the place of the one that gave the key.
+  if (found?.why !== 'key' || again || door === null) return found;
+  key = fetchKey(door = found.port);
+  return await key ? ask(name, body, keepalive, true) : found;
 }
 
 /** The browser says that a policy has stopped something. One that a server in front of the app has added is known only from here. */
 function onViolation(event: SecurityPolicyViolationEvent): void {
-  if (!event.blockedURI.startsWith(location.origin + OWN)) return;
+  const isDoor = door !== null && event.blockedURI.startsWith(`http://127.0.0.1:${door}`);
+  if (!isDoor && !event.blockedURI.startsWith(location.origin + OWN)) return;
   event.stopImmediatePropagation();                          // the app has not sent it
+  if (isDoor) return;
   if (event.disposition === 'enforce') barred ??= POLICY;
 }
 
 const onTheirWay = new Set<Promise<void>>();
+let unheard: AppEvent[] = [];                                // what the app did not take without the key
 
 /** Every message to the collector about a request of this page has arrived, or never will. */
 export async function settled(): Promise<void> {
   await Promise.all(onTheirWay);
+  if (unheard.length) await tell([]);
+}
+
+async function tell(events: AppEvent[]): Promise<void> {
+  const all = [...unheard, ...events].slice(-REQUESTS);
+  unheard = [];
+  const answer = await ask('page', all, true);
+  if (answer?.why === 'key') unheard = [...all, ...unheard];
 }
 
 /** Tells the collector who started this request. At once and with `keepalive`: the app may leave the page right after its answer. */
 function announce({ id, method, clickId, label }: PageRequest): void {
   if (!id || (method === 'GET' && !clickId) || barrier()) return;
-  const events: AppEvent[] = [{ t: 'initiator', tab: window.__BUT_WHY_PAGE__.tab, requestId: id, clickId, label }];
-  // The browser refuses `keepalive` once 64 KB of such requests are open.
-  const message = post('page', events, true).catch(() => post('page', events)).then(() => {}, () => {});
+  const message = tell([{ t: 'initiator', tab: window.__BUT_WHY_PAGE__.tab, requestId: id, clickId, label }]);
   onTheirWay.add(message);
   void message.then(() => onTheirWay.delete(message));
 }
@@ -423,22 +463,39 @@ function watchXhr(): void {
   });
 }
 
+/** What the tab remembers over a page load. The browser may give this page no storage. */
+function kept(name: string): string | null {
+  try {
+    return sessionStorage.getItem(name);
+  } catch {
+    return null;
+  }
+}
+function keep(name: string, value: string): void {
+  try {
+    sessionStorage.setItem(name, value);
+  } catch {
+    // then not
+  }
+}
+
 /** The id of this tab. It survives a page load. */
 function tabId(): string {
   const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
   // The browser copies the storage into a tab that a page opens.
   const opened = window.opener && history.length === 1 && navigation?.type === 'navigate';
-  try {
-    const tab = (!opened && sessionStorage.getItem(TAB)) || crypto.randomUUID();
-    sessionStorage.setItem(TAB, tab);
-    return tab;
-  } catch {
-    return crypto.randomUUID();                              // the browser gives this page no storage
-  }
+  const tab = (!opened && kept(TAB)) || crypto.randomUUID();
+  keep(TAB, tab);
+  return tab;
 }
 
-/** Starts to watch the page. `id` is the request that the page itself came with, `host` the name that it called the server by. */
-export function startNet(id: string | null, host?: string): void {
+/** Starts to watch the page. `id` is the request that the page itself came with, `host` the name that it called the server by, `port` the one of the tool. */
+export function startNet(id: string | null, host?: string, port?: string): void {
+  if (port) {
+    door = Number(port);
+    // Not at the first click: the page may be left right after it. And not before the policies in the page are there.
+    listen('DOMContentLoaded', () => { key ??= fetchKey(door!); });
+  }
   // A server in front of the app has changed the name. The tool answers no page of another server.
   if (host && hostAt(location.protocol, host) !== location.host) barred = { error: host, why: 'address' };
   window.__BUT_WHY_PAGE__ = { tab: tabId(), requests: [{ id, method: 'GET', path: location.pathname, status: null, running: false, clickId: null, label: null, json: null }] };

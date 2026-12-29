@@ -17,6 +17,7 @@ const MOST_SENT = 500, MOST_TABS = 100;
 
 const isText = (value: unknown): value is string => typeof value === 'string';
 const orNull = (value: unknown): string | null => (isText(value) ? value : null);
+const LABEL = 200, ADDRESS = 2_000;                          // letters: longer than anything the script in the page sends
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const isScalar = (value: unknown): value is Scalar => value === null || /^(?:string|number|boolean)$/.test(typeof value);
 
@@ -89,7 +90,7 @@ function card(sources: Sources, page: Page, { shown, label, page: address, choic
   const text = shownOf(shown), source = sourceOf(text, page, lookUp(text, page));
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
   return cardFor(sources, chosen ? { kind: 'weak', read: chosen, confirmed: false } : source,
-    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label), page: orNull(address) ?? '/', lang });
+    { requestIds: page.requestIds, incomplete: page.incomplete, late: page.late, older: page.older, shown: text, label: orNull(label)?.slice(0, LABEL) ?? null, page: orNull(address)?.slice(0, ADDRESS) ?? '/', lang });
 }
 
 /** `address`: null if nobody knows on which page the user is. */

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { ButWhyGlobal } from '../shared/protocol.js';
+import { isProduction } from '../shared/rules.js';
 import { born, run } from './drizzle.js';
 import { quietly } from './guard.js';
 import { watchHttp } from './http.js';
@@ -53,7 +54,7 @@ function withVersion(library: string, file: string): string {
   }
 }
 
-if (process.env.BUT_WHY_URL && process.env.NODE_ENV !== 'production') quietly(() => {
+if (process.env.BUT_WHY_URL && !isProduction(process.env.NODE_ENV)) quietly(() => {
   globalThis.__BUT_WHY__ = {
     pgClient: (Client, defaults, Connection) => {
       quietly(() => watchClient(Client, defaults));
