@@ -86,17 +86,20 @@ export function listen<K extends keyof WindowEventMap>(type: K, handler: (event:
 
 let door: number | null = null;                              // the port of the tool itself, if this page may ask there
 let key: Promise<string> | null = null;                      // what the app wants to see before it answers. '': this page does not get it
+let hasInsisted = false;                                     // a person's question has asked there although it had failed before
 
-/** Only a browser on the app's own machine can ask at that port. That it could is what the app wants to know. */
-async function fetchKey(port: number): Promise<string> {
+/** Only a browser on the app's own machine can ask at that port. That it could is what the app wants to know. `insist`: also if it has failed before. */
+async function fetchKey(port: number, insist = false): Promise<string> {
   const address = `http://127.0.0.1:${port}`;
   // Whatever fails here writes an error into the app's console, so it is not tried twice.
-  if (!mayReach(policiesInPage(), address) || kept(CLOSED) === String(port)) return '';
+  if (!mayReach(policiesInPage(), address) || (!insist && kept(CLOSED) === String(port))) return '';
   try {
     const answer = await ownFetch(`${address}/key`);
+    keep(CLOSED, '');
     return answer.ok ? await answer.text() : '';
   } catch {
-    keep(CLOSED, String(port));
+    // The requests of a page that is being left fail as well, and say nothing about the port. Such a page does not live to run this.
+    setTimeout(() => keep(CLOSED, String(port)), 200);
     return '';
   }
 }
@@ -146,7 +149,10 @@ export async function ask(name: string, body: unknown, keepalive = false, again 
   }
   // Another collector has taken the place of the one that gave the key.
   if (found?.why !== 'key' || again || door === null) return found;
-  key = fetchKey(door = found.port);
+  // A click may write one more error into the console: it is worse to tell a person wrongly that this is not their computer.
+  const insist = name === 'card' && !hasInsisted;
+  hasInsisted ||= insist;
+  key = fetchKey(door = found.port, insist);
   return await key ? ask(name, body, keepalive, true) : found;
 }
 

@@ -7,14 +7,14 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { MARK } from '../dist/shared/page.js';
-import { pageKey } from '../dist/shared/proof.js';
+import { tokenOf } from '../dist/shared/proof.js';
 import { startApp, until } from './support/app.mjs';
 import { startStranger } from './support/collector.mjs';
 import { freePort } from './support/postgres.mjs';
 import { startRecorder } from './support/recorder.mjs';
 
 const command = [process.execPath, 'test/fixtures/http-app.mjs'];
-const TOKEN = 'nobody has it';
+const KEY = 'nobody has it', TOKEN = tokenOf(KEY);
 const PAGE = { 'sec-fetch-dest': 'document' };
 // What a browser sends for a page at a name that it does not trust: it leaves out `Sec-Fetch-Dest`.
 const OPENED = { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
@@ -551,7 +551,7 @@ test('relay: what the app has sent before has not arrived after half a second: t
 test('relay: without a collector the page gets an error with status 200, and the app goes on', async () => {
   const lonely = await startApp(command, { env: { BUT_WHY_URL: `http://127.0.0.1:${await freePort()}`, BUT_WHY_TOKEN: TOKEN } });
   try {
-    for (const headers of [{ 'x-but-why-key': pageKey(TOKEN) }, {}]) {
+    for (const headers of [{ 'x-but-why-key': KEY }, {}]) {
       const answer = await send(`${lonely.url}/__but-why/api/last`, { method: 'POST', headers, content: '{}' });
       assert.equal(answer.status, 200);
       assert.ok(answer.body.toString().startsWith(MARK));

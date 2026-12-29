@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -89,6 +90,20 @@ test('the key: only for a page of this machine, and never for another website', 
   for (const text of [known.text, (await (await fetch(app.url, { headers: { 'sec-fetch-dest': 'document' } })).text())]) assert.equal(text.includes(key), false, 'the key stands nowhere');
 });
 
+test('an app that writes its environment into the page gives nobody the key', async () => {
+  await fetch(`${app.url}/api/admin`);
+  const requestIds = [(await fetch(`${proxy.url}/api/me`)).headers.get('x-but-why-request')];
+  const env = JSON.parse((await (await fetch(`${proxy.url}/bundle.js`)).text()).replace('const env = ', '')), known = Object.entries(env).filter(([name]) => name.startsWith('BUT_WHY'));
+  const token = env.BUT_WHY_TOKEN;
+  assert.ok(token, 'otherwise this says nothing');
+  const { headers } = await fetch(`http://127.0.0.1:${await doorOf()}/health`, { headers: { 'x-but-why-question': 'page' } });
+  const guesses = [...known.map(([, value]) => value), headers.get('x-but-why-proof'), createHash('sha256').update(token).digest('hex'), createHmac('sha256', token).update('page').digest('hex'), createHmac('sha256', token).update('key').digest('hex')];
+  for (const guess of guesses) {
+    const { answer } = await ask(proxy.url, 'card', { requestIds, shown: shown('98765'), page: '/', lang: 'en' }, { 'x-but-why-key': guess, authorization: `Bearer ${token}` });
+    assert.equal(answer.why, 'key', guess);
+  }
+});
+
 test('a question that is too long ends, and the app does not keep it', async () => {
   const key = await (await keyFor(await doorOf(), { origin: app.url })).text();
   const { status, answer } = await ask(app.url, 'xray', { items: [{ text: 'x'.repeat(40_000_000) }] }, { 'x-but-why-key': key });
@@ -119,6 +134,16 @@ test('the developer notices nothing of it', async (t) => {
   await card.getByRole('button', { name: 'Copy for AI' }).waitFor();
   assert.match(await card.innerText(), /users table, id = 2, salary column/);
   assert.deepEqual(said, []);
+});
+
+test('a page that was left while it asked for the key asks again when a person clicks', async (t) => {
+  const { page, card } = await open(t, '/');
+  await page.evaluate((port) => sessionStorage.setItem('__but-why-closed', port), String(await doorOf()));       // what an interrupted request has left behind
+  await page.reload({ waitUntil: 'networkidle' });
+  await click(page);
+  await card.getByRole('button', { name: 'Copy for AI' }).waitFor({ timeout: 5_000 });
+  assert.match(await card.innerText(), /users table, id = 2, salary column/);
+  assert.notEqual(await page.evaluate(() => sessionStorage.getItem('__but-why-closed')), String(await doorOf()), 'the next page asks at once');
 });
 
 test('a page that may not ask at that port: one confirmation, and it answers from then on', async (t) => {

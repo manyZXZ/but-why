@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LIBRARY } from '../command/lines.js';
 import { LOCAL } from '../shared/page.js';
-import { giveProof, pageKey } from '../shared/proof.js';
+import { giveProof, tokenOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
 import { texts } from '../shared/text.js';
@@ -32,7 +32,7 @@ const PATIENCE = 1_000;                                      // ms until the nex
  */
 export async function startCollector(): Promise<Collector> {
   const store = new HistoryStore();
-  const token = randomBytes(32).toString('hex');
+  const key = randomBytes(32).toString('hex'), token = tokenOf(key);
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
   const questions = new Map<string, (answer: Answer | null) => void>();
@@ -167,7 +167,7 @@ export async function startCollector(): Promise<Collector> {
 
   const answer = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const { method, headers } = request;
-    if (method === 'GET' && letIn(token, request, response)) return;
+    if (method === 'GET' && letIn(key, request, response)) return;
     // The page of another website can reach this port under a name of its own.
     if (!/^127\.0\.0\.1(?::\d+)?$/.test(headers.host ?? '')) return void response.writeHead(403).end();
     const { pathname, searchParams } = new URL(request.url!, 'http://127.0.0.1'), endpoint = `${method} ${pathname}`;
@@ -248,11 +248,11 @@ export async function startCollector(): Promise<Collector> {
  * script in a page, which other websites cannot read. `/confirm`: for a page that may not ask here. A person opens it, and the key goes into
  * a cookie that no script can read, that comes with nothing but questions to the tool, and that no other website can use.
  */
-function letIn(token: string, { url, headers: { host = '', origin = '' } }: IncomingMessage, response: ServerResponse): boolean {
+function letIn(key: string, { url, headers: { host = '', origin = '' } }: IncomingMessage, response: ServerResponse): boolean {
   const { pathname, searchParams } = new URL(url!, 'http://127.0.0.1'), common = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
   if (pathname === '/key') {
     const page = URL.parse(origin), isOurs = LOCAL.test(host) && page !== null && /^https?:$/.test(page.protocol) && page.origin === origin && LOCAL.test(page.host);
-    if (isOurs) response.writeHead(200, { ...common, 'content-type': 'text/plain', 'access-control-allow-origin': origin, vary: 'origin' }).end(pageKey(token));
+    if (isOurs) response.writeHead(200, { ...common, 'content-type': 'text/plain', 'access-control-allow-origin': origin, vary: 'origin' }).end(key);
     else response.writeHead(403, common).end();
     return true;
   }
@@ -261,7 +261,7 @@ function letIn(token: string, { url, headers: { host = '', origin = '' } }: Inco
   else {
     const lang = searchParams.get('lang') === 'tr' ? 'tr' : 'en', [title, text] = texts[lang].page.confirmed;
     response.writeHead(200, { ...common, 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-      'set-cookie': `but-why=${pageKey(token)}; Path=/__but-why/; HttpOnly; SameSite=Strict` })
+      'set-cookie': `but-why=${key}; Path=/__but-why/; HttpOnly; SameSite=Strict` })
       .end(`<!doctype html><html lang="${lang}"><title>But Why</title><style>body{margin:20vh auto;max-width:28rem;padding:0 1rem;font:16px/1.5 system-ui;color:#17191d}</style><h1>${title}</h1><p>${text}</p></html>`);
   }
   return true;
