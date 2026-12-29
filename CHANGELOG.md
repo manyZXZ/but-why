@@ -10,6 +10,14 @@ Security, update from 0.1.2 or earlier:
 - On Windows the file with the tool's address no longer goes into a temporary folder outside your user folder. Elsewhere a link or a pipe in its place is not opened.
 - A question of more than 32 MB is refused instead of kept in the app's memory.
 
+Less that is secret goes onto the card and into the text for the AI:
+
+- Secrets inside lists, JSON and binary data are hidden, such as recovery codes in an array or a password in a JSON column.
+- More names are known, such as `passhash`, `otpcode` or `erisim_jetonu`, and more forms of keys, such as those of npm, SendGrid and Shopify, hashes of passwords and private keys.
+- When a statement names a secret, its error message shows no value.
+- A new token that the app has just written is hidden when the page shows it.
+- Long numbers of other rows, such as phone numbers, stay out of the text also when the database stores them as numbers.
+
 ## 0.1.2 (2026-12-29)
 
 - A logo, and a banner on top of the README. The tool itself is the same as in 0.1.0.

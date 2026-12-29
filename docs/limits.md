@@ -222,6 +222,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Such a cleaned message can lack a harmless word that the database had put in quotes.
 - In MongoDB, a secret that stands only inside `$expr`, or in a `$match` within `$lookup` or `$facet`, is not known. If no document with it came back, it can show in the address on the card.
 - Secrets inside lists, JSON and binary data are known by the name of the column or by their name in the JSON. Of a large JSON value under another name only the beginning is searched, and none of a JSON text over 100,000 characters.
+- With Prisma, a list or JSON in a field with a harmless name whose column has the name of a secret (`@map`) is known when it is read, not when it is written with `{ set: … }`.
 - Up to 500 such secrets of each query are known, each up to 4,000 characters long. If there are more or longer ones, every label and every value without a known source shows dots, except numbers of up to three digits. In MongoDB, binary data or a text over 2,000 characters under the name of a secret does the same.
 - A stored password that is very short or an ordinary word, such as `test` or a PIN like 120, is hidden everywhere, so a label or an address can show dots.
 
