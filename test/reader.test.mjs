@@ -266,7 +266,7 @@ describe('the reader', { concurrency: 4 }, () => {
     const app = new pg.Client({ ...parse(postgres.url), port: 1, stream: () => busy ?? connected(gate.port) });
     await app.connect();
     t.after(() => app.end());
-    busy = connected(gate.port).on('data', () => {});
+    busy = connected(gate.port).on('data', () => {}).on('error', () => {});                  // when the test is over, the gate may cut it first
     t.after(() => busy.destroy());
     await once(busy, 'connect');
     const heard = () => busy.eventNames().map((name) => [name, busy.listenerCount(name)]);
