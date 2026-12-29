@@ -170,8 +170,9 @@ The full list is in [docs/limits.md](docs/limits.md).
 - An AI that you connect with `but-why mcp` gets the same text without the step in which you read it first, and it can ask for your last action whenever it wants. Without that setup nothing is handed to it.
 - For a value that stands in your code, that line of the code goes in. Secrets beside it are masked by their name or form.
 - When the text needs other rows, only their numbers, dates, true or false values and generated ids go in. Numbers of ten digits or more stay out.
-- Values are masked by name. This covers columns named like passwords, tokens, API keys, secrets, hashes, one-time and recovery codes, session ids, cookies, card numbers and IBANs. It also covers the value beside such a name in a settings table with key and value columns.
+- Values are masked by name. This covers columns named like passwords, tokens, API keys, secrets, hashes, one-time and recovery codes, session ids, cookies, card numbers and IBANs, also inside lists and JSON. It also covers the value beside such a name in a settings table with key and value columns, and keys in a well-known form, such as those of Stripe or GitHub.
 - A secret under another name is not masked, so read the text before you paste it.
+- Personal data is not masked. An e-mail address, a phone number or an identity number goes in when it is the value you click, the label, the id of the row, a part of the request path or quoted in an error message.
 - With `NODE_ENV=production` it watches nothing.
 
 ## Development
