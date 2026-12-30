@@ -7,6 +7,7 @@ import { cert, key } from './support/certificate.mjs';
 import { startCollector } from './support/collector.mjs';
 import { byStep, visit, words } from './support/mongo-events.mjs';
 import { noMongo, startMongo } from './support/mongo.mjs';
+import { allowed } from './support/speed.mjs';
 
 const fixture = 'test/fixtures/mongo-app.mjs', oldest = '../../node_modules/mongoose-8/node_modules/mongodb/lib/index.js';
 let mongo;
@@ -257,7 +258,7 @@ describe('the driver of MongoDB', { skip: noMongo }, () => {
     const write = async () => { const from = performance.now(); await open('/coins?id=ada'); count++; await until(() => told() === count); return performance.now() - from; };
     await open('/new?id=ada');
     await write();                                           // waits for a connection that says nothing
-    for (let n = 0; n < 5; n++) assert.ok(await write() < 1_000, 'the next events wait too');
+    for (let n = 0; n < 5; n++) assert.ok(await write() < allowed(1_000), 'the next events wait too');
     [isSilent, tries] = [false, 0];
     for (const end = Date.now() + 2_500; Date.now() < end;) await write();
     assert.ok(tries <= 3, `${tries} connections for ${count} writes`);

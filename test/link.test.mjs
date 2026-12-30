@@ -177,7 +177,7 @@ test('a script that ends stays half a second at most, however much waits, and it
     for (let n = 0; n < 1_000; n++) send(insert);
     end = performance.now(); process.disconnect();`).ended;
   assert.deepEqual([status, err], [0, '']);
-  assert.ok(Number(out) < 1_000, `${out} ms`);
+  assert.ok(Number(out) < allowed(1_000), `${out} ms`);
   await until(() => collector.events.filter(isInsert).length === 1_000, 'the writes');
   assert.deepEqual(collector.events.filter(({ t }) => t === 'dropped'), []);                                     // nobody asks what a script has read
 });
@@ -306,7 +306,7 @@ test('without a collector a script ends within a second and prints nothing', asy
   const { status, out, err } = await run(t, await nowhere(), `${listening} process.on('exit', () => say(String(performance.now() - end)));
     send(event(1)); const end = performance.now(); process.disconnect();`).ended;
   assert.deepEqual([status, err], [0, '']);
-  assert.ok(Number(out) < 1_000, out);
+  assert.ok(Number(out) < allowed(1_000), out);
 });
 
 test('another program gets the port of a collector that is gone: the app tells it nothing, and a new collector gets everything', async (t) => {

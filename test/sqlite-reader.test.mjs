@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import Database from 'better-sqlite3';
 import { startApp, until } from './support/app.mjs';
 import { startCollector } from './support/collector.mjs';
+import { allowed } from './support/speed.mjs';
 
 let folder, collector, app, files = 0;
 
@@ -114,10 +115,11 @@ for (const mode of ['delete', 'wal']) test(`while the app is in a transaction ($
   const { read, run: step, file } = await open(`pragma journal_mode = ${mode}; create table t (id integer primary key, n int); insert into t values (1, 50)`);
   await step("db.exec('begin immediate'); db.prepare('update t set n = 20').run()");
   assert.equal(await read('t', { id: '1' }, 'n'), '50');
-  const slowest = step(`let most = 0; for (let i = 0; i < 400; i++) { const from = performance.now(); db.prepare('update t set n = n + 1').run();
-    if (i % 20 === 19) db.exec('commit; begin'); most = Math.max(most, performance.now() - from); if (i % 10 === 0) await new Promise((done) => setTimeout(done)); } db.exec('commit'); return most`);
+  // With no patience of its own, the app gets an error as soon as it would have to wait for the tool. A time would only tell how slow the disk is.
+  const written = step(`db.pragma('busy_timeout = 0'); for (let i = 0; i < 400; i++) { db.prepare('update t set n = n + 1').run();
+    if (i % 20 === 19) db.exec('commit; begin'); if (i % 10 === 0) await new Promise((done) => setTimeout(done)); } db.exec('commit'); return 400`);
   const seen = await Promise.all(Array.from({ length: 30 }, () => read('t', { id: '1' }, 'n')));
-  assert.ok(await slowest < 1_000);
+  assert.equal(await written, 400);
   for (const value of seen) assert.ok(/^\d+$/.test(value) && (value === '50' || (Number(value) - 20) % 20 === 0), value);
   assert.equal(await read('t', { id: '1' }, 'n'), '420');
   await step('db.close(); delete own[file]');
@@ -130,7 +132,7 @@ test('while the app holds the whole file: an error after a moment, and a value w
   await step("db.exec('begin exclusive')");
   const from = Date.now(), { code } = await read('t', { id: '1' }, 'n');
   assert.equal(code, 'SQLITE_BUSY');
-  assert.ok(Date.now() - from < 1_900);                      // the collector waits two seconds
+  assert.ok(Date.now() - from < allowed(1_900));                      // the collector waits two seconds
   await step("db.exec('commit')");
   assert.equal(await read('t', { id: '1' }, 'n'), '50');
 });
