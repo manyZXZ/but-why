@@ -130,7 +130,7 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 | Supabase | Sayfada `@supabase/supabase-js` 2, örneğin `from('players').select()`. Sunucunun onunla sordukları izlenmez. |
 | Web | Turbopack ile Next.js 16, SvelteKit, Nuxt, Astro ya da Express, Fastify, Hono gibi bir Node sunucusu; Vite ile ya da Vite olmadan |
 | Sayfalar | En güçlü eşleşme React 18 ve 19'da çıkar. Svelte, Vue, Astro ve düz HTML de çalışır, orada zayıf eşleşme daha çoktur. |
-| İşletim sistemi | Windows 11'de denendi. macOS ve Linux'ta henüz denenmedi. |
+| İşletim sistemi | Windows 11'de denendi. Linux ve macOS'ta yalnızca otomatik testler çalıştı. |
 
 ## Neler denendi
 
@@ -146,7 +146,7 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 
 ## Bilinen sınırlar
 
-macOS ve Linux'ta henüz denenmedi.
+Linux ve macOS'ta yalnızca otomatik testler çalıştı, macOS'ta örnek uygulamalar olmadan. Orada henüz kimse araçla çalışmadı.
 
 - İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, sunucuda `@supabase/supabase-js` ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
 - Sayfadan kullanılan Supabase'de bir veritabanı fonksiyonunun (`rpc()`), bir trigger'ın ya da başka birinin yazdığı görülmez. Kart, fonksiyonun çağrıldığı yeri söyler.

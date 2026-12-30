@@ -1,6 +1,6 @@
 {
   "name": "@dotgist/but-why",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Alt+click a wrong value in your running app to see where it came from, which line of code wrote it and the likely cause.",
   "type": "module",
   "license": "MIT",

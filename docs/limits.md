@@ -1,10 +1,11 @@
 # Known limits
 
-The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.4.
+The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.5.
 
 ## Where it runs
 
-- macOS and Linux have not been tried. Neither have Firefox and Safari, or pnpm, Yarn and Bun.
+- On Linux and macOS only the automated tests have run, with Postgres, SQLite and Chrome, on macOS without the example apps. MySQL, MongoDB and Supabase have been tried on Windows only. Nobody has worked with the tool on Linux or macOS yet.
+- Firefox and Safari have not been tried, and neither have pnpm, Yarn and Bun.
 - Node 22.15 or later, without `--no-experimental-require-module`. On an older Node your app runs unwatched.
 - Pages opened on your own machine only, as `localhost`. On Next.js 16, a page opened as `127.0.0.1` stays on "Loading…", with or without But Why. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
 - No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.

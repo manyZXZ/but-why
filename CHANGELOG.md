@@ -1,8 +1,11 @@
 # Changelog
 
-## Not released yet
+## 0.1.5 (2026-12-30)
+
+A small update without new functions.
 
 - Windows: a temporary folder that is written with a short name, such as `C:\Users\LONGNA~1\AppData\Local\Temp`, is recognised as the user's own.
+- The tests now run on Linux and macOS too. [What that covers](docs/limits.md#where-it-runs) stands in the limits.
 
 ## 0.1.4 (2026-12-29)
 

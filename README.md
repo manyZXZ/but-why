@@ -130,7 +130,7 @@ It does not change your queries or run them a second time. To show the current v
 | Supabase | `@supabase/supabase-js` 2 in the page, as in `from('players').select()`. What your server asks with it is not watched. |
 | Web | Next.js 16 with Turbopack, SvelteKit, Nuxt, Astro, or a Node server such as Express, Fastify or Hono, with or without Vite |
 | Pages | React 18 and 19 give the strongest matches. Svelte, Vue, Astro and plain HTML work too, with more weak matches. |
-| Systems | Tried on Windows 11. macOS and Linux have not been tried yet. |
+| Systems | Tried on Windows 11. On Linux and macOS only the automated tests have run. |
 
 ## What was tested
 
@@ -146,7 +146,7 @@ The figures for the example pages and the matching are from Next.js with Postgre
 
 ## Known limits
 
-macOS and Linux have not been tried yet.
+On Linux and macOS only the automated tests have run, on macOS without the example apps. Nobody has worked with it there yet.
 
 - Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, `@supabase/supabase-js` on a server and Neon through `@neondatabase/serverless`. Through `pg` or postgres.js a Supabase or Neon database should work like any Postgres, but neither has been tried.
 - With Supabase in the page, what a database function (`rpc()`), a trigger or another person wrote is not seen. The card names the call of the function.
