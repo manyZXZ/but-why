@@ -23,12 +23,12 @@ const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 const examples = fileURLToPath(new URL('../../fixtures/python/', import.meta.url));
 
 /** `framework`, `driver`: the name that the tool shows and the name of its package. `set`: the packages of its virtual environment.
+ *  `restarts`: what the server says when it has seen a save, if it then needs `touch`.
  *  `command`: what is typed after the tool, with that environment in front of PATH. The rest is what the steps of `shop.mjs` ask for. */
 const plain = { SQL: 'shop_sqlite3.py', shop: 'pages.py', stays: false, behindLink: '/server' };
 const sqlite = {
   flask: { ...plain, framework: ['Flask', 'flask'], set: 'flask', command: (port) => ['flask', '--app', 'app', 'run', '--debug', '--port', port] },
-  // On Windows `uvicorn --reload` restarts only once in the test's console, also without the tool: both files are saved before that one restart.
-  fastapi: { ...plain, framework: ['FastAPI', 'fastapi'], savesAtOnce: process.platform === 'win32', set: 'fastapi',
+  fastapi: { ...plain, framework: ['FastAPI', 'fastapi'], restarts: 'Reloading...', set: 'fastapi',
     command: (port) => ['uvicorn', 'main:app', '--reload', '--port', port] },
   django: { ...plain, framework: ['Django', 'django'], set: 'django-old', old: true, SQL: 'shop/shop_sqlite3.py', shop: 'shop/templates/shop.html', byName: ["order_by('id')", "order_by('name')"],
     command: (port) => ['python', 'manage.py', 'runserver', port] },
@@ -48,7 +48,7 @@ const apps = {
   'django 6.1 with psycopg': { ...django6, ...psycopg, example: 'django', SQL: 'shop/shop_psycopg.py',
     uses: { 'shop/views.py': ['shop_sqlite3', 'shop_psycopg'], 'manage.py': ['config.settings', 'config.settings_postgres'] } },
   // `uvicorn --reload` only looks at files in Python, so the template is saved together with one.
-  'django 6.1 on uvicorn, async with psycopg': { ...django6, ...psycopg, example: 'django', SQL: 'shop/shop_psycopg_async.py', savesAtOnce: true,
+  'django 6.1 on uvicorn, async with psycopg': { ...django6, ...psycopg, example: 'django', SQL: 'shop/shop_psycopg_async.py', savesAtOnce: true, restarts: 'Reloading...',
     uses: { 'config/urls.py': ['import views', 'import views_async as views'], 'config/asgi.py': ['config.settings', 'config.settings_postgres'] },
     command: (port) => ['uvicorn', 'config.asgi:application', '--reload', '--port', port] },
   'django 6.1 with mysqlclient': { ...django6, ...mysqlclient, example: 'django', set: 'django-mysql', SQL: 'shop/shop_mysqlclient.py',
@@ -128,7 +128,12 @@ async function start(t, name) {
     return condition();
   }, what, allowed(60_000)).catch((error) => { throw new Error(`${name}: ${error.message}\n${said.out}\n${said.err}`); });
   await wait(answers, 'the first page');
-  const saved = app.savesAtOnce && (() => wait(() => said.err.includes('Reloading...'), 'the restart').then(() => touch(child)));
+  let saves = 0;
+  const saved = app.restarts && (async () => {
+    saves++;
+    await wait(() => said.err.split(app.restarts).length > saves, 'the restart');
+    await touch(child);
+  });
 
   return {
     ...app, name, url, child, wait, answers, ...(saved && { saved }),
@@ -137,9 +142,9 @@ async function start(t, name) {
   };
 }
 
-/** The tool's lines, as in web.test.mjs. `sqlite3` is named with the first connection of the app, so it shares the line of the framework only if that comes within a second. */
+/** The tool's lines, as in web.test.mjs. A driver is named when the app first uses it, so it shares the line of the framework only if that comes within a second. */
 const toolLines = (shop) => shop.tool().filter((line) => !process.env.CI || !line.startsWith('I have not seen your app use a database library'))
-  .join('\n').replace('\nwatching: sqlite3 ', ', sqlite3 ').split('\n');
+  .join('\n').replace(`\nwatching: ${shop.driver?.[0] ?? 'sqlite3'} `, `, ${shop.driver?.[0] ?? 'sqlite3'} `).split('\n');
 
 /** What the tool says of an app, with the versions that its environment has. */
 async function lines({ framework: [shown, name], driver, set, old }) {
