@@ -136,8 +136,9 @@ async function start(t, name) {
   };
 }
 
-/** The tool's lines, as in web.test.mjs. */
-const toolLines = (shop) => shop.tool().filter((line) => !process.env.CI || !line.startsWith('I have not seen your app use a database library'));
+/** The tool's lines, as in web.test.mjs. `sqlite3` is named with the first connection of the app, so it shares the line of the framework only if that comes within a second. */
+const toolLines = (shop) => shop.tool().filter((line) => !process.env.CI || !line.startsWith('I have not seen your app use a database library'))
+  .join('\n').replace('\nwatching: sqlite3 ', ', sqlite3 ').split('\n');
 
 /** What the tool says of an app, with the versions that its environment has. */
 async function lines({ framework: [shown, name], driver, set, old }) {
