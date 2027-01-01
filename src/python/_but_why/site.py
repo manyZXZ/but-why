@@ -13,10 +13,7 @@ from operator import call
 from time import monotonic, time_ns
 from types import CodeType, SimpleNamespace
 
-try:
-    from .context import carried                             # what `place_now` gave where an async call began
-except ImportError:
-    carried = None
+from .context import carried                                 # what `place_now` gave where an async call began
 
 STARTED = time_ns()                                          # a file that was saved before this is the one that runs
 MOST_CALLS = 3                                               # a helper, one on top of it, and the line that called that
@@ -94,7 +91,7 @@ def _place(frame, query):
                 texts += [value for name in place.names if _has_table(value := dict.get(frame.f_globals, name))]
         frame = frame.f_back
     if not calls:
-        return carried and carried.get(None) or (None, None)
+        return carried.get() or (None, None)
     writer, stack = _writer_of(calls, near, query, texts), []
     for i, place in enumerate(calls):
         if i < near or i == writer:
