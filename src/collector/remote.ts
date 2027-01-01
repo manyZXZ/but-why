@@ -1,0 +1,146 @@
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Mysql } from '../questions/mysql.js';
+import { Postgres } from '../questions/postgres.js';
+import { catalogWith, cellIn, columnsIn, driveLater, fileOf, patiently, type Steps, type Value } from '../questions/sqlite.js';
+import { KEEP, type Ask, type Questions } from '../questions/types.js';
+import type { Answer, Catalog, Cell, Command, DatabaseEvent, Failure, Scalar, Stored } from '../shared/protocol.js';
+
+type Question = Omit<Extract<Command, { do: 'ask' }>, 'id'>;
+/** Has one question run in the process, and gives the rows as they came. */
+type Send = (sql: string, params: Scalar[], keep: number) => Promise<Stored[][]>;
+/** A database under the name that the processes of one command give it. */
+interface Remote { run: string; event: DatabaseEvent; from: string;                          // the last event about it, and the process that sent it
+  processes: Set<string>;                                    // that use this name
+  send: Send;
+  questions: Questions | null;                               // that know the last catalog
+  reading: Promise<void> | null; next: Promise<void> | null }                                // the catalog that is being read, and the one after it
+
+const ARRIVAL = 5_000;                                       // ms until a process that has told of a database must have opened its way for questions
+const AGAIN = 100;                                           // ms between two looks for it
+
+/** The databases of processes that only run questions, as those of another language. What to ask, and what the answers mean, is known here. */
+export class RemoteDatabases {
+  private readonly databases = new Map<string, Remote>();
+
+  /** `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something. */
+  constructor(private readonly ask: (run: string, question: Question) => Promise<Answer | null> | null, private readonly add: (event: { t: 'catalog' } & Catalog, run: string, from: string) => void,
+    private readonly isThere: (process: string) => boolean = () => true) {}
+
+  /** Asks for the catalog, again after every change of the tables. Nobody waits for it here: the events that came with this one must go on. */
+  told(event: DatabaseEvent, run: string, from: string): void {
+    const id = idOf(run, event.db);
+    let database = this.databases.get(id);
+    if (!database) {
+      for (const [other, { processes }] of this.databases) if (![...processes].some(this.isThere)) this.databases.delete(other);
+      const send: Send = (sql, params, keep) => this.rows(run, { do: 'ask', db: event.db, sql, params, keep });
+      this.databases.set(id, database = { run, event, from, processes: new Set(), send, questions: null, reading: null, next: null });
+    }
+    Object.assign(database, { event, from });
+    database.processes.add(from);
+    this.renew(database).catch(() => {});
+  }
+
+  has(run: string, db: string): boolean {
+    return this.databases.has(idOf(run, db));
+  }
+
+  /** Reads the catalog again. Resolves when `add` has it. */
+  async catalog(run: string, db: string): Promise<void> {
+    await this.renew(this.databaseOf(run, db));
+  }
+
+  /** What the database holds in this cell now. `limit`: ms for all questions together. */
+  async read(run: string, db: string, cell: Cell, limit: number): Promise<{ value: string | null } | { gone: true } | { error: Failure }> {
+    const value = this.cellNow(run, db, cell).then((value) => (value === undefined ? { gone: true as const } : { value }),
+      ({ code, message }: Error & { code?: unknown }) => ({ error: { code: typeof code === 'string' ? code : null, message } }));
+    return Promise.race([value, sleep(limit, { error: { code: null, message: 'timeout' } }, { ref: false })]);
+  }
+
+  private async cellNow(run: string, db: string, cell: Cell): Promise<string | null | undefined> {
+    const database = this.databaseOf(run, db);
+    if (!Object.keys(cell.key ?? {}).length) throw new Error('The row of this cell is not known');
+    if (!database.questions || database.questions.knows?.(cell) === false) await this.renew(database);         // the table is newer than our catalog
+    return database.questions!.cell(textsOnly(database.send), cell);
+  }
+
+  private databaseOf(run: string, db: string): Remote {
+    const database = this.databases.get(idOf(run, db));
+    if (!database) throw new Error('not connected');
+    return database;
+  }
+
+  /** One catalog after the other. Who wants one while another is being read gets the one after it: the tables may have changed since that one began. */
+  private renew(database: Remote): Promise<void> {
+    if (!database.reading) return database.reading = this.readCatalog(database).finally(() => { database.reading = null; });
+    return database.next ??= database.reading.catch(() => {}).then(() => {
+      database.next = null;
+      return this.renew(database);
+    });
+  }
+
+  private async readCatalog(database: Remote): Promise<void> {
+    const { run, event, from, send } = database, questions = questionsFor(event, send);
+    const catalog = await questions.catalog(textsOnly(send), KEEP);
+    database.questions = questions;                          // until now a card was answered by the last ones, which know the last catalog
+    this.add({ t: 'catalog', db: event.db, ...catalog }, run, from);
+  }
+
+  /** A process tells of a database before its way for questions is open, so at first nobody may be there. */
+  private async rows(run: string, question: Question): Promise<Stored[][]> {
+    const end = Date.now() + ARRIVAL;
+    let asked = this.ask(run, question);
+    while (!asked && Date.now() < end) {
+      await sleep(AGAIN, null, { ref: false });
+      asked = this.ask(run, question);
+    }
+    const answer = await asked;
+    if (!answer) throw new Error('not connected');
+    if ('rows' in answer) return answer.rows;
+    throw 'error' in answer ? Object.assign(new Error(answer.error.message), { code: answer.error.code }) : new Error('not readable');
+  }
+}
+
+const idOf = (run: string, db: string): string => JSON.stringify([run, db]);
+
+const questionsFor = ({ dialect, file = '', database = null, zone = null, isMaria = false, ownMode = false, ownSteps = false }: DatabaseEvent, send: Send): Questions =>
+  (dialect === 'sqlite' ? new Sqlite(file, send) : dialect === 'mysql' ? new Mysql(database, zone, isMaria, ownMode, ownSteps) : new Postgres());
+
+/** For Postgres and MySQL, whose questions ask for texts and numbers only. */
+const textsOnly = (send: Send): Ask => async (sql, params, keep = 0) => (await send(sql, params, keep)).map((row) => row.map((value) => {
+  if (value !== null && typeof value === 'object') throw new Error('not readable');
+  return value;
+}));
+
+/** As SQLite gave it to the process. Of bytes only that they are there has come. A number over 2^53 was no whole one there, or it would have come as a text. */
+const asInSqlite = (value: Stored): Value => {
+  if (value !== null && typeof value === 'object') return new Uint8Array();
+  return Number.isSafeInteger(value) ? BigInt(value as number) : value as Value;
+};
+
+/**
+ * The process opens the file for each question and closes it again, because nobody can delete an open file on Windows. Only the schema `main` is asked: nobody here knows the files
+ * that the app attaches, so their tables are not in the catalog.
+ */
+class Sqlite implements Questions {
+  private id: string | null = null;
+
+  constructor(private readonly file: string, private readonly send: Send) {}
+
+  async catalog(): Promise<Omit<Catalog, 'db'>> {
+    const file = fileOf(this.file);
+    if (!file) throw new Error('The file of the database is gone');
+    this.id = file.id;
+    return catalogWith(file.id, path.basename(file.path), ['main'], await this.answers(columnsIn('main', 'main')));
+  }
+
+  async cell(_ask: Ask, cell: Cell): Promise<string | null | undefined> {
+    if (cell.schema !== 'main') throw new Error(`no such table: ${cell.schema}.${cell.table}`);                // a process of Node has attached it
+    if (fileOf(this.file)?.id !== this.id) throw new Error('Another file has taken the place of the one that the app has open');
+    return this.answers(cellIn('main', cell));
+  }
+
+  private answers<T>(steps: Steps<T>): Promise<T> {
+    return driveLater(steps, async (sql, params) => (await patiently(() => this.send(sql, params, 0))).map((row) => row.map(asInSqlite)));
+  }
+}

@@ -165,7 +165,7 @@ const NEWEST = 0.25;                                         // of the limits: s
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
 const FIRST = 5_000;                                         // ms a question may wait for the first catalog: the app reads it on a connection of its own
 const NEWER = 2_000;                                         // ms for one that was asked for again: its process may stand at a breakpoint
-const LATE = 5_000;                                          // ms in which the last events of a process may still come after its end
+export const LATE = 5_000;                                   // ms in which the last events of a process may still come after its end
 const MOST_SEEN = 100;                                       // requests that have seen the same elements in a list: one that is still at work is among the last
 const MOST_LEFT_OUT = 5_000_000;                             // letters of all secrets that are kept only to hide them
 const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
@@ -232,6 +232,12 @@ export class HistoryStore implements History {
   connected(process: string, is: boolean): void {
     if (is) this.ended.delete(process);
     else this.ended.set(process, Date.now());
+  }
+
+  /** Whether this process is still there, or ended less than `late` ms ago. */
+  isThere(process: string, late = 0): boolean {
+    const end = this.ended.get(process);
+    return end === undefined || Date.now() - end < late;
   }
 
   secrets(requestIds: string[]): string[] {
@@ -380,10 +386,7 @@ export class HistoryStore implements History {
 
   /** Whether one of its processes is still there, or ended less than `late` ms ago. */
   private isUsed({ processes }: Database, late = 0): boolean {
-    return [...processes].some((process) => {
-      const end = this.ended.get(process);
-      return end === undefined || Date.now() - end < late;
-    });
+    return [...processes].some((process) => this.isThere(process, late));
   }
 
   /** Asks for a new catalog, at most every five seconds. Null: not now. */

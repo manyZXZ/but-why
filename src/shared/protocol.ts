@@ -74,7 +74,11 @@ export interface ObjectsEvent extends Seen, LeftOut { t: 'objects'; via: 'prisma
   stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
 /** Whether a permission rule in the database may have kept a write from a row. there: the row is known to be there. maybe: or there is none. */
 export type Rule = 'there' | 'maybe';
-export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
+/** A process that only runs questions uses this database: it says so before its first query there, and again after every change of the tables. The collector then asks for the catalog. */
+export interface DatabaseEvent { t: 'database'; db: string; dialect?: SqlDialect;
+  file?: string;                                             // SQLite: the full path of the file
+  database?: string | null; zone?: string | null; isMaria?: boolean; ownMode?: boolean; ownSteps?: boolean }          // MySQL: the current database, and what the app has set for its session
+export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent | DatabaseEvent
   | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
       job?: string;                                            // the same for requests of a page that one call of a function has sent
       rule?: Rule                                              // its write changed 0 rows
@@ -89,10 +93,13 @@ export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
   | { t: 'gone'; db: string }                                // a name of Prisma, so of one process: nobody can be asked under it before its next catalog
   | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
 
-/** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. */
-export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id: string; do: 'catalog'; db: string };
-/** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. */
-export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
+/** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. ask: only for one that has sent a `database` event.
+ *  keep: how many ms the connection stays for the next question. */
+export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id: string; do: 'catalog'; db: string }
+  | { id: string; do: 'ask'; db: string; sql: string; params: Scalar[]; keep: number };
+/** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. rows: what `ask` gave. In them a text is never
+ *  cut, a whole number over 2^53 is a text, and only bytes are left out. */
+export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { rows: Stored[][] } | { error: Failure });
 
 export interface PostgresJsHooks {
   born(query: object): void;                                // a query of postgres.js was created in the code, or a part of one

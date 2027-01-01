@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
-import { cellIn, columnsIn, drive, fileOf, type File, type Value } from '../questions/sqlite.js';
+import { catalogWith, cellIn, columnsIn, drive, fileOf, patiently, type File, type Value } from '../questions/sqlite.js';
 import type { Catalog, CatalogColumn, Cell } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
 import { runWithCall } from './context.js';
@@ -158,20 +158,6 @@ function renewal(nameOf: () => string): () => void {
   };
 }
 
-const TRIES = 5;
-
-/** Another process may be writing. SQLite would wait for it, and the app with it. */
-async function patiently<T>(step: () => T): Promise<T> {
-  for (let left = TRIES; ; left--) {
-    try {
-      return step();
-    } catch (error) {
-      if (!left || !/^SQLITE_(?:BUSY|LOCKED)/.test(String((error as { code?: unknown }).code))) throw error;
-      await setTimeout(PAUSE * 2, null, { ref: false });
-    }
-  }
-}
-
 class Sqlite implements Questions {
   constructor(private readonly way: Way, private readonly identity: string, private readonly name: string) {}
 
@@ -182,8 +168,7 @@ class Sqlite implements Questions {
       for (const schema of schemas) {
         tables.push(...schema === 'main' ? this.columnsIn(schema) : quietlyNone(() => this.columnsIn(schema)));
       }
-      return { dialect: 'sqlite' as const, identity: this.identity, name: this.name, searchPath: ['temp', ...schemas.filter((schema) => schema !== 'temp')], timeZone: null,
-        columns: tables.flatMap((columns, i) => columns.map((column) => ({ ...column, tableId: i + 1 }))) };
+      return catalogWith(this.identity, this.name, schemas, tables);
     });
   }
 

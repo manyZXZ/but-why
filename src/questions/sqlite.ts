@@ -1,14 +1,15 @@
 import { hash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { CatalogColumn, Cell } from '../shared/protocol.js';
+import { setTimeout } from 'node:timers/promises';
+import type { Catalog, CatalogColumn, Cell } from '../shared/protocol.js';
 
 export type Value = string | number | bigint | null | Uint8Array;
 /** Each `yield` is a question and gives its rows. So the same steps serve the process that has the file open and one that has to wait for every answer. */
-export type Steps<T> = Generator<{ sql: string; params: (string | number | bigint)[] }, T, Value[][]>;
+export type Steps<T> = Generator<{ sql: string; params: (string | number)[] }, T, Value[][]>;
 
 /** Takes the steps at once: nothing else happens between two questions. The error of a question goes into the steps, where a `try` can catch it. */
-export function drive<T>(steps: Steps<T>, ask: (sql: string, ...params: (string | number | bigint)[]) => Value[][]): T {
+export function drive<T>(steps: Steps<T>, ask: (sql: string, ...params: (string | number)[]) => Value[][]): T {
   let step = steps.next();
   while (!step.done) {
     const { sql, params } = step.value;
@@ -25,7 +26,7 @@ export function drive<T>(steps: Steps<T>, ask: (sql: string, ...params: (string 
 }
 
 /** The same with answers that take their time. */
-export async function driveLater<T>(steps: Steps<T>, ask: (sql: string, params: (string | number | bigint)[]) => Promise<Value[][]>): Promise<T> {
+export async function driveLater<T>(steps: Steps<T>, ask: (sql: string, params: (string | number)[]) => Promise<Value[][]>): Promise<T> {
   let step = steps.next();
   while (!step.done) {
     const { sql, params } = step.value;
@@ -39,6 +40,20 @@ export async function driveLater<T>(steps: Steps<T>, ask: (sql: string, params: 
     step = steps.next(rows);
   }
   return step.value;
+}
+
+const TRIES = 5, PAUSE = 200;                                // ms
+
+/** Another process may be writing. SQLite would wait for it, and the app with it. */
+export async function patiently<T>(step: () => T | Promise<T>): Promise<T> {
+  for (let left = TRIES; ; left--) {
+    try {
+      return await step();
+    } catch (error) {
+      if (!left || !/^SQLITE_(?:BUSY|LOCKED)/.test(String((error as { code?: unknown }).code))) throw error;
+      await setTimeout(PAUSE, null, { ref: false });
+    }
+  }
 }
 
 export interface File { path: string; id: string; ino: bigint }
@@ -61,28 +76,28 @@ const COLUMNS = `select l.name, l.type, l.wr, l.strict, x.cid, x.name, x.type, x
   where l.schema = ? and l.name not like 'sqlite\\_%' escape '\\'`;
 type ColumnRow = [table: string, kind: string, isWithoutRowId: bigint, isStrict: bigint, id: bigint, column: string, type: string, place: bigint, hidden: bigint];
 
-const ask = (sql: string, ...params: (string | number | bigint)[]) => ({ sql, params });
+const question = (sql: string, ...params: (string | number)[]) => ({ sql, params });
 
 /** The columns of each table of a schema. `inside`: what it is called where the questions are asked. */
 export function* columnsIn(inside: string, schema: string): Steps<CatalogColumn[][]> {
   const master = `${quote(inside)}.sqlite_master`;
-  const rows = (yield ask(`${COLUMNS} and l.type = 'table'`, inside)) as ColumnRow[];
+  const rows = (yield question(`${COLUMNS} and l.type = 'table'`, inside)) as ColumnRow[];
   // One that uses a table or a module that is not here must not cost us the others.
-  for (const [name] of (yield ask("select name from pragma_table_list where schema = ? and type in ('view', 'virtual')", inside)) as [string][]) {
+  for (const [name] of (yield question("select name from pragma_table_list where schema = ? and type in ('view', 'virtual')", inside)) as [string][]) {
     try {
-      rows.push(...(yield ask(`${COLUMNS} and l.name = ?`, inside, name)) as ColumnRow[]);
+      rows.push(...(yield question(`${COLUMNS} and l.name = ?`, inside, name)) as ColumnRow[]);
     } catch {
       // it has no columns then
     }
   }
-  const numbered = new Set(((yield ask(`select m.name from ${master} m where m.type = 'table' and not exists (select 1 from pragma_index_list(m.name, ?) where origin = 'pk')`, inside)) as [string][])
+  const numbered = new Set(((yield question(`select m.name from ${master} m where m.type = 'table' and not exists (select 1 from pragma_index_list(m.name, ?) where origin = 'pk')`, inside)) as [string][])
     .map(([name]) => name));
   // The key of a row may then be written in other letters than the row has it.
-  const collations = new Map(((yield ask(`select m.name, x.name, x.coll from ${master} m join pragma_index_list(m.name, ?) l join pragma_index_xinfo(l.name, ?) x
+  const collations = new Map(((yield question(`select m.name, x.name, x.coll from ${master} m join pragma_index_list(m.name, ?) l join pragma_index_xinfo(l.name, ?) x
     where m.type = 'table' and l.origin = 'pk' and x.key = 1 and x.coll <> 'BINARY' collate nocase`, inside, inside)) as [string, string, string][]).map(([table, column, collation]) => [`${table}\n${column}`, collation.toLowerCase()]));
-  const hasMoreKeys = new Set(((yield ask(`select distinct m.name from ${master} m join pragma_index_list(m.name, ?) l where m.type = 'table' and l."unique" and l.origin <> 'pk'`, inside)) as [string][]).map(([name]) => name));
-  const triggered = bitsOf((yield ask(`select tbl_name, sql from ${master} where type = 'trigger'`)) as [string, string][]);
-  const texts = new Map(rows.some((row) => row[8] > 1n) ? (yield ask(`select name, sql from ${master} where type = 'table'`)) as [string, string][] : []);
+  const hasMoreKeys = new Set(((yield question(`select distinct m.name from ${master} m join pragma_index_list(m.name, ?) l where m.type = 'table' and l."unique" and l.origin <> 'pk'`, inside)) as [string][]).map(([name]) => name));
+  const triggered = bitsOf((yield question(`select tbl_name, sql from ${master} where type = 'trigger'`)) as [string, string][]);
+  const texts = new Map(rows.some((row) => row[8] > 1n) ? (yield question(`select name, sql from ${master} where type = 'table'`)) as [string, string][] : []);
   const tables = new Map<string, ColumnRow[]>();
   for (const row of rows) tables.set(row[0], [...tables.get(row[0]) ?? [], row]);
   return [...tables].map(([table, columns]) => columns.map(([, kind, isWithoutRowId, isStrict, id, column, type, place, hidden]): CatalogColumn => {
@@ -95,20 +110,27 @@ export function* columnsIn(inside: string, schema: string): Steps<CatalogColumn[
   }));
 }
 
+/** `tables`: the columns of each table in these schemas. */
+export const catalogWith = (identity: string, name: string, schemas: string[], tables: CatalogColumn[][]): Omit<Catalog, 'db'> =>
+  ({ dialect: 'sqlite', identity, name, searchPath: ['temp', ...schemas.filter((schema) => schema !== 'temp')], timeZone: null,
+    columns: tables.flatMap((columns, i) => columns.map((column) => ({ ...column, tableId: i + 1 }))) });
+
 /** What a cell holds now, as `cell` of `Questions` tells it. */
 export function* cellIn(inside: string, { table, key, column }: Cell): Steps<string | null | undefined> {
   let rows: Value[][];
   try {
-    const own = (yield ask('select name, type from pragma_table_xinfo(?, ?) where pk > 0', table, inside)) as [string, string][], given = Object.entries(key ?? {});
+    const own = (yield question('select name, type from pragma_table_xinfo(?, ?) where pk > 0', table, inside)) as [string, string][], given = Object.entries(key ?? {});
     if (!own.length || own.length !== given.length || given.some(([name]) => !own.some(([one]) => one === name))) {
       throw Object.assign(new Error(`This is not the primary key of ${table}`), { code: '42703' });
     }
     // A column that converts nothing can hold 5 or '5', and the text of a key does not say which.
     const parts = given.map(([name, value]) => {
       const isEither = typeOf(own.find(([one]) => one === name)![1], false) === 'blob' && /^-?\d+(?:\.\d+)?$/.test(value);
-      return { sql: `t.${quote(name)} ${isEither ? 'in (?, ?)' : '= ?'}`, params: isEither ? [value, value.includes('.') ? Number(value) : BigInt(value)] : [value] };
+      if (!isEither) return { sql: `t.${quote(name)} = ?`, params: [value] };
+      // A whole number goes as a text too: on its way to another process a long one would be rounded.
+      return value.includes('.') ? { sql: `t.${quote(name)} in (?, ?)`, params: [value, Number(value)] } : { sql: `t.${quote(name)} in (?, cast(? as numeric))`, params: [value, value] };
     });
-    rows = yield ask(`select t.${quote(column)} from ${quote(inside)}.${quote(table)} t where ${parts.map(({ sql }) => sql).join(' and ')} limit 2`, ...parts.flatMap(({ params }) => params));
+    rows = yield question(`select t.${quote(column)} from ${quote(inside)}.${quote(table)} t where ${parts.map(({ sql }) => sql).join(' and ')} limit 2`, ...parts.flatMap(({ params }) => params));
   } catch (error) {
     throw /^no such (?:table|column)/.test((error as Error).message) ? Object.assign(error as Error, { code: '42P01' }) : error;
   }
