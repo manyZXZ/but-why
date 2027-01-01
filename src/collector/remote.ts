@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Mysql } from '../questions/mysql.js';
 import { Postgres } from '../questions/postgres.js';
 import { catalogWith, cellIn, columnsIn, driveLater, fileOf, patiently, type Steps, type Value } from '../questions/sqlite.js';
-import { KEEP, type Ask, type Questions } from '../questions/types.js';
+import { KEEP, NO_WAY, type Ask, type Questions } from '../questions/types.js';
 import type { Answer, Catalog, Cell, Command, DatabaseEvent, Failure, Scalar, Stored } from '../shared/protocol.js';
 
 type Question = Omit<Extract<Command, { do: 'ask' }>, 'id'>;
@@ -14,29 +14,32 @@ interface Remote { run: string; event: DatabaseEvent; from: string;             
   processes: Set<string>;                                    // that use this name
   send: Send;
   questions: Questions | null;                               // that know the last catalog
-  reading: Promise<void> | null; next: Promise<void> | null }                                // the catalog that is being read, and the one after it
+  reading: Promise<void> | null; next: Promise<void> | null;                                 // the catalog that is being read, and the one after it
+  wait: number | null;                                       // ms before another attempt, if the next one fails. Null: nobody has told of anything that the last catalog lacks
+  again: NodeJS.Timeout | undefined }                        // that other attempt. Never while a catalog is being read
 
 const ARRIVAL = 5_000;                                       // ms until a process that has told of a database must have opened its way for questions
 const AGAIN = 100;                                           // ms between two looks for it
+const LONGEST = 60_000;                                      // ms between two attempts to read a catalog
 
 /** The databases of processes that only run questions, as those of another language. What to ask, and what the answers mean, is known here. */
 export class RemoteDatabases {
   private readonly databases = new Map<string, Remote>();
 
-  /** `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something. */
+  /** `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something. `wait`: ms after the first catalog that could not be read. */
   constructor(private readonly ask: (run: string, question: Question) => Promise<Answer | null> | null, private readonly add: (event: { t: 'catalog' } & Catalog, run: string, from: string) => void,
-    private readonly isThere: (process: string) => boolean = () => true) {}
+    private readonly isThere: (process: string) => boolean = () => true, private readonly wait = 5_000) {}
 
-  /** Asks for the catalog, again after every change of the tables. Nobody waits for it here: the events that came with this one must go on. */
+  /** Asks for the catalog, again after every change of the tables, and until it has one. Nobody waits for it here: the events that came with this one must go on. */
   told(event: DatabaseEvent, run: string, from: string): void {
     const id = idOf(run, event.db);
     let database = this.databases.get(id);
     if (!database) {
-      for (const [other, { processes }] of this.databases) if (![...processes].some(this.isThere)) this.databases.delete(other);
+      for (const [other, its] of this.databases) if (!this.isUsed(its)) this.databases.delete(other);
       const send: Send = (sql, params, keep) => this.rows(run, { do: 'ask', db: event.db, sql, params, keep });
-      this.databases.set(id, database = { run, event, from, processes: new Set(), send, questions: null, reading: null, next: null });
+      this.databases.set(id, database = { run, event, from, processes: new Set(), send, questions: null, reading: null, next: null, wait: null, again: undefined });
     }
-    Object.assign(database, { event, from });
+    Object.assign(database, { event, from, wait: this.wait });
     database.processes.add(from);
     this.renew(database).catch(() => {});
   }
@@ -64,6 +67,10 @@ export class RemoteDatabases {
     return database.questions!.cell(textsOnly(database.send), cell);
   }
 
+  private isUsed({ processes }: Remote): boolean {
+    return [...processes].some(this.isThere);
+  }
+
   private databaseOf(run: string, db: string): Remote {
     const database = this.databases.get(idOf(run, db));
     if (!database) throw new Error('not connected');
@@ -72,11 +79,29 @@ export class RemoteDatabases {
 
   /** One catalog after the other. Who wants one while another is being read gets the one after it: the tables may have changed since that one began. */
   private renew(database: Remote): Promise<void> {
-    if (!database.reading) return database.reading = this.readCatalog(database).finally(() => { database.reading = null; });
+    if (!database.reading) return database.reading = this.attempt(database).finally(() => { database.reading = null; });
     return database.next ??= database.reading.catch(() => {}).then(() => {
       database.next = null;
       return this.renew(database);
     });
+  }
+
+  /** Nothing of a database can be shown before its catalog is here, so what was told is tried again until it works. */
+  private async attempt(database: Remote): Promise<void> {
+    const { run, event, wait } = database;
+    clearTimeout(database.again);
+    database.wait = null;                                    // it is set again when more is told from now on: that gets a catalog of its own
+    try {
+      await this.readCatalog(database);
+    } catch (error) {
+      if (wait !== null && database.wait === null && (error as { code?: unknown }).code !== NO_WAY) {
+        database.wait = Math.min(wait * 2, LONGEST);
+        database.again = setTimeout(() => {
+          if (this.databases.get(idOf(run, event.db)) === database && this.isUsed(database)) this.renew(database).catch(() => {});
+        }, wait).unref();
+      }
+      throw error;
+    }
   }
 
   private async readCatalog(database: Remote): Promise<void> {

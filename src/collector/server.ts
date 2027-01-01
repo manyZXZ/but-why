@@ -31,9 +31,9 @@ const PATIENCE = 1_000;                                      // ms until the nex
 
 /**
  * Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token
- * it tells who it is, and gives a page of this computer the key to its questions, and nothing else.
+ * it tells who it is, and gives a page of this computer the key to its questions, and nothing else. `wait`: that of `RemoteDatabases`.
  */
-export async function startCollector(): Promise<Collector> {
+export async function startCollector({ wait }: { wait?: number } = {}): Promise<Collector> {
   const store = new HistoryStore();
   const key = randomBytes(32).toString('hex'), token = tokenOf(key);
   const roots = new Map<string, string>();
@@ -61,7 +61,7 @@ export async function startCollector(): Promise<Collector> {
       for (const [stream] of asked) stream.write(line);
     });
   };
-  const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost), (process) => store.isThere(process, LATE));
+  const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost), (process) => store.isThere(process, LATE), wait);
   store.askCatalog = (run, db) => (isInPage(db) ? null : remote.has(run, db) ? remote.catalog(run, db) : ask(run, { do: 'catalog', db }));
 
   const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {

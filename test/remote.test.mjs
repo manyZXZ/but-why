@@ -1,15 +1,18 @@
 // A process that only runs the questions about its databases, as one of another language: the real collector asks it about real databases.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { copyFile, mkdtemp, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 import pg from 'pg';
 import { RemoteDatabases } from '../dist/collector/remote.js';
 import { startCollector } from '../dist/collector/server.js';
 import { storedText } from '../dist/collector/stored.js';
 import { cellIn as cellOf, drive, fileOf } from '../dist/questions/sqlite.js';
+import { noWay } from '../dist/questions/types.js';
 import { startApp, until } from './support/app.mjs';
 import { startPostgres } from './support/postgres.mjs';
 import { postgresAt, sqliteAt, startRemote } from './support/remote.mjs';
@@ -28,8 +31,8 @@ after(async () => {
 const PRODUCTS = ['create table products (id integer primary key, stock int)', 'insert into products values (7, 142)'];
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-async function start(t) {
-  const collector = await startCollector();
+async function start(t, options) {
+  const collector = await startCollector(options);
   t.after(() => collector.close());
   return collector;
 }
@@ -163,6 +166,33 @@ test('a query on a column that the catalog lacks: the collector asks for a newer
   assert.deepEqual(collector.store.writes(cell).map(({ stored }) => stored), ['red']);
 });
 
+test('a catalog that could not be read is tried again: the card has its source, and the process has told of its database once', async (t) => {
+  const collector = await start(t, { wait: 50 }), shop = await shops.SQLite(t);
+  let errors = 2;
+  const app = startRemote(t, collector, { [shop.db]: (...question) => {
+    if (errors-- > 0) throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
+    return shop.ask(...question);
+  } });
+  await app.listen();
+  await app.tell(shop.told, ...story(shop));
+  assert.deepEqual(await collector.readNow(await cellIn(collector)), { stored: '142' });
+});
+
+test('a process stands at a breakpoint longer than a question waits: it is asked again, and nobody hears the old question any more', async (t) => {
+  const collector = await start(t, { wait: 50 }), shop = await shops.SQLite(t);
+  let stands = true;
+  const app = startRemote(t, collector, { [shop.db]: (...question) => (stands ? new Promise(() => {}) : shop.ask(...question)) });
+  await app.listen();
+  await app.tell(shop.told, ...story(shop));
+  await until(() => app.asked.length, 'the first question');
+  stands = false;
+  const cell = await cellIn(collector), asked = app.asked.length;
+  const next = startRemote(t, collector, { [shop.db]: shop.ask }, { run: app.run });
+  await next.listen();
+  assert.deepEqual(await collector.readNow(cell), { stored: '142' });
+  assert.deepEqual(next.asked, app.asked.slice(asked), 'only what the card has asked now');
+});
+
 test('the tables change while the catalog is being read: one more is read after it, however often that was told', async (t) => {
   const collector = await start(t), shop = await shops.Postgres(t), gates = [];
   let open = 0, most = 0;
@@ -293,15 +323,80 @@ test('MySQL is asked its own questions, with what the app has set for its sessio
 });
 
 /** The databases without a collector around them. The process runs each question at once, `ms` later its answer is there. */
-function withoutCollector(shop, { ms = () => 0, isThere } = {}) {
+function withoutCollector(shop, { ms = () => 0, isThere, wait } = {}) {
   const catalogs = [];
   const remote = new RemoteDatabases(async (_run, { sql, params }) => {
     const rows = shop.ask(sql, params);
     await pause(ms(sql));
     return { id: '1', rows };
-  }, (catalog, run, from) => catalogs.push({ catalog, run, from }), isThere);
+  }, (catalog, run, from) => catalogs.push({ catalog, run, from }), isThere, wait);
   return { remote, catalogs };
 }
+
+/** A database whose every question fails until `works` is set. `failed`: when each of them did. */
+async function brokenShop(t, error = new Error('no')) {
+  const shop = await shops.SQLite(t), it = { ...shop, works: false, failed: [], ask(...question) {
+    if (it.works) return shop.ask(...question);
+    it.failed.push(performance.now());
+    throw error;
+  } };
+  return it;
+}
+/** Whether that much time lay between one and the next. A timer can be a little early. */
+const waited = (times, ...least) => times.slice(1).every((at, i) => at - times[i] >= least[i] - 5);
+
+test('the wait for the next attempt is twice as long each time, and what is told in the meantime begins anew: never two waits beside each other', async (t) => {
+  const shop = await brokenShop(t), { remote } = withoutCollector(shop, { wait: 100 }), { failed } = shop;
+  remote.told({ ...shop.told }, 'run', 'p1');
+  remote.told({ ...shop.told }, 'run', 'p2');                // while the first one is being read
+  await until(() => failed.length === 5, 'five attempts');
+  assert.ok(waited(failed, 0, 100, 200, 400), failed.join());
+  remote.told({ ...shop.told }, 'run', 'p1');                // while the next one waits for its turn, 800 ms
+  const from = failed.length - 1, begin = performance.now();
+  await until(() => failed.length === from + 4, 'three more');
+  assert.ok(failed[from + 1] - begin < allowed(400), 'at once');
+  assert.ok(waited(failed.slice(from), 0, 100, 200) && failed.at(-1) - begin < allowed(1_500), `from ${begin}: ${failed.join()}`);
+  shop.works = true;
+});
+
+test('a catalog that was read for another reason ends the attempts, and so does the end of all processes that use the name', async (t) => {
+  const shop = await brokenShop(t), gone = new Set(), { remote, catalogs } = withoutCollector(shop, { wait: 100, isThere: (process) => !gone.has(process) }), { failed } = shop;
+  remote.told({ ...shop.told }, 'run', 'p1');
+  await until(() => failed.length === 1, 'the first attempt');
+  await assert.rejects(remote.catalog('run', shop.db), /no/);
+  shop.works = true;
+  await remote.catalog('run', shop.db);
+  await pause(500);
+  assert.deepEqual([failed.length, catalogs.length], [2, 1]);
+
+  shop.works = false;
+  await assert.rejects(remote.catalog('run', shop.db), /no/);
+  await pause(300);
+  assert.equal(failed.length, 3, 'nobody has told of a change, so this one is not tried again');
+
+  remote.told({ ...shop.told }, 'run', 'p1');
+  await until(() => failed.length === 4, 'an attempt');
+  gone.add('p1');
+  shop.works = true;
+  await pause(300);
+  assert.equal(catalogs.length, 1);
+  remote.told({ ...shop.told }, 'run', 'p2');
+  await until(() => catalogs.length === 2, 'the catalog for the next process');
+});
+
+test('a database that the tool must not ask is not tried again', async (t) => {
+  const shop = await brokenShop(t, noWay('it has one connection')), { remote } = withoutCollector(shop, { wait: 20 });
+  remote.told(shop.told, 'run', 'p1');
+  await pause(300);
+  assert.equal(shop.failed.length, 1);
+});
+
+test('the wait for the next attempt does not keep the command alive', async () => {
+  const code = `const { RemoteDatabases } = await import('./dist/collector/remote.js');
+    new RemoteDatabases(async () => { console.log('asked'); return { id: '1', error: { code: null, message: 'no' } }; }, () => {}).told({ t: 'database', db: 'shop' }, 'run', 'p1');`;
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { timeout: allowed(4_500) });
+  assert.equal(stdout, 'asked\n');
+});
 
 test('the limit of a card counts for all questions together', async (t) => {
   const shop = await shops.SQLite(t), { remote, catalogs } = withoutCollector(shop, { ms: () => (catalogs.length ? 600 : 0) });
