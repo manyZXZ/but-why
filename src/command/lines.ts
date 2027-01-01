@@ -8,7 +8,7 @@ export const IN_PAGE = 'supabase-js (browser)';
 /** Libraries the tool watches: package name, shown name. */
 const LIBRARIES = [...[...DRIVERS].map(([shown, name]) => [name, shown] as const), ['drizzle-orm', 'Drizzle'], ['@prisma/client', 'Prisma'], ['@supabase/supabase-js', IN_PAGE]] as const;
 /** Those of Python: the frameworks, and the drivers that talk to a database. `sqlite3` comes with Python, so no project asks for it. */
-const FRAMEWORKS = ['Django', 'Flask', 'FastAPI'], PYTHON_DRIVERS = ['sqlite3', 'psycopg', 'psycopg2', 'PyMySQL', 'mysqlclient'];
+const FRAMEWORKS = ['Django', 'Flask', 'FastAPI', 'Starlette'], PYTHON_DRIVERS = ['sqlite3', 'psycopg', 'psycopg2', 'PyMySQL', 'mysqlclient'];
 const PYTHON = [...FRAMEWORKS, ...PYTHON_DRIVERS];
 /** The shown names in the order of the line. */
 const SHOWN = [...LIBRARIES.map(([, shown]) => shown), ...PYTHON];
@@ -62,6 +62,7 @@ export class Lines {
     this.libraries = LIBRARIES.filter(([name]) => has(name) && !(name === 'drizzle-orm' && onOther)).map(([, shown]) => shown);
     this.isPython = python !== undefined;
     const ofPython = new Set((python ?? []).flatMap((name) => PYTHON_WATCHED.get(name) ?? []));
+    if (ofPython.has('FastAPI')) ofPython.delete('Starlette');       // FastAPI brings it along
     this.list(this.text.willWatch, [...this.libraries, ...PYTHON.filter((shown) => ofPython.has(shown))],
       [...unwatched.filter((name) => has(name) && !ON_SERVER.has(name)), ...PYTHON_UNWATCHED.filter((name) => python?.includes(name))]);
     this.later(() => {

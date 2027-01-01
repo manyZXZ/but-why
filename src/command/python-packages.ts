@@ -2,8 +2,8 @@ import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 /** Packages of Python that the tool watches: the name that PyPI knows them by (PEP 503), and the shown name. */
-export const PYTHON_WATCHED: ReadonlyMap<string, string> = new Map([['django', 'Django'], ['flask', 'Flask'], ['fastapi', 'FastAPI'], ['psycopg', 'psycopg'],
-  ['psycopg-binary', 'psycopg'], ['psycopg2', 'psycopg2'], ['psycopg2-binary', 'psycopg2'], ['pymysql', 'PyMySQL'], ['mysqlclient', 'mysqlclient']]);
+export const PYTHON_WATCHED: ReadonlyMap<string, string> = new Map([['django', 'Django'], ['flask', 'Flask'], ['fastapi', 'FastAPI'], ['starlette', 'Starlette'],
+  ['psycopg', 'psycopg'], ['psycopg-binary', 'psycopg'], ['psycopg2', 'psycopg2'], ['psycopg2-binary', 'psycopg2'], ['pymysql', 'PyMySQL'], ['mysqlclient', 'mysqlclient']]);
 export const PYTHON_UNWATCHED: readonly string[] = ['asyncpg', 'aiosqlite', 'mysql-connector-python', 'pymongo', 'motor'];
 
 const REQUIREMENTS = /^requirements.*\.txt$/i;

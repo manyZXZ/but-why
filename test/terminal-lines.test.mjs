@@ -190,11 +190,13 @@ test('a Python project: what will be watched, and what is', (t) => {
     ['will watch: Django', 'watching: Django 6.1.4, sqlite3 3.50.4', READY]);
   assert.deepEqual(pythonTerminal(t, {}, 'psycopg2 2.9.13', 'psycopg 3.3.11', 2), ['watching: psycopg 3.3.11, psycopg2 2.9.13']);
   assert.deepEqual(pythonTerminal(t, { python: ['flask'], packages: ['pg'] }), ['will watch: pg, Flask'], 'both in one project');
+  assert.deepEqual(pythonTerminal(t, { python: ['starlette'] }, 'Starlette 1.11.2', 'sqlite3 3.50.4', 2), ['will watch: Starlette', 'watching: Starlette 1.11.2, sqlite3 3.50.4']);
+  assert.deepEqual(pythonTerminal(t, { python: ['starlette', 'fastapi'] }), ['will watch: FastAPI'], 'FastAPI stands on Starlette');
 });
 
 test('a framework alone is no database library: only a driver brings the next step', () => {
   for (const name of ['sqlite3 3.50.4', 'psycopg 3.3.11', 'psycopg2 2.9.13', 'PyMySQL 1.2.4', 'mysqlclient 2.3.2']) assert.ok(LIBRARY.test(name), name);
-  for (const name of ['Django 6.1.4', 'Flask 3.1.3', 'FastAPI 0.170.9']) assert.ok(!LIBRARY.test(name), name);
+  for (const name of ['Django 6.1.4', 'Flask 3.1.3', 'FastAPI 0.170.9', 'Starlette 1.11.2']) assert.ok(!LIBRARY.test(name), name);
 });
 
 test('what a Python app says is not watched, one line each, in both languages', (t) => {

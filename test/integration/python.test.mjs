@@ -142,9 +142,14 @@ async function start(t, name) {
   };
 }
 
-/** The tool's lines, as in web.test.mjs. A driver is named when the app first uses it, so it shares the line of the framework only if that comes within a second. */
-const toolLines = (shop) => shop.tool().filter((line) => !process.env.CI || !line.startsWith('I have not seen your app use a database library'))
-  .join('\n').replace(`\nwatching: ${shop.driver?.[0] ?? 'sqlite3'} `, `, ${shop.driver?.[0] ?? 'sqlite3'} `).split('\n');
+/** The tool's lines, as in web.test.mjs. The framework and the driver are named when the app loads or first uses them, in any order, and share a line only within a
+ *  second of each other. Here they always share it, the framework first. */
+function toolLines(shop) {
+  const said = shop.tool().filter((line) => !process.env.CI || !line.startsWith('I have not seen your app use a database library'));
+  const sign = 'watching: ', watching = said.filter((line) => line.startsWith(sign)), isFramework = (name) => Number(name.startsWith(`${shop.framework[0]} `));
+  const names = watching.flatMap((line) => line.slice(sign.length).split(', ')).sort((a, b) => isFramework(b) - isFramework(a));
+  return said.flatMap((line) => (line === watching[0] ? sign + names.join(', ') : watching.includes(line) ? [] : line));
+}
 
 /** What the tool says of an app, with the versions that its environment has. */
 async function lines({ framework: [shown, name], driver, set, old }) {
