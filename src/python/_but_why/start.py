@@ -12,6 +12,12 @@ PARTS: list[tuple[str, str | None, str | None]] = [
     ('link', 'start', None),
     ('frameworks', 'flask', 'flask'),
     ('frameworks', 'debugger', 'werkzeug.debug'),
+    ('asgi', 'starlette', 'starlette.applications'),
+    ('asgi', 'fastapi', 'fastapi.applications'),
+    ('asgi', 'uvicorn', 'uvicorn.middleware.proxy_headers'),
+    ('django_', 'wsgi', 'django.core.handlers.wsgi'),
+    ('django_', 'asgi', 'django.core.handlers.asgi'),
+    ('django_', 'threads', 'asgiref.sync'),
     ('sqlite', 'watch', 'sqlite3'),
 ]
 
