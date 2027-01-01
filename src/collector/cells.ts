@@ -125,7 +125,7 @@ export async function sqlIsKnown(event: SqlEvent, catalog: Catalog): Promise<boo
 /** Postgres gives its own tables smaller ids; the catalog does not have them. */
 const FIRST_OWN_ID = 16_384;
 /** Where MySQL and SQLite keep theirs. */
-const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
+export const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
 
 const looksLikeWrite = (text: string) => /^(?:\s|--.*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(insert|update|delete|merge|replace)\b/i.test(text);
 /** A text that nobody writes in other letters: it has none, or a program made it, as it makes a UUID, a CUID or a Nano ID. Some programs write a UUID in capitals, and others then make small ones of them. */

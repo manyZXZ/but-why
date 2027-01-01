@@ -45,6 +45,7 @@ export interface CatalogColumn { tableId: number; schema: string; table: string;
   auto?: true;                                               // MySQL and SQLite number new rows by this column, see `newId` of an SqlEvent
   anyCase?: true;                                            // to the database a text in other letters is the same one, like `A` and `a`
   labels?: string[];                                         // of an enum of MySQL, which takes them in any letters and writes them as they stand here
+  hidden?: true;                                             // `SELECT *` leaves it out
   onUpdate?: true;                                           // MySQL puts the time into it when an UPDATE changes the row: ON UPDATE CURRENT_TIMESTAMP
   onlyKey?: true;                                            // of the table, MySQL and SQLite: only its primary key is unique, so a new row can meet no other row than the one with its key
   decimal?: true }                                           // SQLite: declared decimal or numeric. It keeps a float there, whatever `type` says
@@ -61,6 +62,7 @@ export interface LeftOut { secrets?: string[]; moreSecrets?: true }
 export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
   packed?: true;                                             // `params` and `rows` have `Packed` values: the process could not take the secrets out itself
+  unread?: true;                                             // the driver gives only the names of the result columns: `from` is found in the text
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
   warned?: true;                                             // MySQL warns, as when it puts another value in the place of one that does not fit, because of IGNORE

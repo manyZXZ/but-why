@@ -1,13 +1,7 @@
 import type { Catalog, CatalogColumn, ColumnName, SqlDialect, SqlEvent } from '../shared/protocol.js';
-import { tablesOf, type Table } from './cells.js';
+import { isOfDatabase, tablesOf, type Table } from './cells.js';
 import { withoutType } from './sql-other.js';
 import { isWrite, type ListItem, type Query, type TableRef } from './sql.js';
-
-// These two belong into protocol.ts. Several pieces change that file at once, so whoever joins them moves these there.
-declare module '../shared/protocol.js' {
-  interface SqlEvent { unread?: true }                       // the driver gives only the names of the result columns: `from` is found in the text
-  interface CatalogColumn { hidden?: true }                  // `SELECT *` leaves it out
-}
 
 /** A column of the result as the text has it. names: what the database may call it. Empty: anything. */
 interface Listed { names: string[]; from: ColumnName | null; isComputed?: true }
@@ -17,8 +11,6 @@ const folded = (name: string, dialect?: SqlDialect): string => dialect === 'sqli
 /** In SQLite every row has a number that no catalog lists. */
 const isNumberOfRow = (name: string, dialect?: SqlDialect): boolean => dialect === 'sqlite' && /^(?:rowid|_rowid_|oid)$/i.test(name);
 const columnsOf = new WeakMap<Table, Map<string, CatalogColumn | null>>();             // by their folded names. Null: two have it
-/** Where the databases keep what is their own. The catalog never has it. */
-const isOfDatabase = ({ schema, table }: TableRef): boolean => /^(?:information_schema|performance_schema|mysql|sys)$/i.test(schema ?? '') || /^sqlite_/i.test(table);
 
 /**
  * Finds in the text which column of which table each result column is, for a driver that only gives their names. A source is given only when there is exactly one answer.
