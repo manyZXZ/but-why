@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { after, before, test } from 'node:test';
 import { allowed } from './support/speed.mjs';
 
-const tool = fileURLToPath(new URL('../src/python', import.meta.url));
+const source = fileURLToPath(new URL('../src/python/_but_why', import.meta.url));
 const { BUT_WHY_PYTHON: python, BUT_WHY_PYTHON_OLD: oldPython } = process.env;
 const programs = [['Python 3.15', python, 'BUT_WHY_PYTHON'], ['Python 3.11', oldPython, 'BUT_WHY_PYTHON_OLD']]
   .map(([name, program, variable]) => ({ name, program, skip: program ? false : `no ${name}: set ${variable} to its program` }));
@@ -18,8 +18,13 @@ function each(name, body) {
   for (const { name: version, program, skip } of programs) test(`${name} (${version})`, { skip }, (t) => body(program, t));
 }
 
-let folder, count = 0;
-before(async () => { folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bw-python-site-'))); });
+let folder, tool, count = 0;
+before(async () => {
+  folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bw-python-site-')));
+  // Without `sitecustomize.py`, which would take the folder out of the path again: here the app itself asks for a part of the tool.
+  tool = path.join(folder, 'the tool');
+  await cp(source, path.join(tool, '_but_why'), { recursive: true, filter: (file) => !file.endsWith('__pycache__') });
+});
 after(() => rm(folder, { recursive: true, force: true }));
 
 const PACKAGES = 'lib/site-packages';
