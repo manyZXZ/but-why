@@ -447,6 +447,42 @@ test('SQLite makes the file only with the first write: what the process said bef
   assert.deepEqual([collector.store.writes(cell).map(({ stored }) => stored), collector.store.forgotWrites], [['142'], false]);
 });
 
+/** A database that nobody has told of before. Names that nobody uses any more are forgotten then. */
+async function tellOfAnother(t, collector) {
+  const shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask });
+  await app.listen();
+  await app.tell(shop.told, ...shopAgain(shop, 'other', 50));
+  await until(() => collector.store.reads(['other']).length, 'the other database');
+}
+
+test('the store keeps a name because of a process that could never be asked: the collector still notices that its file was replaced', async (t) => {
+  const collector = await start(t), shop = await shops.SQLite(t), databases = { [shop.db]: shop.ask }, server = startRemote(t, collector, databases);
+  await server.listen();
+  await server.tell(shop.told, ...story(shop));
+  const old = await cellIn(collector), script = startRemote(t, collector, {}, { run: server.run });
+  await script.tell(shop.told, ...shopAgain(shop, 's1', 10));                        // and it ends before it opens its way for questions
+  script.leave();
+  server.leave();
+  await pause(5_500);                                        // now both count as gone for the collector
+  await tellOfAnother(t, collector);
+  await replace(shop, 142);
+  const next = startRemote(t, collector, databases, { run: server.run });
+  await next.listen();
+  await next.tell(shop.told, ...shopAgain(shop, 'r3', 20));
+  const { read, writes, now } = await cardOf(collector, 'r3');
+  assert.deepEqual([read.cell, writes, now], [{ ...old, db: fileOf(shop.file).id }, [], { stored: '142' }]);
+});
+
+test('a process stands at a breakpoint before it can be asked, and another database is told of meanwhile: it gets its catalog when it goes on', async (t) => {
+  const collector = await start(t, { wait: 100 }), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask });
+  await app.tell(shop.told, ...story(shop));
+  await pause(5_500);
+  await tellOfAnother(t, collector);
+  await app.listen();
+  await app.tell(...shopAgain(shop, 'r3', 10));
+  assert.deepEqual(await collector.readNow(await cellIn(collector)), { stored: '142' });
+});
+
 test('a process that came from another collector: its catalog does not make the requests of then look as if they were on their way', async (t) => {
   const collector = await start(t), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask }, { run: 'c0ffee00-1', mark: 'feedbeef' });
   await app.listen();

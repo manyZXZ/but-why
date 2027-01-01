@@ -40,7 +40,8 @@ export class RemoteDatabases {
     const id = idOf(run, event.db);
     let database = this.databases.get(id);
     if (!database) {
-      for (const [other, its] of this.databases) if (!this.isUsed(its)) this.databases.delete(other);
+      // As the store does it: of a name that only the store still has, nobody would notice that its file was replaced.
+      for (const [other, its] of this.databases) if (![...its.processes.keys()].some((process) => this.isThere(process) ?? true)) this.databases.delete(other);
       const send: Send = (sql, params, keep) => this.rows(run, { do: 'ask', db: event.db, sql, params, keep });
       this.databases.set(id, database = { run, event, from, file: null, processes: new Map(), send, questions: null, reading: null, next: null, wait: null, again: undefined });
     }
@@ -85,8 +86,8 @@ export class RemoteDatabases {
     return database.questions!.cell(textsOnly(database.send), cell);
   }
 
-  /** A process that has told of a database and cannot be asked some time later has ended before it could, and nobody will tell us. */
-  private isUsed({ processes }: Remote): boolean {
+  /** Whether another attempt makes sense. A process that has told of a database and cannot be asked some time later has probably ended before it could, and nobody will tell us. */
+  private mayAnswer({ processes }: Remote): boolean {
     return [...processes].some(([process, told]) => this.isThere(process) ?? Date.now() - told < ARRIVAL);
   }
 
@@ -131,7 +132,7 @@ export class RemoteDatabases {
         database.wait = Math.min(wait * 2, LONGEST);
         database.again = setTimeout(() => {
           database.again = undefined;
-          if (this.databases.get(idOf(run, event.db)) === database && this.isUsed(database)) this.renew(database).catch(() => {});
+          if (this.databases.get(idOf(run, event.db)) === database && this.mayAnswer(database)) this.renew(database).catch(() => {});
         }, wait).unref();
       }
       throw error;
