@@ -5,7 +5,6 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/pr
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
-import { sets } from '../scripts/python.mjs';
 import { startCollector } from '../dist/collector/server.js';
 import { unpacked } from '../dist/shared/value.js';
 import { startReceiver, stopTree, until, watchedEnv } from './support/app.mjs';
@@ -16,7 +15,6 @@ import { allowed } from './support/speed.mjs';
 import { temporary } from './support/temporary.mjs';
 
 // psycopg 3 and psycopg2 with a real Postgres. The apps sign in as `shop`, and its password must never leave their process.
-sets.postgres = { 'psycopg[binary]': '3.3.11', 'psycopg-pool': '3.3.4', 'psycopg2-binary': '2.9.13' };
 
 const PASSWORD = 'Kennwort-9f3b';
 const TABLES = `
@@ -316,7 +314,6 @@ async function startWaiting(t, driver, to, { env = { DATABASE_URL: url }, by = 1
 }
 
 for (const driver of ['psycopg', 'psycopg2']) test(`Django has converters of its own for ${driver}, and what they give back is told`, { skip: noPython }, async () => {
-  sets['postgres-django'] = { ...sets.postgres, django: '6.1.4' };
   const events = [];
   await postgres.sql(TABLES);
   const seen = await runPython('python/django_postgres.py', { set: 'postgres-django', watch: true, events, env: { DATABASE_URL: url, DRIVER: driver } });

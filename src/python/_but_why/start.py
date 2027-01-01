@@ -7,11 +7,13 @@ from .hooks import when_loaded
 # The parts of the tool: the module, the step in it that begins its work, and the library of the app that it waits for. Then the step
 # gets the module of that library. No library: it begins at once. No step: the module is only loaded.
 PARTS: list[tuple[str, str | None, str | None]] = [
+    ('link', None, None),                                    # first, so that it can tell of a failure in the others, and says its last word after them
     ('site', None, None),                                    # a file that was saved before it is loaded counts as the one that runs
-    ('asking', None, None),                                  # before `link`: Python runs the steps before a fork in reverse order, and the link has to stop first
+    ('asking', None, None),                                  # before the link starts: Python runs the steps before a fork in reverse order, and the link has to stop first
     ('link', 'start', None),
     ('frameworks', 'flask', 'flask'),
     ('frameworks', 'debugger', 'werkzeug.debug'),
+    ('frameworks', 'proxy', 'werkzeug.middleware.proxy_fix'),
     ('asgi', 'starlette', 'starlette.applications'),
     ('asgi', 'fastapi', 'fastapi.applications'),
     ('asgi', 'uvicorn', 'uvicorn.middleware.proxy_headers'),
@@ -19,6 +21,10 @@ PARTS: list[tuple[str, str | None, str | None]] = [
     ('django_', 'asgi', 'django.core.handlers.asgi'),
     ('django_', 'threads', 'asgiref.sync'),
     ('sqlite', 'watch', 'sqlite3'),
+    ('psycopg3', 'watch', 'psycopg'),
+    ('psycopg2_', 'watch', 'psycopg2'),
+    ('mysql', 'watch', 'pymysql.connections'),
+    ('mysql', 'watch', 'MySQLdb.connections'),
 ]
 
 

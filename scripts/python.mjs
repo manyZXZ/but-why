@@ -13,6 +13,16 @@ export const sets = {
   fastapi: { fastapi: '0.170.9', starlette: '1.11.2', uvicorn: '0.58.0' },
   django: { django: '6.1.4', uvicorn: '0.58.0' },            // needs Python 3.12 or newer
   'django-old': { django: '5.2.19', uvicorn: '0.58.0' },
+  // The drivers by themselves, and with a Django that uses them.
+  postgres: { 'psycopg[binary]': '3.3.11', 'psycopg-pool': '3.3.4', 'psycopg2-binary': '2.9.13' },
+  'postgres-django': { 'psycopg[binary]': '3.3.11', 'psycopg-pool': '3.3.4', 'psycopg2-binary': '2.9.13', django: '6.1.4' },
+  mysql: { pymysql: '1.2.4', mysqlclient: '2.3.2', django: '5.2.19' },
+  // The example apps with them.
+  'flask-postgres': { flask: '3.1.3', werkzeug: '3.1.9', sqlalchemy: '2.1.10', 'psycopg2-binary': '2.9.13' },
+  'flask-mysql': { flask: '3.1.3', werkzeug: '3.1.9', pymysql: '1.2.4' },
+  'fastapi-postgres': { fastapi: '0.170.9', starlette: '1.11.2', uvicorn: '0.58.0', 'sqlalchemy[asyncio]': '2.1.10', 'psycopg[binary]': '3.3.11' },
+  'django-postgres': { django: '6.1.4', uvicorn: '0.58.0', 'psycopg[binary]': '3.3.11' },
+  'django-mysql': { django: '6.1.4', mysqlclient: '2.3.2' },
 };
 
 const run = (program, args) => promisify(execFile)(program, args, { maxBuffer: 1 << 26, env: { ...process.env, PYTHONPATH: '', PYTHONHOME: '' } }).catch((error) => {
