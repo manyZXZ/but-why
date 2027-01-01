@@ -167,6 +167,7 @@ for (const [driver, script] of [['psycopg', 'psycopg_app.py'], ['psycopg2', 'psy
     assert.deepEqual(all('three sets').map(({ text, params, rowCount, error }) => [text, params, rowCount, error]), [[20, 'a'], [21, 'b'], [22, 'c']].map((set) => ['insert into owners (id, name) values ($1, $2)', set, null, null]));
     assert.deepEqual(all('the same dict').map(({ params }) => params), [[30], [31]]);
     assert.deepEqual([all('201 sets').length, all('201 sets')[199].params], [200, [299]]);
+    assert.deepEqual(['three sets', '201 sets'].map((name) => all(name).every(({ even }) => even)), [true, true], 'as many rows as sets: the collector can tell whether that was one each');
     assert.deepEqual(events.filter(({ t }) => t === 'dropped'), [{ t: 'dropped', requestId: null }]);
     const wrong = all('wrong set').map(({ text, params, error }) => [text, params, error?.code ?? null]);
     // psycopg 3 sends all sets at once, and one that fails takes the others with it.

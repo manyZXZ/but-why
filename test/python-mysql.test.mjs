@@ -289,6 +289,7 @@ print(1)`] }).finally(collector.stop);
       const shown = (mark) => all(mark).map(({ params, rowCount, newId = null, error }) => [params, rowCount, newId, error?.code ?? null]);
       assert.deepEqual(shown('bulk'), [[['a', 1], null, '1', null], [['b', 2], null, null, null], [['c', 3], null, null, null]]);
       assert.equal(all('bulk')[0].text, 'insert into sets (name, n) values (?, ?)');
+      assert.deepEqual(['bulk', 'bulk fails', 'bulk leaves one out'].map((name) => all(name).map(({ even }) => even)), [[true, true, true], [undefined, undefined], [undefined, undefined]], 'as many rows as sets');
       assert.deepEqual(shown('loop'), [[[1, 'a'], 1, null, null], [[5, 'b'], 1, null, null], [[5, 'nobody'], 0, null, null]]);
       assert.deepEqual(shown('upserts'), [[['c', 1], null, null, null], [['d', 1], null, null, null]]);
       assert.deepEqual(shown('split').map(([params]) => params[0]), ['e', 'f', 'g', 'h', 'i']);

@@ -141,6 +141,8 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.deepEqual(writes(cell('notes', 900)), all('one set').concat(all('two found')[0]).map(({ at }, index) => ['7', ['one set', 'two found'][index], at]), 'no word of the sets of which one found nothing');
     assert.deepEqual(writes(cell('notes', 1))[0], ['8', 'two found', all('two found')[1].at]);
 
+    const read = at('taken late'), [met] = store.reads([read.requestId]).filter(({ cell: { table, key, column }, fromWrite }) => table === 'late' && key?.id === '1' && column === 'n' && !fromWrite);
+    assert.deepEqual([met.stored, met.at], ['50', read.ranAt], 'the 50 was read before the 90 was written');
     assert.deepEqual(writes(cell('late', 1)), [['97', 'in the loop', all('in the loop')[0].at], ['50', 'before it', at('before it').at]]);
     assert.deepEqual(writes(cell('late', 3)), [['8', 'in the loop', all('in the loop')[2].at], ['1', 'returned late', at('returned late').ranAt]], 'it ran before its row was fetched');
   });

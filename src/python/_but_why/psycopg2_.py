@@ -405,7 +405,7 @@ class _Many(_Asked):
         return sent and Sent(sent.text)
 
     def tell(self, line, sent, error):
-        self.params.tell(line, sent.text, place_now(sent.text), _failure_of(error) if error else None)
+        self.params.tell(line, sent.text, place_now(sent.text), _failure_of(error) if error else None, _count_of(self.cursor))
 
 
 def _answered(asked, error):

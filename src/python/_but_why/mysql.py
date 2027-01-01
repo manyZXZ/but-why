@@ -932,9 +932,12 @@ class _Many:
         if answer and answer.has_more:                       # each set is a statement of its own, and the next results say whether all of them have run
             self.waiting += sent
             return
-        new_id = _counts(answer, self.text, words)[1] if answer and answer.affected == self.ran - start else None
+        is_even = answer is not None and answer.affected == self.ran - start
+        new_id = _counts(answer, self.text, words)[1] if is_even else None
         for params in sent:
             query = self.query_of(params, answer and answer.warned)
+            if is_even:
+                query.add(even=True)
             if code or message:
                 query.failed(code, message)
             else:

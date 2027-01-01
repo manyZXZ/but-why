@@ -1178,7 +1178,7 @@ class _Many:
             if code and _psycopg.Pipeline.is_supported():
                 # All sets were on their way at once. Nobody knows which one has failed, and Postgres has taken back the others with it.
                 return Reading(line, Sent(sent.text, UNKNOWN), place).failed(code, message)
-            self.sets.tell(line, sent.text, place, (code, message) if error else None)
+            self.sets.tell(line, sent.text, place, (code, message) if error else None, cursor._rowcount)
         follow(asked.call, connection, sent or Sent(''), None if error else _tags_of(cursor._results[:1]), code, _state_of(connection), report)
 
 
