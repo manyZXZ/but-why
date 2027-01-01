@@ -104,7 +104,9 @@ for (const [version, variable] of [['3.15', 'BUT_WHY_PYTHON'], ['3.11', 'BUT_WHY
         link.send({'t': 'database', 'db': 'python shop'}, 'database python shop')
         word()`);
       await app.says('asked ask python shop');
-      assert.deepEqual(names, [['sqlite3 3.50.4', true]]);
+      // All but the first is what the collector itself makes of it: another command hears of a library too, and the catalog of this database was refused.
+      await until(() => names.length > 3, 'the reason of the catalog');
+      assert.deepEqual(names, [['sqlite3 3.50.4', true], ['library', true], ['other library', true], ['noReader permission', false]]);
       app.tell('end');
       assert.deepEqual([(await app.ended).status, app.err], [0, '']);
     });
