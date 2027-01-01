@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // Who gets the tool's script and who an answer: the Python code says it for the same examples as the TypeScript, see test/page.test.mjs.
-const pythons = [process.env.BUT_WHY_PYTHON ?? 'python', process.env.BUT_WHY_PYTHON_OLD].filter(Boolean);
+const { BUT_WHY_PYTHON, BUT_WHY_PYTHON_OLD } = process.env;
+const pythons = [[BUT_WHY_PYTHON, 'BUT_WHY_PYTHON'], [BUT_WHY_PYTHON_OLD, 'BUT_WHY_PYTHON_OLD']].map(([python, variable]) => ({ python, skip: python ? false : `no Python: set ${variable} to its program` }));
 const file = fileURLToPath(new URL('fixtures/page-cases.json', import.meta.url));
 const { about, ...cases } = JSON.parse(readFileSync(file, 'utf8'));
 
@@ -75,12 +76,14 @@ print(json.dumps([
     policy.place_in(page, False), policy.place_in(page, True), policy.place_in(b'<!--' * 25_000, True),
 ]))
 `;
-const run = (python, code, ...args) => JSON.parse(execFileSync(python, ['-c', code, ...args], { encoding: 'utf8',
-  env: { ...process.env, PYTHONPATH: fileURLToPath(new URL('../src/python', import.meta.url)), PYTHONDONTWRITEBYTECODE: '1' } }));
+const source = fileURLToPath(new URL('../src/python', import.meta.url));
+/** Not through PYTHONPATH: there Python finds `sitecustomize.py`, which takes its folder out of the path again. */
+const run = (python, code, ...args) => JSON.parse(execFileSync(python, ['-c', `import sys; sys.path.insert(0, ${JSON.stringify(source)})\n${code}`, ...args], { encoding: 'utf8',
+  env: { ...process.env, PYTHONPATH: '', PYTHONDONTWRITEBYTECODE: '1' } }));
 
-for (const [i, python] of pythons.entries()) {
+for (const [i, { python, skip }] of pythons.entries()) {
   const name = i ? ', in the oldest Python' : '';
-  test(`a page and a request mean to the Python code what they mean to the TypeScript${name}`, () => {
+  test(`a page and a request mean to the Python code what they mean to the TypeScript${name}`, { skip }, () => {
     const said = run(python, SAYS, file);
     assert.deepEqual(Object.keys(said).sort(), Object.keys(cases).sort(), 'every rule is asked');
     const wrong = Object.entries(cases).flatMap(([rule, list]) => list.flatMap((one, i) => {
@@ -90,7 +93,7 @@ for (const [i, python] of pythons.entries()) {
     assert.deepEqual(wrong, []);
   });
 
-  test(`what only Python can be given: a path that is already decoded, no address, no port, endless numbers${name}`, () => {
+  test(`what only Python can be given: a path that is already decoded, no address, no port, endless numbers${name}`, { skip }, () => {
     assert.deepEqual(run(python, MORE), [false, false, false, false, true, false, false, null, 0, 0]);
   });
 }
