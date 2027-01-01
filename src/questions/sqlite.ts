@@ -110,7 +110,8 @@ export function* columnsIn(inside: string, schema: string): Steps<CatalogColumn[
     const onlyKey = kind === 'table' && columns.some((one) => one[7] > 0n) && !hasMoreKeys.has(table);
     return { tableId: 0, schema, table, columnId: Number(id) + 1, column, type: kindOf, primaryKey: place > 0n, modifier: -1,
       generated: hidden > 1n && kind === 'table' ? sourcesOf(column, columns.map((one) => one[5]), texts.get(table) ?? '') : null, view: kind === 'view',
-      triggered: triggered.get(table.toLowerCase()) ?? 0, ...(isNumber && { auto: true as const }), ...(hidden === 1n && { hidden: true as const }), ...(collation === 'nocase' && { anyCase: true as const }), ...(onlyKey && { onlyKey: true as const }), ...(/^\s*(?:decimal|dec|numeric)\b/i.test(type) && { decimal: true as const }) };
+      triggered: triggered.get(table.toLowerCase()) ?? 0, ...(hidden === 1n && { hidden: true as const }),
+      ...(isNumber && { auto: true as const }), ...(collation === 'nocase' && { anyCase: true as const }), ...(onlyKey && { onlyKey: true as const }), ...(/^\s*(?:decimal|dec|numeric)\b/i.test(type) && { decimal: true as const }) };
   }));
 }
 

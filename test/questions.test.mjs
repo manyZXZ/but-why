@@ -57,6 +57,15 @@ test('an error that the steps do not catch is the end of them, at once and later
   assert.deepEqual([result, asked], [{ code: 'SQLITE_ERROR', message: 'no such table: missing' }, 1]);
 });
 
+test('the columns that a star leaves out are marked', async () => {
+  db.exec('create virtual table notes using fts5(title, body)');
+  const { result: tables } = await bothWays(() => columnsIn('main', 'shop'));
+  db.exec('drop table notes');
+  const notes = tables.find(([{ table }]) => table === 'notes');
+  assert.deepEqual(notes.map(({ column, hidden }) => [column, hidden]), [['title', undefined], ['body', undefined], ['notes', true], ['rank', true]]);
+  assert.ok(tables.flat().every(({ table, hidden }) => table === 'notes' || hidden === undefined));
+});
+
 test('the columns of a schema and the value of a cell, at once and later', async () => {
   const { result: tables } = await bothWays(() => columnsIn('main', 'shop'));
   assert.deepEqual(tables.map((columns) => columns.map(({ schema, table, column }) => `${schema}.${table}.${column}`)),

@@ -72,7 +72,8 @@ export class Mysql implements Questions {
         generated: sourcesOf(expression, names.get(id)!), view: views.has(id), triggered: (changed.get(id) ?? 0) | always,
         // Several new rows are only numbered one by one where the server does not leave gaps, as in a cluster.
         ...(/\bauto_increment\b/i.test(extra) && !this.ownSteps && (set.auto_increment_increment ?? '1') === '1' && { auto: true as const }),
-        ...(/\binvisible\b/i.test(extra) && { hidden: true as const }), ...(labels && { labels }), ...(isAnyCase && !isTurkish && { anyCase: true as const }), ...(/\bon update\b/i.test(extra) && { onUpdate: true as const }),
+        ...(/\binvisible\b/i.test(extra) && { hidden: true as const }),
+        ...(labels && { labels }), ...(isAnyCase && !isTurkish && { anyCase: true as const }), ...(/\bon update\b/i.test(extra) && { onUpdate: true as const }),
         ...(keyed.has(id) && !unique.has(id) && { onlyKey: true as const }) };
     });
   }
