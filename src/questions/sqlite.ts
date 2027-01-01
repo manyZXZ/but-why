@@ -70,6 +70,10 @@ export function fileOf(name: string): File | null {
   }
 }
 
+/** Why nothing is read from what is at its place now. */
+export const fileGone = (): Error => Object.assign(new Error('The file of the database is gone'), { code: '3D000' });
+export const fileReplaced = (): Error => new Error('Another file has taken the place of the one that the app has open');
+
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
 const COLUMNS = `select l.name, l.type, l.wr, l.strict, x.cid, x.name, x.type, x.pk, x.hidden from pragma_table_list l join pragma_table_xinfo(l.name, l.schema) x

@@ -93,6 +93,7 @@ type Change = Extract<AppEvent, { t: 'tx' }>;
 export interface Database { run: string; db: string; catalog: Catalog | null; models: Models | null;
   processes: Set<string>;                                    // that use this name
   gone: boolean;                                             // nobody can be asked under it before its next catalog
+  isReplaced: boolean;                                       // another database has the name now, so no catalog of this one will come any more
   names: Map<string, string>;                                // by column: what the code called it last
   askedAt: number; answer: Promise<void> | null;             // answer: the catalog that is on its way, the first one or the answer to a question for a new one
   arrived: () => void }                                      // ends the wait for the first one
@@ -238,6 +239,18 @@ export class HistoryStore implements History {
   isThere(process: string, late = 0): boolean {
     const end = this.ended.get(process);
     return end === undefined || Date.now() - end < late;
+  }
+
+  /** From now on this name means another database, and its events wait for the catalog of that one. What came before stays with the old one. */
+  forgetCatalog(run: string, db: string): Promise<void> {
+    return this.next(async () => {
+      const id = JSON.stringify([run, db]), old = this.databases.get(id);
+      if (!old) return;
+      this.databases.delete(id);
+      for (const process of old.processes) this.databaseOf(run, db, process);
+      Object.assign(old, { gone: true, isReplaced: true, answer: null });                 // there will be none
+      await this.goOn();
+    });
   }
 
   secrets(requestIds: string[]): string[] {
@@ -542,7 +555,7 @@ export class HistoryStore implements History {
         arrived = resolve;
         setTimeout(resolve, FIRST).unref();
       });
-      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, gone: false, names: new Map(), askedAt: -Infinity, answer, arrived });
+      this.databases.set(id, database = { run, db, processes: new Set(), catalog: null, models: null, gone: false, isReplaced: false, names: new Map(), askedAt: -Infinity, answer, arrived });
     }
     database.processes.add(from);
     return database;
@@ -570,11 +583,16 @@ export class HistoryStore implements History {
     while (size > this.limits.cells) {
       const item = left.shift()!;
       size -= item.size;
-      this.forgotWrites = true;                              // it may have been one
-      for (const owner of readerOf(item)) owner.incomplete = true;
+      this.giveUp(item);
     }
     this.held = new Set(left.flatMap(readerOf));
     this.changed();
+  }
+
+  /** This event will never be read. */
+  private giveUp(item: Waiting): void {
+    this.forgotWrites = true;                                // it may have been one
+    for (const owner of readerOf(item)) owner.incomplete = true;
   }
 
   /** False: it has to wait. */
@@ -584,6 +602,10 @@ export class HistoryStore implements History {
       return true;
     }
     const { event, database, owner } = item, { catalog, models } = database;
+    if (!catalog && database.isReplaced) {
+      this.giveUp(item);
+      return true;
+    }
     if (!catalog || (item.asked && database.answer) || (event.t === 'objects' && event.model !== null && !models)) return false;
     try {
       if (!item.asked && event.t !== 'docs' && !(event.t === 'sql' ? await sqlIsKnown(event, catalog) : objectsAreKnown(event, models ?? {}, catalog))) {

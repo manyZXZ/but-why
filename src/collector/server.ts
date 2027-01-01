@@ -38,6 +38,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
   const key = randomBytes(32).toString('hex'), token = tokenOf(key);
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
+  const opened = new Set<string>();                          // processes that have ever done so
   const questions = new Map<string, { run: string; line: string; done: (answer: Answer | null) => void }>();
   const common = new Map<string, Set<string>>();             // by root: what every command there hears
   let anyLibrary = false;                                    // some command has loaded one
@@ -61,7 +62,8 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
       for (const [stream] of asked) stream.write(line);
     });
   };
-  const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost), (process) => store.isThere(process, LATE), wait);
+  const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost),
+    (process) => (opened.has(process) ? store.isThere(process, LATE) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost));
   store.askCatalog = (run, db) => (isInPage(db) ? null : remote.has(run, db) ? remote.catalog(run, db) : ask(run, { do: 'catalog', db }));
 
   const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
@@ -168,6 +170,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
       if (event.t === 'watching') hear(run, event.name, event.known);
       if (event.t === 'database') remote.told(event, run, from);
     }
+    for (const db of new Set(events.flatMap((event) => ('db' in event ? event.db : [])))) remote.used(run, db);
     notice(run, root, events);
     await store.add(events.filter(({ t }) => t !== 'watching' && t !== 'database'), run, from, mark);
   };
@@ -202,6 +205,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
           if (![...processes.values()].some(({ process }) => process === its.process)) store.connected(its.process, false);
         });
         processes.set(response, its);
+        opened.add(its.process);
         store.connected(its.process, true);
         for (const { run, line } of questions.values()) if (run === its.run) response.write(line);        // it may be the one that an open question is for
         return;

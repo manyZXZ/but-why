@@ -306,6 +306,147 @@ test('another file has taken the place of the one that was read, or the cell is 
   assert.deepEqual(await collector.readNow({ ...cell, db: id }), { stored: '142' });
 });
 
+const REPLACED = { error: 'Another file has taken the place of the one that the app has open' };
+/** Somebody deletes the file and makes it again. Nobody has watched how its product came there. */
+async function replace(shop, stock, more = '') {
+  shop.own.close();
+  const next = new Database(`${shop.file}.new`);
+  next.exec(`create table products (id integer primary key, stock int${more}); insert into products (id, stock) values (7, ${stock})`);
+  next.close();
+  await rename(shop.file, `${shop.file}.old`);
+  await rename(`${shop.file}.new`, shop.file);
+}
+/** GET /shop once more, as request `id`. */
+const shopAgain = (shop, id, at) => story(shop).slice(3).map((event) => ({ ...event, ...(event.t === 'sql' ? { requestId: id } : { id }), at: at + event.at }));
+async function cardOf(collector, id) {
+  const answer = await fetch(`${collector.url}/api/card`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}` }, body: JSON.stringify({ requestIds: [id], shown: { text: '142' }, lang: 'en' }) });
+  return answer.json();
+}
+
+test('the file is replaced while the question about a cell is on its way: no value of the new one', async (t) => {
+  const collector = await start(t), shop = await shops.SQLite(t);
+  let before = async () => {};
+  const app = startRemote(t, collector, { [shop.db]: async (sql, params) => {
+    if (/limit 2/.test(sql)) await before();
+    return shop.ask(sql, params);
+  } });
+  await app.listen();
+  await app.tell(shop.told, ...story(shop));
+  const cell = await cellIn(collector);
+  before = () => replace(shop, 999);
+  assert.deepEqual(await collector.readNow(cell), REPLACED);
+  await rm(shop.file);
+  assert.deepEqual(await collector.readNow(cell), { error: 'The file of the database is gone' });
+});
+
+test('the file is replaced while a card still waits for another name of it: the cell of the old file gets no value of the new one', async (t) => {
+  const collector = await start(t), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask });
+  await app.listen();
+  await app.tell(shop.told, ...story(shop));
+  const cell = await cellIn(collector);
+  let goOn, stands = null;
+  const second = startRemote(t, collector, { [shop.db]: async (...question) => {
+    await stands;
+    return shop.ask(...question);
+  } });
+  await second.listen();
+  await second.tell(shop.told, ...shopAgain(shop, 'x1', 10));
+  await until(() => collector.store.known(cell.db).length === 2, 'both names');
+  stands = new Promise((resolve) => { goOn = resolve; });
+  const asked = second.asked.length, now = collector.readNow(cell);
+  await until(() => second.asked.length > asked, 'the question to the newest name');
+  await replace(shop, 999);
+  await app.tell(shop.told);
+  await until(() => collector.store.known(fileOf(shop.file).id).length, 'the catalog of the new file');
+  await pause(1_500);                                        // until the other name was asked too
+  goOn();
+  assert.deepEqual(await now, REPLACED);
+});
+
+test('the file is replaced while its catalog is being read: what came belongs to neither, and it is read again at once', async (t) => {
+  const shop = await shops.SQLite(t), old = fileOf(shop.file).id, { ask } = shop;
+  let isFirst = true, gate;
+  const { remote, catalogs } = withoutCollector({ ...shop, ask(...question) {
+    const rows = ask(...question);
+    if (isFirst) gate = replace(shop, 142, ', color text');
+    isFirst = false;
+    return rows;
+  } }, { ms: () => 200, wait: 60_000 });
+  remote.told(shop.told, 'run', 'p1');
+  await gate;
+  await until(() => catalogs.length, 'the catalog', 5_000);
+  const { catalog: { identity, columns } } = catalogs[0];
+  assert.notEqual(identity, old);
+  assert.deepEqual([identity, columns.map(({ column }) => column)], [fileOf(shop.file).id, ['id', 'stock', 'color']]);
+});
+
+for (const [what, told] of Object.entries({ 'the process tells of its database again': true, 'nobody but the collector notices it': false })) {
+  test(`the file is replaced, and the next page load is about the new one: a write into the old one is not its source. ${what}`, async (t) => {
+    const collector = await start(t), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask });
+    await app.listen();
+    await app.tell(shop.told, ...story(shop));
+    const old = await cellIn(collector);
+    await replace(shop, 142);
+    await app.tell(...(told ? [shop.told] : []), ...shopAgain(shop, 'r3', 10));
+    const { read, writes, now } = await cardOf(collector, 'r3');
+    assert.deepEqual([read.cell, writes, now], [{ ...old, db: fileOf(shop.file).id }, [], { stored: '142' }]);
+    assert.notEqual(read.cell.db, old.db);
+    assert.deepEqual(collector.store.writes(old).map(({ stored }) => stored), ['142'], 'the history of the old file');
+
+    const [request, write, response] = story(shop);
+    await app.tell({ ...request, id: 'r4', at: 20 }, { ...write, requestId: 'r4', at: 21 }, { ...response, id: 'r4', at: 22 }, ...shopAgain(shop, 'r5', 30));
+    assert.deepEqual((await cardOf(collector, 'r5')).writes.map(({ value, requestId }) => [value, requestId]), [[142, 'r4']]);
+  });
+}
+
+test('the file is replaced before its first catalog was read: what came until then is given up, and nothing waits for it', async (t) => {
+  const collector = await start(t, { wait: 60_000 }), shop = await shops.SQLite(t);
+  let works = false;
+  const app = startRemote(t, collector, { [shop.db]: (...question) => {
+    if (!works) throw new Error('no');
+    return shop.ask(...question);
+  } });
+  const [, write] = story(shop), outside = { ...write, requestId: null };                // as of a worker: all of them stand in one line
+  await app.listen();
+  await app.tell(shop.told, { ...outside, text: 'update products set stock = 141 where id = ?' });
+  await until(() => app.answered, 'the first attempt');
+  await replace(shop, 142);
+  works = true;
+  assert.equal(collector.store.forgotWrites, false);
+  await app.tell({ ...outside, at: 10 }, ...shopAgain(shop, 'r2', 11));
+  assert.deepEqual(collector.store.writes(await cellIn(collector)).map(({ stored }) => stored), ['142']);
+  assert.equal(collector.store.forgotWrites, true);
+});
+
+test('the file is replaced before its first catalog was read, and nothing more is said: what came until then is not read with the catalog of the new one', async (t) => {
+  const collector = await start(t, { wait: 500 }), shop = await shops.SQLite(t);
+  let works = false;
+  const app = startRemote(t, collector, { [shop.db]: (...question) => {
+    if (!works) throw new Error('no');
+    return shop.ask(...question);
+  } });
+  await app.listen();
+  await app.tell(shop.told, ...story(shop));
+  await until(() => app.answered, 'the first attempt');
+  await replace(shop, 142);
+  works = true;
+  await until(() => collector.store.known(fileOf(shop.file).id).length, 'the next attempt');
+  await app.tell(...shopAgain(shop, 'r3', 10));
+  const { read, writes } = await cardOf(collector, 'r3');
+  assert.deepEqual([read.cell.db, writes, collector.store.reads(['r2'])], [fileOf(shop.file).id, [], []]);
+});
+
+test('SQLite makes the file only with the first write: what the process said before that waits for it', async (t) => {
+  const collector = await start(t, { wait: 300 }), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask });
+  shop.own.close();
+  await rename(shop.file, `${shop.file}.later`);
+  await app.listen();
+  await app.tell(shop.told, ...story(shop));
+  await rename(`${shop.file}.later`, shop.file);
+  const cell = await cellIn(collector);
+  assert.deepEqual([collector.store.writes(cell).map(({ stored }) => stored), collector.store.forgotWrites], [['142'], false]);
+});
+
 test('a process that came from another collector: its catalog does not make the requests of then look as if they were on their way', async (t) => {
   const collector = await start(t), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask }, { run: 'c0ffee00-1', mark: 'feedbeef' });
   await app.listen();
@@ -382,6 +523,20 @@ test('a catalog that was read for another reason ends the attempts, and so does 
   assert.equal(catalogs.length, 1);
   remote.told({ ...shop.told }, 'run', 'p2');
   await until(() => catalogs.length === 2, 'the catalog for the next process');
+});
+
+test('a process tells of its database and cannot be asked: the attempts end, and begin anew when it says more', async (t) => {
+  const collector = await start(t, { wait: 2_000 }), shop = await shops.SQLite(t), app = startRemote(t, collector, { [shop.db]: shop.ask });
+  const other = startRemote(t, collector, { [shop.db]: () => { throw new Error('no'); } }, { run: app.run });
+  await other.listen();
+  await app.tell(shop.told, ...story(shop));
+  await until(() => other.asked.length === 2, 'the second attempt, after 2 s');
+  await pause(5_000);                                        // the third one would come 4 s later
+  assert.equal(other.asked.length, 2);
+  other.leave();
+  await app.listen();                                        // it stood at a breakpoint
+  await app.tell(...shopAgain(shop, 'r3', 10));
+  assert.deepEqual(await collector.readNow(await cellIn(collector)), { stored: '142' });
 });
 
 test('a database that the tool must not ask is not tried again', async (t) => {

@@ -364,6 +364,23 @@ test('a name goes while a query waits for its next catalog: the query is process
   assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);
 });
 
+test('another database takes over a name: what waits for a newer catalog of the old one is processed at once, and what comes waits for the first one of the new', async () => {
+  const asked = [];
+  store.askCatalog = (_run, db) => { asked.push(db); return new Promise(() => {}); };
+  await store.add([write(1, { requestId: 'r0' }), select([{ id: 'u1', level: 7 }], { at: 2 })], 'run1', 'process 1');
+  assert.deepEqual([asked, values(store.reads(['r1']))], [['local'], []]);
+  await store.forgetCatalog('run1', 'local');
+  assert.deepEqual([values(store.reads(['r1'])), store.known('shop:5:1')], [['users.u1.id=u1'], []]);
+
+  await store.add([write(2, { at: 3, requestId: 'r2' })], 'run1', 'process 2');
+  assert.deepEqual(stored(), ['1']);
+  await store.add([catalogOf({ identity: 'shop:6:1' })], 'run1', 'process 2');
+  assert.deepEqual([stored(), stored(cellOf('coins', 'u1', 'users', 'shop:6:1')), store.forgotWrites], [['1'], ['2'], false]);
+  store.connected('process 2', false);
+  assert.equal(store.known('shop:6:1').length, 1, 'process 1 uses the name too, although it has said nothing since');
+  await store.forgetCatalog('run1', 'nobody has told of this one');
+});
+
 test('nobody can be asked for a catalog: the query is processed at once', async () => {
   await store.add([select([{ id: 'u1', level: 7 }])], 'run1');
   assert.deepEqual(values(store.reads(['r1'])), ['users.u1.id=u1']);

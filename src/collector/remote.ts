@@ -2,7 +2,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Mysql } from '../questions/mysql.js';
 import { Postgres } from '../questions/postgres.js';
-import { catalogWith, cellIn, columnsIn, driveLater, fileOf, patiently, type Steps, type Value } from '../questions/sqlite.js';
+import { catalogWith, cellIn, columnsIn, driveLater, fileGone, fileOf, fileReplaced, patiently, type Steps, type Value } from '../questions/sqlite.js';
 import { KEEP, NO_WAY, type Ask, type Questions } from '../questions/types.js';
 import type { Answer, Catalog, Cell, Command, DatabaseEvent, Failure, Scalar, Stored } from '../shared/protocol.js';
 
@@ -11,7 +11,8 @@ type Question = Omit<Extract<Command, { do: 'ask' }>, 'id'>;
 type Send = (sql: string, params: Scalar[], keep: number) => Promise<Stored[][]>;
 /** A database under the name that the processes of one command give it. */
 interface Remote { run: string; event: DatabaseEvent; from: string;                          // the last event about it, and the process that sent it
-  processes: Set<string>;                                    // that use this name
+  file: string | null;                                       // SQLite: the id of the file that has this name now, as far as we know
+  processes: Map<string, number>;                            // that use this name, and when they last told of it
   send: Send;
   questions: Questions | null;                               // that know the last catalog
   reading: Promise<void> | null; next: Promise<void> | null;                                 // the catalog that is being read, and the one after it
@@ -26,9 +27,13 @@ const LONGEST = 60_000;                                      // ms between two a
 export class RemoteDatabases {
   private readonly databases = new Map<string, Remote>();
 
-  /** `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something. `wait`: ms after the first catalog that could not be read. */
+  /**
+   * `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something, null if it has never opened its way for
+   * questions. `wait`: ms after the first catalog that could not be read. `forget`: another database has this name from now on.
+   */
   constructor(private readonly ask: (run: string, question: Question) => Promise<Answer | null> | null, private readonly add: (event: { t: 'catalog' } & Catalog, run: string, from: string) => void,
-    private readonly isThere: (process: string) => boolean = () => true, private readonly wait = 5_000) {}
+    private readonly isThere: (process: string) => boolean | null = () => true, private readonly wait = 5_000,
+    private readonly forget: (run: string, db: string) => void = () => {}) {}
 
   /** Asks for the catalog, again after every change of the tables, and until it has one. Nobody waits for it here: the events that came with this one must go on. */
   told(event: DatabaseEvent, run: string, from: string): void {
@@ -37,10 +42,23 @@ export class RemoteDatabases {
     if (!database) {
       for (const [other, its] of this.databases) if (!this.isUsed(its)) this.databases.delete(other);
       const send: Send = (sql, params, keep) => this.rows(run, { do: 'ask', db: event.db, sql, params, keep });
-      this.databases.set(id, database = { run, event, from, processes: new Set(), send, questions: null, reading: null, next: null, wait: null, again: undefined });
+      this.databases.set(id, database = { run, event, from, file: null, processes: new Map(), send, questions: null, reading: null, next: null, wait: null, again: undefined });
     }
     Object.assign(database, { event, from, wait: this.wait });
-    database.processes.add(from);
+    database.processes.set(from, Date.now());
+    this.renew(database).catch(() => {});
+  }
+
+  /**
+   * To be called before the events under this name are added. In Node a file that was made anew is a database with a new name. Here it keeps the name, and the process may not notice:
+   * on Linux it can have the number of the old one. What the app sent in the few ms around that may still go to the wrong one of the two.
+   */
+  used(run: string, db: string): void {
+    const database = this.databases.get(idOf(run, db));
+    if (!database) return;
+    const hasGivenUp = database.wait !== null && !database.reading && !database.again;                          // no process was there, but now one says something
+    if (!this.rebind(database) && !hasGivenUp) return;
+    database.wait = this.wait;
     this.renew(database).catch(() => {});
   }
 
@@ -67,8 +85,18 @@ export class RemoteDatabases {
     return database.questions!.cell(textsOnly(database.send), cell);
   }
 
+  /** A process that has told of a database and cannot be asked some time later has ended before it could, and nobody will tell us. */
   private isUsed({ processes }: Remote): boolean {
-    return [...processes].some(this.isThere);
+    return [...processes].some(([process, told]) => this.isThere(process) ?? Date.now() - told < ARRIVAL);
+  }
+
+  /** Binds the name to the file that is there now. True: that is another one than before, and the catalog of the old one is forgotten. While there is no file, nothing is. */
+  private rebind(database: Remote): boolean {
+    const { run, event, file } = database, now = event.dialect === 'sqlite' ? fileOf(event.file ?? '')?.id : undefined;
+    if (!now || now === file) return false;
+    database.file = now;
+    if (file) this.forget(run, event.db);
+    return file !== null;
   }
 
   private databaseOf(run: string, db: string): Remote {
@@ -86,17 +114,23 @@ export class RemoteDatabases {
     });
   }
 
-  /** Nothing of a database can be shown before its catalog is here, so what was told is tried again until it works. */
+  /**
+   * Nothing of a database can be shown before its catalog is here, so what was told is tried again until it works, in the end once a minute. A pooler that has no connection left is
+   * not spared here: that limit (`PATIENCE` in reader.ts) belongs to the process that opens the connections.
+   */
   private async attempt(database: Remote): Promise<void> {
     const { run, event, wait } = database;
     clearTimeout(database.again);
-    database.wait = null;                                    // it is set again when more is told from now on: that gets a catalog of its own
+    Object.assign(database, { again: undefined, wait: null });                       // `wait` is set again when more is told from now on: that gets a catalog of its own
+    this.rebind(database);                                   // what still waits for a catalog must not be read with that of another file
     try {
       await this.readCatalog(database);
     } catch (error) {
+      this.used(run, event.db);                              // if the file was replaced in the meantime, it is read again at once
       if (wait !== null && database.wait === null && (error as { code?: unknown }).code !== NO_WAY) {
         database.wait = Math.min(wait * 2, LONGEST);
         database.again = setTimeout(() => {
+          database.again = undefined;
           if (this.databases.get(idOf(run, event.db)) === database && this.isUsed(database)) this.renew(database).catch(() => {});
         }, wait).unref();
       }
@@ -148,21 +182,29 @@ const asInSqlite = (value: Stored): Value => {
  * that the app attaches, so their tables are not in the catalog.
  */
 class Sqlite implements Questions {
-  private id: string | null = null;
-
   constructor(private readonly file: string, private readonly send: Send) {}
 
   async catalog(): Promise<Omit<Catalog, 'db'>> {
     const file = fileOf(this.file);
-    if (!file) throw new Error('The file of the database is gone');
-    this.id = file.id;
-    return catalogWith(file.id, path.basename(file.path), ['main'], await this.answers(columnsIn('main', 'main')));
+    if (!file) throw fileGone();
+    const columns = await this.answers(columnsIn('main', 'main'));
+    this.expect(file.id);
+    return catalogWith(file.id, path.basename(file.path), ['main'], columns);
   }
 
   async cell(_ask: Ask, cell: Cell): Promise<string | null | undefined> {
     if (cell.schema !== 'main') throw new Error(`no such table: ${cell.schema}.${cell.table}`);                // a process of Node has attached it
-    if (fileOf(this.file)?.id !== this.id) throw new Error('Another file has taken the place of the one that the app has open');
-    return this.answers(cellIn('main', cell));
+    this.expect(cell.db);                                    // not the file of our catalog: that may be a newer one than the card is about
+    const value = await this.answers(cellIn('main', cell));
+    this.expect(cell.db);
+    return value;
+  }
+
+  /** To be called before the questions and after them: the process opens the file only when it gets one. */
+  private expect(id: string): void {
+    const file = fileOf(this.file);
+    if (!file) throw fileGone();
+    if (file.id !== id) throw fileReplaced();
   }
 
   private answers<T>(steps: Steps<T>): Promise<T> {

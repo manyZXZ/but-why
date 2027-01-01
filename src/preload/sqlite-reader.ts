@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
-import { catalogWith, cellIn, columnsIn, drive, fileOf, patiently, type File, type Value } from '../questions/sqlite.js';
+import { catalogWith, cellIn, columnsIn, drive, fileGone, fileOf, fileReplaced, patiently, type File, type Value } from '../questions/sqlite.js';
 import type { Catalog, CatalogColumn, Cell } from '../shared/protocol.js';
 import { systemTexts } from '../shared/text.js';
 import { runWithCall } from './context.js';
@@ -84,9 +84,9 @@ class FilePlace {
     const file = schema === 'main' ? this.file.path : this.attached.get(schema);
     if (!file) throw Object.assign(new Error(`no such table: ${schema}`), { code: '42P01' });
     const now = statSync(file, { bigint: true, throwIfNoEntry: false });
-    if (!now) throw Object.assign(new Error('The file of the database is gone'), { code: '3D000' });
+    if (!now) throw fileGone();
     // Only on Windows an open file cannot be replaced.
-    if (schema === 'main' && now.ino !== this.file.ino) throw new Error('Another file has taken the place of the one that the app has open');
+    if (schema === 'main' && now.ino !== this.file.ino) throw fileReplaced();
     return asTool(() => {
       const { nativeBinding } = this.options;
       const own = new this.Class(file, { readonly: true, fileMustExist: true, timeout: 0, ...(nativeBinding !== undefined && { nativeBinding }) });
