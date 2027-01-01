@@ -1,12 +1,10 @@
 // Virtual environments for the tests and the example apps in Python. They lie beside the npm packages of scripts/fixture.mjs.
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-
-const cache = path.join(realpathSync.native(os.tmpdir()), 'but-why-fixtures');
+import { cache, locked } from './fixture.mjs';
 
 /** Starlette and Werkzeug are named because the tool works on them. Everything else that these need is what pip finds. */
 export const sets = {
@@ -20,33 +18,6 @@ export const sets = {
 const run = (program, args) => promisify(execFile)(program, args, { maxBuffer: 1 << 26, env: { ...process.env, PYTHONPATH: '', PYTHONHOME: '' } }).catch((error) => {
   throw new Error(`${program} ${args.join(' ')} failed:\n${error.stdout ?? ''}${error.stderr ?? error.message}`);
 });
-
-const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
-/** Runs `work` while this process alone holds the folder. Test files run at the same time, and a lock of a dead process is taken over. */
-async function locked(folder, work) {
-  const lock = `${folder}.lock`, owner = path.join(lock, 'pid'), end = Date.now() + 10 * 60_000;
-  while (!await mkdir(lock).then(() => true, (error) => { if (error.code !== 'EEXIST') throw error; })) {
-    const pid = Number(await readFile(owner, 'utf8').catch(() => 0));
-    const age = Date.now() - await stat(lock).then(({ mtimeMs }) => mtimeMs, () => Date.now());
-    if (pid ? !alive(pid) : age > 10_000) await rm(lock, { recursive: true, force: true });
-    else if (Date.now() > end) throw new Error(`Gave up waiting for ${lock}`);
-    else await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  try {
-    await writeFile(owner, String(process.pid));
-    return await work();
-  } finally {
-    await rm(lock, { recursive: true, force: true, maxRetries: 5 });
-  }
-}
 
 /** The interpreter of a virtual environment with the packages of `set`, made by this Python program if it is not there yet. */
 export async function environment(set, program) {
