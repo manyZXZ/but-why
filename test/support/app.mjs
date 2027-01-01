@@ -90,7 +90,7 @@ export async function startApp(command, { cwd = process.cwd(), env = {}, port } 
   };
   try {
     await until(async () => {
-      if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}`);
+      if (hasEnded(child)) throw new Error(`The app ended with ${child.exitCode ?? child.signalCode}`);
       return answers();
     }, 'the app', allowed(60_000));
   } catch (error) {

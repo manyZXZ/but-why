@@ -284,7 +284,7 @@ for (const { name, python, skip } of pythons) {
   });
 
   test(`PyMySQL sends the same for the text of the collector as for the text of the app (${name})`, { skip }, async () => {
-    const results = run(await environment('mysql', { old: python === BUT_WHY_PYTHON_OLD }), `dialect = 'mysql'\n${DRIVERS}`, SENT);
+    const results = run(await environment('flask-mysql', { old: python === BUT_WHY_PYTHON_OLD }), `dialect = 'mysql'\n${DRIVERS}`, SENT);
     for (const [i, [text, mine, theirs]] of results.entries()) assert.equal(mine, theirs, `${SENT[i][0]} -> ${text}`);
   });
 

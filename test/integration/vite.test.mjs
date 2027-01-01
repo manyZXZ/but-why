@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import { chromium } from 'playwright';
 import { installSets, makeFixture } from '../../scripts/fixture.mjs';
 import { nodeBinary } from '../../scripts/with-node.mjs';
-import { stopTree, until } from '../support/app.mjs';
+import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { startInTerminal } from '../support/console.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
 import { noPython, python } from '../support/python.mjs';
@@ -87,7 +87,7 @@ async function project(t, server, node = process.execPath) {
     child.stderr.setEncoding('utf8').on('data', (part) => { terminal.err += part; });
     const withOutput = (error) => { throw new Error(`${error.message}:\n${terminal.out}${terminal.err}`); };
     terminal.says = (text, times = 1, from = () => terminal.out) => until(() => {
-      if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}`);
+      if (hasEnded(child)) throw new Error(`It ended with ${child.exitCode ?? child.signalCode}`);
       return from().split(text).length > times;
     }, `"${text}"`, allowed(60_000)).catch(withOutput);
     /** What the tool itself wrote, and what the app did. */

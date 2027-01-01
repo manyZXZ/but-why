@@ -10,7 +10,7 @@ import Database from 'better-sqlite3';
 import pg from 'pg';
 import { chromium } from 'playwright';
 import { sets } from '../../scripts/python.mjs';
-import { stopTree, until } from '../support/app.mjs';
+import { hasEnded, stopTree, until } from '../support/app.mjs';
 import { startInTerminal, touch } from '../support/console.mjs';
 import { noMysql, startMysql } from '../support/mysql.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
@@ -124,7 +124,7 @@ async function start(t, name) {
   child.stderr.setEncoding('utf8').on('data', (part) => { said.err += part; });
   const answers = () => fetch(url, { headers: { accept: 'text/html' } }).then((response) => response.ok, () => false);
   const wait = (condition, what) => until(() => {
-    if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}`);
+    if (hasEnded(child)) throw new Error(`It ended with ${child.exitCode ?? child.signalCode}`);
     return condition();
   }, what, allowed(60_000)).catch((error) => { throw new Error(`${name}: ${error.message}\n${said.out}\n${said.err}`); });
   await wait(answers, 'the first page');
