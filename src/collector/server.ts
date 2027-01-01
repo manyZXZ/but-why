@@ -9,6 +9,7 @@ import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
 import { isInPage } from '../shared/supabase.js';
 import { texts } from '../shared/text.js';
+import { unpacked } from '../shared/value.js';
 import { answerAi, answerPage } from './api.js';
 import { tablesOf } from './cells.js';
 import type { AiQuestion } from './evidence.js';
@@ -154,6 +155,8 @@ export async function startCollector(): Promise<Collector> {
   const take = async (text: string, run: string, rootHeader: string, from: string, mark: string): Promise<void> => {
     const events = JSON.parse(text) as AppEvent[], root = decodeURIComponent(rootHeader);
     if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
+    // In place, so that nothing holds on to the raw values.
+    for (const [i, event] of events.entries()) if (event?.t === 'sql' && event.packed) events[i] = unpacked(event);
     if (root) roots.set(run, root);
     for (const event of events) if (event.t === 'watching') hear(run, event.name, event.known);
     notice(run, root, events);

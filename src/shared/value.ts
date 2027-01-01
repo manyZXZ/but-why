@@ -1,5 +1,5 @@
 import { namesOn } from './docs.js';
-import type { LeftOut, ObjectsEvent, Scalar, SqlEvent, Stored } from './protocol.js';
+import type { LeftOut, ObjectsEvent, Packed, Scalar, SqlEvent, Stored } from './protocol.js';
 
 /** An object that carries the value on screen: found by the page, read by the collector. */
 export interface Evidence { from: 'json' | 'react'; requestId: string | null;
@@ -222,6 +222,29 @@ export function withSecrets<T extends SqlEvent | ObjectsEvent>(event: T): T {
     row[i] = OMITTED;
   }
   return { ...event, params, ...secrets.told(event.truncated) };
+}
+
+/**
+ * For the event of a process that does not know this rule: what it leaves out came as it was. Here it goes through `leftOut` and `withSecrets`
+ * as in a Node app, before the history takes the event. A value in a shape that cannot be read is left out all the same.
+ */
+export function unpacked(event: SqlEvent): SqlEvent {
+  const { packed: _, ...rest } = event;
+  let names: string[][] | undefined, isCut = false;
+  const read = (value: Stored, namesOf: () => (string | null | undefined)[]): Stored => {
+    if (typeof value !== 'object' || value === null) return value;
+    const { was, hex, cut } = value as Extract<Packed, object>;
+    if (cut) isCut ||= namesOf().some((name) => name && isSecretName(`${name}[#]`));
+    if (typeof hex === 'string' && /^(?:[\da-f]{2})*$/i.test(hex)) return leftOut(Buffer.from(hex, 'hex'));
+    return was === undefined ? OMITTED : leftOut(was);
+  };
+  const params = rest.params.map((param, i) => read(param, () => (names ??= namesOfParams(rest))[i] ?? []));
+  const rows = rest.rows.map((row) => row.map((value, i) => read(value, () => {
+    const { name, codeName, from } = rest.fields[i] ?? {};
+    return [name, codeName, from?.column];
+  })));
+  const judged = withSecrets({ ...rest, params, rows });
+  return isCut ? { ...judged, moreSecrets: true } : judged;
 }
 
 const WORDS_OF_PRISMA = new Set(['set', 'push', 'equals', 'not', 'in', 'notIn', 'has', 'hasSome', 'hasEvery']);

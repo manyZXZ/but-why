@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { allowed } from './support/speed.mjs';
 
 process.env.TZ = 'Europe/Istanbul';                          // the page of these tests is in UTC+3
-const { isSecret, isSecretAt, isSecretPath, leftOut, namesOfParams, sameValue, Secrets, ValueIndex, withSecrets } = await import('../dist/shared/value.js');
+const { isSecret, isSecretAt, isSecretPath, leftOut, namesOfParams, sameValue, Secrets, unpacked, ValueIndex, withSecrets } = await import('../dist/shared/value.js');
 
 const languages = ['tr', 'en', 'en-US', 'en-IN', 'hi-IN', 'de', 'de-CH', 'fr', 'fr-CH', 'es', 'es-MX', 'it', 'pt-BR', 'pt-PT', 'nl', 'sv', 'nb', 'da',
   'fi', 'pl', 'cs', 'ru', 'uk', 'hu', 'ro', 'ja', 'zh-CN', 'ko', 'ar', 'ar-EG', 'fa', 'he', 'id', 'vi', 'th'];
@@ -384,4 +384,41 @@ test('an event is sent with the secrets that it leaves out, and without everythi
   assert.deepEqual(objects.secrets, ['tok-abc', 'K7P2-QX9M', 'tok-def', '4711', 'Q9X4-1111']);
   assert.deepEqual(objects.result, [{ id: 1, name: 'Ada', codes: { omitted: true }, tags: { omitted: true } }]);
   assert.deepEqual(withSecrets({ t: 'objects', args: {}, result: leftOut(['x-secret']), truncated: false }).result, { omitted: true });
+});
+
+// What a process that does not know the rule sends: the values that are left out, raw.
+const raw = { t: 'sql', text: 'select * from users', params: [], fields: [], rows: [], truncated: false, packed: true };
+const column = (name) => ({ name, codeName: null, tableId: 0, columnId: 0 });
+
+test('what a process could not judge is judged on arrival', () => {
+  const event = unpacked({ ...raw, fields: ['id', 'settings', 'password'].map(column),
+    rows: [[1, { omitted: true, was: { apiKey: 'k-12345678', theme: 'dark' } }, { omitted: true, cut: true }]] });
+  assert.deepEqual(event.rows, [[1, { omitted: true }, { omitted: true }]]);
+  assert.deepEqual(event.secrets, ['k-12345678']);
+  assert.equal(event.moreSecrets, true);                     // the cut one stands under a secret name
+  assert.equal('packed' in event, false);
+});
+
+test('bytes come as hex', () => {
+  const sent = { ...raw, text: 'select token from keys', fields: [column('token')] };
+  delete sent.packed;
+  const event = unpacked({ ...sent, packed: true, rows: [[{ omitted: true, hex: 'deadbeefdeadbeef' }]] });
+  assert.deepEqual(event, withSecrets({ ...sent, rows: [[leftOut(Buffer.from('deadbeefdeadbeef', 'hex'), 'token')]] }));   // the same as from a Node app
+  assert.ok(event.secrets.length);
+});
+
+test('a parameter that was left out is judged by the column that it is for, and a long one that did not come under the name of a secret tells that there are more', () => {
+  const update = { ...raw, text: 'update users set settings = $1, recovery_codes = $2 where id = $3' };
+  const event = unpacked({ ...update, params: [{ omitted: true, was: '{"apiKey":"k-12345678"}' }, { omitted: true, was: ['K7P2-QX9M'] }, 'u1'] });
+  assert.deepEqual([event.params, event.secrets, 'moreSecrets' in event], [[{ omitted: true }, { omitted: true }, 'u1'], ['k-12345678', 'K7P2-QX9M'], false]);
+  assert.equal(unpacked({ ...update, params: [1, { omitted: true, cut: true }, 'u1'] }).moreSecrets, true);
+  assert.equal('moreSecrets' in unpacked({ ...update, params: [{ omitted: true, cut: true }, 1, 'u1'], fields: [column('bio')], rows: [[{ omitted: true, cut: true }]] }), false);
+});
+
+test('a value that came in a shape that cannot be read is left out, and nothing of it stays', () => {
+  const odd = [{ omitted: true }, { omitted: true, was: null }, { omitted: true, hex: 'no hex k-12345678' }, { omitted: true, hex: 'abc' }, { omitted: true, hex: 7 },
+    { omitted: true, hex: null }, { password: 'k-12345678' }, ['k-12345678']];
+  const event = unpacked({ ...raw, params: odd, fields: odd.map(() => column('password')), rows: [[...odd]] });
+  const left = odd.map(() => ({ omitted: true }));
+  assert.deepEqual([event.params, event.rows, event.secrets], [left, [left], undefined]);
 });

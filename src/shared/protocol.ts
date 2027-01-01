@@ -4,6 +4,9 @@ export type Scalar = string | number | boolean | null;     // dates are ISO text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 /** What the code makes of the number in the database: flag: `true` of 1. The others: the date that is so long after 1970. */
 export type ValueForm = 'flag' | 'seconds' | 'ms';
+/** A value that the history does not take, as it was: the collector takes the secrets out and makes `{ omitted: true }` of it.
+ *  cut: it was longer than 100,000 characters and was not sent. */
+export type Packed = Scalar | { omitted: true; was?: unknown; hex?: string; cut?: true };
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
@@ -56,6 +59,7 @@ export interface ColumnName { schema: string | null; table: string; column: stri
 export interface LeftOut { secrets?: string[]; moreSecrets?: true }
 export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
+  packed?: true;                                             // `params` and `rows` have `Packed` values: the process could not take the secrets out itself
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
   warned?: true;                                             // MySQL warns, as when it puts another value in the place of one that does not fit, because of IGNORE

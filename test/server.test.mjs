@@ -9,6 +9,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import { startCollector } from '../dist/collector/server.js';
 import { DRIVERS } from '../dist/preload/transform.js';
 import { stopTree, until } from './support/app.mjs';
@@ -155,6 +156,38 @@ test('events are in the history once they are answered, with the run and the roo
   assert.deepEqual(collector.store.writes(cell()).map(({ stored }) => stored), ['20']);
   assert.equal(collector.store.request('r1').run, 'run-1');
   assert.deepEqual([collector.root('run-1'), collector.root('run-2')], ['C:/işler/shop app', null]);
+});
+
+test('a process that cannot judge what it leaves out sends it raw: the collector takes the secrets out, and keeps nothing else of it', async (t) => {
+  const collector = await start(t), secret = 'k-12345678', raw = { omitted: true, was: { apiKey: secret, theme: 'dark' } };
+  const settings = column('settings', 'jsonb', 4), field = ({ column: name, columnId }) => ({ name, codeName: null, tableId: 20_000, columnId });
+  const read = { ...write(0), text: 'select id, coins, settings from users where id = $1', params: ['u1'], fields: [catalog.columns[0], catalog.columns[1], settings].map(field),
+    rows: [['u1', 20, raw]], packed: true };
+  const saved = { ...write(0), text: 'update users set settings = $1 where id = $2', params: [raw, 'u1'], packed: true, at: 2 };
+  const events = [{ ...catalog, columns: [...catalog.columns, settings] }, { t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }, read, saved,
+    { t: 'response', id: 'r1', status: 200, at: 3 }, { t: 'initiator', tab: 'tab', requestId: 'r1', clickId: 'c1', label: 'Buy' }];
+  assert.equal((await collector.call('/events', { body: events, headers: { 'x-but-why-root': encodeURIComponent('C:/shop') } })).status, 200);
+
+  await collector.call('/api/page', { body: [events.at(-1)] });          // as the script in the page does, for `/ai`
+  const answers = [await lastLine(collector)];
+  for (const text of ['20', secret, 'dark', 'nowhere']) {
+    answers.push(await (await collector.call('/api/card', { body: { requestIds: ['r1'], shown: { text }, lang: 'en' } })).text());
+  }
+  for (const about of ['value', 'action']) {
+    const answer = await (await collector.call('/ai', { body: { about, folder: 'C:/shop', count: 5, lang: 'en' } })).text();
+    assert.ok(JSON.parse(answer).found.length, `${about}: ${answer}`);
+    answers.push(answer);
+  }
+  assert.ok(answers.every((answer) => answer && !answer.includes(secret)), answers.join('\n'));
+  assert.ok(collector.store.reads(['r1']).length && collector.store.writes(cell('settings')).length, 'the query and the write are in the history');
+
+  // The list of the secrets is kept on purpose, it hides them on the card. Everything else that the store holds is without them.
+  assert.deepEqual(collector.store.secrets(['r1']), [secret]);
+  const request = collector.store.requests.get('r1');
+  request.secrets.clear();
+  request.leftOut.clear();
+  const kept = inspect(collector.store, { depth: Infinity, maxArrayLength: Infinity, maxStringLength: Infinity, breakLength: Infinity });
+  assert.deepEqual([kept.includes(secret), kept.includes('theme')], [false, false]);
 });
 
 test('a body that cannot be read is refused, and the next one is taken', async (t) => {
