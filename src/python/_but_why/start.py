@@ -10,6 +10,8 @@ PARTS: list[tuple[str, str | None, str | None]] = [
     ('site', None, None),                                    # a file that was saved before it is loaded counts as the one that runs
     ('asking', None, None),                                  # before `link`: Python runs the steps before a fork in reverse order, and the link has to stop first
     ('link', 'start', None),
+    ('frameworks', 'flask', 'flask'),
+    ('frameworks', 'debugger', 'werkzeug.debug'),
     ('sqlite', 'watch', 'sqlite3'),
 ]
 
