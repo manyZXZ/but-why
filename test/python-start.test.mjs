@@ -118,6 +118,18 @@ if __name__ == '__main__':
     for (const pid of pids('ran')) assert.equal(pids('loaded').filter((one) => one === pid).length, 1, lines.join('\n'));
   });
 
+  test('the link stops before the lines of `asking` when the process is copied, and the clock of `site` starts with the process', async () => {
+    const tool = await withPart('link', "import sys\ndef start(): print([name in sys.modules for name in ('_but_why.site', '_but_why.asking')])");
+    assert.deepEqual(await run(path.join(folder({ 'app.py': '' }), 'app.py'), { old, tool }), { out: '[True, True]\n', err: '' });
+  });
+
+  test('a part of the tool that is not there turns it off', async () => {
+    const tool = await withPart('link', '');
+    await rm(path.join(tool, '_but_why', 'link.py'));
+    const script = path.join(folder({ 'app.py': "import sys\nprint(sys.modules['_but_why.guard'].is_on())" }), 'app.py');
+    assert.deepEqual(await run(script, { old, tool }), { out: 'False\n', err: '' });
+  });
+
   test('a part of the tool that fails turns it off, and the app runs as without it', async () => {
     const script = path.join(folder({ 'app.py': "import sys\nprint(sys.modules['_but_why.guard'].is_on())" }), 'app.py');
     for (const [text, on] of [['def start(): pass', 'True'], ["def start(): raise ValueError('x')", 'False'], ['import not_there', 'False'], ['def start(:', 'False']])

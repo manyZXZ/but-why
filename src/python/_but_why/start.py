@@ -5,21 +5,19 @@ from .guard import quietly
 from .hooks import when_loaded
 
 # The parts of the tool: the module, the step in it that begins its work, and the library of the app that it waits for. Then the step
-# gets the module of that library. None: it begins at once.
-PARTS: list[tuple[str, str, str | None]] = [
+# gets the module of that library. No library: it begins at once. No step: the module is only loaded.
+PARTS: list[tuple[str, str | None, str | None]] = [
+    ('site', None, None),                                    # a file that was saved before it is loaded counts as the one that runs
+    ('asking', None, None),                                  # before `link`: Python runs the steps before a fork in reverse order, and the link has to stop first
     ('link', 'start', None),
+    ('sqlite', 'watch', 'sqlite3'),
 ]
 
 
-def _begin(part: str, step: str, *library) -> None:
-    name = f'{__package__}.{part}'
-    try:
-        module = import_module(name)
-    except ModuleNotFoundError as error:
-        if error.name != name:
-            raise
-        return                                               # this part is not written yet
-    getattr(module, step)(*library)
+def _begin(part: str, step: str | None, *library) -> None:
+    module = import_module(f'{__package__}.{part}')
+    if step:
+        getattr(module, step)(*library)
 
 
 for _part, _step, _library in PARTS:
