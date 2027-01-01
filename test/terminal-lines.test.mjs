@@ -230,6 +230,11 @@ test('switching off takes back only what was still to be said of Python, and it 
   }
 });
 
+test('a process of Python that has switched itself off: the command says why, because Python writes nothing itself', (t) => {
+  assert.deepEqual(pythonTerminal(t, { python: ['flask'] }, 'switched off: ValueError in link.py:4 (no)', 60), ['will watch: Flask', 'switched off, your app goes on without it (ValueError in link.py:4)']);
+  assert.deepEqual(pythonTerminal(t, { lang: 'tr' }, 'switched off: an error\u001b[2J (no)', 60), ['kendini kapattı, uygulaman onsuz sürüyor (an error?[2J)']);
+});
+
 test('in a Python project no server is said without Node, and no library once something of Python was heard', (t) => {
   const noServer = 'I have not seen a Python server yet. If your app runs already, start it with its dev command, with Python 3.11 or newer, outside of a container, and without -I, -E or -S';
   const noLibrary = 'I have not seen your app use a database library that I watch yet: sqlite3, psycopg, psycopg2, PyMySQL or mysqlclient';
