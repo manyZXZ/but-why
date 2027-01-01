@@ -9,3 +9,4 @@ for (let n = 0; n < 1_000; n++) await ask(n);
 const ms = performance.now() - start;
 await pool.end();
 process.stdout.write(JSON.stringify(ms));
+process.stdin.resume();                                      // stays until the test has all events: a process that ends leaves out the oldest reads that still wait

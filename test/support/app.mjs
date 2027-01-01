@@ -119,13 +119,15 @@ export async function startApp(command, { cwd = process.cwd(), env = {}, port } 
   };
 }
 
-/** Runs a script, by its path from test/fixtures/, and returns the JSON it prints, with the tool or without it. The tool's events go into `events`. */
-export async function runScript(file, { watch = false, env = {}, events = [] } = {}) {
+/** Runs a script, by its path from test/fixtures/, and returns the JSON it prints, with the tool or without it. The tool's events go into `events`.
+ * A script that reads its input to the end stays until `enough()` is true. */
+export async function runScript(file, { watch = false, env = {}, events = [], enough = () => true } = {}) {
   const receiver = watch ? await startReceiver(events) : null;
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [path.resolve(fixtures, file)],
+    const script = promisify(execFile)(process.execPath, [path.resolve(fixtures, file)],
       { env: { ...process.env, ...(receiver ? watchedEnv(receiver, process.cwd()) : {}), ...env }, maxBuffer: 1 << 28 });
-    return JSON.parse(stdout);
+    until(enough).catch(() => {}).then(() => script.child.stdin.end());
+    return JSON.parse((await script).stdout);
   } finally {
     await receiver?.stop();
   }
