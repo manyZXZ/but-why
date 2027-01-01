@@ -416,9 +416,20 @@ test('a parameter that was left out is judged by the column that it is for, and 
 });
 
 test('a value that came in a shape that cannot be read is left out, and nothing of it stays', () => {
-  const odd = [{ omitted: true }, { omitted: true, was: null }, { omitted: true, hex: 'no hex k-12345678' }, { omitted: true, hex: 'abc' }, { omitted: true, hex: 7 },
+  const unreadable = [{ omitted: true }, { omitted: true, hex: 'zz' }, { omitted: true, hex: 'no hex k-12345678' }, { omitted: true, hex: 'abc' }, { omitted: true, hex: 7 },
     { omitted: true, hex: null }, { password: 'k-12345678' }, ['k-12345678']];
+  const odd = [...unreadable, { omitted: true, was: null }];
   const event = unpacked({ ...raw, params: odd, fields: odd.map(() => column('password')), rows: [[...odd]] });
   const left = odd.map(() => ({ omitted: true }));
   assert.deepEqual([event.params, event.rows, event.secrets], [left, [left], undefined]);
+
+  // Nobody knows what such a value was. Under the name of a secret it may have been one, so a text that nobody knows may be it.
+  const told = (name, value) => [
+    unpacked({ ...raw, fields: [column(name)], rows: [[value]] }),
+    unpacked({ ...raw, text: `update users set ${name} = $1 where id = $2`, params: [value, 'u1'] }),
+  ].map(({ moreSecrets = false }) => moreSecrets);
+  for (const value of unreadable) {
+    assert.deepEqual([told('recovery_code', value), told('bio', value)], [[true, true], [false, false]], JSON.stringify(value));
+  }
+  assert.deepEqual(told('recovery_code', { omitted: true, was: null }), [false, false], 'there was nothing');
 });

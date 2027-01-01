@@ -173,6 +173,7 @@ test('a process that cannot judge what it leaves out sends it raw: the collector
   for (const text of ['20', secret, 'dark', 'nowhere']) {
     answers.push(await (await collector.call('/api/card', { body: { requestIds: ['r1'], shown: { text }, lang: 'en' } })).text());
   }
+  assert.equal(JSON.parse(answers[1]).read?.cell.column, 'coins', answers[1]);          // the card of `20` found its cell
   for (const about of ['value', 'action']) {
     const answer = await (await collector.call('/ai', { body: { about, folder: 'C:/shop', count: 5, lang: 'en' } })).text();
     assert.ok(JSON.parse(answer).found.length, `${about}: ${answer}`);

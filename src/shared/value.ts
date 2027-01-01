@@ -224,27 +224,22 @@ export function withSecrets<T extends SqlEvent | ObjectsEvent>(event: T): T {
   return { ...event, params, ...secrets.told(event.truncated) };
 }
 
+/** Stands for a value that nobody can judge. To `Secrets` it is an object of a class: under the name of a secret there are then more of them. In a list, to take the name as one. */
+const UNKNOWN = [new (class Unknown {})()];
+
 /**
  * For the event of a process that does not know this rule: what it leaves out came as it was. Here it goes through `leftOut` and `withSecrets`
- * as in a Node app, before the history takes the event. A value in a shape that cannot be read is left out all the same.
+ * as in a Node app, before the history takes the event. A value that was not sent, or came in a shape that cannot be read, may be a secret.
  */
 export function unpacked(event: SqlEvent): SqlEvent {
   const { packed: _, ...rest } = event;
-  let names: string[][] | undefined, isCut = false;
-  const read = (value: Stored, namesOf: () => (string | null | undefined)[]): Stored => {
+  const read = (value: Stored): Stored => {
     if (typeof value !== 'object' || value === null) return value;
     const { was, hex, cut } = value as Extract<Packed, object>;
-    if (cut) isCut ||= namesOf().some((name) => name && isSecretName(`${name}[#]`));
-    if (typeof hex === 'string' && /^(?:[\da-f]{2})*$/i.test(hex)) return leftOut(Buffer.from(hex, 'hex'));
-    return was === undefined ? OMITTED : leftOut(was);
+    if (!cut && typeof hex === 'string' && /^(?:[\da-f]{2})*$/i.test(hex)) return leftOut(Buffer.from(hex, 'hex'));
+    return leftOut(cut || was === undefined ? UNKNOWN : was);
   };
-  const params = rest.params.map((param, i) => read(param, () => (names ??= namesOfParams(rest))[i] ?? []));
-  const rows = rest.rows.map((row) => row.map((value, i) => read(value, () => {
-    const { name, codeName, from } = rest.fields[i] ?? {};
-    return [name, codeName, from?.column];
-  })));
-  const judged = withSecrets({ ...rest, params, rows });
-  return isCut ? { ...judged, moreSecrets: true } : judged;
+  return withSecrets({ ...rest, params: rest.params.map(read), rows: rest.rows.map((row) => row.map(read)) });
 }
 
 const WORDS_OF_PRISMA = new Set(['set', 'push', 'equals', 'not', 'in', 'notIn', 'has', 'hasSome', 'hasEvery']);
