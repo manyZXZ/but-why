@@ -706,6 +706,24 @@ run(wsgi.watched), run(asgi.watched)
   assert.deepEqual(told, [null, stack, null, stack]);
 });
 
+each('the frames that the tool takes out of the sight of warnings are still its own, whatever file they come from', async (program) => {
+  const code = `import os
+import sys
+import driver
+from _but_why.wsgi import passed_over
+def view(): driver.execute('select 1 from parts')  # view
+def made_in(name, folder=os.path.dirname(sys.modules['_but_why'].__file__)):
+    names = {}
+    exec(compile('def watched(step): return step()', os.path.join(folder, name), 'exec'), names)
+    return passed_over(names['watched'])
+for name in ('wsgi.py', 'asgi.py', 'frameworks.py', 'django_.py', 'sqlite.py', 'one_more.py'):
+    made_in(name)(view)  # server
+`;
+  const told = (await run(program, { 'app.py': code })).map(({ stack }) => stack?.map(({ line }) => line) ?? null);
+  const view = [lineOf(code, 'view')], all = [...view, lineOf(code, 'server')];
+  assert.deepEqual(told, [view, view, all, all, all, all], 'a request begins in the first two');
+});
+
 each('what came back from a call is no text that the function sends: a query for each row is not written in the loop', async (program) => {
   const code = `from driver import execute
 import db

@@ -45,6 +45,8 @@ IN_PACKAGE = re.compile(r'[\\/](?:site|dist)-packages[\\/]')
 # it did not lead to the query. The two files of the tool call the app for each request.
 BEGINNINGS = {os.path.normcase(os.path.join(os.path.dirname(os.__file__), 'asyncio', name)) for name in ('events.py', 'runners.py')} \
     | {os.path.normcase(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)) for name in ('asgi.py', 'wsgi.py')}
+# `passed_over` in wsgi.py gives the code of the tool such a name, for the sake of Python's warnings. In here it counts as the file that it comes from.
+RENAMED = re.compile(r'<but_why/(\w+\.py), passed over like importlib\._bootstrap>')
 
 # What a frame is, when it is no code of the app. Behind a library a call can be anything, the next step of a middleware for example.
 # Or where a piece of work begins: the walk ends there.
@@ -205,6 +207,9 @@ def _file_of(name):
 
 
 def _read_name(name):
+    renamed = RENAMED.fullmatch(name)
+    if renamed:
+        name = os.path.join(os.path.dirname(os.path.abspath(__file__)), renamed[1])
     if not os.path.isabs(name):
         return PASSED                                        # code that was made while the app runs, or that is a part of Python
     path = os.path.abspath(name)
