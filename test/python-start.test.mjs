@@ -118,9 +118,15 @@ if __name__ == '__main__':
     for (const pid of pids('ran')) assert.equal(pids('loaded').filter((one) => one === pid).length, 1, lines.join('\n'));
   });
 
-  test('the link stops before the lines of `asking` when the process is copied, and the clock of `site` starts with the process', async () => {
+  test('`site` and `asking` are loaded before the link starts', async () => {
     const tool = await withPart('link', "import sys\ndef start(): print([name in sys.modules for name in ('_but_why.site', '_but_why.asking')])");
     assert.deepEqual(await run(path.join(folder({ 'app.py': '' }), 'app.py'), { old, tool }), { out: '[True, True]\n', err: '' });
+  });
+
+  test('the link is loaded first, so that it can tell of a part that fails while it is loaded', async () => {
+    const tool = await withPart('link', 'from . import guard\nguard.when_off(print)\ndef start(): pass');
+    writeFileSync(path.join(tool, '_but_why', 'site.py'), "raise ValueError('hunter2')");
+    assert.deepEqual(await run(path.join(folder({ 'app.py': '' }), 'app.py'), { old, tool }), { out: 'ValueError in site.py:1\n', err: '' });
   });
 
   test('a part of the tool that is not there turns it off', async () => {

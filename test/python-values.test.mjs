@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { stored } from '../dist/preload/pg.js';
 import { unpacked, withSecrets } from '../dist/shared/value.js';
 
-const pythons = [process.env.BUT_WHY_PYTHON ?? 'python', process.env.BUT_WHY_PYTHON_OLD].filter(Boolean);
+const { BUT_WHY_PYTHON, BUT_WHY_PYTHON_OLD } = process.env;
+const pythons = [['the newest Python', BUT_WHY_PYTHON, 'BUT_WHY_PYTHON'], ['the oldest Python', BUT_WHY_PYTHON_OLD, 'BUT_WHY_PYTHON_OLD']]
+  .map(([name, python, variable]) => ({ name, python, skip: python ? false : `no Python: set ${variable} to its program` }));
 const HARNESS = `
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -104,13 +106,13 @@ for label, make in shapes.items():
 print(json.dumps(results))
 `;
 
-for (const python of pythons) {
-  test(`a value is cut when its JSON is longer than 100,000 letters and not before (${python})`, () => {
+for (const { name, python, skip } of pythons) {
+  test(`a value is cut when its JSON is longer than 100,000 letters and not before (${name})`, { skip }, () => {
     const results = JSON.parse(execFileSync(python, ['-I', '-c', SHAPES, folder], { encoding: 'utf8' }));
     for (const [label, letters] of Object.entries(results)) assert.ok(letters > 99_000 && letters <= 100_000, `${label}: ${letters}`);
   });
 
-  test(`nothing longer than 100,000 letters is sent, and nothing much shorter is cut (${python})`, () => {
+  test(`nothing longer than 100,000 letters is sent, and nothing much shorter is cut (${name})`, { skip }, () => {
     const results = packedBy(python, SIZES.map(([expression]) => expression));
     for (const [i, [expression, isCut]] of SIZES.entries()) {
       assert.equal(results[i].cut === true, isCut, expression);
@@ -118,12 +120,12 @@ for (const python of pythons) {
     }
   });
 
-  test(`values are packed for the collector (${python})`, () => {
+  test(`values are packed for the collector (${name})`, { skip }, () => {
     const results = packedBy(python, CASES.map(([expression]) => expression));
     for (const [i, [expression, wanted]] of CASES.entries()) assert.deepEqual(results[i], wanted, expression);
   });
 
-  test(`the collector makes of a packed value what a Node app makes of the same one (${python})`, () => {
+  test(`the collector makes of a packed value what a Node app makes of the same one (${name})`, { skip }, () => {
     const values = [
       ["'plain'", 'plain'], ['7', 7], ['True', true], ['None', null], ['10**16', 10n ** 16n], ["float('nan')", NaN],
       ["'hunter2secret'", 'hunter2secret'], ["'k3y' * 800", 'k3y'.repeat(800)], ["'a' * 200000", 'a'.repeat(200000)], ["b'\\x01\\x02secret'", Buffer.from('\x01\x02secret', 'latin1')],

@@ -6,8 +6,11 @@ import { isSqlWrite } from '../dist/collector/cells.js';
 import { readSql } from '../dist/collector/sql.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { unpacked } from '../dist/shared/value.js';
+import { python as environment } from './support/python.mjs';
 
-const pythons = [process.env.BUT_WHY_PYTHON ?? 'python', process.env.BUT_WHY_PYTHON_OLD].filter(Boolean);
+const { BUT_WHY_PYTHON, BUT_WHY_PYTHON_OLD } = process.env;
+const pythons = [['the newest Python', BUT_WHY_PYTHON, 'BUT_WHY_PYTHON'], ['the oldest Python', BUT_WHY_PYTHON_OLD, 'BUT_WHY_PYTHON_OLD']]
+  .map(([name, python, variable]) => ({ name, python, skip: python ? false : `no Python: set ${variable} to its program` }));
 const folder = fileURLToPath(new URL('../src/python/_but_why', import.meta.url));
 const run = (python, script, input) => JSON.parse(execFileSync(python, ['-I', '-c', `import json, sys\nsys.path.insert(0, sys.argv[1])\nimport sqltext\n${script}`, folder],
   { input: JSON.stringify(input), encoding: 'utf8' }));
@@ -178,31 +181,24 @@ const REFUSALS = [
 
 /** What PyMySQL and psycopg would send, without a server. Null: they are not installed. */
 const DRIVERS = `
-try:
+if dialect == 'mysql':
     import pymysql
+    connection = pymysql.connect(defer_connect=True)
+    connection.server_status = 0
+    sent = connection.cursor().mogrify
+else:
     from psycopg.adapt import Transformer
     from psycopg._queries import PostgresQuery
-except ImportError:
-    print('null')
-    raise SystemExit
-
-connection = pymysql.connect(defer_connect=True)
-connection.server_status = 0
-cursor = connection.cursor()
-
-def postgres(sql, params):
-    query = PostgresQuery(Transformer())
-    query.convert(sql, params)
-    return [query.query.decode(), [None if one is None else bytes(one).decode() for one in query.params or []]]
+    def sent(sql, params):
+        query = PostgresQuery(Transformer())
+        query.convert(sql, params)
+        return [query.query.decode(), [None if one is None else bytes(one).decode() for one in query.params or []]]
 
 results = []
 for sql, params in json.loads(sys.stdin.read()):
-    text, values, _ = sqltext.for_collector(sql, params, None)
-    question, ordered = sqltext.for_driver(text, values, '$')
-    mine, theirs = postgres(question, ordered or None), postgres(sql, params)
-    text, values, _ = sqltext.for_collector(sql, params, 'mysql')
-    question, ordered = sqltext.for_driver(text, values, '?')
-    results.append([text, mine[1], theirs[1], cursor.mogrify(question, ordered or None), cursor.mogrify(sql, params), postgres(sql, params)[0], sqltext.for_collector(sql, params, None)[0]])
+    text, values, _ = sqltext.for_collector(sql, params, dialect)
+    question, ordered = sqltext.for_driver(text, values, '?' if dialect else '$')
+    results.append([text, sent(question, ordered or None), sent(sql, params)])
 print(json.dumps(results))
 `;
 
@@ -228,18 +224,18 @@ for sql, params in json.loads(sys.stdin.read()):
 print(json.dumps(results))
 `;
 
-for (const python of pythons) {
-  test(`texts of queries are read for the collector and written for a driver (${python})`, () => {
+for (const { name, python, skip } of pythons) {
+  test(`texts of queries are read for the collector and written for a driver (${name})`, { skip }, () => {
     const results = run(python, CALLS, CASES.map(([call]) => call));
     for (const [i, [call, wanted]] of CASES.entries()) assert.deepEqual(results[i], wanted, JSON.stringify(call));
   });
 
-  test(`objects of the app are read without calling them, and what cannot be read has a defined answer (${python})`, () => {
+  test(`objects of the app are read without calling them, and what cannot be read has a defined answer (${name})`, { skip }, () => {
     const results = run(python, OBJECTS, null);
     assert.deepEqual(results, OBJECT_RESULTS);
   });
 
-  test(`a text that could not be converted is not read by the collector, and it is still known to write (${python})`, async () => {
+  test(`a text that could not be converted is not read by the collector, and it is still known to write (${name})`, { skip }, async () => {
     for (const dialect of [null, 'mysql']) {
       const results = run(python, CALLS, REFUSALS.map(([sql, params]) => ['for_collector', sql, params, dialect]));
       for (const [i, [text, params]] of results.entries()) {
@@ -253,7 +249,7 @@ for (const python of pythons) {
     }
   });
 
-  test(`the collector still knows the secrets of a refused text with parameters by their place (${python})`, async () => {
+  test(`the collector still knows the secrets of a refused text with parameters by their place (${name})`, { skip }, async () => {
     const columns = ['id', 'password'].map((column, i) => ({ tableId: 20_000, table: 'users', columnId: i + 1, column, primaryKey: !i }));
     for (const dialect of [null, 'mysql']) {
       const [[text, params, names]] = run(python, CALLS, [['for_collector', "update users set password = %s /* by %s, %% */ where id = %s", ['hunter2secret', 'admin', 1], dialect]]);
@@ -269,7 +265,7 @@ for (const python of pythons) {
     }
   });
 
-  test(`a message of the database does not show the value of a place that stayed in its quoted text (${python})`, async () => {
+  test(`a message of the database does not show the value of a place that stayed in its quoted text (${name})`, { skip }, async () => {
     const message = 'The password hunter2secret is too weak';
     for (const [dialect, sql, code] of [['mysql', 'update users set password = "%s" where id = %s', 'ER_SIGNAL_EXCEPTION'], [null, 'update users set password = $$%s$$ where id = %s', 'P0001']]) {
       const [[text, params]] = run(python, CALLS, [['for_collector', sql, ['hunter2secret', 1], dialect]]);
@@ -282,18 +278,21 @@ for (const python of pythons) {
     }
   });
 
-  test(`sqlite3 runs the text and the parameters of the collector as it runs those of the app (${python})`, () => {
+  test(`sqlite3 runs the text and the parameters of the collector as it runs those of the app (${name})`, { skip }, () => {
     const calls = [['select ?, ?', [1, 'x']], ['select ?2, ?1', [1, 2]], ['select :b, @a, $c, :b, \':no\'', { a: 1, b: 2, c: 'x', unused: 4 }], ["select '?', ? /* ? */", [3]]];
     for (const [i, [app, collector]] of run(python, SQLITE, calls).entries()) assert.equal(collector, app, calls[i][0]);
   });
 
-  test(`psycopg and PyMySQL send the same for the text of the collector as for the text of the app (${python})`, (t) => {
-    const results = run(python, DRIVERS, SENT);
-    if (!results) return t.skip('PyMySQL and psycopg are not installed');
-    for (const [i, [text, mine, theirs, mysqlMine, mysqlApp, postgresApp, postgres]] of results.entries()) {
+  test(`PyMySQL sends the same for the text of the collector as for the text of the app (${name})`, { skip }, async () => {
+    const results = run(await environment('mysql', { old: python === BUT_WHY_PYTHON_OLD }), `dialect = 'mysql'\n${DRIVERS}`, SENT);
+    for (const [i, [text, mine, theirs]] of results.entries()) assert.equal(mine, theirs, `${SENT[i][0]} -> ${text}`);
+  });
+
+  test(`psycopg makes the same of the text of the app as the collector gets, and sends the same values for both (${name})`, { skip }, async () => {
+    const results = run(await environment('postgres', { old: python === BUT_WHY_PYTHON_OLD }), `dialect = None\n${DRIVERS}`, SENT);
+    for (const [i, [text, [, mine], [theirText, theirs]]] of results.entries()) {
       const [sql, params] = SENT[i];
-      assert.equal(mysqlMine, mysqlApp, `mysql: ${sql} -> ${text}`);
-      assert.equal(postgres, postgresApp, `postgres: ${sql}`);
+      assert.equal(text, theirText, sql);
       if (!sql.includes('%(')) assert.deepEqual(mine, theirs, `values: ${sql} ${JSON.stringify(params)}`);
     }
   });

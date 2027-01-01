@@ -153,7 +153,7 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
 
   test('the catalog', async (t) => {
     const db = await database(t, ["create table `odd ``na.me` (id bigint unsigned primary key auto_increment, `Value` decimal(10,2) not null, half decimal(12,3) as (`Value` / 2) stored, note varchar(9) collate utf8mb4_bin, active tinyint(1), state enum('new', 'it''s, paid'), changed datetime default current_timestamp on update current_timestamp, at timestamp(3) null)",
-      'create table pairs (a int, b char(3), c varchar(5) unique, tr varchar(5) collate utf8mb4_tr_0900_ai_ci, f float, primary key (b, a))', 'create table loose (id int)', 'create view shown as select id from users',
+      'create table pairs (a int, b char(3), c varchar(5) unique, tr varchar(5) collate utf8mb4_tr_0900_ai_ci, f float, primary key (b, a))', 'create table loose (id int)', 'create table partly (id int, secret int invisible)', 'create view shown as select id from users',
       'create trigger t1 before update on pairs for each row set new.c = 1', 'create trigger t2 after delete on pairs for each row set @a = 1', 'create trigger t3 before insert on pairs for each row set new.c = 1']);
     const { columns, ...rest } = await (await start(t, db.url).then(async (app) => { await app.get('/coins'); return app; })).catalog();
     const { db: name, identity, timeZone } = rest;
@@ -169,6 +169,8 @@ describe('on a real server', { skip: noMysql, concurrency: 4 }, () => {
       [['a', 'int4', true, false, false], ['b', 'bpchar', true, true, false], ['c', 'varchar', false, true, false], ['tr', 'citext', false, false, false], ['f', 'float', false, false, false]]);
     assert.deepEqual(['users', 'pairs', 'shown', 'loose'].map((one) => columns.find((column) => column.table === one && column.schema === db.name)).map(({ view, triggered, onlyKey = false }) => [view, triggered, onlyKey]),
       [[false, 0, true], [false, 4 + 16, false], [true, 0, false], [false, 0, false]]);
+    assert.deepEqual(table('partly').map(({ column, hidden }) => [column, hidden]), [['id', undefined], ['secret', true]], 'what `select *` leaves out');
+    assert.ok(columns.every(({ table, hidden }) => table === 'partly' || hidden === undefined));
     assert.ok(columns.every(({ schema }) => schema === db.name), 'only what this user may see');
   });
 
