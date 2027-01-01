@@ -6,8 +6,9 @@ from datetime import date, datetime, time, timezone
 import django
 from django.conf import settings
 
-settings.configure(DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': os.path.join(os.environ['FOLDER'], os.environ['NAME'])}}, USE_TZ=True)
+settings.configure(DEBUG=True, DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': os.path.join(os.environ['FOLDER'], os.environ['NAME'])}}, USE_TZ=True)
 django.setup()
+settings.DEBUG = False                                       # the tool goes by the start. From here on the queries go without Django's log of them
 
 from django.db import connection, models  # noqa: E402
 

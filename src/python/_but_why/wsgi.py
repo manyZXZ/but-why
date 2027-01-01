@@ -241,7 +241,7 @@ class _Content:
     def close(self):
         if self._is_closed:
             return
-        self._is_closed = True
+        self._is_closed, self._error = True, None            # an error holds the frames of the app, and all that is in them
         try:
             if hasattr(self._content, 'close'):
                 self._run(self._content.close)

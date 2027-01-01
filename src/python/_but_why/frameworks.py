@@ -46,6 +46,3 @@ def say_loaded(name: str, **more) -> None:
         announce(f'{name} {version(name)}', **more)
     except PackageNotFoundError:
         announce(name, **more)                               # it was copied into the app
-
-
-_say_loaded = say_loaded                                     # until asgi.py and django_.py use the other name

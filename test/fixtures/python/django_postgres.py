@@ -13,7 +13,7 @@ from django.conf import settings
 from django.db import connection, models
 
 url = urlsplit(os.environ['DATABASE_URL'])
-settings.configure(USE_TZ=True, TIME_ZONE='UTC', DATABASES={'default': {
+settings.configure(DEBUG=True, USE_TZ=True, TIME_ZONE='UTC', DATABASES={'default': {
     'ENGINE': 'django.db.backends.postgresql', 'NAME': url.path[1:], 'USER': url.username, 'PASSWORD': url.password, 'HOST': url.hostname, 'PORT': url.port}})
 django.setup()
 

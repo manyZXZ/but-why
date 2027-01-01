@@ -52,6 +52,6 @@
     "debug", "debugging", "debugger", "devtools", "developer-tools",
     "ai", "ai-tools", "claude", "claude-code", "cursor", "mcp", "mcp-server",
     "database", "postgres", "mysql", "sqlite", "mongodb", "mongoose", "supabase", "drizzle", "prisma",
-    "nodejs", "react", "nextjs", "vite", "vue", "nuxt", "svelte", "sveltekit", "astro", "express", "fastify"
+    "nodejs", "python", "react", "nextjs", "vite", "vue", "nuxt", "svelte", "sveltekit", "astro", "express", "fastify"
   ]
 }

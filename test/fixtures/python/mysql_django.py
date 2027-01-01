@@ -11,7 +11,7 @@ if os.environ['DRIVER'] == 'pymysql':
 import django
 from django.conf import settings
 
-settings.configure(USE_TZ=True, DATABASES={'default': {
+settings.configure(DEBUG=True, USE_TZ=True, DATABASES={'default': {
     'ENGINE': 'django.db.backends.mysql', 'NAME': '', 'USER': 'anna', 'PASSWORD': os.environ['PASSWORD'], 'HOST': '127.0.0.1', 'PORT': int(os.environ['PORT'])}})
 django.setup()
 
