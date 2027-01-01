@@ -3,6 +3,7 @@
 // `SQL` (the file with the queries), `shop` (the file of that page), `sign` (what begins a comment in the SQL file, before a mark)
 // and, if the query of the products is not written in SQL, `byName` (what to replace in it so that they come in the order of their names).
 // `reloadsItself`: a page hears that its file was saved. `savesAtOnce`: both files of `edited` are saved before the server starts again.
+// `saved`: what the server needs after that, to start again.
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -177,6 +178,7 @@ export async function edited(shop, page) {
   await shop.edit(shop.SQL, (text) => `${shop.sign} Saved again.\n${text.replace(...shop.byName ?? ['products ORDER BY id', 'products ORDER BY name'])}`);
   const savePage = () => shop.edit(shop.shop, (text) => text.replace('<h1>Shop</h1>', '<h1>Shop again</h1>'));
   if (shop.savesAtOnce) await savePage();
+  await shop.saved?.();
   await shop.wait(() => first().then((name) => name === 'Basket', () => false), 'the new SQL');
   await page.goto(`${shop.url}/shop`, { waitUntil: 'networkidle' });
   const card = about(shop.products, 8, 'stock', { Read: `GET /api/products, ${await shop.line('READ:products')}` });

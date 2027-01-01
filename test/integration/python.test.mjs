@@ -11,7 +11,7 @@ import pg from 'pg';
 import { chromium } from 'playwright';
 import { sets } from '../../scripts/python.mjs';
 import { stopTree, until } from '../support/app.mjs';
-import { startInTerminal } from '../support/console.mjs';
+import { startInTerminal, touch } from '../support/console.mjs';
 import { noMysql, startMysql } from '../support/mysql.mjs';
 import { freePort, startPostgres } from '../support/postgres.mjs';
 import { noOldPython, noPython, python } from '../support/python.mjs';
@@ -128,9 +128,10 @@ async function start(t, name) {
     return condition();
   }, what, allowed(60_000)).catch((error) => { throw new Error(`${name}: ${error.message}\n${said.out}\n${said.err}`); });
   await wait(answers, 'the first page');
+  const saved = app.savesAtOnce && (() => wait(() => said.err.includes('Reloading...'), 'the restart').then(() => touch(child)));
 
   return {
-    ...app, name, url, child, wait, answers,
+    ...app, name, url, child, wait, answers, ...(saved && { saved }),
     ...places(folder, app.SQL, '#'), sql, users: `${ofShop}users`, products: `${ofShop}products`,
     output: () => said.out, said: () => `${said.out}\n${said.err}`, tool: () => said.err.split(/\r?\n/).filter((line) => line.startsWith('but-why: ')).map((line) => line.slice('but-why: '.length)),
   };
