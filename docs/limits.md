@@ -162,7 +162,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 - On a page drawn by Django or Jinja templates a match is weak, also when it is right. A strong one needs React, or JSON with a single record.
 - With an ORM the card names the line that made the ORM run the query. If a template runs it while it is drawn, that is the line that calls `render`.
-- Django's generic views, such as `ListView` or `UpdateView`, run their queries in Django's own code. The card then names the request, but no line.
+- Django's generic views, such as `ListView` or `UpdateView`, run their queries in Django's own code. The card then names the request, but no line. This also holds behind a middleware or a decorator of your own: a line that only hands the request on is never named. One case is left: a middleware of your app that is written as a pure ASGI callable, around a middleware of a library that queries by itself, can still be named.
 - If a function of yours runs the queries of others, as in `run("select ...")`, the card names the line that asked. It can take the line of the function if the same query stands there too, or if the function adds its own text to it or puts it together.
 - At most three calls are shown.
 - A query in a thread that your app has started itself counts as outside a request. The card can show its line, but not the request or the click.
