@@ -1,0 +1,339 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { HistoryStore } from '../dist/collector/store.js';
+import { unpacked } from '../dist/shared/value.js';
+import { noOldPython, noPython, runPython } from './support/python.mjs';
+import { otherCatalog } from './support/truth.mjs';
+
+const fixture = 'test/fixtures/python/sqlite_app.py', withDjango = 'test/fixtures/python/sqlite_django.py';
+const lines = Object.fromEntries(await Promise.all([fixture, withDjango].map(async (file) => [file, (await readFile(file, 'utf8')).split('\n')])));
+const lineOf = (mark, file = fixture) => {
+  const line = lines[file].findIndex((text) => text.trimEnd().endsWith(`# ${mark}`)) + 1;
+  assert.ok(line, `no "# ${mark}"`);
+  return line;
+};
+const windows = process.platform === 'win32';
+
+for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, noOldPython]]) describe(`Python ${version}`, { skip }, () => {
+  const events = [];
+  let folder, seen;
+  before(async () => {
+    folder = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-'));
+    seen = await runPython('python/sqlite_app.py', { old, watch: true, events, env: { FOLDER: folder } });
+  });
+  after(() => rm(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+  const all = (mark) => events.filter(({ t, site }) => t === 'sql' && site?.file === fixture && site.line === lineOf(mark));
+  const at = (mark) => {
+    const found = all(mark);
+    assert.equal(found.length, 1, `one event of "${mark}"`);
+    return found[0];
+  };
+  const of = (request) => events.slice(0, events.findIndex(({ t, id }) => t === 'response' && id === request)).filter((event) => event.requestId === request);
+  /** What the transaction of this statement did, in the order of the events. */
+  const txOf = (mark) => {
+    const { tx } = at(mark);
+    return tx && events.filter((event) => event.tx === tx).map(({ t, text, state, savepoint }) => (t === 'sql' ? text.match(/'(.*?)'/)[1] : savepoint ? `${state} ${savepoint}` : state));
+  };
+
+  test('the app sees the same with and without the tool', async () => {
+    const heard = [], [watched, plain] = [await runPython('python/sqlite_behaviour.py', { old, watch: true, events: heard }), await runPython('python/sqlite_behaviour.py', { old })];
+    assert.deepEqual(watched, plain);
+    assert.equal(plain['insert: the same'].code, 'SQLITE_CONSTRAINT_UNIQUE');
+    assert.match(plain['busy: commit'].text, /locked/);
+    assert.ok(heard.filter(({ t }) => t === 'sql').length > 100);
+    const unwatched = heard.filter(({ t, known }) => t === 'watching' && !known);
+    assert.deepEqual(unwatched.map(({ name }) => name), ['sqlite3 :memory:'], 'the tool was on to the end');
+  });
+
+  test('every way to run a statement: its text, parameters, columns, rows and counts', () => {
+    const shown = ({ params, names, fields, rows, rowCount, newId }) => ({ params, ...(names && { names }), fields: fields.map(({ name }) => name), rows, rowCount, ...(newId && { newId }) });
+    assert.deepEqual(shown(at('insert')), { params: ['ways', 1], fields: [], rows: [], rowCount: 1, newId: '1' });
+    assert.deepEqual(shown(at('two rows')), { params: ['two', 2, 'three', 1], fields: [], rows: [], rowCount: 2 });
+    assert.deepEqual(shown(at('upsert')), { params: ['ways'], fields: [], rows: [], rowCount: 1 });
+    assert.deepEqual(shown(at('fetchall')), { params: ['ways'], fields: ['id', 'name'], rows: [[1, 'ways']], rowCount: 1 });
+    assert.deepEqual(shown(at('named')), { params: ['ways', 1], names: ['name', 'n'], fields: ['n'], rows: [[1]], rowCount: null });
+    assert.deepEqual(shown(at('loop')), { params: [], fields: ['name'], rows: [['ways'], ['two'], ['three']], rowCount: 3 });
+    assert.deepEqual(shown(at('fetchmany')), { params: [], fields: ['id'], rows: [[1], [2]], rowCount: null });
+    assert.deepEqual(shown(at('returning')), { params: ['back'], fields: ['id', 'name'], rows: [[4, 'back']], rowCount: 1, newId: '4' });
+    assert.deepEqual(shown(at('unread')), { params: ['unread'], fields: ['id'], rows: [], rowCount: null });
+    assert.deepEqual(shown(at('update')), { params: [], fields: [], rows: [], rowCount: 2 });
+    assert.deepEqual(shown(at('update none')), { params: [], fields: [], rows: [], rowCount: 0 });
+    assert.deepEqual(shown(at('with')), { params: [], fields: [], rows: [], rowCount: null });
+    assert.deepEqual(shown(at('never read')), { params: [], fields: ['count(*)'], rows: [], rowCount: null });
+    const values = ['2026-01-02', '2026-01-02 03:04:05', { omitted: true, hex: '01' }, '1152921504606846976'];
+    assert.deepEqual([at('values').params, at('values').rows], [values, [values]]);
+    assert.deepEqual(seen.ways, [[[1, 'ways']], [1], [['ways'], ['two'], ['three']], [[1], [2]], [4, 'back']]);
+    for (const event of of('ways').filter(({ t }) => t === 'sql')) {
+      const { dialect, via, packed, error, truncated, unread, fields, text } = event;
+      assert.deepEqual([dialect, via, packed, error, truncated, unread], ['sqlite', null, true, null, false, fields.length ? true : undefined], text);
+      assert.match(event.db, /^sqlite:dükkân\.db:[0-9a-f]{16}$/);
+    }
+    assert.equal(at('insert').text, 'insert into notes (name, n) values (?, ?)');
+  });
+
+  test('what the app leaves unread is told when the cursor is used again or closed, at the latest at the end of the request', () => {
+    const left = ['left', 'used again', 'closed'].map(at);
+    assert.deepEqual(left.map(({ rows }) => rows), [[[1]], [[2], [3], [4]], [[3]]]);
+    assert.ok(left.every(({ truncated, rowCount }) => !truncated && rowCount === null));
+    assert.deepEqual(of('left').map(({ site }) => site.line).slice(0, 1), [lineOf('used again')]);
+    assert.ok(of('left').includes(at('left')), 'it comes before the end of its request');
+    assert.ok(at('left').at < at('used again').at, 'it is as old as its last row');
+  });
+
+  test('no more than 200 rows are told', () => {
+    const counts = (mark) => [at(mark).rows.length, at(mark).truncated];
+    assert.deepEqual(['200 rows', '201 rows', 'loop of 250', 'Row of 250'].map(counts), [[200, false], [200, true], [200, true], [200, true]]);
+    assert.deepEqual([at('200 rows').rowCount, at('Row of 250').rows[199]], [200, [200]]);
+    assert.deepEqual(seen.many, [250, [['x']]]);
+  });
+
+  test('executemany is one event for each set, as the app gave it', () => {
+    assert.deepEqual(all('three sets').map(({ params, rowCount }) => [params, rowCount]), [[['a', 1], null], [['b', 2], null], [['c', 1], null]]);
+    assert.deepEqual(all('the same dict').map(({ params, names }) => [params, names]), [0, 1, 2].map((n) => [[n], ['n']]));
+    assert.deepEqual([all('201 sets').length, all('201 sets')[199].params], [200, [199]]);
+    assert.deepEqual(events.filter(({ t }) => t === 'dropped'), [{ t: 'dropped', requestId: null }, { t: 'dropped', requestId: null }], 'of the 201 sets and of the 250 numbers');
+    assert.deepEqual(all('wrong set').map(({ params, error }) => [params, error?.code ?? null]), [[[900, 1], null], [[900, 2], 'SQLITE_CONSTRAINT_PRIMARYKEY']]);
+    assert.deepEqual(all('wrong generator').map(({ params, error }) => [params, error]), [[[1], null]]);
+    assert.deepEqual(seen.sets, ['IntegrityError', 'ZeroDivisionError']);
+  });
+
+  test('the sets of an executemany say whether all together have changed as many rows as there are sets', () => {
+    const even = (mark) => all(mark).map((event) => [event.rowCount, event.even ?? false]);
+    assert.deepEqual(even('three sets'), [[null, true], [null, true], [null, true]]);
+    assert.deepEqual(even('two found'), [[null, true], [null, true]]);
+    assert.deepEqual(even('one found'), [[null, false], [null, false]]);
+    assert.deepEqual(even('all found twice'), [[null, false], [null, false]]);
+    assert.deepEqual(even('one set'), [[null, true]]);
+    assert.ok(all('201 sets').every(({ even }) => even === true), 'the one that is not told has changed a row too');
+    assert.deepEqual([...even('wrong set'), ...even('wrong generator')], [[null, false], [null, false], [null, false]], 'after an error nobody knows the sum');
+  });
+
+  test('a query whose rows are taken later also says when it ran', () => {
+    const [before, read, back, between] = ['before it', 'taken late', 'returned late', 'in between'].map(at);
+    assert.ok(before.at <= read.ranAt && read.ranAt <= back.ranAt && back.ranAt <= between.at, 'in the order of the code');
+    assert.ok(between.at <= read.at && read.at <= back.at, '`at` is still the time of the last row');
+    assert.deepEqual([read.rows, back.rows], [[[1, 50]], [[3], [4]]], 'what was there before the 90');
+    assert.deepEqual([before, between].map((event) => 'ranAt' in event), [false, false], 'without rows `at` says it');
+  });
+
+  test('SQLite reads the first row when a query runs, and each other one when it is taken', () => {
+    const between = at('in between').at;
+    for (const mark of ['several taken late', 'taken one by one']) {
+      const { rows, ranAt, at: last } = at(mark);
+      assert.deepEqual(rows, [[1, 50], [2, 90]], mark);
+      assert.ok(between < ranAt && ranAt <= last, `${mark}: the 90 was not there before it was written`);
+    }
+    assert.deepEqual(at('a loop that writes').rows, [[1, 90], [2, 90], [3, 1], [4, 1]]);
+    assert.ok(at('a loop that writes').ranAt < all('in the loop')[0].at, 'each row was read before the app changed it');
+    assert.deepEqual([at('closed before the fetch').rows, seen.slow_to_fetch[1]], [[], 'ProgrammingError']);
+  });
+
+  test('the history knows from it which row each set has changed, and when a write ran whose row was fetched later', async () => {
+    const { db } = at('taken late');
+    const catalog = otherCatalog('sqlite', { notes: 'id int8*!, name text, n int8', late: 'id int8*!, n int8' }, { t: 'catalog', db }), store = new HistoryStore();
+    await store.add([catalog, ...events.filter((event) => event.t === 'tx' || event.t === 'sql' && event.db === db)], 'run');
+    const cell = (table, id, column = 'n') => ({ db: catalog.identity, schema: 'main', table, key: { id: String(id) }, column, dialect: 'sqlite' });
+    const writes = (one) => store.writes(one).map(({ stored, site, ranAt }) => [stored, lines[fixture][site.line - 1].split('# ').at(-1).trimEnd(), ranAt]);
+    assert.deepEqual(writes(cell('notes', 900)), all('one set').concat(all('two found')[0]).map(({ at }, index) => ['7', ['one set', 'two found'][index], at]), 'no word of the sets of which one found nothing');
+    assert.deepEqual(writes(cell('notes', 1))[0], ['8', 'two found', all('two found')[1].at]);
+
+    assert.deepEqual(writes(cell('late', 1)), [['97', 'in the loop', all('in the loop')[0].at], ['50', 'before it', at('before it').at]]);
+    assert.deepEqual(writes(cell('late', 3)), [['8', 'in the loop', all('in the loop')[2].at], ['1', 'returned late', at('returned late').ranAt]], 'it ran before its row was fetched');
+  });
+
+  test('transactions: of `with`, of the connection, of a script and of the SQL', () => {
+    assert.deepEqual(txOf('with con'), ['with', 'commit']);
+    assert.deepEqual(txOf('with an error'), ['with an error', 'rollback']);
+    assert.deepEqual(txOf('before commit'), ['commit', 'commit']);
+    assert.deepEqual(txOf('before rollback'), ['rollback', 'rollback']);
+    assert.deepEqual(txOf('before script'), ['script', 'commit']);
+    assert.equal(at('script').tx, null);
+    assert.deepEqual(txOf('script with its own'), ['own', 'commit']);
+    assert.equal(at('alone').tx, null);
+    assert.deepEqual(txOf('in begin'), ['one', 'savepoint halfway', 'two', 'rollback-to halfway', 'release halfway', 'commit']);
+    assert.equal(at('in begin').tx, at('in savepoint').tx);
+    assert.deepEqual(txOf('in a savepoint alone'), ['savepoint outer_one', 'three', 'release outer_one', 'commit']);
+    assert.deepEqual(txOf('before the setting'), ['setting', 'commit']);
+    assert.deepEqual(txOf('rolls back'), ['taken back', 'rollback']);
+    assert.deepEqual(txOf('before close'), ['closed', 'rollback']);
+    assert.deepEqual(txOf('forgotten'), ['forgotten', 'rollback']);
+    assert.ok(events.every(({ t, text }) => t !== 'sql' || !/^\s*(?:begin|commit|savepoint|rollback|release)\b(?!;)/i.test(text)), 'such a word alone is no query');
+  });
+
+  test('transactions of a connection with `autocommit`', { skip: old && 'Python 3.12 has brought it' }, () => {
+    const all = ['without autocommit', 'without autocommit again', 'until autocommit', 'with autocommit'].map(txOf);
+    assert.deepEqual(all, [['first', 'commit'], ['second', 'rollback'], ['third', 'commit'], null]);
+    const script = events.filter(({ t, site }) => t === 'sql' && site?.file === fixture && site.line === lineOf('script without autocommit')), [{ tx }] = script;
+    assert.deepEqual([seen.autocommit, script.length], [[0, 1], 2]);
+    const outside = events.filter(({ t, site }) => t === 'sql' && site?.file === fixture && site.line === lineOf('script outside of it'));
+    assert.deepEqual(outside.map((event) => event.tx), [null, null], 'SQLite has thrown the connection out of its transaction before');
+    assert.ok(tx && script.every((event) => event.tx === tx), 'such a connection is always in a transaction');
+    assert.deepEqual(events.filter((event) => event.t === 'tx' && event.tx === tx).map(({ state }) => state), ['rollback']);
+  });
+
+  test('errors have the names of SQLite', () => {
+    const failed = (mark) => all(mark).filter(({ error }) => error).map(({ error, rows }) => [error.code, error.message, rows.length]);
+    assert.deepEqual(failed('same key'), [['SQLITE_CONSTRAINT_PRIMARYKEY', 'UNIQUE constraint failed: notes.id', 0]]);
+    assert.deepEqual(failed('not SQL'), [['SQLITE_ERROR', 'near "selec": syntax error', 0]]);
+    assert.equal(failed('no value of SQLite')[0][0], null);
+    assert.deepEqual(at('no value of SQLite').params, [{ omitted: true }]);
+    assert.deepEqual(all('wrong script').map(({ error }) => error?.message ?? null), [null, 'no such table: nowhere']);
+    assert.deepEqual(failed('fails later'), [['SQLITE_ERROR', 'user-defined function raised exception', 0]]);
+    assert.deepEqual(seen.errors.slice(0, 2), ['IntegrityError', 'OperationalError']);
+    assert.equal(seen.errors.at(-1), 'ProgrammingError');
+    const [app, ...ours] = seen.frames;
+    assert.equal(path.basename(app), 'sqlite_app.py');
+    assert.deepEqual([...new Set(ours)], ['<but_why/sqlite.py, passed over like importlib._bootstrap>'], 'a traceback says whose these are');
+  });
+
+  test('a temporary table hides the real one from this connection alone', () => {
+    const own = ['before temp', 'after temp', 'another table', 'other connection', 'after temp in quotes'].map((mark) => at(mark).ownPath);
+    assert.deepEqual(own, [undefined, true, undefined, undefined, true]);
+  });
+
+  test('what an adapter of the app made is told', () => {
+    const omitted = { omitted: true };
+    assert.deepEqual(at('converted').rows, [[1, '1.50 TL', 'x', '2026-01-02'], [2, '2.50 TL', 'y', null]]);
+    assert.deepEqual(at('converted alone').rows, [['1.50 TL']]);
+    assert.deepEqual(at('own texts').rows, [[1, omitted]]);
+    assert.deepEqual([at('adapted').params, at('adapted set').params], [['1.50 TL', 'x', '2026-01-02'], ['2.50 TL', 'y']]);
+    assert.equal(seen.converted, "[(1, '1.50 TL', 'x', datetime.date(2026, 1, 2)), (2, '2.50 TL', 'y', None), ('1.50 TL',), (1, 'X')]");
+  });
+
+  test('a number or a date that a converter of the app reads is told as it stands in the table, and a text only if it is the same', () => {
+    const omitted = { omitted: true };
+    assert.deepEqual(at('numbers').rows, [[1, 1, 150, 1e100, '1.50', null]]);
+    assert.deepEqual(at('days').rows, [['02.01.2026', '1767323045']]);
+    assert.deepEqual(at('texts').rows, [['Tea', omitted, { omitted: true, hex: '546561' }]]);
+    assert.deepEqual(at('no number there').rows, [[omitted, omitted]]);
+    assert.deepEqual(at('in a Row').rows, [[1, omitted]]);
+    const app = ["(1, 1, Decimal('1.5'), 1e+100, Decimal('1.50'), None)", "(datetime.date(2026, 1, 2), datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc))", "('Tea', 'tea', b'Tea')",
+      '(True, None)', "('hunter2', 4821, datetime.date(1990, 5, 1), b'abc')", "('a', 'a', 2, 2)", "[(1, '1'), 'ValueError']", "{'a': 1, 'b': 'hunter2'}"];
+    assert.equal(seen.converters, `[${app.join(', ')}]`);
+  });
+
+  test('a converter that decrypts, gives an object or raises leaves a gap that the collector sees', () => {
+    const omitted = { omitted: true };
+    assert.deepEqual(at('sealed').rows, [[omitted, omitted, omitted, omitted]]);
+    assert.deepEqual(at('thing').rows, [[omitted]]);
+    assert.deepEqual(at('the same object').rows, [[omitted, omitted, 2, 2]], 'nobody can tell which of the two texts was sealed');
+    assert.deepEqual([at('refused').rows, at('refused').rowCount], [[[1, '1']], null], 'a row that the app never got is not told');
+  });
+
+  test('dates and booleans of Django are told, and are no possible secrets', async () => {
+    const run = (NAME, more) => runPython('python/sqlite_django.py', { set: old ? 'django-old' : 'django', old, env: { FOLDER: folder, NAME }, ...more });
+    const heard = [], [watched, plain] = [await run('django.db', { watch: true, events: heard }), await run('plain.db')];
+    assert.deepEqual(watched, plain);
+    const told = (mark) => heard.find(({ t, site }) => t === 'sql' && site?.file === withDjango && site.line === lineOf(mark, withDjango));
+    const byName = (event) => event.rows.map((row) => Object.fromEntries(row.map((value, i) => [event.fields[i].name, value])));
+    const at = '2026-01-02 03:04:05', later = `${at}.678000`;
+    const all = [{ id: 1, name: 'Ada', is_active: 1, born: '1990-05-01', joined: at, wakes: '07:30:00', has_password: 1, password_changed: later },
+      { id: 2, name: 'Alan', is_active: 0, born: null, joined: at, wakes: null, has_password: 0, password_changed: null }];
+    assert.deepEqual(byName(told('by the ORM')), all);
+    assert.deepEqual(byName(told('by values')), all.map(({ is_active, born, joined, password_changed }) => ({ is_active, born, joined, password_changed })));
+    assert.deepEqual(byName(told('of another app')), [{ stamp: '2026-01-02T03:04:05', flag: 1 }, { stamp: { omitted: true }, flag: { omitted: true } }]);
+    assert.ok(told('in debug'));
+    assert.ok(heard.every(({ text }) => !/quote/i.test(text ?? '')), 'the query of Django itself that only writes the last one down');
+    for (const mark of ['by the ORM', 'by values']) {
+      const event = told(mark), place = event.fields.findIndex(({ name }) => name === 'password_changed');
+      assert.equal(unpacked(structuredClone(event)).moreSecrets, undefined);
+      const gap = { ...structuredClone(event), rows: event.rows.map((row) => row.with(place, { omitted: true })) };
+      assert.equal(unpacked(gap).moreSecrets, true, 'as it was when every date was left out');
+    }
+  });
+
+  test('the collector hears of a database before its first query and after every change of its tables, and can ask there', () => {
+    const isTold = ({ t, text }) => t === 'database' || t === 'sql' && /^(?:create|alter|insert into t)/.test(text);
+    const told = events.filter((event) => isTold(event) && event.db.startsWith('sqlite:b.db:'));
+    const [{ db, file }] = told, [other] = told.slice(-3);
+    const shown = told.map((event) => (event.t === 'sql' ? event.text.split(' ')[0] : event.db === db ? 'one' : 'other'));
+    assert.deepEqual(shown, ['one', 'create', 'one', 'insert', 'alter', 'one', 'other', 'create', 'other']);
+    assert.deepEqual([path.basename(file), other.file, other.dialect, path.isAbsolute(file)], ['b.db', file, 'sqlite', true]);
+    const [read, write, missing, endless] = seen.database;
+    assert.deepEqual(read.rows, [[1, 1]], 'what was committed, while the app is in a transaction');
+    assert.equal(write.error.code, 'SQLITE_READONLY');
+    assert.match(missing.error.message, /^no such table/);
+    assert.ok(endless.error, 'a question ends after 2 s');
+    const shop = events.filter((event) => event.db === at('insert').db), made = shop.filter(({ t, text }) => t === 'sql' && /^create/.test(text));
+    assert.equal(shop.filter(({ t }) => t === 'database').length, 1 + made.length, 'once at first, and after each change');
+  });
+
+  test('a database in memory and an old SQLite are not watched, and the terminal hears it once', () => {
+    const named = events.filter(({ t, name }) => t === 'watching' && /sqlite/i.test(name));
+    const expected = [['sqlite3 N', true], ['sqlite3 :memory:', false], ['SQLite 3.36.0', false]];
+    assert.deepEqual(named.map(({ name, known }) => [name.replace(/^(sqlite3) [\d.]+$/, '$1 N'), known]), expected);
+    assert.deepEqual([of('memory'), all('old')], [[], []]);
+  });
+
+  test('a driver that knows where a column comes from says so, and Postgres is the dialect that nobody names', () => {
+    const { text, params, names, fields, unread, rows, rowCount, error, ...event } = events.find(({ db }) => db === 'another');
+    assert.deepEqual([text, params, names, unread, rows, rowCount, error], ['select id, 1 from t where n = $1', [2], undefined, undefined, [[5, 1]], 1, null]);
+    assert.deepEqual(fields, [{ name: 'id', codeName: null, tableId: 7, columnId: 1 }, { name: '?', codeName: null, tableId: 0, columnId: 0 }]);
+    assert.ok(!('dialect' in event) && event.tx);
+    assert.deepEqual(events.filter(({ tx }) => tx === event.tx).map(({ t, state }) => state ?? t), ['sql', 'commit']);
+  });
+
+  test('what SQLite takes back in the middle of many sets or of a script is told as taken back', () => {
+    assert.deepEqual(seen.taken_back, [7, 8, 9, 10, 12, 13]);
+    for (const mark of ['sets taken back', 'sets taken back by a trigger']) {
+      const told = all(mark), [{ tx }] = told;
+      assert.deepEqual(told.map(({ params, error }) => [params[0], error?.code ?? null]).slice(0, 2), [[1, null], [2, null]]);
+      assert.ok(tx && told.length === 3 && told[2].error && told.every((event) => event.tx === tx), mark);
+      assert.deepEqual(events.filter((event) => event.t === 'tx' && event.tx === tx).map(({ state }) => state), ['rollback']);
+    }
+    const script = all('script taken back');
+    assert.deepEqual(script.map(({ tx, error }) => [tx, error?.code ?? null]), [[script[0].tx, null], [script[0].tx, 'SQLITE_CONSTRAINT_PRIMARYKEY']]);
+    assert.deepEqual(events.filter(({ t, tx }) => t === 'tx' && tx === script[0].tx).map(({ state }) => state), ['rollback']);
+    const unknown = all('script with a rollback');
+    assert.ok(unknown.length === 2 && unknown[0].tx && unknown[0].tx === unknown[1].tx);
+    assert.ok(!events.some(({ t, tx }) => t === 'tx' && tx === unknown[0].tx), 'how it ended nobody can tell');
+    const saved = ['sets saved one by one', 'script saved in part', 'script saved and ended twice', 'script saved and begun again', 'script with nothing to end', 'sets saved on the way'];
+    assert.deepEqual(saved.map((mark) => all(mark).map(({ tx }) => tx)), [[null, null], [null, null], [null, null], [null, null], [null], [null, null, null]]);
+  });
+
+  test('a cursor of the app is not asked for what belongs to the tool', () => {
+    assert.deepEqual(seen.deaf_cursor, [[1, 2], null, [[3]], []]);
+    assert.deepEqual(all('a cursor of the app').map(({ rows }) => rows), [[[1, 2]], [[3]]]);
+  });
+
+  test('rows are told once, all that the app has read, as they stand in the table', () => {
+    assert.deepEqual(seen.results, [2, 3, 4, '2026-01-02 03:04:05.123000', ['hunter2'], [[0], [1]], [[[2], [3]], [[4], null]]]);
+    const marks = ['with and select', 'by the library', 'texts later', 'two at once'];
+    assert.deepEqual(Object.fromEntries(marks.map((mark) => [mark, at(mark).rows])), {
+      'with and select': [[2, 'name 2'], [3, 'name 3'], [4, 'name 4']],
+      'by the library': [['2026-01-02 03:04:05.123']],
+      'texts later': [[{ omitted: true }]],
+      'two at once': [[0], [1], [2], [3], [4]],
+    });
+    assert.equal(at('with and select').rowCount, 3);
+  });
+
+  test('of an error of the app only the kind is told', () => {
+    assert.equal(seen.own_error, 'ValueError');
+    assert.deepEqual(at('an error of the app').error, { code: null, message: 'ValueError' });
+  });
+
+  test('a script of 1 MB is read in no time', () => {
+    const [length, seconds] = seen.large_script;
+    assert.ok(length > 1_000_000 && seconds < 1, `${length} characters in ${seconds} s`);
+  });
+
+  test('a database that the tool has forgotten is offered again', () => {
+    const { db } = at('before it was forgotten'), told = events.filter((event) => event.db === db);
+    assert.deepEqual(told.map(({ t, text }) => text ?? t), ['database', 'select 1', 'database', 'select 2']);
+  });
+
+  test('a result that another thread finishes at the same moment is told once and harms nothing', () => {
+    assert.deepEqual(seen.another_thread, [null, null]);
+    const told = events.filter(({ db, tx, t }) => db === 'threads' || t === 'tx' && tx === events.find((event) => event.db === 'threads').tx);
+    assert.deepEqual(told.map(({ text, state }) => state ?? text.slice(-15)), ['= 0 returning 0', '= 0 returning 1', '= 1 returning 0', '= 1 returning 1', 'commit']);
+  });
+
+  test('a connection whose file was replaced is not watched any more', { skip: windows && 'Windows does not replace an open file' }, () => {
+    assert.deepEqual([all('not replaced yet').length, all('replaced').length], [1, 0]);
+  });
+});
