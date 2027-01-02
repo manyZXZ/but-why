@@ -349,6 +349,7 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
       assert.deepEqual(watched.heard[`asked later-${mode} short`], { rows: [['kept']] });
     }
     assert.deepEqual(watched.heard['wrong thread-delete short'], { rows: [['kept']] }, 'the app still has it open');
+    assert.ok(watched.heard['stopped too early'] < 1, `${watched.heard['stopped too early']} s`);
     assert.equal(watched.heard['written meanwhile'], 'SQLITE_BUSY', 'so the collector asks again');
     assert.deepEqual(heard.filter(({ t, known }) => t === 'watching' && !known), [], 'the tool was on to the end');
   });

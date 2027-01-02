@@ -238,6 +238,12 @@ if asking is not None:
         heard['written meanwhile'] = sqlite._ask(own, 'select name from notes', [])
     except asking.Failed as error:
         heard['written meanwhile'] = error.code
+    own.stop()                                               # before its question has begun
+    began = time.monotonic()
+    try:
+        sqlite._ask(own, ENDLESS, [])
+    except (asking.Failed, asking.NoAnswer):
+        heard['stopped too early'] = time.monotonic() - began
     own.close()
 
 shutil.rmtree(folder, ignore_errors=True)
