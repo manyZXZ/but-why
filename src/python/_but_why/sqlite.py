@@ -23,7 +23,7 @@ from .guard import is_on, quietly
 from .link import announce
 from .site import place_now
 from .sqltext import UNKNOWN, changes_tables
-from .statement import _is_read, MAX_ROWS, Sets, Session, Statement, begun, ended
+from .statement import _is_read, _still_open, MAX_ROWS, Sets, Session, Statement, begun, ended
 
 OLDEST = (3, 37)                                             # the questions of the collector need `pragma_table_list`
 LIMIT = 1.8                                                  # s for one question. `asking` gives up after 2, and our connection must not hold the file then
@@ -84,9 +84,9 @@ class _File(Session):
             _told.add(self.db)
             asking.offer(self.db, {'dialect': 'sqlite', 'file': self.path}, partial(_Own, self.db, self.path), _ask, _Own.stop)
 
-    def leaves(self) -> None:
+    def leaves(self, connection) -> None:
         if self.notes_log():                                 # without one it does not matter who closes the file last
-            asking.closing(self.db, id(self))
+            asking.closing(self.db, id(self), not _holds_it(connection, self))
 
     def notes_log(self) -> bool:
         has_log = os.path.exists(f'{self.path}-wal')
@@ -462,19 +462,20 @@ def _session_of(connection):
 
 
 def _call(own, args, kwargs, tell, notes=None, alone=None):
-    """The one call of the library. `tell(result, error, notes)` is the tool's step after it. `alone`: the name of the file, if the call needs that for itself."""
+    """The one call of the library. `tell(result, error, notes)` is the tool's step after it. `alone`: if the call needs the file for itself, its name and
+    whether a question of ours may have its turn before."""
     __traceback_hide__ = True
     notes = [] if notes is None else notes
     outer, _notes.now = _notes.now, notes                    # a function of the app that SQL calls may run a query of its own
     try:
         try:
             if alone:
-                quietly(asking.alone, alone, id(notes))
+                quietly(asking.alone, alone[0], id(notes), alone[1])
             result = own(*args, **kwargs)
         finally:
             _notes.now = outer
             if alone:
-                quietly(asking.shared, alone, id(notes))
+                quietly(asking.shared, alone[0], id(notes))
     except Exception as error:
         quietly(tell, None, error, notes)
         raise
@@ -504,14 +505,20 @@ def _begins(connection, text):
         return False
 
 
+def _holds_it(connection, session):
+    """Whether the app has a lock on the file over this connection: in a transaction, or because it has not read a result to its end."""
+    return _is_open(connection) or any(one.session is session for one in _still_open())
+
+
 def _alone(connection, session, text, needs):
-    """The name of the file, if the app needs it for itself now. Only to be asked of a connection for which SQLite does not wait long, or if it is 'always'."""
+    """What `_call` wants to know, if the app needs the file for itself now. Only to be asked of a connection for which SQLite does not wait long, or if it is
+    'always'."""
     if needs != _ALWAYS and session.is_in:
         if needs == _OUTSIDE and _begins(connection, text) and (_is_in(connection) or _level_of(connection) != 'EXCLUSIVE'):
             return None
         if os.path.exists(f'{session.path}-wal'):            # then nobody who reads is in the way of a write
             return None
-    return session.db
+    return session.db, not _holds_it(connection, session)
 
 
 def _unsaved(cursor):
@@ -522,7 +529,7 @@ def _unsaved(cursor):
 
 
 def _before(cursor, connection, session, text):
-    """What the text of a statement says that is about to run, and the name of the file if the app needs it for itself now."""
+    """What the text of a statement says that is about to run, and what `_alone` says."""
     alone = _unsaved(cursor) if session.is_short else None
     _leave(cursor)
     said = _NOTHING if text is None else (_remembered if len(text) <= LONGEST else _read)(text)
@@ -988,7 +995,7 @@ class Connection(plain.Connection):
         if session is None:
             return super().close(*args, **kwargs)
         try:
-            quietly(session.leaves)
+            quietly(session.leaves, self)
             result = _end(self, super().close, args, kwargs, 'rollback', begins_next=False)
         except BaseException:                                # also Ctrl+C while it waits for a question of ours
             quietly(asking.opened, session.db, id(session))      # it still is

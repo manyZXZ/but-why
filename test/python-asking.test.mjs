@@ -391,6 +391,25 @@ stop.append(1); writer.join(); shop(); say(ask('${STOCK}', ['7']))`);
       assert.deepEqual(after, { rows: [[142]] });
     });
 
+    test('an app that has a lock on its file gives no late question a turn: that gets its answer when the app pauses', async (t) => {
+      const { file } = database(t);
+      const [longest, early, late, closes] = await run(program, file, `
+stop, waits, answers = [], [], []
+shop(connect=Conn, run=lambda *_: time.sleep(0.03) or [[1]]); asking.opened('shop', 1); asking.opened('shop', 2)
+def write():
+    while not stop:
+        began = time.monotonic(); asking.alone('shop', 'a', False); waits.append(time.monotonic() - began); time.sleep(0.005); asking.shared('shop', 'a')
+def asks(): answers.append(ask('x'))
+writer = threading.Thread(target=write); writer.start(); until(lambda: asking._alone)
+asker = threading.Thread(target=asks); asker.start(); time.sleep(0.8)
+say(sorted(waits)[len(waits) // 2] < 0.08); say(answers); stop.append(1); writer.join(); asker.join(); say(answers)
+asking.alone('shop', 'b'); asker = threading.Thread(target=asks); asker.start(); time.sleep(0.3)
+began = time.monotonic(); asking.closing('shop', 1, False); asking.closing('shop', 2, False); say(time.monotonic() - began < 0.08)
+asking.closed('shop', 1); asking.closed('shop', 2); asker.join()`);
+      assert.deepEqual([longest, early], [true, []]);
+      assert.deepEqual([late, closes], [[{ rows: [[1]] }], true]);
+    });
+
     test('no thread begins while the lock is held that the end of a connection of the app needs: Python has a lock for that too', async (t) => {
       const { file } = database(t);
       const [began, answers, failed, after] = await run(program, file, `

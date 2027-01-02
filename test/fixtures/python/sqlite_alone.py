@@ -17,7 +17,7 @@ except ImportError:
 ENDLESS = 'with recursive n(i) as (select 1 union all select i + 1 from n, (select 1 from notes limit 1)) select count(*) from n'
 folder = tempfile.mkdtemp(prefix='but-why-alone-')
 INSERT, LOOK = "insert into notes values (3, 'new')", 'select count(*) from notes'
-seen, heard, held, calls = {}, {}, {}, []
+seen, heard, held, turns, calls = {}, {}, {}, {}, []
 
 
 class Question:
@@ -45,7 +45,7 @@ class Question:
 
 if asking is not None and hasattr(asking, 'alone'):
     alone = asking.alone
-    asking.alone = lambda db, call: calls.append(db) or alone(db, call)
+    asking.alone = lambda db, call, *may_wait: calls.append(may_wait) or alone(db, call, *may_wait)
 
 
 def new(name, mode='delete'):
@@ -74,6 +74,7 @@ def case(name, *steps, before=(), first=LOOK, mode='delete', **how):
         except Exception as error:
             came.append(f'{type(error).__name__}: {error}')
     held[name] = len(calls)
+    turns[name] = [all(may_wait) for may_wait in calls]
     db.close()
     question.end()
     other = sqlite3.connect(file)
@@ -180,6 +181,6 @@ if asking is not None:
     db.close()
 
 shutil.rmtree(folder, ignore_errors=True)
-json.dump({'seen': seen, 'heard': heard, 'held': held, 'left': os.path.exists(folder)}, sys.stdout)
+json.dump({'seen': seen, 'heard': heard, 'held': held, 'turns': turns, 'left': os.path.exists(folder)}, sys.stdout)
 sys.stdout.flush()
 sys.stdin.read()

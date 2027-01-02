@@ -311,15 +311,15 @@ def opened(db: str, user: int) -> None:
 
 
 @_not_at_the_end
-def closing(db: str, user: int) -> None:
+def closing(db: str, user: int, may_wait: bool = True) -> None:
     """The app is about to close this connection to a file with a write-ahead log. If it is its last one, nothing of ours has the file open when this returns,
-    and nothing opens it until `closed`. So the app's own is the last of all: only that one writes the log into the file."""
-    is_free = not _room._is_owned()
+    and nothing opens it until `closed`. So the app's own is the last of all: only that one writes the log into the file. `may_wait`: as for `alone`."""
+    may_wait = may_wait and not _room._is_owned()
     with _room:
         users = _users_of(db)
         if users.get(user, True):
             return
-        if is_free and all(is_closing for other, is_closing in users.items() if other != user):
+        if may_wait and all(is_closing for other, is_closing in users.items() if other != user):
             _let_late_ones_go_first(db)
         users[user] = True
         if not all(users.values()):
@@ -358,12 +358,13 @@ def _take_out(db, user):
 
 
 @_not_at_the_end
-def alone(db: str, call: Hashable) -> None:
+def alone(db: str, call: Hashable, may_wait: bool = True) -> None:
     """The app is about to do with this file what fails, or has to wait, while somebody reads it. Nothing of ours does when this returns, nor begins to until
-    `shared` comes with the same `call`."""
-    is_free = not _room._is_owned()
+    `shared` comes with the same `call`. `may_wait`: the app holds no lock on the file, so a late question may get its turn first. Else others of the app
+    could be waiting for that lock, and they would wait for our question too."""
+    may_wait = may_wait and not _room._is_owned()
     with _room:
-        if is_free:
+        if may_wait:
             _let_late_ones_go_first(db)
         _alone.setdefault(db, set()).add(call)
     _leave(db)

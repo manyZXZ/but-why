@@ -429,6 +429,14 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     const open = ['a long busy_timeout', 'insert in a transaction', 'insert with a transaction of Python', 'select', 'commit of nothing', 'begin immediate', 'insert, with a log',
       'commit, with a log', 'insert, usual'];
     assert.deepEqual(Object.keys(watched.held).filter((name) => !watched.held[name]), open, 'nobody else makes our questions wait');
+    const outside = ['insert', 'update of no row', 'insert, a short timeout', 'insert returning', 'insert returning, half read',
+      'insert returning, half read, then another query', 'create', 'alter', 'drop', 'vacuum', 'a pragma that writes', 'begin exclusive',
+      'a transaction of Python that is exclusive', 'executemany', 'script', 'busy_timeout', 'busy_timeout in a script', 'journal_mode', 'journal_mode of main', 'journal_mode in a script',
+      'journal_mode, to wal', 'a checkpoint', ...(old ? ['the timeout by its place'] : ['autocommit, insert']), 'the first look', 'the first look at a new journal'];
+    assert.deepEqual(Object.keys(watched.turns).filter((name) => watched.turns[name].includes(true)), outside, 'a late question gets no turn while the app has a lock on the file');
+    for (const name of ['insert returning, half read', 'insert returning, half read, then another query']) {
+      assert.deepEqual([watched.turns[name].length > 1, watched.turns[name].lastIndexOf(true)], [true, 0], `${name}: only before it begins`);
+    }
     assert.deepEqual(heard.filter(({ t, known }) => t === 'watching' && !known), [], 'the tool was on to the end');
   });
 
