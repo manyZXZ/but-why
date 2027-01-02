@@ -38,7 +38,8 @@ const LAYOUT = /^(?:(?:min|max|line|font|border|stroke|z|tab|letter|grid|flex|da
 const NOT_SHOWN = /^(?:class|className|style|id|key|ref|on\w+|width|height|src|href|type|name)$/;
 
 type Searched = { text: string; locales: string[]; evidence?: { from: string }[] };
-interface Source { file: string; text: string; shown?: string }     // shown: what the card shows of it, if `text` has blanks; every place is the same in both
+// shown: what the card shows of it, if that is not `text`; every place is the same in both. Made when a line of the file is shown, once.
+interface Source { file: string; text: string; shown?: () => string }
 /** An element of the code that can have put the text on the page. `hits`: where the value stands in its own text. `code`: what the page fills in. `fixed`: letters that both have. */
 interface Fit extends Source { tag: Tag; hits: number[]; code: Part[]; fixed: number }
 interface Known extends Source { place: CodePlace; element: Tag | null }
@@ -186,7 +187,7 @@ function startsLine(code: string, at: number): boolean {
  * The readers of code take `//` for a comment and do not know `#`. Comments, and texts that stand alone as a statement, as docstrings do, become spaces in what is
  * searched; in what the card shows they stay, without secrets. Every place stays where it was.
  */
-function ofPython(code: string): { text: string; shown: string } {
+function ofPython(code: string): { text: string; shown: () => string } {
   let depth = 0;
   const secrets: [number, number][] = [], blank = (part: string): string => part.replace(/[^\n]/g, ' ');
   const text = code.replace(IN_PYTHON, (found: string, string: string | undefined, at: number) => {
@@ -213,8 +214,7 @@ function ofPython(code: string): { text: string; shown: string } {
     depth = Math.max(0, depth + ('([{'.includes(found) ? 1 : -1));
     return found;
   });
-  secretValues(code, secrets);
-  return { text, shown: veil(code, secrets) };
+  return { text, shown: secretly(code, secrets) };
 }
 
 /** Where the inside of this text stands, which ends at `end`. */
@@ -346,7 +346,19 @@ function veil(code: string, secrets: [number, number][]): string {
   return shown + code.slice(done);
 }
 
-const displayed = ({ text, shown }: Source): string => shown ?? text;
+/** The code with its secrets hidden, and also the stretches in `found`. Looking for them takes about 60 ms a megabyte, so a file pays only when a line of it is shown. */
+function secretly(code: string, found: [number, number][] = []): () => string {
+  let made: string | undefined;
+  return () => {
+    if (made === undefined) {
+      secretValues(code, found);
+      made = veil(code, found);
+    }
+    return made;
+  };
+}
+
+const displayed = ({ text, shown }: Source): string => (shown ? shown() : text);
 
 async function readSource(root: string, file: string): Promise<Source | null> {
   try {
@@ -355,9 +367,7 @@ async function readSource(root: string, file: string): Promise<Source | null> {
     const text = await readFile(place, 'utf8');
     if (/\.py$/i.test(file)) return { file, ...ofPython(text) };
     if (!TEMPLATE.test(file)) return { file, text };
-    const secrets: [number, number][] = [];                  // a template of Jinja writes values as Python does
-    secretValues(text, secrets);
-    return { file, text, shown: veil(text, secrets) };
+    return { file, text, shown: secretly(text) };            // a template of Jinja writes values as Python does
   } catch {
     return null;
   }
