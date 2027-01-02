@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { after, before, test } from 'node:test';
+import { environment } from '../scripts/python.mjs';
 import { allowed } from './support/speed.mjs';
 
 const source = fileURLToPath(new URL('../src/python/_but_why', import.meta.url));
@@ -682,6 +683,110 @@ asyncio.run(main())
   // Before 3.12 \`wait_for\` makes a task of its own.
   const [own, main, waits] = ['own', 'main', 'waits'].map((mark) => lineOf(code, mark));
   assert.deepEqual(told, [null, program === oldPython ? null : [waits], [own, main], [own]]);
+});
+
+/** A library with views of its own, as an admin has them. */
+const SERVED = `import driver
+def view(*args, **more):
+    driver.execute('select 1 from parts')
+    return 'ok'
+async def endpoint(request=None):
+    driver.execute('select 1 from parts')
+    return PlainTextResponse('ok')
+def pooled(request=None):
+    driver.execute('select 1 from parts')
+    return PlainTextResponse('ok')
+try:
+    from starlette.responses import PlainTextResponse
+except ImportError:
+    pass
+`;
+const sitesOf = (told) => told.map(({ site }) => site?.line ?? null);
+
+each('Flask: a line of the app that only hands the request on stands behind no query, one that asks itself does', async (program) => {
+  const code = `from flask import Flask, request
+import driver, served
+class Shop(Flask):
+    def full_dispatch_request(self):
+        return super().full_dispatch_request()
+    def wsgi_app(self, environ, start_response):
+        return super().wsgi_app(environ, start_response)
+class Middle:
+    def __init__(self, app): self.app = app
+    def __call__(self, environ, start_response):
+        if environ['PATH_INFO'] == '/mine': driver.execute('select 2 from parts')  # mine
+        return self.app(environ, start_response)
+app = Shop(__name__)
+app.add_url_rule('/library', view_func=served.view)
+app.register_error_handler(KeyError, served.view)
+@app.route('/own')
+def own():
+    driver.execute('select 3 from parts')  # own
+    return 'ok'
+@app.route('/fails')
+def fails(): raise KeyError('no part')
+@app.before_request
+def before():
+    if request.path == '/before': driver.execute('select 4 from parts')  # before
+app.wsgi_app = Middle(app.wsgi_app)
+client = app.test_client()
+for address in '/library', '/own', '/mine', '/fails', '/before': client.get(address)
+`;
+  const told = await run(await environment('flask', program), { 'app.py': code, [`${PACKAGES}/served.py`]: SERVED });
+  assert.deepEqual(sitesOf(told), [null, lineOf(code, 'own'), lineOf(code, 'mine'), null, lineOf(code, 'before')]);
+});
+
+each('Starlette and FastAPI: a middleware or a route of the app that only hands the request on stands behind no query', async (program) => {
+  const code = `import asyncio
+import driver, served
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
+from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+class Pure:
+    def __init__(self, app): self.app = app
+    async def __call__(self, scope, receive, send):
+        if scope['path'] == '/mine': driver.execute('select 2 from parts')  # mine
+        await self.app(scope, receive, send)
+class Based(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        return await call_next(request)
+class Routed(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        async def custom(request):
+            return await handler(request)
+        return custom
+async def own(request=None):
+    driver.execute('select 3 from parts')  # own
+    return PlainTextResponse('ok')
+star = Starlette(routes=[Route('/library', served.endpoint), Route('/pooled', served.pooled), Route('/own', own), Route('/mine', served.endpoint)])
+star.add_middleware(Pure)
+star.add_middleware(Based)
+fast = FastAPI()
+fast.router.route_class = Routed
+for address, endpoint in ('/library', served.endpoint), ('/pooled', served.pooled), ('/own', own), ('/mine', served.endpoint):
+    fast.add_api_route(address, endpoint, response_class=PlainTextResponse)
+@fast.middleware('http')
+async def passes(request, call_next):
+    return await call_next(request)
+fast.add_middleware(Pure)
+async def get(app, address):
+    scope = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'GET', 'scheme': 'http', 'path': address, 'raw_path': address.encode(),
+             'query_string': b'', 'root_path': '', 'headers': [], 'client': ('127.0.0.1', 1), 'server': ('127.0.0.1', 80)}
+    async def receive(): return {'type': 'http.request', 'body': b'', 'more_body': False}
+    async def send(message): pass
+    await app(scope, receive, send)
+async def main():
+    for app in star, fast:
+        for address in '/library', '/pooled', '/own', '/mine': await get(app, address)
+asyncio.run(main())
+`;
+  const told = await run(await environment('fastapi', program), { 'app.py': code, [`${PACKAGES}/served.py`]: SERVED });
+  const one = [null, null, lineOf(code, 'own'), lineOf(code, 'mine'), null];
+  assert.deepEqual(sitesOf(told), [...one, ...one]);
 });
 
 each('what started the server did not lead to a query of a request: the line of `app.run()` stands behind none', async (program) => {

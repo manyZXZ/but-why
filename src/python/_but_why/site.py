@@ -45,6 +45,10 @@ IN_PACKAGE = re.compile(r'[\\/](?:site|dist)-packages[\\/]')
 # it did not lead to the query. The two files of the tool call the app for each request.
 BEGINNINGS = {os.path.normcase(os.path.join(os.path.dirname(os.__file__), 'asyncio', name)) for name in ('events.py', 'runners.py')} \
     | {os.path.normcase(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)) for name in ('asgi.py', 'wsgi.py')}
+# So does a framework where it takes a request in: each of these files stands between the view, or the next middleware, and whatever handed the
+# request on to it. A line of the app above it, as `response = get_response(request)` in a middleware, only handed the request on: it did not
+# read or write. What the framework calls from there, a view, a signal or a middleware that asks the database itself, is nearer to the query.
+TAKES_IN = re.compile(r'[\\/](?:django[\\/](?:core[\\/]handlers[\\/]exception|views[\\/]generic[\\/]base)|flask[\\/]app|(?:starlette|fastapi)[\\/]routing)\.py$', re.I)
 # `passed_over` in wsgi.py gives the code of the tool such a name, for the sake of Python's warnings. In here it counts as the file that it comes from.
 RENAMED = re.compile(r'<but_why/(\w+\.py), passed over like importlib\._bootstrap>')
 
@@ -216,14 +220,14 @@ def _read_name(name):
     if os.path.normcase(path) in BEGINNINGS:
         return BEGINNING
     if IN_PACKAGE.search(path):
-        return LIBRARY
+        return BEGINNING if TAKES_IN.search(path) else LIBRARY
     if _is_in(path, *BETWEEN):
         return PASSED
     if not _is_in(path, IN_ROOT):
         path = os.path.realpath(path)
     # The code of a Jinja template has the name of the template, and lines of its own.
     if not _is_in(path, IN_ROOT) or _is_in(path, *ENVIRONMENTS) or IN_PACKAGE.search(path) or os.path.splitext(path)[1].lower() not in ('.py', '.pyw', ''):
-        return LIBRARY
+        return BEGINNING if TAKES_IN.search(path) else LIBRARY
     return File(path)
 
 

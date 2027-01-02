@@ -718,6 +718,17 @@ for (const [old, name, skip] of versions) describe(`Django on ${name}`, { skip }
     }
   }));
 
+  test('a line of the app that only hands the request on to Django stands behind no query, one that asks the database itself does', () => each(async (app, server) => {
+    const middleware = 'test/fixtures/python/django_app/shop/middleware.py', mark = server === 'uvicorn' ? 'mine, async' : 'mine';
+    const mine = { file: middleware, line: readFileSync(middleware, 'utf8').split('\n').findIndex((line) => line.endsWith(`# ${mark}`)) + 1 };
+    // A view of Django behind the app's middlewares, the same behind a decorator of the app, and a query of a middleware itself before a view of the app.
+    for (const [address, sites] of [['/detail/1', [null]], ['/wrapped/1', [null]], ['/items?mine', [mine, lineOf('lists')]]]) {
+      const answer = await app.send(address), queries = await queriesOf(app, answer.id);
+      assert.equal(answer.status, 200, `${server} ${address}`);
+      assert.deepEqual(queries.map(({ site }) => site), sites, `${server} ${address}`);
+    }
+  }));
+
   test('what is no page, and what goes wrong, is the same with and without the tool', () => each(async (app, server) => {
     const clean = (answer) => ({ ...same(answer), body: same(answer).body.replace(/\b(?:0x[\dA-Fa-f]+|\d{5,})\b/g, 'N').replace(/<th scope="row">Server time:[^]*?<\/td>/g, '') });
     for (const [address, options] of [['/items'], ['/one'], ['/streamed'], ['/nowhere'], ['/static/none.css'], ['/page'], ['/page', { method: 'HEAD', headers: PAGE }], ['/items', { headers: PAGE }]]) {

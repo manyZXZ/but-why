@@ -1,10 +1,19 @@
 import asyncio
+import functools
 
 import noted
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 
 from shop.models import Item
+
+
+def wrapped(view):
+    """As `login_required`: a decorator of the app around a view of Django."""
+    @functools.wraps(view)
+    def inner(request, *args, **more):
+        return view(request, *args, **more)
+    return inner
 
 
 def page(request):
