@@ -34,6 +34,7 @@ class Visit:
         self.hidden: frozenset[str] = frozenset()            # request headers that the app must not see
         self.tag: bytes | None = None                        # the script, until its place in the page is found. None: nothing to add (any more)
         self.instead: Headers | None = None                  # `body` has found a page that takes no script: these headers belong to it
+        self.added = 0                                       # bytes: so much longer is the answer by its head than the app has said, for the script
         self._start = b''                                    # the start of the page, until then
         self._at = 0                                         # where in it the last search ended: everything before can stand in front of `<head>`
         self._has_html = False                               # `<html>` is a part of that
@@ -51,13 +52,15 @@ class Visit:
         self._is_opened = policy.is_opened(method, self.headers)
         self._gets_script = policy.gets_script(method, self.headers, client)
         self._line = policy.line_for(self.headers, client, port) if self._is_opened and not policy.is_local(self.headers, client) else None
-        if self._gets_script:                                # a page that the browser has kept would come back as "not modified", without the script
-            self.hidden = frozenset(('accept-encoding', 'if-none-match', 'if-modified-since'))
+        if self._gets_script:                                # a page that the browser has kept would come back as "not modified", or as its missing part, without the script
+            self.hidden = frozenset(('accept-encoding', 'if-none-match', 'if-modified-since', 'range', 'if-range'))
 
-    def head(self, status: int, headers: Headers) -> Headers:
+    def head(self, status: int, headers: Headers, has_length: bool = False) -> Headers:
         """The headers of the answer as the browser gets them. May be called again as long as nothing of the answer has gone out.
 
-        Of a page they hold only if `body` does not say something else: see `is_undecided` and `instead`."""
+        Of a page they hold only if `body` does not say something else: see `is_undecided` and `instead`.
+        `has_length`: if the app says how long its page is, they say how long it is with the script. Some servers keep a connection only then,
+        and for each new one Django also connects to the database again. The name stays as the app writes it: a middleware may look for it."""
         self.tag = self.instead = None
         # Always the own id, also over one that a proxy has copied from the server behind it.
         given = [*_without(headers, ID), (ID, self.id)]
@@ -67,7 +70,10 @@ class Visit:
         tag = self._script(status, headers) if self._gets_script else None
         if tag:
             self._untouched = given
-            given = [*_without(given, 'content-length', 'etag', 'last-modified', 'cache-control'), ('cache-control', 'no-store')]
+            length = _length_of(headers) if has_length else None
+            self.added = len(tag) if length else 0           # an empty page gets no script
+            given = [*_without(given, 'etag', 'last-modified', 'cache-control', *(['content-length'] if length is None else [])), ('cache-control', 'no-store')]
+            given = [(name, str(length + self.added) if name.lower() == 'content-length' else value) for name, value in given]
         is_html = policy.is_html(headers)
         if self._line and (status == 304 or (status < 300 and is_html)):
             _say(*self._line)
@@ -133,8 +139,8 @@ class Visit:
         self._is_closed = True
 
     def _script(self, status: int, headers: Headers) -> bytes | None:
-        """What goes into the page. None: the answer is no page, or its policy stops the script."""
-        if not policy.is_page(headers):
+        """What goes into the page. None: the answer is no page or only a part of one, or its policy stops the script."""
+        if status == 206 or not policy.is_page(headers):
             return None
         rules = ','.join(value for name, value in headers if name.lower() == 'content-security-policy')
         origin = policy.origin_of(self.headers, self.scheme)
@@ -151,6 +157,12 @@ class Visit:
 
 def _without(headers: Headers, *names: str) -> Headers:
     return [(name, value) for name, value in headers if name.lower() not in names]
+
+
+def _length_of(headers: Headers) -> int | None:
+    """None: they say none, or nothing that one can add to."""
+    found = [value for name, value in headers if name.lower() == 'content-length']
+    return int(found[0]) if len(found) == 1 and re.fullmatch(r'\d{1,18}', found[0], re.A) else None
 
 
 # The command writes the lines: these names are what it makes them of.

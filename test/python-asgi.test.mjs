@@ -362,6 +362,15 @@ for (const [old, name, skip] of versions) describe(`FastAPI and Starlette on ${n
     assert.equal(gunzipSync((await app.send('/always-gzip', { headers: PAGE })).body).toString(), whole());
   }));
 
+  test('a part of a page gets no script, and who opens the page gets the whole one', () => each(async (app, kind) => {
+    const part = ['Range: bytes=10-19', 'If-Range: "v1"'], names = async (headers) => JSON.parse((await app.send('/names', { headers: [...headers, ...part] })).text);
+    assert.deepEqual([await names(PAGE), await names(['Host: localhost'])], [['host', 'sec-fetch-dest', 'connection'], ['host', 'range', 'if-range', 'connection']], kind);
+    const answer = await app.send('/file', { headers: [...PAGE, part[0]] }), other = await app.send('/file', { headers: ['Host: localhost', part[0]] });
+    assert.deepEqual([answer.status, answer.html, answer.all('content-range')], [200, whole('[script]'), []], kind);
+    assert.deepEqual([other.status, other.text], [206, whole().slice(10, 20)], kind);
+    assert.deepEqual(same(await app.send('/policy?status=206', { headers: PAGE })), same(await plain[kind].send('/policy?status=206', { headers: PAGE })), kind);
+  }));
+
   test('what is no page, and what goes wrong, is the same with and without the tool', () => each(async (app, kind) => {
     const pages = ['/one', '/length', '/page', '/file', '/memory', '/raises-later', '/raises-later?part=%3Chead%3ECoins', '/no-end', '/not-bytes'];
     const others = ['/json', '/attachment', '/always-gzip', '/nowhere', '/raises', '/fails', '/raises-after', '/no-head', '/begins-twice', '/cancelled', '/echo'];

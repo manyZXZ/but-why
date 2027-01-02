@@ -104,8 +104,10 @@ def wide(environ, start_response):
 
 
 def said(environ, start_response):
-    """Says every `length` that is asked for, right or wrong. `how`: its pieces come as a `list`, or through `write`."""
+    """Says every `length` that is asked for, right or wrong. `how`: its pieces come as a `list`, through `write`, or each as a `bytearray`."""
     how, pieces = asked(environ, 'how'), [part.encode() for part in asked(environ, 'part')]
+    if 'bytearray' in how:
+        pieces = [bytearray(piece) for piece in pieces]
     write = start_response('200 OK', [HTML, *(('Content-Length', length) for length in asked(environ, 'length'))])
     if 'write' in how:
         for piece in pieces:
@@ -158,7 +160,7 @@ def raises(environ, start_response):
 
 
 def raises_later(environ, start_response):
-    start_response('200 OK', [HTML])
+    start_response('200 OK', [HTML, *(('Content-Length', length) for length in asked(environ, 'length'))])
     for part in asked(environ, 'part'):
         yield part.encode()
     raise LookupError('no such shop')
@@ -407,17 +409,40 @@ def fixed(server, how):
 def outside(server):
     """In front of the app, what the test says about the other side takes the place of what the server has found out."""
     def call(environ, start_response):
-        told = {name: environ.pop(f'HTTP_X_TEST_{name}', None) for name in ('CLIENT', 'PORT', 'SCHEME', 'SCRIPT', 'FIX', 'BROKEN', 'WARNS', 'ONCE')}
+        told = {name: environ.pop(f'HTTP_X_TEST_{name}', None) for name in ('CLIENT', 'PORT', 'SCHEME', 'SCRIPT', 'FIX', 'BROKEN', 'WARNS', 'ONCE', 'FOOT')}
         for name, key in (('CLIENT', 'REMOTE_ADDR'), ('PORT', 'SERVER_PORT'), ('SCHEME', 'wsgi.url_scheme'), ('SCRIPT', 'SCRIPT_NAME')):
             if told[name] is not None:
                 environ[key] = told[name]
         behind = fixed(server, told['FIX'])
         if told['ONCE']:                                     # a middleware that knows nothing of the third argument, as many do
             return behind(environ, lambda status, headers, exc_info=None: start_response(status, headers))
+        if told['FOOT']:
+            return footed(behind, environ, start_response, told['FOOT'])
         if told['WARNS']:
             return behind(environ, warning(start_response))
         return broken(behind, environ, start_response) if told['BROKEN'] else behind(environ, start_response)
     return call
+
+
+def footed(app, environ, start_response, how):
+    """A middleware that adds a line to each page and says the new length, by the name that the framework uses for it."""
+    said, written = [], []
+
+    def start(status, headers, exc_info=None):
+        said[:] = status, headers
+        return written.append
+    content = app(environ, start)
+    page = b''.join(content)
+    if hasattr(content, 'close'):
+        content.close()
+    page = b''.join([*written, page, b'' if how == 'missing' else b'<!-- foot -->'])
+    status, headers = said
+    if how == 'others':
+        headers = [*((name, value) for name, value in headers if name != 'Content-Length'), ('Content-Length', str(len(page)))]
+    elif how == 'dict' or 'Content-Length' not in dict(headers):
+        headers = [*{**dict(headers), 'Content-Length': str(len(page))}.items()]
+    start_response(status, headers)
+    return [page]
 
 
 def warning(start_response):

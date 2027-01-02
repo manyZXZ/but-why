@@ -212,6 +212,41 @@ print(json.dumps(wrong))`, all), []);
     }
   }));
 
+  test('a middleware that changes the page finds the length under the name that the app has given it', () => each(async (app, server) => {
+    for (const how of ['others', 'dict', 'missing']) {
+      for (const address of ['/length', '/flask/page', '/one']) {
+        const answer = await app.send(address, { headers: [...PAGE, `X-Test-Foot: ${how}`] }), what = `${server} ${how} ${address}`;
+        assert.deepEqual([answer.html, lengthOf(answer)], [whole('[script]') + (how === 'missing' ? '' : '<!-- foot -->'), [`${answer.body.length}`]], what);
+      }
+    }
+  }));
+
+  test('the length keeps its name and its place among the headers', async () => {
+    assert.deepEqual(await inside(`
+from _but_why.page import Visit
+visit = Visit('GET', '/', [('Host', 'localhost'), ('Sec-Fetch-Dest', 'document')], '127.0.0.1', 3000, 'http')
+headers = visit.head(200, [('Content-Type', 'text/html'), ('ETag', '"v1"'), ('CONTENT-length', '5'), ('Set-Cookie', 'a=1')], True)
+print(json.dumps([[name for name, _ in headers], int(headers[1][1]) - len(visit.tag)]))`, null), [['Content-Type', 'CONTENT-length', 'Set-Cookie', 'x-but-why-request', 'cache-control'], 5]);
+  });
+
+  test('a part of a page gets no script, and who opens the page gets the whole one', () => each(async (app, server) => {
+    const part = ['Range: bytes=10-19'], seen = ({ line, text, all }) => [line, text, ...['content-length', 'content-range', 'content-type'].map(all)];
+    const answer = await app.send('/flask/file', { headers: [...PAGE, ...part] }), other = await app.send('/flask/file', { headers: ['Host: localhost', ...part] });
+    assert.deepEqual([answer.status, answer.html, answer.all('content-range'), lengthOf(answer)], [200, whole('[script]'), [], [`${answer.body.length}`]], server);
+    assert.deepEqual([other.status, seen(other)], [206, seen(await plain[server].send('/flask/file', { headers: part.concat('Host: localhost') }))], server);
+    // An app may give a part without being asked for one.
+    assert.deepEqual(seen(await app.send('/policy?status=206', { headers: PAGE })), seen(await plain[server].send('/policy?status=206', { headers: PAGE })), server);
+    const names = async (headers) => Object.keys(JSON.parse((await app.send('/headers', { headers: [...headers, ...part, 'If-Range: "v1"'] })).text)).filter((name) => name.endsWith('RANGE'));
+    assert.deepEqual([await names(PAGE), await names(['Host: localhost'])], [[], ['HTTP_IF_RANGE', 'HTTP_RANGE']], server);
+  }));
+
+  test('an error of the app before the first byte is the same with and without the tool, also if a length was said', () => each(async (app, server) => {
+    for (const address of ['/raises-later?length=50', '/said?length=50&part=']) {
+      const [answer, bare] = [await app.send(address, { headers: PAGE }), await plain[server].send(address, { headers: PAGE })];
+      assert.deepEqual([answer.status, answer.text], [bare.status, bare.text], `${server} ${address}`);
+    }
+  }));
+
   test('no length comes from the tool where the app says none, or none that it can add to, and an empty page stays empty', () => each(async (app, server) => {
     for (const length of [[], ['abc'], ['-5'], ['+5'], ['1_0'], ['1 0'], [`${whole().length}`, `${whole().length}`], ['9'.repeat(5_000)]]) {
       const answer = await app.send(`/said${query('part', [whole().slice(0, 50), whole().slice(50)])}${length.map((one) => `&length=${encodeURIComponent(one)}`).join('')}`, { headers: PAGE });
@@ -681,7 +716,7 @@ def lengths(takes):
     def start(status, headers, exc_info=None):
         if len(heads) == takes:
             raise AssertionError('no more')
-        heads.append(dict(headers))
+        heads.append({name.lower(): value for name, value in headers})
     answer = _Answer(Visit('GET', '/', [('Host', 'localhost'), ('Sec-Fetch-Dest', 'document')], '127.0.0.1', 3000, 'http'), start)
     answer.start('200 OK', [HTML, ('Content-Length', str(len(PAGE)))])
     try:
@@ -691,6 +726,18 @@ def lengths(takes):
     sent = len(answer.changed(PAGE, True))
     return [heads[-1].get('content-length') == str(sent), sent == len(PAGE)]
 print(json.dumps([lengths(1), lengths(2)]))`, null), [[true, false], [false, true]]);
+  });
+
+  test('a server without a `write` hears of a second head as without the tool', async () => {
+    assert.deepEqual(await inside(`
+from _but_why.page import Visit
+from _but_why.wsgi import _Answer
+heads = []
+answer = _Answer(Visit('GET', '/', [('Host', 'localhost'), ('Sec-Fetch-Dest', 'document')], '127.0.0.1', 3000, 'http'), lambda *given: heads.append(given[0]))
+answer.start('200 OK', [('Content-Type', 'text/html'), ('Content-Length', '8')])
+answer.changed('abc'.encode('utf-16'), False)
+answer.start('500 Oh no', [], (ValueError, ValueError(), None))
+print(json.dumps(heads))`, null), ['200 OK', '500 Oh no']);
   });
 
   test('an error of the tool between the head and the page leaves no wrong length', async (t) => {
@@ -723,6 +770,11 @@ print(json.dumps([lengths(1), lengths(2)]))`, null), [[true, false], [false, tru
       assert.deepEqual([page.html, lengthOf(page)], [whole('[script]'), [`${page.body.length}`]], server);
       assert.deepEqual([wide.body.subarray(0, bare.length), lengthOf(wide)], [bare, [`${wide.body.length}`]], server);
       assert.ok(wide.body.length === bare.length || isNothing(wide.body.subarray(bare.length), 'utf-16le'), server);
+      for (const parts of server === 'uvicorn' ? [[whole()], ['<', whole().slice(1)]] : []) {                         // it also takes what WSGI does not know
+        const other = await app.send(`/said${query('part', parts, { how: 'bytearray', length: whole().length })}`, { headers: PAGE });
+        assert.deepEqual([other.text.slice(0, whole().length), lengthOf(other)], [whole(), [`${other.body.length}`]], 'a bytearray');
+        assert.ok(isNothing(other.body.subarray(whole().length)), 'a bytearray');
+      }
       assert.deepEqual(app.output, [], server);
       await app.stop();
     }

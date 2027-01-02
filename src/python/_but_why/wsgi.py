@@ -1,6 +1,5 @@
 """Watches an app that speaks WSGI (PEP 3333). What the server and the app say to each other stays as it is, but for the head and the script."""
 import os
-import re
 import sys
 from collections.abc import Callable, Iterable
 from contextlib import suppress
@@ -56,7 +55,7 @@ def watch_wsgi(call: Callable) -> Callable:
         finally:
             leave(token)
         is_file = isinstance(file_wrapper, type) and isinstance(content, file_wrapper)
-        if is_file and answer.status is not None and visit.tag is None and not answer.rest:
+        if is_file and answer.status is not None and visit.tag is None and not answer.owed:
             return answer.file(content)
         return (_Counted if hasattr(content, '__len__') else _Content)(answer, content)
     return watched
@@ -119,8 +118,8 @@ class _Answer:
         self._start_response = start_response
         self._write: Callable | None = None
         self._has_begun = False                              # the app has given a part of its content: then a server takes no other head
-        self._added = 0                                      # bytes: so much longer is the answer by its head than the app has said, for the script
-        self.rest = b''                                      # what a page without the script gets at its end for that
+        self._mark = b''                                     # the first two bytes of the content: they may say that it is in UTF-16
+        self.owed = 0                                        # bytes: what the server has a head for, as long as the script is not in
 
     def start(self, status, headers, exc_info=None):
         """The `start_response` of the app. One that the server refuses is refused with the same error."""
@@ -130,26 +129,16 @@ class _Answer:
             self.let_go()                                    # so that it has the head, as without the tool
             return self._start_response(status, headers, *more)
         code = _code_of(status, headers)
-        before, visit.tag, self._added = (visit.tag, self._added), None, 0
-        changed = quietly(self._look_at_head, code, headers) if code else None
+        before, visit.tag = visit.tag, None
+        changed = quietly(visit.head, code, headers, True) if code else None
         try:
             self._write = self._start_response(status, headers if changed is None else changed, *more)
         except BaseException:
-            visit.tag, self._added = before
+            visit.tag = before
             raise
         self.status, self._line = code, status
+        self.owed = visit.added if visit.tag else 0
         return self.write
-
-    def _look_at_head(self, status, headers):
-        """Says how long the page is with the script, if the app says how long it is without: some servers keep a connection only then, and for
-        each new one Django also connects to the database again."""
-        changed, tag = self.visit.head(status, headers), self.visit.tag
-        lengths = [value for name, value in headers if tag and name.lower() == 'content-length']
-        if len(lengths) == 1 and re.fullmatch(r'\d{1,18}', lengths[0], re.A):
-            length = int(lengths[0])
-            self._added = len(tag) if length else 0          # an empty page gets no script
-            changed.append(('content-length', str(length + self._added)))
-        return changed
 
     def write(self, chunk):
         __traceback_hide__ = True
@@ -161,20 +150,25 @@ class _Answer:
         """Writes what is held of a page that gets no further."""
         __traceback_hide__ = True
         rest = self.changed(b'', True)
-        if rest:
+        if rest and self._write:                             # uvicorn gives none
             self._write(rest)
 
     def changed(self, chunk, last: bool):
+        if isinstance(chunk, (bytes, bytearray, memoryview)):
+            self._has_begun = self._has_begun or chunk != b''
+            self._mark = (self._mark + bytes(chunk[:2]))[:2]
         if not isinstance(chunk, bytes):
-            return chunk                                     # the server says what is wrong with it
-        self._has_begun = self._has_begun or chunk != b''
-        piece = self.visit.body(chunk, last)
-        if self.visit.instead is not None:
-            if not self._take_back(self.visit.instead):
-                self.rest = _nothing(self._added, piece)
-            self.visit.instead = None
-        if last and self.rest:
-            piece, self.rest = piece + self.rest, b''
+            return chunk                                     # the server says what is wrong with it. Uvicorn takes the two others
+        visit, tag = self.visit, self.visit.tag
+        piece = visit.body(chunk, last)
+        if visit.instead is not None:
+            if self._take_back(visit.instead):
+                self.owed = 0
+            visit.instead = None
+        elif tag and visit.tag is None:
+            self.owed = 0                                    # the script is in
+        if last and self.owed and self._has_begun:           # without a byte of the app there may be an error to come, and the page for it
+            piece, self.owed = piece + _nothing(self.owed, self._mark), 0
         return piece
 
     def _take_back(self, headers) -> bool:
@@ -211,10 +205,10 @@ class _Answer:
         return content
 
 
-def _nothing(length: int, page: bytes) -> bytes:
-    """So many bytes for the end of a page that show nothing: a comment that nobody ends. Its mark is in the encoding of the page."""
-    encoding = {b'\xff\xfe': 'utf-16-le', b'\xfe\xff': 'utf-16-be'}.get(page[:2], 'ascii')
-    return '<!--'.encode(encoding).ljust(length) if length else b''
+def _nothing(length: int, mark: bytes) -> bytes:
+    """So many bytes for the end of a page that show nothing: a comment that nobody ends. `mark`: how the page begins, which may say that it is in UTF-16."""
+    encoding = {b'\xff\xfe': 'utf-16-le', b'\xfe\xff': 'utf-16-be'}.get(mark, 'ascii')
+    return '<!--'.encode(encoding).ljust(length)
 
 
 def _code_of(status, headers) -> int | None:

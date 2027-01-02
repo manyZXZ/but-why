@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -37,7 +38,7 @@ export async function startReceiver(events = []) {
       response.end();
     });
   }).listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
+  await once(server, 'listening');                           // throws if there is no port left
   return { events, url: `http://127.0.0.1:${server.address().port}`, token,
     stop: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
 }
