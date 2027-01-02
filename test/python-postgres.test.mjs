@@ -321,8 +321,7 @@ for (const [version, old, skip] of versions) test(`the quick look at a text miss
 });
 
 for (const driver of ['psycopg', 'psycopg2']) for (const [version, old, skip] of versions) test(`an error page shows no step of the tool around ${driver}, Python ${version}`, { skip }, async () => {
-  sets['postgres-django'] = { ...sets.postgres, django: '6.1.4' };                       // it needs Python 3.12
-  const options = { set: old ? 'postgres' : 'postgres-django', old, env: { DATABASE_URL: url, DRIVER: driver, PYTHONUTF8: '1' } };
+  const options = { set: old ? 'postgres' : 'postgres-django', old, env: { DATABASE_URL: url, DRIVER: driver, PYTHONUTF8: '1' } };                // Django 6.1 needs Python 3.12
   const bare = await runPython('python/postgres_traces.py', options), watched = await runPython('python/postgres_traces.py', { ...options, watch: true });
   const isOurs = ([file]) => /[\\/]_but_why[\\/]/.test(file);
   assert.deepEqual(Object.keys(watched), Object.keys(bare));
