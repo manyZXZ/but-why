@@ -706,3 +706,15 @@ test('the event that says which Django is watched may tell the zone it shows tim
   assert.equal((await collector.call('/events', { body: [{ t: 'watching', name: 'Django 6.1.4', known: true, zone: 'Asia/Kolkata' }, { t: 'watching', name: 'pg 8.23.1', known: true }] })).status, 200);
   assert.deepEqual(said.filter(([, zone]) => zone), [['run-1', 'Asia/Kolkata']]);
 });
+
+test('a framework or a driver of Python tells the history that this run is one of Python, a library of Node does not, and the zone stays', async (t) => {
+  const collector = await start(t), request = (id) => ({ t: 'request', id, method: 'GET', path: '/', at: 1 });
+  const watching = (name, more) => ({ t: 'watching', name, known: true, ...more });
+  const tell = (run, ...events) => collector.call('/events', { body: events, headers: { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent('C:/shop') } });
+  await tell('python', request('r1'), watching('sqlite3 3.55.0'));
+  await tell('node', request('r2'), watching('pg 8.23.1'));
+  await tell('django', request('r3'), watching('Django 6.1.4', { zone: 'Asia/Kolkata' }));
+  await tell('django', watching('psycopg 3.3.11'));
+  assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.isOfPython(id)), [true, false, true]);
+  assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.zoneOf(id)), [undefined, undefined, 'Asia/Kolkata']);
+});

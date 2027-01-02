@@ -20,7 +20,6 @@ const EARLY = {
   copyreg: 'comes with re',
   enum: 'comes with re and socket',
   functools: 'comes with re, and the link uses it',
-  hashlib: 'the line behind a query (site.py)',
   importlib: 'the parts of the tool are loaded by name (start.py)',
   json: 'every event goes out as JSON (waiting.py)',
   keyword: 'comes with collections',
@@ -34,7 +33,7 @@ const EARLY = {
   socket: 'the link takes it before the app can put something else in its place',
   threading: 'the threads of the link',
   types: 'comes with enum, and hooks.py and site.py name types',
-  warnings: 'the line behind a query (site.py)',
+  warnings: 'comes with importlib in Python 3.11',
 };
 
 // A file of the app cannot take the place of what is built into Python or frozen in it, so those are left out, as are the names that begin with "_".

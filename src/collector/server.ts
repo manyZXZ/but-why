@@ -133,7 +133,10 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
         const { run: asked = '' } = store.request(event.id) ?? {};
         if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
       }
-      if (event.t === 'watching' && event.known && PYTHON_LOADED.test(event.name)) python.add(root);
+      if (event.t === 'watching' && event.known && PYTHON_LOADED.test(event.name)) {
+        python.add(root);
+        store.reported(run);
+      }
       if (event.t === 'watching' && event.known && LIBRARY.test(event.name)) {
         names.add('library');
         anyLibrary = true;
