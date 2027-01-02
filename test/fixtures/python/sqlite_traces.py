@@ -63,9 +63,16 @@ class Thing:
     pass
 
 
-class Shop(sqlite3.Connection):
-    def __init__(self, *args, **more):
-        fails()
+def shop():
+    class Shop(sqlite3.Connection):
+        def __init__(self, *args, **more):
+            fails()
+    return Shop
+
+
+def dated(base):
+    class Dated(base, day=1):
+        pass
 
 
 with tempfile.TemporaryDirectory(prefix='but-why-traces-') as folder:
@@ -75,7 +82,12 @@ with tempfile.TemporaryDirectory(prefix='but-why-traces-') as folder:
     con.commit()
     cur = con.cursor()
     tried('connect', sqlite3.connect, os.path.join(folder, 'no', 'a.db'))
-    tried('connection of the app', sqlite3.connect, ':memory:', factory=Shop)
+    for name, one in (('a connection', con), ('a cursor', cur)):
+        for step, *more in ((getattr,), (setattr, 5), (delattr,)):
+            tried(f'{step.__name__} of {name}', step, one, 'nothing', *more)
+    tried('connection of the app', sqlite3.connect, ':memory:', factory=shop())
+    tried('class of the app', dated, sqlite3.Connection)
+    tried('class of the app, a cursor', dated, sqlite3.Cursor)
     tried('cursor of the app', con.cursor, fails)
     tried('query', cur.execute, 'selec')
     tried('query of a connection', con.execute, 'selec')
@@ -104,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='but-why-traces-') as folder:
     tried('close of a cursor that is not read', unread.close, 1)
     tried('close', con.close, 1)
     con.close()
-    del cur, unread
+    del cur, unread, one
     gc.collect()                                             # the file is open until the last query is gone
     tried('rollback', con.rollback)
     tried('query after the end', con.execute, 'select 1')

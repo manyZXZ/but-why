@@ -7,6 +7,7 @@ import re
 import sys
 import _sqlite3 as plain
 from collections import namedtuple
+from contextlib import suppress
 from datetime import date, datetime, time
 from decimal import Decimal
 from functools import lru_cache, partial, wraps
@@ -248,29 +249,37 @@ def _word_of(text):
     return block and ({'begin': 'begin', 'rollback': 'rollback'}.get(block[1].lower(), 'commit'), None)
 
 
-def _statements_of(text):
-    """The statements of a script. None: the body of a trigger has some of its own, and an `end`."""
-    if _TRIGGER.search(text):
-        return None
-    statements = [[]]
-    for piece in _PIECE.findall(text):
-        if piece == ';':
-            statements.append([])
-        elif not piece.startswith(('--', '/*')):
-            statements[-1].append(piece)
-    return [one for one in map(''.join, statements) if one.strip()]
+def _words_of(script):
+    """For each statement what `_word_of` says of it. (): it is no word either, but one that can take back the transaction of the script when it fails."""
+    words, pieces, in_trigger, has_begun = [], [], False, False
+    for piece in (*_PIECE.findall(script), ';'):
+        if piece != ';':
+            pieces.append(' ' if piece.startswith(('--', '/*')) else piece)
+            continue
+        one, pieces = ''.join(pieces).strip(), []
+        if in_trigger:                                       # its body has statements of its own, and the last one is its `end`
+            in_trigger = one.lower() != 'end'
+        elif one:
+            in_trigger = bool(_TRIGGER.match(one))
+            word = _word_of(one)
+            has_begun = has_begun or word is not None
+            words.append(word or (() if has_begun and 'rollback' in one.lower() else None))
+    return words
 
 
-def _is_all_inside(statements, is_open):
-    """Whether a script is one transaction with nothing before or after it. Else what has failed can be a part that took nothing else with it."""
-    outer, is_over = None, False                             # the savepoint that has begun it
-    for word in map(_word_of, statements):
+def _is_one(words, was_open, is_open):
+    """Whether all that a script has done until it failed is in one transaction: in the one that is open now, or else in one that was taken back. Where that
+    began and ended again on the way, or went back to a savepoint, nobody knows how far it came."""
+    outer, is_over = None, False                             # outer: the savepoint that has begun it. None: this is not known, '': there is none
+    for word in words:
         state = word and word[0]
-        if is_over or not is_open and state not in ('begin', 'savepoint'):
+        if is_over and is_open and state not in ('begin', 'savepoint'):
+            continue                                         # the end before it has not come, or nothing would be open
+        if is_over or not was_open and state not in ('begin', 'savepoint') or was_open and is_open and state in ('savepoint', 'rollback-to'):
             return False
-        if not is_open:
-            is_open, outer = True, word[1]
-        is_over = state in ('commit', 'rollback') or state == 'release' and word[1] == outer
+        if not was_open:
+            was_open, outer = True, word[1] or ''
+        is_over = state in ('commit', 'rollback') or state == 'release' and outer in (None, word[1])
     return True
 
 
@@ -524,6 +533,8 @@ def _before(cursor, connection, session, text):
 
 def _follow(session, word):
     state, savepoint = word
+    if state == 'begin':
+        ended(session, 'commit')                             # it works only when nothing is open: a `release` before it, in the same script, has saved that
     if state in ('begin', 'savepoint'):
         begun(session)
     if state != 'begin':
@@ -643,33 +654,57 @@ def _execute_script(cursor, own, args, kwargs):
             session.is_short = is_short
         if needs == _ALWAYS:
             session.is_in = False
+        words, is_open, was_inside = _words_of(text), _is_open(connection), was_open
         # Before a script Python saves what is open. If that fails, nothing of the script runs.
-        if _autocommit_of(connection) == -1 and not (failure and _is_open(connection) and failure[0].startswith(('SQLITE_BUSY', 'SQLITE_CONSTRAINT_FOREIGNKEY'))):
+        has_run = not (_autocommit_of(connection) == -1 and failure and is_open and failure[0].startswith(('SQLITE_BUSY', 'SQLITE_CONSTRAINT_FOREIGNKEY')))
+        if has_run and _autocommit_of(connection) == -1:
             ended(session, 'commit')
-        statements = _statements_of(text)
-        words = [] if failure or not statements else [_word_of(one) for one in statements]
-        is_over = failure and statements and not _is_open(connection)
-        is_taken_back = is_over and _is_all_inside(statements, was_open and _autocommit_of(connection) != -1)
-        is_unknown = is_over and not is_taken_back and (bool(session.tx) or any(_word_of(one) == ('rollback', None) for one in statements))
-        if _is_open(connection) or is_taken_back or is_unknown or any(word and word[0] in ('begin', 'savepoint') for word in words):
+            was_inside = False
+        if was_inside:
             begun(session)
-        if failure or statements is None or not all(words):
+
+        def report(is_known):
+            tx = session.tx
+            if not is_known:                                 # some of it can be saved and some not: it gets a transaction of its own, and no end of that is told
+                session.tx = None
+                begun(session)
             place = place_now(text)
-            if not failure or statements is None or len(statements) > 1:             # any of those before the bad one may have done its work
+            if not failure or len(words) > 1:                # any of those before the bad one may have done its work
                 _report(session, text, None, place).done(None)
             if failure:
                 _report(session, text, None, place).failed(*failure)
-        if is_unknown:
-            session.tx = None                                # no end is told: some of it can be saved and some not
-        words = [word for word in words if word]
-        for word in words:
-            _follow(session, word)
+            session.tx = tx
+
+        if failure:
+            is_known = not has_run or _is_one(words, was_inside, is_open)
+            if is_known:
+                begun(session)
+            elif not was_inside and not is_open and ('rollback', None) not in words:
+                is_known = next((word for word in words if word in ((), ('commit', None))), None) != ()     # what stood before the bad one is saved
+            report(is_known)
+            if not is_known:
+                session.tx = None
+        elif not is_open and not any(word and word[0].startswith('rollback') for word in words):
+            if any(words):                                   # all of it is saved
+                begun(session)
+            if not all(words):
+                report(True)
+        else:
+            others, has_released = [at for at, word in enumerate(words) if not word], False
+            for at, word in enumerate(words):
+                if word:
+                    if has_released and word[0] == 'savepoint':
+                        session.tx = None                    # whether it has begun another one nobody knows
+                    has_released = has_released or word[0] == 'release'
+                    _follow(session, word)
+                elif at == others[0]:
+                    report(not any(words[at:others[-1]]))
         if changes_tables(text):
             _hides(session, text)
             session.is_changed = True
-        if _is_open(connection):
+        if is_open:
             begun(session)
-        _settle(connection, session, 'commit' if words and words[-1][0] == 'release' else 'rollback')
+        _settle(connection, session, 'rollback' if failure else 'commit')
     return _call(own, args, kwargs, tell, alone=alone)
 
 
@@ -811,10 +846,50 @@ def _connection(cursor):
 
 # ---- What the app gets in place of the library's own
 
+class _Bare:
+    __slots__ = ()
+
+
+def _named(step):
+    """For a step that can say that an attribute is not there. Python says the name of a class in C with its module, and the name of ours without it."""
+    def named(self, *args):
+        __traceback_hide__ = True
+        try:
+            return step(self, *args)
+        except AttributeError as error:
+            its, text = type(self), str(error)
+            name = its.__name__
+            if text.startswith(f"'{name}' object has no "):
+                try:
+                    step(_Bare(), *args)
+                except AttributeError as other:              # of a class that changes nothing itself Python can say more
+                    name, text = _Bare.__name__, str(other)
+            error.args = text.replace(f"'{name}' object ", f"'{its.__module__}.{its.__name__}' object ", 1),
+            raise
+    return named
+
+
+_NAMED = {'__getattr__': _named(object.__getattribute__), '__setattr__': _named(object.__setattr__), '__delattr__': _named(object.__delattr__)}
+
+
+def _unnamed(ours):
+    """The app derives a class from this one. Python says the name of that as it does without the tool, and a `__getattr__` would let a property of it that
+    fails run twice: from now on both do without."""
+    for name in _NAMED:
+        with suppress(AttributeError):                       # another class was there first
+            delattr(ours, name)
+
+
 class Cursor(plain.Cursor):
     __doc__ = plain.Cursor.__doc__
     __module__ = plain.Cursor.__module__
     __slots__ = ('_but_why',)                                # the `_Result` that the app may still read
+    __getattr__, __setattr__, __delattr__ = _NAMED.values()
+
+    def __init_subclass__(cls, **kwargs):
+        __traceback_hide__ = True
+        _unnamed(Cursor)
+        super().__init_subclass__(**kwargs)
 
     def execute(self, *args, **kwargs):
         __traceback_hide__ = True
@@ -866,6 +941,12 @@ class Connection(plain.Connection):
     __doc__ = plain.Connection.__doc__
     __module__ = plain.Connection.__module__
     __slots__ = ('_but_why',)                                # its `_File`, or None
+    __getattr__, __setattr__, __delattr__ = _NAMED.values()
+
+    def __init_subclass__(cls, **kwargs):
+        __traceback_hide__ = True
+        _unnamed(Connection)
+        super().__init_subclass__(**kwargs)
 
     def __init__(self, *args, **kwargs):
         __traceback_hide__ = True

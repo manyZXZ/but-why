@@ -223,6 +223,68 @@ if sys.version_info >= (3, 12):
         con.close()
         return got
 
+    @request
+    def ended_by_a_script():
+        con = sqlite3.connect(file, autocommit=False)
+        con.execute("insert into notes (id) values (970)")  # taken back by a script
+        failure(lambda: con.executescript("rollback; begin; insert into notes (id) values (971); select * from nowhere"))  # script that takes it back
+        con.execute("insert into notes (id) values (972)")  # saved by a script
+        con.commit()
+        con.execute("insert into notes (id) values (973)")  # saved by the next one
+        failure(lambda: con.executescript("commit; begin; insert into notes (id) values (974); select * from nowhere"))  # script that begins again
+        con.execute("insert into notes (id) values (975)")  # after that script
+        con.rollback()
+        con.execute("insert into notes (id) values (976)")  # before a script that stops
+        failure(lambda: con.executescript("insert into notes (id) values (977); select * from nowhere; commit; select 1"))  # script that stops
+        con.rollback()
+        con.execute("insert into notes (id) values (978)")  # before a good script
+        con.executescript("rollback; begin; insert into notes (id) values (979)")  # good script
+        con.commit()
+        con.execute("insert into notes (id) values (980)")  # saved with a trigger
+        failure(lambda: con.executescript("create trigger some after delete on notes begin select 1; select case when 1 then 2 end; end; commit; select * from nowhere"))  # script with a trigger
+        con.close()
+        con = sqlite3.connect(file, autocommit=True)
+        con.execute('drop trigger some')
+        con.execute('savepoint one')
+        con.execute("insert into notes (id) values (981)")  # saved by a release
+        failure(lambda: con.executescript("/* saves it */ release one; select * from nowhere"))  # script that releases it
+        con.execute('savepoint one')
+        con.execute("insert into notes (id) values (982)")  # released by a good script
+        con.executescript("/* saves it */ release one; begin; insert into notes (id) values (983); rollback")  # good script that releases it
+        con.execute('savepoint one')
+        con.execute("insert into notes (id) values (984)")  # released before a savepoint
+        con.executescript("/* saves it */ release one; savepoint two; insert into notes (id) values (985)")  # script that begins with a savepoint
+        con.execute('rollback')
+        con.close()
+        con = sqlite3.connect(file, autocommit=False)
+        con.execute("insert into notes (id) values (986)")  # before a savepoint
+        failure(lambda: con.executescript("/* goes back */ savepoint one; insert into notes (id) values (987); rollback to one; select * from nowhere"))  # script that goes back
+        con.commit()
+        con.close()
+        con = sqlite3.connect(file)
+        got = [id for id, in con.execute('select id from notes where id between 970 and 989 order by id')]
+        con.close()
+        return got
+
+
+@request
+def scripts():
+    con = sqlite3.connect(file, isolation_level=None)
+    con.executescript("insert into notes (id) values (990); begin; insert into notes (id) values (991)")  # script that begins in its middle
+    con.execute("insert into notes (id) values (992)")  # after such a begin
+    con.rollback()
+    failure(lambda: con.executescript("insert into notes (id) values (993); begin; insert into notes (id) values (994); select * from nowhere"))  # the same with an error
+    con.rollback()
+    con.executescript("begin; insert into notes (id) values (995); rollback; insert into notes (id) values (996)")  # script taken back in part
+    con.executescript("insert into notes (id) values (997); begin; insert into notes (id) values (998); commit")  # script saved on two ways
+    con.executescript("begin; insert into notes (id) values (999); rollback")  # script that is for nothing
+    con.executescript("create trigger another after delete on notes begin select 1; select 2; end; insert into notes (id) values (1000)")  # good script with a trigger
+    failure(lambda: con.executescript("begin; insert into notes (id) values (1001); insert or rollback into notes (id) values (990); commit; insert into notes (id) values (1002)"))  # script that SQLite takes back
+    con.execute('drop trigger another')
+    got = [id for id, in con.execute('select id from notes where id between 990 and 1009 order by id')]
+    con.close()
+    return got
+
 
 @request
 def errors():

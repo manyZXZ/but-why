@@ -37,6 +37,20 @@ def note(name, step):
                       'code': getattr(error, 'sqlite_errorname', None), 'context': type(error.__context__).__name__}
 
 
+def attributes(one):
+    """What an error says of an attribute that is not there, or that cannot be changed."""
+    for name in ('nothing', 'execute', 'in_transaction', 'description', 'isolation_level', '__dict__'):
+        for step, *more in ((getattr,), (setattr, 5), (delattr,)):
+            try:
+                step(one, name, *more)
+            except (AttributeError, TypeError) as error:
+                yield step.__name__, name, type(error).__name__, str(error), len(error.args), getattr(error, 'name', None), getattr(error, 'obj', None) is one
+
+
+with_one = sqlite3.connect(':memory:')
+seen['attributes'] = [*attributes(with_one), *attributes(with_one.cursor())]          # before the app makes a class of these two
+
+
 class OwnCursor(sqlite3.Cursor):
     def execute(self, sql, *more):
         return super().execute(f'{sql} -- own', *more)
@@ -54,6 +68,11 @@ class OwnConnection(sqlite3.Connection):
     def commit(self):
         self.made.append('commit')
         super().commit()
+
+    @property
+    def broken(self):
+        self.made.append('broken')
+        return self.nowhere
 
 
 class Point:
@@ -269,6 +288,13 @@ with warnings.catch_warnings(record=True) as warned, tempfile.TemporaryDirectory
     # ---- Other ways into the library
     note('a class of the app', lambda: [(own := sqlite3.connect(file, factory=OwnConnection)).execute('select 1').fetchone(), own.cursor().execute('select 2').fetchone(), own.cursor(sqlite3.Cursor).execute('select 3').fetchone(),
                                         own.executemany('insert into log values (?)', [(7,)]).rowcount, own.commit(), own.made, type(own).__name__, isinstance(own, sqlite3.Connection), own.close()])
+
+    own = sqlite3.connect(file, factory=OwnConnection)
+    note('a class of the app: nothing there', lambda: own.nothing)
+    note('a class of the app: nothing there either', lambda: OwnCursor(own).nothing)
+    note('a class of the app: a property that fails', lambda: own.broken)
+    note('a class of the app: it ran once', lambda: own.made)
+    own.close()
 
     class Forgets(sqlite3.Cursor):
         def __init__(self, con):
