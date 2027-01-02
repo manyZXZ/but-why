@@ -42,6 +42,7 @@ def _watch(app: type, name: str) -> None:
     @passed_over
     @wraps(init)
     def created(self, *args, **more):
+        __traceback_hide__ = True
         init(self, *args, **more)
         quietly(say_loaded, name)
         quietly(announce, 'http')
@@ -73,6 +74,7 @@ def uvicorn_server(module: ModuleType) -> None:
 
     @wraps(call)
     async def ending(self, *args, **more):
+        __traceback_hide__ = True
         loop = asyncio.get_running_loop()
         _ending.append(loop)                                 # it can take requests for a while yet
         for answer in list(_questions):

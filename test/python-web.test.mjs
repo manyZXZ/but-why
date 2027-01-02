@@ -10,7 +10,7 @@ import { gunzipSync } from 'node:zlib';
 import { MARK } from '../dist/shared/page.js';
 import { startApp, until } from './support/app.mjs';
 import { freePort } from './support/postgres.mjs';
-import { noOldPython, noPython, python, pythonSide } from './support/python.mjs';
+import { noOldPython, noPython, python, pythonSide, runPython } from './support/python.mjs';
 import { startRecorder } from './support/recorder.mjs';
 import { allowed } from './support/speed.mjs';
 import { temporary } from './support/temporary.mjs';
@@ -260,10 +260,13 @@ print(json.dumps(wrong))`, all), []);
   }));
 
   test('the traceback of an error that had to wait for the start of a page shows the steps of the tool once', async () => {
-    const { output } = apps.werkzeug, { length } = output;
-    await apps.werkzeug.send('/raises-later?part=%3C', { headers: PAGE });
-    const said = await until(() => /LookupError: no such shop/.test(output.slice(length).join('')) && output.slice(length).join(''), 'the traceback');
-    assert.deepEqual([said.match(/in raises_later/g)?.length, said.match(/in __next__/g)?.length, said.match(/in _run/g)], [1, 1, null], said);
+    // Werkzeug's server leaves out what its error page does. The one of Python writes all of it.
+    for (const [server, steps] of [['wsgiref', 1], ['werkzeug', undefined]]) {
+      const { output } = apps[server], { length } = output;
+      await apps[server].send('/raises-later?part=%3C', { headers: PAGE });
+      const said = await until(() => /LookupError: no such shop/.test(output.slice(length).join('')) && output.slice(length).join(''), 'the traceback');
+      assert.deepEqual([said.match(/in raises_later/g)?.length, said.match(/in __next__/g)?.length, said.match(/in _run/g)], [1, steps, null], said);
+    }
   });
 
   test('a server that closes an answer before it has heard of the error in it: what the app had at hand is let go', async () => {
@@ -328,6 +331,17 @@ print(json.dumps([part.decode(), before, held[0]() is None]))`;
       assert.ok(!watched.text.includes('_but_why'), address);
     }
     assert.match((await apps.debug.send('/flask/error', { headers: PAGE })).html, /<head>\[script\]/);
+  });
+
+  test('the error pages of Werkzeug and Django show no step of the tool, wherever it stands in between, and the error, the log and what Python writes are not touched', async () => {
+    for (const [KIND, set] of [['flask', 'flask'], ['fastapi', 'fastapi'], ['django', old ? 'django-old' : 'django']]) {
+      const [watched, bare] = await Promise.all([true, false].map((watch) => runPython('python/traces.py', { set, old, watch, env: { KIND, NODE_ENV: '', PYTHONUTF8: '1' } })));
+      assert.deepEqual(Object.keys(watched), Object.keys(bare));
+      for (const [name, { page, same, logged, python: all }] of Object.entries(watched)) {
+        assert.deepEqual([name, page, same, logged], [name, bare[name].page, bare[name].same, true], KIND);
+        assert.ok(all.length > bare[name].python.length, `${KIND}, ${name}: the tool stands in between, and hides that nowhere else`);
+      }
+    }
   });
 
   test('two requests at once: each step of the app runs in its own request, also while its content is read and closed', () => each(async (app, server) => {

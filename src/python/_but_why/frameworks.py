@@ -18,6 +18,7 @@ def flask(module: ModuleType) -> None:
     @passed_over
     @wraps(init)
     def created(self, *args, **more):
+        __traceback_hide__ = True
         init(self, *args, **more)
         quietly(announce, 'http')
     app.__init__ = created

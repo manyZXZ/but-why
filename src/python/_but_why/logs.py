@@ -19,6 +19,7 @@ def uvicorn(module: ModuleType) -> None:
     @passed_over
     @wraps(startup)
     async def started(self, *args, **more):
+        __traceback_hide__ = True                            # as in wsgi.py
         with suppress(Exception):
             _beginnings.add(self.config.root_path + OWN)
             self.config.http_protocol_class = _filtered(self.config.http_protocol_class)
@@ -34,6 +35,7 @@ def _filtered(make):
     @passed_over
     @wraps(make, updated=())
     def made(*args, **more):
+        __traceback_hide__ = True
         protocol = make(*args, **more)
         with suppress(Exception):
             filters = logging.getLogger('uvicorn.access').filters
@@ -62,6 +64,7 @@ def handler(module: ModuleType) -> None:
     @passed_over
     @wraps(kind.parse_request)
     def parsed(self):
+        __traceback_hide__ = True
         _speak(self)                                         # the connection goes on with another request
         is_good = parse(self)
         with suppress(Exception):
@@ -72,6 +75,7 @@ def handler(module: ModuleType) -> None:
     @passed_over
     @wraps(kind.handle_one_request)
     def handled(self):
+        __traceback_hide__ = True
         try:
             return handle(self)
         finally:
@@ -83,6 +87,7 @@ def _method(kind: type, name: str):
     """The one that `kind` has itself, or else whichever comes next for the object: an app's class can have another one beside `kind`, or be of another
     kind and have borrowed no more than this method."""
     def following(self):
+        __traceback_hide__ = True
         return getattr(super(kind, self), name)() if isinstance(self, kind) else getattr(super(kind, kind), name)(self)
     return vars(kind).get(name) or passed_over(following)
 

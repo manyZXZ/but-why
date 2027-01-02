@@ -34,7 +34,7 @@ def watch_wsgi(call: Callable) -> Callable:
     @passed_over
     @wraps(call)
     def watched(self, environ, start_response):
-        __traceback_hide__ = True                            # Werkzeug's page of an error shows the same lines as without the tool
+        __traceback_hide__ = True                            # so Werkzeug and Django leave it out of their error pages. Each step that an error of the app can pass has this
         visit = quietly(_visit_of, environ) if current() is None else None
         if visit is None:
             return call(self, environ, start_response)
@@ -137,12 +137,14 @@ class _Answer:
         return self.write
 
     def write(self, chunk):
+        __traceback_hide__ = True
         piece = self.changed(chunk, False)
         if piece or not self.visit.is_undecided:
             self._write(piece)
 
     def let_go(self):
         """Writes what is held of a page that gets no further."""
+        __traceback_hide__ = True
         rest = self.changed(b'', True)
         if rest:
             self._write(rest)
@@ -171,6 +173,7 @@ class _Answer:
 
         @passed_over
         def closed():
+            __traceback_hide__ = True
             token = enter(self.visit.id)
             try:
                 if close:
@@ -203,6 +206,7 @@ class _Content:
         self._is_closed = False
 
     def __iter__(self):
+        __traceback_hide__ = True
         try:
             self._parts = self._run(iter, self._content)
         except BaseException:
@@ -212,6 +216,7 @@ class _Content:
         return self
 
     def __next__(self):
+        __traceback_hide__ = True
         if self._parts is None:
             iter(self)
         if self._error is not None:
@@ -239,6 +244,7 @@ class _Content:
                 return piece
 
     def close(self):
+        __traceback_hide__ = True
         if self._is_closed:
             return
         self._is_closed, self._error = True, None            # an error holds the frames of the app, and all that is in them
@@ -262,6 +268,7 @@ class _Content:
             pass                                             # Python itself ends
 
     def _run(self, step: Callable, *args):
+        __traceback_hide__ = True
         token = enter(self._answer.visit.id)
         try:
             return step(*args)

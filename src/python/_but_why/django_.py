@@ -64,6 +64,7 @@ def _watch(handler: type, watch: Callable[[Callable], Callable]) -> None:
     @passed_over
     @wraps(init)
     def created(self, *args, **more):
+        __traceback_hide__ = True
         init(self, *args, **more)
         quietly(_look_at_handler)
     handler.__init__ = created
