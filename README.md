@@ -166,7 +166,7 @@ The figures for the example pages and the matching are from Next.js with Postgre
 
 ## Known limits
 
-On Linux and macOS only the automated tests have run, on macOS without the example apps. Nobody has worked with it there yet. With Python it has not run there yet.
+On Linux and macOS only the automated tests have run, on macOS without the example apps. Nobody has worked with it there yet. With Python nothing has run there yet.
 
 - Not watched: Prisma on another database than Postgres, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, `@supabase/supabase-js` on a server and Neon through `@neondatabase/serverless`. Through `pg` or postgres.js a Supabase or Neon database should work like any Postgres, but neither has been tried.
 - With Supabase in the page, what a database function (`rpc()`), a trigger or another person wrote is not seen. The card names the call of the function.

@@ -166,7 +166,7 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 
 ## Bilinen sınırlar
 
-Linux ve macOS'ta yalnızca otomatik testler çalıştı, macOS'ta örnek uygulamalar olmadan. Orada henüz kimse araçla çalışmadı. Python ile orada henüz çalıştırılmadı.
+Linux ve macOS'ta yalnızca otomatik testler çalıştı, macOS'ta örnek uygulamalar olmadan. Orada henüz kimse araçla çalışmadı. Python ile orada henüz hiçbir şey çalıştırılmadı.
 
 - İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, sunucuda `@supabase/supabase-js` ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
 - Sayfadan kullanılan Supabase'de bir veritabanı fonksiyonunun (`rpc()`), bir trigger'ın ya da başka birinin yazdığı görülmez. Kart, fonksiyonun çağrıldığı yeri söyler.

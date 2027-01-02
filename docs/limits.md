@@ -20,14 +20,14 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
 - Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers in other languages than Node and Python, production.
 - With your front end and your server in two terminals and But Why in front of the server only, the terminal does not say so when a Next.js server calls the API with its own `fetch`.
-- Commands in two terminals share the history of the one that was started first. When that one ends, the history is gone, also while the others go on, and a page of another app needs a reload.
+- Commands in two terminals share the history of the one that was started first. When that one ends, the history is gone for the others too, and the pages of their apps need a reload.
 - Next.js 16.5.3 is the version tested, with Turbopack. Mongoose is watched there as Next.js runs it by default, outside of its bundles, and in a development bundle of its own.
 
 ## Databases and libraries
 
 - Redis, `@supabase/supabase-js` on a server, Neon through `@neondatabase/serverless`, SQL Server and Oracle are not watched.
 - A database at Supabase or Neon that the app reaches through `pg` or postgres.js should work like any Postgres. Neither has been tried.
-- Neither are `node:sqlite`, `bun:sqlite`, the npm package `sqlite3` (the one of Python is watched), libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
+- Not watched either: `node:sqlite`, `bun:sqlite`, the npm package `sqlite3` (the one of Python is watched), libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
 
 ### Supabase in the page
 
@@ -134,7 +134,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 With Flask and SQLite, read [Starting the app](#starting-the-app), [What the card shows](#what-the-card-shows), [Times and numbers](#times-and-numbers), [Writes and transactions](#writes-and-transactions) and [SQLite with `sqlite3`](#sqlite-with-sqlite3). With Django and Postgres, read [Postgres with `psycopg`](#postgres-with-psycopg-and-psycopg2) in place of the last one, and [Commands beside the server](#commands-beside-the-server).
 
-[Where it runs](#where-it-runs) and the parts behind this one hold for Python too. The parts on databases above are about libraries of Node. Of them these hold here as well: what is said for SQLite of the collation of a key and of `-wal` and `-shm` files that stay, and for MySQL of modes, of columns that ignore case and of the TRIGGER right.
+[Where it runs](#where-it-runs) and the parts behind this one hold for Python too. The parts on databases above are about libraries of Node. Of them these hold here as well: what is said for SQLite of the collation of a key, and for MySQL of modes, of columns that ignore case and of the TRIGGER right.
 
 ### Versions and systems
 
@@ -143,7 +143,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Seen in Chrome on Windows with SQLite: Flask 3.1.3, also with SQLAlchemy 2.1.10, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. Each of the three also behind React in Vite.
 - Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, uWSGI, mod_wsgi, Jupyter, Celery workers, gevent and eventlet. With the last two the tool switches itself off and the terminal says so (tried with stand-ins for them).
 - Not tried: Linux and macOS, `os.fork()`, `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, WebSocket, and library versions other than the ones named here, also older ones.
-- The tests in CI for Linux and macOS, among them those of `os.fork()` on Linux, and the job for Python 3.12 to 3.14 are written and have not run there yet.
+- Automated tests of the Python part are written for Linux, with `os.fork()`, for macOS and for Python 3.12 to 3.14. They have not run there yet.
 - FastAPI was tried with plain `uvicorn`. What `fastapi[standard]` or `uvicorn[standard]` adds to it (`httptools`, `watchfiles`, `websockets`) was not.
 
 ### Starting the app
@@ -162,7 +162,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 - On a page drawn by Django or Jinja templates a match is weak, also when it is right. A strong one needs React, or JSON with a single record.
 - With an ORM the card names the line that made the ORM run the query. If a template runs it while it is drawn, that is the line that calls `render`.
-- Django's generic views, such as `ListView` or `UpdateView`, run their queries in Django's own code. The card then names the request, but no line. This also holds behind a middleware or a decorator of your own: a line that only hands the request on is never named. One case is left: a middleware of your app that is written as a pure ASGI callable, around a middleware of a library that queries by itself, can still be named.
+- Django's generic views, such as `ListView` or `UpdateView`, run their queries in Django's own code. The card then names the request, but no line. This also holds behind a middleware or a decorator of your own: a line that only hands the request on is not named. There are two exceptions. A decorator of your own around a view of a library that is a plain function, such as the admin or a DRF viewset, is still named as the line. And a middleware of your own that is written as a pure ASGI callable can be named, if a middleware of a library inside it queries by itself.
 - If a function of yours runs the queries of others, as in `run("select ...")`, the card names the line that asked. It can take the line of the function if the same query stands there too, or if the function adds its own text to it or puts it together.
 - At most three calls are shown.
 - A query in a thread that your app has started itself counts as outside a request. The card can show its line, but not the request or the click.
@@ -173,7 +173,6 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 ### Times and numbers
 
-- A write that a background task makes after the answer is named with its request and its line, but the card does not say what the value is now.
 - A time on the page is compared in the time zone of your computer. In Django it is also compared in the one of `TIME_ZONE`. If the two fit different cells, the card says "More than one cell holds this value". After a change of `TIME_ZONE`, start the command again: until then the old zone counts too.
 - Flask and FastAPI have no such setting. A time that they show in another zone is not found, or the card names a row whose local time reads the same. So it is with `timezone.activate()` in Django.
 - A time without a date, such as "6 p.m.", is not found.
@@ -183,6 +182,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 - The drivers of Python begin a transaction by themselves. If your code forgets `commit()`, the write is taken back when the connection closes. The card does not say so. If the page shows the new value, the card names no writer and says what the database holds, for example "Current value: 50."
 - The last action does say that a write was rolled back, but only for a change sent with `fetch`, not for a form, and only if the same request saved nothing else, such as a line in a log table.
+- A write that a background task makes after the answer is named with its request and its line, but the card does not say what the value is now.
 - `executemany` is told as one entry for each set of values, up to 200. The driver only says how many rows all sets have changed together. If that is one for each set, and each set names the whole primary key or adds one row, the card names the write. Otherwise it does not know which set changed something, and none of them is called "Not saved".
 
 ### Commands beside the server
@@ -204,10 +204,9 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Of a worker that loops on one connection with `isolation_level=None`, the card can say "I did not see who wrote it" about its own write.
 - While the tool reads a value or the tables, mostly for under 1 ms and at worst for 2.5 s, it has your file open to read. If your app deletes or moves the file with Python's own functions, the tool lets go of it first. On Windows another program can be refused in that moment, also one that your app starts, such as `del` or `git`.
 - A write waits for that reading if its connection has a `timeout` of 4 s or more, as `sqlite3` gives it by itself. With a shorter one the tool lets go first, but only in the process that writes. So if several processes use one file with a short `timeout`, above all 0, a write can fail with "database is locked".
-- If your app writes in transactions without a pause and has a `timeout` under 4 s, a value that takes long to read comes only when the app pauses. Until then the card can have no value.
-- With a write-ahead log (`journal_mode = wal`): if your app drops a connection without `close()` just while the tool reads the file, the last writes stay in the `-wal` file next to it. Nothing is lost, and the next connection of your app writes them into the file. If you copy or move the file before that, take the `-wal` file with it.
 - The tool lets go only of the file that a connection was opened with. A write to a file joined with `ATTACH` can fail with "database is locked" if the `timeout` is under 4 s and your app also opens that file by itself.
-- A script that uses a write-ahead log and ends without `close()` can leave `-wal` and `-shm` files. SQLite removes them the next time the file is opened and closed.
+- If your app writes in transactions without a pause and has a `timeout` under 4 s, a value that takes long to read comes only when the app pauses. Until then the card may lack the current value.
+- With a write-ahead log (`journal_mode = wal`), a script that ends without `close()` can leave `-wal` and `-shm` files. SQLite removes them the next time the file is opened and closed. If your app drops a connection without `close()` just while the tool reads the file, the last writes stay in the `-wal` file. Nothing is lost, and the next connection of your app writes them into the file. If you copy or move the file before that, take the `-wal` file with it.
 - The tool adds less than 0.1 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns.
 
 ### Postgres with `psycopg` and `psycopg2`
@@ -235,7 +234,6 @@ Read the text before you paste it, as always. These can show:
 
 - A secret on the same line of a `.py` file as the value you click, if the line does not simply give it to its name. Hidden are `password = "..."`, `password="..."` in a call, `"password": "..."`, `os.getenv("API_KEY", "...")` and `set_password("...")`. Not hidden are `login("admin", "...")`, `jwt.encode(data, "...")`, `if token == "..."`, a secret in the text of a query, and one under a name that the tool does not know, such as `pw2` or `Passwort`.
 - A secret under a harmless name inside a JSON value, a list or a text over 100,000 characters.
-- On Postgres, a secret in a whole row that comes as one text (`select u::text from users u`) is not recognised if that text has more than 2,000 characters, or if the query rewrites it, as with `translate(u::text, ...)`. With psycopg the same holds for `select row(u.*)`, which comes as a tuple.
 - A secret in a column that the tool could not place, if it is a number or comes through the `*` of a UNION.
 - A secret given for a `%s` that stands inside quotes or a comment. Such a query can have no source either. Write `%s` without quotes around it, as the drivers ask for.
 - Stored sessions and caches with a harmless name, such as `sessions.data`, `session.sess` and `django_cache_table.value`. `session_data` of Django is hidden.
@@ -313,15 +311,13 @@ The other way round, a harmless value can show dots:
 ## Which cell a value is
 
 - In a list that a server component renders, React leaves rows out of what it tells in development, from the seventh to the fourteenth. There the row is told by its own texts, as a weak match at best. If more than eight cells fit, none is offered.
-- A strong match can be wrong: a number the page or the server made up can equal a stored one, such as 12 things in the cart and 12 in stock.
+- A strong match can be wrong: a number the page or the server made up can equal a stored one, such as 12 things in the cart and 12 in stock, or a row number such as `{i + 1}` in a sorted list.
 - A shortened number such as `57.3K` fits every value that rounds to it. The match is weak unless a React component holds the full value.
 - `3B` is a billion in English and a thousand in Turkish. Where the browser and the page have such different languages, it is matched to no number.
-- A row number such as `{i + 1}` in a sorted list can be such a number.
 - In a list whose ids run 1 to n: a list made on the server offers the rows to choose from. One sorted in the browser that shows no name can give a strong match that is wrong.
 - `order.total` shown inside a line whose own `total` is equal can be matched to the line.
 - A value that the server has pushed through Server-Sent Events gives a weak match. The card can say that it may have come from a cache. WebSocket has not been tried.
-- So does a value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`.
-- So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
+- A value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`, gives a weak match too. So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
 - A count that equals two ids, such as 2 beside product 2 and player 2, offers the two ids and does not say that it may be a count. A count of 1 can be given to a true or false column.
 - An amount with two decimals is also compared as cents: 0.80 can be given to a price of 80.00.
 - An order number shown alone, as in "Order 40 created" when the answer holds only `orderId`, can be weakly matched to another cell that holds 40, such as a stock.
@@ -402,6 +398,7 @@ The other way round, a harmless value can show dots:
 - So can a password, or a code of letters only, that only your app's own code knows.
 - A click on digits inside a secret, such as `Kedi#9041` or a card number, shows these digits. A click on the value of a secret in your code shows it.
 - On Postgres, a secret inside a `CASE` without `AS` is not recognised.
+- On Postgres, a secret in a whole row that comes as one value is shown, as with `select u::text from users u`, `concat(u)`, `row(u.*)` or `returning u`. So is one in an error message of Postgres that quotes such a row.
 - A secret of one or two letters or digits that equals a value of the database stays readable there.
 - Error messages of MySQL, SQLite and Postgres are cleaned where the statement names a secret, and those of MySQL in English also where only the index does. Where nothing names it, as in a message that a trigger writes, a secret can show in one.
 - Such a cleaned message can lack a harmless word that the database had put in quotes.
