@@ -340,6 +340,8 @@ print(1)`] }).finally(collector.stop);
         ['utf8mb4', 'utf8mb4', 'utf8mb4', 'SYSTEM', undefined, undefined],
       ]);
       assert.equal(at('behind a prepared text').charset, 'unknown');
+      assert.deepEqual([at('in a database called names').charset, at('in a database called names').db], [undefined, `${place}/names`]);
+      assert.deepEqual(['a letter and a long text', 'a sign and a long text', 'a sign under a name', 'a sign in the text'].map((mark) => [at(mark).warned, at(mark).charset]), ['utf8mb3', 'unknown', 'unknown', 'unknown'].map((charset) => [true, charset]));
       // The server warns when one of the letters has no place in the character set of the connection, also for many sets in one text.
       assert.deepEqual(['all letters arrive', 'letters get lost', 'letters perhaps get lost'].map((mark) => all(mark).map(({ charset }) => charset)), [undefined, 'unknown', 'unknown'].map((charset) => [charset, charset]));
     });
@@ -435,14 +437,14 @@ print(1)`] }).finally(collector.stop);
         }
       } }));
       const alike = ['the three steps of many apps', 'a mode and names from the start', 'all three in one text', 'a zone and names', 'the client alone', 'charset', 'a variable of the app', 'a variable that is kept', 'the last one counts',
-        'utf8, and a warning', 'a warning'];
+        'utf8, and a warning', 'a warning', 'a warning, and the connection in utf8'];
       const perhaps = ['as the server has it', 'latin1 in another word', 'a database in latin1', 'a connection in latin1', 'a collation of latin1', 'a sign that utf8 does not have',
-        'a sign, and both in utf8', 'an older server'];
+        'a sign, and both in utf8', 'a sign, and the connection in utf8', 'an older server'];
       const otherwise = ['latin1, and results in utf8mb4', 'latin1 in backticks', 'a variable', 'a prepared text', 'utf8, and the library in latin1', 'a part that never ran', isPure ? 'from the start, in bytes' : 'another user'];
       assert.deepEqual(told.filter(([name, value]) => value !== undefined && value !== held[name]).map(([name, value]) => `${name}: ${value} for ${held[name]}`), []);
       assert.deepEqual(told, [['as it comes', 'ş', 'new'], ['utf8', 'ş', 'new'], ...otherwise.map((name) => [name, undefined, 'new']), ...alike.map((name) => [name, 'ş', 'new']), ...perhaps.map((name) => [name, undefined, 'new'])]);
       // The server has read the letter as it was written, and then it had no place for it.
-      assert.deepEqual(perhaps.map((name) => held[name]), ['ş', 'ÅŸ', '?', '?', '?', '????', '????', '?']);
+      assert.deepEqual(perhaps.map((name) => held[name]), ['ş', 'ÅŸ', '?', '?', '?', '????', '????', '?', '?']);
     });
 
     test('a question to a server that stays silent ends by itself, and at once when the tool gives it up', async (t) => {

@@ -396,6 +396,12 @@ def sets():
         cur.execute(text)
     cur.execute(ask)  # behind a prepared text
     got.append(cur.fetchall())
+    for text in ('create database names', 'set names utf8mb4', 'use names'):
+        cur.execute(text)
+    cur.execute(ask)  # in a database called names
+    got.append(cur.fetchall())
+    for text in ('use app', 'drop database names'):
+        cur.execute(text)
     cur.execute('create temporary table letters (name varchar(20)) character set utf8mb4')
     cur.execute('set charset utf8mb4')
     cur.executemany('insert into letters values (%s)', [('ş',), ('ğ',)])  # all letters arrive
@@ -403,6 +409,11 @@ def sets():
     cur.executemany('insert into letters values (%s)', [('ş',), ('ğ',)])  # letters get lost
     con.executemany_fallback = 'multi'
     cur.executemany('update letters set name = %s where name = %s', [('ı', 'a'), ('ğ', 'b')])  # letters perhaps get lost
+    cur.execute("set sql_mode = '', names utf8")
+    cur.execute('insert into letters values (%s), (%s)', ('ş', 'x' * 100_001))  # a letter and a long text
+    cur.execute('insert into letters values (%s), (%s)', ('\U0001f600', 'x' * 100_001))  # a sign and a long text
+    cur.execute('insert into letters values (%(sign)s), (%(long)s)', {'sign': '\U0001f600', 'long': 'x' * 100_001})  # a sign under a name
+    cur.execute("insert into letters values ('\U0001f600')")  # a sign in the text
     cur.execute('select name from letters')
     got.append(cur.fetchall())
     con.close()

@@ -55,6 +55,7 @@ WAYS = [
     # A warning of another kind, as many an app gets it with each INSERT.
     ('utf8, and a warning', {'charset': 'utf8'}),
     ('a warning', {}, "set character_set_client = utf8mb4, collation_connection = 'utf8mb4_bin'"),
+    ('a warning, and the connection in utf8', {}, 'SET character_set_connection=utf8, collation_connection=utf8_unicode_ci'),
     # Nobody knows: a setting of the server says what this is.
     ('as the server has it', {}, 'set names default'),
     ('latin1 in another word', {}, 'set char set latin1'),
@@ -64,6 +65,7 @@ WAYS = [
     ('a collation of latin1', {}, 'set collation_connection = latin1_swedish_ci'),
     ('a sign that utf8 does not have', {}, "set sql_mode = '', names utf8"),
     ('a sign, and both in utf8', {'charset': 'utf8'}, "set sql_mode = ''"),
+    ('a sign, and the connection in utf8', {}, 'SET character_set_connection=utf8, collation_connection=utf8_unicode_ci'),
     ('an older server', LATIN, 'set character set utf8mb4'),
 ]
 look = connect(database='').cursor()

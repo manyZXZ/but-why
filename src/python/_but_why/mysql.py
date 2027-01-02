@@ -251,6 +251,12 @@ def _set_in(text):
     return found
 
 
+def _has_wide(text, params):
+    """Whether one of them holds a sign that utf8mb3 does not have. One by one: all of them together can be too long for `packed`."""
+    parts = params.values() if isinstance(params, dict) else params if isinstance(params, (list, tuple)) else (params,)
+    return any(_IN_FOUR_BYTES.search(dumps(one)) for one in (text, *map(packed, parts)))
+
+
 def _says_losses(version):
     """Whether the server warns when it puts a `?` in the place of a letter that the character set of the connection does not have."""
     found = re.match(r'(\d+)\.(\d+)\.(\d+)', version)
@@ -714,8 +720,10 @@ class _Line(Session):
 
     def is_kept(self, text, params, warned):
         """Whether the server has each letter that it has read. It warns when it puts a `?` in the place of one. `warned` None: nobody knows."""
-        if self.kept in (self.read, None):
-            return warned == 0 or self.read != 'utf8mb3' or _IN_FOUR_BYTES.search(dumps([text, packed(params)])) is None
+        if self.kept in (self.read, None) and warned == 0:
+            return True
+        if self.kept in (self.read, None, 'utf8mb3') and ('utf8mb3' not in (self.read, self.kept) or not _has_wide(text, params)):
+            return True
         connection = self.connection()
         return warned == 0 and connection is not None and bool(connection.open) and _says_losses(connection.get_server_info())
 
@@ -927,7 +935,7 @@ class _Line(Session):
         if use := _USE.match(text):
             self.database = use[1].replace('``', '`') if use[1] else use[2]
             self.temporary.discard('')
-        for name, kind, value in _set_in(text):
+        for name, kind, value in () if use else _set_in(text):
             if name == 'time_zone':
                 word = value.lower() if kind == 'word' else ''
                 self.zone = None if word == 'default' else 'SYSTEM' if word == 'system' else value if kind == 'text' and value else 'unknown'
