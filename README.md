@@ -67,7 +67,7 @@ npx @dotgist/but-why uvicorn main:app --reload
 
 You do not install anything into your Python project or its environment. Open the app in your browser. When the terminal says `but-why: ready: hold Alt on the page and click a value`, it works.
 
-It watches Django, Flask and FastAPI, with `sqlite3`, `psycopg` 3, `psycopg2`, PyMySQL or mysqlclient, also under the Django ORM and SQLAlchemy [[CHECK: Django over PyMySQL, fix round 1 of is/mysql]]. Pages drawn by Django or Jinja templates mostly give a weak match. For Django's generic views, such as `ListView`, the card names the request, but no line of code.
+It watches Django, Flask and FastAPI, with `sqlite3`, `psycopg` 3, `psycopg2`, PyMySQL or mysqlclient, also under the Django ORM and SQLAlchemy. Pages drawn by Django or Jinja templates give a weak match, also when it is the right one. For Django's generic views, such as `ListView`, the card names the request, but no line of code.
 
 If Vite is your front end and you work on Windows, start it and `uvicorn --reload` in two terminals, each with the tool. What does not work with Python stands in the [limits](docs/limits.md#python).
 
@@ -161,8 +161,8 @@ The figures for the example pages and the matching are from Next.js with Postgre
 - **Versions.** Next.js 16.5.3 with Drizzle 0.45.4 and Prisma 6 and 7 ([details](docs/gate.md)). Vite 8.4.6 with Express, Fastify and Hono. SvelteKit 3.7.0, Nuxt 4.7.1 and Astro 7.5.3.
 - **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it. Each library was also run in the oldest version named above, and Drizzle back to 0.33. The Next.js example gave the right cell, lines and cause on postgres.js, MySQL, SQLite, MongoDB, Mongoose and Drizzle on MySQL. The SvelteKit, Nuxt, Astro and Express examples did so on `pg`, postgres.js, MySQL and SQLite.
 - **Supabase.** `@supabase/supabase-js` 2.121.0 with React in Vite and in Next.js 16, on Postgres behind PostgREST 16.8, the server that Supabase uses. A project at supabase.com has not been tried.
-- **Python.** Flask 3.1.3, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18, each with SQLite, on Windows in Chrome. The card named the right row and the right lines, also for a write that was lost. FastAPI also behind React in Vite [[CHECK: the fastapi case of test/integration/vite.test.mjs]]. On Postgres Flask with SQLAlchemy 2.1.10 and `psycopg2` 2.9.13, FastAPI with SQLAlchemy and `psycopg` 3.3.11, and Django 6.1.4 with `psycopg` [[CHECK: fix round 1 of is/postgres, then its browser runs again]]. On MySQL 8.4.10 Flask with PyMySQL 1.2.4 and Django 6.1.4 with mysqlclient 2.3.2 [[CHECK: fix round 1 of is/mysql and of 5caad2d (is/mysql-kart) joined, then the browser runs again]].
-- **Package.** 485 KB packed, 108 files. [[CHECK: counted at the join 823e3df, count again at the last one]]
+- **Python.** Flask 3.1.3, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18, each with SQLite, on Windows in Chrome. The card named the right row and the right lines, also for a write that was lost. Each of the three also behind React in Vite. On Postgres Flask with SQLAlchemy 2.1.10 and `psycopg2` 2.9.13, FastAPI with SQLAlchemy and `psycopg` 3.3.11, and Django 6.1.4 with `psycopg`. On MySQL 8.4.10 Flask with PyMySQL 1.2.4 and Django 6.1.4 with mysqlclient 2.3.2.
+- **Package.** 530 KB packed, 110 files. [[CHECK: counted at the join fbdccf9, count again at the last one]]
 
 ## Known limits
 
@@ -198,7 +198,7 @@ The full list is in [docs/limits.md](docs/limits.md).
 - Values are masked by name. This covers columns named like passwords, tokens, API keys, secrets, hashes, one-time and recovery codes, session ids, cookies, card numbers and IBANs, also inside lists and JSON. It also covers the value beside such a name in a settings table with key and value columns, and keys in a well-known form, such as those of Stripe or GitHub.
 - A secret under another name is not masked, so read the text before you paste it.
 - Personal data is not masked. An e-mail address, a phone number or an identity number goes in when it is the value you click, the label, the id of the row, a part of the request path or quoted in an error message.
-- With `NODE_ENV=production` it watches nothing. In Django it also switches off with `DEBUG = False` [[CHECK: fix round 1 of is/asgi]]. Flask and FastAPI have no such sign, so never put the command in front of a production server.
+- With `NODE_ENV=production` it watches nothing. In Django it also switches off with `DEBUG = False`. Flask and FastAPI have no such sign, so never put the command in front of a production server.
 
 ## Development
 

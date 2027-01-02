@@ -67,7 +67,7 @@ npx @dotgist/but-why uvicorn main:app --reload
 
 Python projene ya da sanal ortamına bir şey kurmazsın. Uygulamayı tarayıcıda aç. Terminalde `but-why: hazır: sayfada Alt'ı basılı tutup bir değere tıkla` yazınca araç çalışıyor demektir.
 
-Django, Flask ve FastAPI'yi `sqlite3`, `psycopg` 3, `psycopg2`, PyMySQL ya da mysqlclient ile izler, Django ORM ve SQLAlchemy üzerinden de [[CHECK: Django over PyMySQL, fix round 1 of is/mysql]]. Django ya da Jinja şablonuyla çizilen sayfalarda eşleşme çoğu kez zayıftır. Django'nun hazır görünümlerinde (`ListView` gibi) kart isteği gösterir, kod satırını göstermez.
+Django, Flask ve FastAPI'yi `sqlite3`, `psycopg` 3, `psycopg2`, PyMySQL ya da mysqlclient ile izler, Django ORM ve SQLAlchemy üzerinden de. Django ya da Jinja şablonuyla çizilen sayfalarda eşleşme, doğru olduğunda da zayıf görünür. Django'nun hazır görünümlerinde (`ListView` gibi) kart isteği gösterir, kod satırını göstermez.
 
 Ön yüzün Vite ise ve Windows'ta çalışıyorsan, onu ve `uvicorn --reload` komutunu iki ayrı terminalde, ikisini de araçla aç. Python'da nelerin çalışmadığı [limits.md](limits.md#python) dosyasında yazıyor (İngilizce).
 
@@ -161,8 +161,8 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 - **Sürümler.** Next.js 16.5.3 ile Drizzle 0.45.4, Prisma 6 ve 7 ([ayrıntılar](gate.md)). Vite 8.4.6 ile Express, Fastify ve Hono. SvelteKit 3.7.0, Nuxt 4.7.1 ve Astro 7.5.3.
 - **Diğer veritabanları.** MySQL 8.4.6 ile `mysql2` 3.27.0, SQLite ile `better-sqlite3` 13.2.0, MongoDB 8.0.13 ile `mongodb` 6.20.0 ve 7.9.0, Mongoose 8.24.15 ve 9.13.7 denendi. Web paneli olan bir bot (Fastify, Mongoose, Svelte) araçla da araçsız da aynı cevapları ve aynı çıktıyı verdi. Her kütüphane yukarıda yazan en eski sürümüyle de çalıştırıldı, Drizzle 0.33'e kadar. Next.js örneği postgres.js, MySQL, SQLite, MongoDB, Mongoose ve MySQL üzerinde Drizzle ile doğru hücreyi, satırları ve sebebi verdi. SvelteKit, Nuxt, Astro ve Express örnekleri de `pg`, postgres.js, MySQL ve SQLite ile.
 - **Supabase.** `@supabase/supabase-js` 2.121.0, Vite'ta ve Next.js 16'da React ile, Supabase'in kullandığı sunucu olan PostgREST 16.8'in arkasındaki Postgres'te denendi. supabase.com'daki bir proje denenmedi.
-- **Python.** Python 3.15.3'te Flask 3.1.3, FastAPI 0.170.9 ve Django 6.1.4, Python 3.11.18'de Django 5.2.19 denendi, hepsi SQLite ile, Windows'ta ve Chrome'da. Kart doğru kaydı ve doğru kod satırlarını gösterdi, kaybolan bir yazmada da. FastAPI, Vite'taki React'in arkasında da denendi [[CHECK: the fastapi case of test/integration/vite.test.mjs]]. Postgres'te denenenler: SQLAlchemy 2.1.10 ve `psycopg2` 2.9.13 ile Flask, SQLAlchemy ve `psycopg` 3.3.11 ile FastAPI, `psycopg` ile Django 6.1.4 [[CHECK: fix round 1 of is/postgres, then its browser runs again]]. MySQL 8.4.10'da denenenler: PyMySQL 1.2.4 ile Flask, mysqlclient 2.3.2 ile Django 6.1.4 [[CHECK: fix round 1 of is/mysql and of 5caad2d (is/mysql-kart) joined, then the browser runs again]].
-- **Paket.** Sıkıştırılmış hâli 485 KB, 108 dosya. [[CHECK: counted at the join 823e3df, count again at the last one]]
+- **Python.** Python 3.15.3'te Flask 3.1.3, FastAPI 0.170.9 ve Django 6.1.4, Python 3.11.18'de Django 5.2.19 denendi, hepsi SQLite ile, Windows'ta ve Chrome'da. Kart doğru kaydı ve doğru kod satırlarını gösterdi, kaybolan bir yazmada da. Üçü de Vite'taki React'in arkasında da denendi. Postgres'te denenenler: SQLAlchemy 2.1.10 ve `psycopg2` 2.9.13 ile Flask, SQLAlchemy ve `psycopg` 3.3.11 ile FastAPI, `psycopg` ile Django 6.1.4. MySQL 8.4.10'da denenenler: PyMySQL 1.2.4 ile Flask, mysqlclient 2.3.2 ile Django 6.1.4.
+- **Paket.** Sıkıştırılmış hâli 530 KB, 110 dosya. [[CHECK: counted at the join fbdccf9, count again at the last one]]
 
 ## Bilinen sınırlar
 
@@ -198,7 +198,7 @@ Listenin tamamı [limits.md](limits.md) dosyasında (İngilizce).
 - Maskeleme ada bakar. Parola, token, API anahtarı, secret, hash, tek kullanımlık ve kurtarma kodu, oturum kimliği, çerez, kart numarası ve IBAN gibi adlanmış sütunlar maskelenir, listelerin ve JSON'ın içinde de. Anahtar ve değer sütunlu bir ayar tablosunda böyle bir adın yanındaki değer ve Stripe ya da GitHub anahtarı gibi bilinen biçimdeki anahtarlar da maskelenir.
 - Başka adla tutulan bir sır maskelenmez, yapıştırmadan önce metne bak.
 - Kişisel veriler maskelenmez. E-posta adresi, telefon ya da kimlik numarası; tıkladığın değer, etiket, satırın kimliği, istek yolunun bir parçası ya da hata mesajındaki bir alıntıysa metne girer.
-- `NODE_ENV=production` iken hiçbir şey izlenmez. Django'da `DEBUG = False` iken de araç kapanır [[CHECK: fix round 1 of is/asgi]]. Flask ve FastAPI'de böyle bir işaret yok, komutu canlı sunucunun önüne koyma.
+- `NODE_ENV=production` iken hiçbir şey izlenmez. Django'da `DEBUG = False` iken de araç kapanır. Flask ve FastAPI'de böyle bir işaret yok, komutu canlı sunucunun önüne koyma.
 
 ## Geliştirme
 
