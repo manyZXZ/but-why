@@ -415,7 +415,7 @@ test('the file is replaced before its first catalog was read: what came until th
   assert.equal(collector.store.forgotWrites, false);
   await app.tell({ ...outside, at: 10 }, ...shopAgain(shop, 'r2', 11));
   assert.deepEqual(collector.store.writes(await cellIn(collector)).map(({ stored }) => stored), ['142']);
-  assert.equal(collector.store.forgotWrites, true);
+  assert.equal(collector.store.forgotWrites, false, 'what was written into the old file is no older write of a cell in the new one');
 });
 
 test('the file is replaced before its first catalog was read, and nothing more is said: what came until then is not read with the catalog of the new one', async (t) => {

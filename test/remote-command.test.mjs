@@ -107,8 +107,8 @@ test('the file was replaced after the command: its write is not told for the new
   await rename(file, `${file}.old`);
   await rename(next.file, file);
   await server(t, collector, file);
-  await until(async () => collector.store.forgotWrites, 'the write to be given up');
-  assert.deepEqual(written(await cardOf(collector)), []);
+  await until(async () => !collector.store.unreadWrites, 'the write to be given up');
+  assert.deepEqual([written(await cardOf(collector)), collector.store.forgotWrites], [[], false]);
 });
 
 test('a command that is still there but does not answer, as one that ends just now: another process is asked too', async (t) => {

@@ -745,7 +745,7 @@ export class HistoryStore implements History {
     const { database, owner } = item, { catalog, models } = database;
     let { event } = item;
     if (!catalog && database.isReplaced) {
-      this.giveUp(item);
+      for (const its of readerOf(item)) its.incomplete = true;  // what was written there is no older write of anything that can still be shown
       return true;
     }
     if (!catalog || (item.asked && database.answer) || (event.t === 'objects' && event.model !== null && !models)) return false;
