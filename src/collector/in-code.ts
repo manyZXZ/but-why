@@ -37,6 +37,7 @@ const FILLS = /(?:^|\/)(?:(?:seeds?|seeders|factories|scripts)\/(?:.*\/)?(?!(?:v
 const LAYOUT = /^(?:(?:min|max|line|font|border|stroke|z|tab|letter|grid|flex|data|aria|stagger)?-?(?:width|height|size|index|weight|radius|spacing|offset|gap|columns?|rows?|grow|shrink)|[xyrwh]|[cdr]?[xy][12]?|padding\w*|margin\w*|inset|top|left|right|bottom|opacity|scale|rotate|duration|delay|timeout|interval|ttl|port|status|code|viewBox|d|points|colspan|rowspan|maxlength|limit|priority|version)$/i;
 const NOT_SHOWN = /^(?:class|className|style|id|key|ref|on\w+|width|height|src|href|type|name)$/;
 
+type Searched = { text: string; locales: string[]; evidence?: { from: string }[] };
 interface Source { file: string; text: string; shown?: string }     // shown: what the card shows of it, if `text` has blanks; every place is the same in both
 /** An element of the code that can have put the text on the page. `hits`: where the value stands in its own text. `code`: what the page fills in. `fixed`: letters that both have. */
 interface Fit extends Source { tag: Tag; hits: number[]; code: Part[]; fixed: number }
@@ -420,14 +421,16 @@ class Search {
   private readonly wanted: Wanted;
   private readonly whole: string;
   private readonly near: string[];
+  private readonly isAnswered: boolean;                      // the page got this value as JSON
   private sources: Source[] = [];
   private all = true;
 
-  constructor(private readonly root: string, private readonly hint: CodeHint, shown: { text: string; locales: string[] }, label: string | null, private readonly page: string,
+  constructor(private readonly root: string, private readonly hint: CodeHint, shown: Searched, label: string | null, private readonly page: string,
     private readonly python: boolean) {
     this.wanted = new Wanted(shown.text, hint.text, shown.locales);
     this.whole = plainText(hint.text);
     this.near = wordsIn(label ?? '');
+    this.isAnswered = shown.evidence?.some(({ from }) => from === 'json') ?? false;
   }
 
   async run(): Promise<InCode | null> {
@@ -595,14 +598,23 @@ class Search {
       return this.hand(hand[isCounted ? this.hint.nth : 0]!, null, isCounted);
     }
     // `<b>{total}</b>` can be any text: only a class, an id or words around it say that it is this one.
-    const filled = best(fits.filter(({ fit, likeness }) => fit.code.length && (likeness > 1 || fit.fixed > 2 || sources.length === 1))).map(({ fit }) => fit);
+    const filled = this.ofThisPage(best(fits.filter(({ fit, likeness }) => fit.code.length && (likeness > 1 || fit.fixed > 2 || sources.length === 1) && !this.isOfAnotherPage(fit))).map(({ fit }) => fit));
     return filled.length === 1 ? filled[0]! : null;
+  }
+
+  private isNamedAsPage({ file }: Source): boolean {
+    const page = this.page.replace(/\/$/, '').replace(/\.html?$/, ''), names = page ? [page, `${page}/index`] : ['/index'];
+    return names.some((name) => `/${file}`.replace(/\.[^./]+$/, '').endsWith(name));
+  }
+
+  /** A template that the server fills cannot have put a value on the page that came to it as JSON: unless it has the name of the page, nothing ties it to this one. */
+  private isOfAnotherPage(fit: Fit): boolean {
+    return this.python && this.isAnswered && (TEMPLATE.test(fit.file) || /(?:^|\/)templates\/.*\.html?$/i.test(fit.file)) && !this.isNamedAsPage(fit);
   }
 
   /** Those in the file that has the name of the page, if one of them is. */
   private ofThisPage(fits: Fit[]): Fit[] {
-    const page = this.page.replace(/\/$/, '').replace(/\.html?$/, ''), names = page ? [page, `${page}/index`] : ['/index'];
-    const own = fits.filter(({ file }) => names.some((name) => `/${file}`.replace(/\.[^./]+$/, '').endsWith(name)));
+    const own = fits.filter((fit) => this.isNamedAsPage(fit));
     const nearest = Math.min(...own.map(({ file }) => file.split('/').length));
     return own.length ? own.filter(({ file }) => file.split('/').length === nearest) : fits;
   }
@@ -741,7 +753,7 @@ class Search {
 const RANK = { computed: 1, constant: 2, hand: 2 };
 
 /** Null: nothing in the code of these projects says anything about the text. */
-export async function findInCode(hint: CodeHint, shown: { text: string; locales: string[] }, label: string | null, page: string, roots: string[],
+export async function findInCode(hint: CodeHint, shown: Searched, label: string | null, page: string, roots: string[],
   isPython: (root: string) => boolean = () => false): Promise<InCode | null> {
   const found = (await Promise.all(roots.map((root) => new Search(root, hint, shown, label, page, isPython(root)).run()))).filter((one) => one !== null);
   return found.sort((a, b) => Number(b.exact) - Number(a.exact) || RANK[b.how] - RANK[a.how])[0] ?? null;

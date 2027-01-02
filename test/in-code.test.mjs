@@ -23,9 +23,9 @@ async function project(files) {
 }
 
 /** `hint`: what the page knows. `text`: all of the text, if the value is only a part of it. */
-async function find(files, shown, { text = shown, label = null, page = '/', locales = ['tr'], python = false, ...hint } = {}) {
+async function find(files, shown, { text = shown, label = null, page = '/', locales = ['tr'], python = false, evidence, ...hint } = {}) {
   const root = typeof files === 'string' ? files : await project(files);
-  return findInCode({ text, tag: 'span', id: '', classes: [], nth: 0, of: 1, places: [], ...hint }, { text: shown, locales }, label, page, [root], () => python);
+  return findInCode({ text, tag: 'span', id: '', classes: [], nth: 0, of: 1, places: [], ...hint }, { text: shown, locales, evidence }, label, page, [root], () => python);
 }
 const at = (site) => site && `${site.file}:${site.line}`;
 const places = (found) => found.others.map(at);
@@ -535,4 +535,17 @@ test('JavaScript: a list of names that gets a list of values', async () => {
   assert.deepEqual(leaked, []);
   const { written } = await find({ 'a.ts': `const PRICE = 1499; const [name, size] = ['Sea salt', 2];\n` }, '1.499', { tag: 'b' });
   assert.match(written, /'Sea salt', 2/);
+});
+
+test('a template of another page with an element of the same class is not named as the place', async () => {
+  const files = {
+    'static/home.html': '<body><script src="home.js"></script></body>\n', 'static/home.js': "row.innerHTML = `<b class=\"fee\">${data.fee}</b>`;\n",
+    'templates/board.html': '<td class="fee">{{ f.fee }}</td>\n',
+  };
+  const element = { tag: 'td', classes: ['fee'], python: true }, answered = [{ from: 'json', requestId: 'r1' }];
+  const named = async (options) => (await find(files, '20.25', { ...element, ...options }))?.shownAt?.file ?? null;
+  assert.equal(await named({ evidence: answered }), null);
+  assert.equal(await named({ evidence: answered, page: '/board' }), 'templates/board.html', 'the template of this page');
+  assert.equal(await named({}), 'templates/board.html', 'nothing says that the page got the value as JSON');
+  assert.equal(await named({ evidence: answered, python: false }), 'templates/board.html', 'a project of Node is searched as before');
 });
