@@ -234,6 +234,9 @@ describe('PyMySQL and mysqlclient', { skip: noPython || noMysql }, () => {
         'temporary table', 'table without transactions', 'table without transactions, rollback as a text', 'table without transactions, back to a savepoint',
         // Nobody can tell which savepoint this was.
         'savepoint behind it in one text', 'savepoint in quotes', 'savepoint with an accent', 'savepoint that another one has replaced', 'savepoint that another one may have replaced',
+        // Nor how the server reads the name.
+        'read in latin1', 'read in latin1, results in utf8mb4', 'read in latin1, in one text with the results', 'read in latin1, in one text with names', 'read as a variable says',
+        'read as a prepared text says', 'read as the server has it', isPure ? 'read in latin1 from the start' : 'read in hp8',
         'savepoint that fails in the app', 'way back that fails in the app', 'savepoint that an older library hides',
         'before the savepoint and the lock',
         // A setting of the server says whether the lock has ended the transaction, and then this write was alone.
@@ -312,8 +315,12 @@ print(1)`] }).finally(collector.stop);
       assert.deepEqual(shown('loop fails').map(([params, rowCount, , code]) => [params, rowCount, code]), [[['k'], 1, null], [['a'], null, 'ER_DUP_ENTRY']]);
       assert.deepEqual(shown('bulk leaves one out'), [[['a', 1], null, null, null], [['m', 1], null, null, null]], 'nobody knows which one has the new number');
       assert.deepEqual([shown('broken bulk').length, shown('broken loop').length, shown('empty').length], [0, 1, 0]);
+      assert.deepEqual(shown('bulk of a queue'), [[['q', 1], null, '219', null], [['r', 2], null, null, null]], 'empty after the walk, and nobody may ask it then');
+      assert.deepEqual(shown('bulk of a queue fails'), [[['s', 1], null, null, 'ER_DUP_ENTRY'], [['a', 1], null, null, 'ER_DUP_ENTRY']]);
+      assert.deepEqual(shown('bulk of a queue fails in the app'), []);
       assert.deepEqual([all('201 sets').length, all('201 sets').at(-1).params], [200, [199]]);
       if (!isPure) assert.deepEqual([shown('in one text').map(([params, rowCount]) => [params[1], rowCount]), shown('in one text fails')], [[['a', null], ['b', null], ['c', null]], []]);
+      if (!isPure) assert.deepEqual(shown('a queue in one text').map(([params, rowCount]) => [params[1], rowCount]), [['a', null], ['b', null]]);
       assert.deepEqual(events.filter(({ t }) => t === 'dropped'), Array(isPure ? 1 : 2).fill({ t: 'dropped', requestId: null }));
     });
 

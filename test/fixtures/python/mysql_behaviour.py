@@ -273,6 +273,21 @@ class Counted:
         return iter(self.sets)
 
 
+class Queue:
+    """Of an app: what has been walked through is gone, and then it says nothing of itself any more."""
+    def __init__(self, *sets):
+        self.sets = list(sets)
+
+    def __iter__(self):
+        while self.sets:
+            yield self.sets.pop(0)
+
+    def __bool__(self):
+        if not self.sets:
+            raise LookupError('it is empty')
+        return True
+
+
 def broken():
     yield ('before', 1)
     raise LookupError('no more')
@@ -297,11 +312,18 @@ def many():
     got.append(failure(cur.executemany, 'insert into sets set name = %s, n = %s', broken()))  # broken loop
     got.append(cur.executemany('insert into sets (name) values (%s)', []))  # empty
     got.append(cur.executemany('insert into sets (n) values (%s)', [(n,) for n in range(201)]))  # 201 sets
+    got.append(cur.executemany('insert into sets (name, n) values (%s, %s)', Queue(('q', 1), ('r', 2))))  # bulk of a queue
+    got.append(failure(cur.executemany, 'insert into sets (name, n) values (%s, %s)', Queue(('s', 1), ('a', 1))))  # bulk of a queue fails
+    other = connect(autocommit=True)
+    other.query = None
+    got.append(failure(other.cursor().executemany, 'insert into sets (name, n) values (%s, %s)', Queue(('t', 1))))  # bulk of a queue fails in the app
+    other.close()
     cur.execute("select group_concat(coalesce(name, '') order by id separator '') from sets")
     got.append(cur.fetchall())
     if not is_pure:
         con.executemany_fallback = 'multi'
         got += cur.executemany('update sets set n = %s where name = %s', [(7, 'a'), (7, 'b'), (7, 'c')]), shown(cur)  # in one text
+        got += cur.executemany('update sets set n = %s where name = %s', Queue((8, 'a'), (8, 'b'))), shown(cur)  # a queue in one text
         got.append(failure(cur.executemany, 'update sets set name = %s where name = %s', [('z', 'a'), ('b', 'c'), ('y', 'd')]))  # in one text fails
     con.close()
     return got

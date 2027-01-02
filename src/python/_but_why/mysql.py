@@ -208,6 +208,8 @@ def _is_read_directly(text, schema, table, org_table, database):
 _USE = re.compile(r'\s*use\s+(?:`((?:[^`]|``)+)`|([^\s;`]+))', re.I)
 _ZONE = re.compile(r'''(?:\b(global|persist|persist_only)\s+|@@(?:(global|persist|persist_only)\.|(?:session|local)\.)?)?\btime_zone\s*:?=\s*(?:'([^']*)'|"([^"]*)"|([^\s,;]+))''', re.I)
 _CHARSET = re.compile(r'''\b(?:names|character\s+set|charset|character_set_(?:client|results)\s*:?=)\s*['"]?(\w+)''', re.I)
+_SET_NAMES = re.compile(r'''\s*set\s+names\s+['"]?(?!default\b)(\w+)''', re.I)
+_READS = frozenset(('names', 'charset', 'character', 'character_set_client'))           # what stands in a `set` that changes how the server reads
 
 
 def _is_plain_mode(words):
@@ -542,7 +544,8 @@ _Asked = namedtuple('_Asked', 'text params place many is_silent', defaults=(None
 
 
 class _Line(Session):
-    """What the tool knows of a connection. `zone` None: as the server sets it. `own_mode`, `own_steps`, `charset`: see `Session` in src/preload/mysql.ts."""
+    """What the tool knows of a connection. `zone` None: as the server sets it. `own_mode`, `own_steps`, `charset`: see `Session` in src/preload/mysql.ts.
+    `written`, `read`: the character set in which the library writes, and the one in which the server reads it. '': nobody knows."""
 
     def __init__(self, library: _Library, connection, args: tuple, kwargs: dict):
         super().__init__('', 'mysql')
@@ -556,17 +559,21 @@ class _Line(Session):
 
     def begin_anew(self, connection):
         """What the library and the server set at the start of a connection."""
-        self.tx, self.temporary, self.zone, self.charset, self.is_known = None, set(), None, None, False
+        self.tx, self.temporary, self.zone, self.is_known = None, set(), None, False
         self.warnings = 0                                    # with the last answer to a method of PyMySQL like `rollback`
         self.marks = None, {}                                # a transaction, and the names of the savepoints that it has set, the newest last. An object: nobody can tell the name
         self.cut = []                                        # transactions that a lock has perhaps ended: only a rollback is then sure
         self.is_doubtful = False                             # whether `tx` is a transaction at all: nobody knows whether the server has one open
         mode = self.given.get('sql_mode')
         self.own_mode, self.own_steps, self.auto = bool(mode) and not _is_plain_mode(str(mode)), False, False
+        charset = self.library.charset_of(connection) if connection.open else None
+        self.write_in(charset)
         if type(start := self.given.get('init_command')) is str:
             self.change(start)
+            if not self.library.is_pure:
+                self.write_in(charset)                       # it sets that once more behind the command of the app
         if connection.open:
-            self.auto, self.charset = bool(connection.get_autocommit()), _charset_of(self.library.charset_of(connection))
+            self.auto = bool(connection.get_autocommit())
 
     def introduce(self, again=False):
         """Before the first event under a name, and after every change of its tables."""
@@ -593,6 +600,7 @@ class _Line(Session):
             try:
                 return bytes(query).decode(self.connection().encoding, 'replace')
             except LookupError:                              # MySQL has character sets that Python does not know, like `binary`
+                self.read = ''
                 return bytes(query).decode('utf-8', 'replace')
         return None
 
@@ -623,7 +631,7 @@ class _Line(Session):
         statements = statements if is_several else statements[:1]
         words = statements[0][0] if statements else ()
         self.introduce()
-        self.last = asked if is_several and not asked.many else None
+        self.last = asked if is_several and asked.many is None else None
         is_open = None if is_several or not answer or answer.status is None else bool(answer.status & _IN_TRANSACTION)
         if is_several:
             self.follow_several(asked, answer, statements)
@@ -631,7 +639,7 @@ class _Line(Session):
             text = self.text_of(sent)                        # with its values: one can be a part of the name, or end the comment that it stands in
             words = next(iter(_statements(text)), ((),))[0]
             if word := _word_of(words):
-                self.follow_word(word._replace(savepoint=word.savepoint and _last_name(text)), is_open, answer.warned if answer else 0)
+                self.follow_word(word._replace(savepoint=word.savepoint and self.name_in(text)), is_open, answer.warned if answer else 0)
             else:
                 self.follow(asked._replace(text=text, params=None), answer, words, is_open, was_auto)
         else:
@@ -646,6 +654,14 @@ class _Line(Session):
                 if words[:1] in (('set',), ('use',)):
                     self.change(text)
             self.introduce()
+        if any(words[:1] == ('execute',) for words, _ in statements):
+            self.read = ''                                   # of a text that was prepared: it can be a `set names`. What a procedure sets ends with it
+
+    def name_in(self, text):
+        """After `set names latin1` the server takes each byte for a letter, and `ş` is `ay`. Of what stands in ASCII it reads the same."""
+        name = _last_name(text)
+        is_alike = self.read == self.written or {self.read, self.written} == {None, 'utf8mb3'}         # a sign that the smaller one lacks is an error there
+        return name if name.isascii() or is_alike else ''
 
     def follow_word(self, word, is_open, warned):
         if word.state == 'begin':
@@ -758,7 +774,7 @@ class _Line(Session):
     def tell(self, asked, answer, words):
         if asked.is_silent or answer is None:
             return
-        if asked.many:
+        if asked.many is not None:
             return asked.many.tell(answer, words)
         query = self.query_of(asked, asked.params, answer.warned)
         if answer.fields is None:
@@ -802,13 +818,13 @@ class _Line(Session):
         statements = _statements(asked.text)
         statements = [one for one in statements if _can_end(*one)] if is_later else statements[:1]
         if not isinstance(error, self.library.error):        # it says nothing of what the statement has done
-            if not asked.many and not asked.is_silent:
+            if asked.many is None and not asked.is_silent:
                 self.query_of(asked, asked.params).done(None)
             return self.failed(statements, error)
         if 1000 <= number < 2000 or number >= 3000:
             self.introduce()
         code = _NAMES.get(number, str(number)) if number else None
-        if asked.many:
+        if asked.many is not None:
             asked.many.tell(None, (), code, message)
         elif not asked.is_silent:
             self.query_of(asked, asked.params).failed(code, message)
@@ -856,6 +872,9 @@ class _Line(Session):
         self.own_steps |= re.search(r'\bauto_increment_increment\b', text, re.I) is not None
         if charset := _CHARSET.search(text):
             self.charset = _charset_of(charset[1])
+        if reads := [value for _, value, _ in _tokens(text) if value.lower() in _READS]:
+            names = _SET_NAMES.match(text)
+            self.read = _charset_of(names[1]) if names and len(reads) == 1 else ''
 
     def settle(self, *_):
         """`autocommit` may have been turned on, which ends the open transaction."""
@@ -893,7 +912,7 @@ class _Line(Session):
         self.begin_anew(self.connection())
 
     def write_in(self, charset, *_, **__):
-        self.charset = _charset_of(charset)
+        self.charset = self.read = self.written = _charset_of(charset)
 
 
 def _met(library, connection, args, kwargs):

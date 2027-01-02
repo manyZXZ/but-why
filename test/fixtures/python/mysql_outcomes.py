@@ -149,6 +149,24 @@ case('savepoint that another one may have replaced', 'savepoint `\u1e9e`', 'INSE
 case('release of one or another', 'savepoint `adım`', 'INSERT', 'savepoint adim', 'release savepoint `adım`', 'insert into beside values (8)', end='commit')
 
 
+# The library writes UTF-8. Where the server reads latin1, `ş` has two letters for it, and it takes them for `ay`.
+def read_otherwise(name, *texts, **more):
+    case(name, *texts, 'savepoint `ş`', 'INSERT', 'savepoint ay', 'rollback to `ş`', end='commit', **more)
+
+
+read_otherwise('read in latin1', 'set names latin1')
+read_otherwise('read in latin1, results in utf8mb4', 'set character_set_client = latin1', 'set character_set_results = utf8mb4')
+read_otherwise('read in latin1, in one text with the results', 'set character_set_results = utf8mb4, character_set_client = latin1')
+read_otherwise('read in latin1, in one text with names', 'set names utf8mb4, `character_set_client` = latin1')
+read_otherwise('read as a variable says', "set @a = 'latin1'", 'set character_set_client = @a')
+read_otherwise('read as a prepared text says', "prepare x from 'set names latin1'", 'execute x')
+read_otherwise('read as the server has it', 'set names default')
+read_otherwise('read in latin1 from the start', init_command='set names latin1', charset='utf8mb4')
+read_otherwise('read in utf8', 'set names utf8')
+read_otherwise('read in utf8mb4 again', 'set names latin1', "set names 'utf8mb4' collate utf8mb4_bin, time_zone = '+03:00'")
+read_otherwise('only results in latin1', 'set character_set_results = latin1')
+
+
 class Connection(driver.connections.Connection):
     """Of an app: its `query` can fail after the library has done its work."""
     fails = False
@@ -192,6 +210,23 @@ while cur.nextset():
 cur.execute('rollback to a')
 con.commit()
 keep('savepoint that an older library hides')
+
+con = connect()
+cur = con.cursor()
+cur.execute('set names latin1')
+con.set_character_set('latin5')                              # now the library writes that too
+for text in ('savepoint `ş`', "insert into w (v) values ('read in latin5')", 'savepoint ay', 'rollback to `ş`'):
+    cur.execute(text)
+con.commit()
+keep('read in latin5')
+
+if not is_pure:
+    con = connect(charset='hp8')                             # Python does not know it: the app writes bytes
+    cur = con.cursor()
+    for text in ('savepoint `ġ`', "insert into w (v) values ('read in hp8')", 'savepoint aa', 'rollback to `ġ`'):
+        cur.execute(text.encode())
+    con.commit()
+    keep('read in hp8')
 
 con = connect()
 cur = con.cursor()
