@@ -158,3 +158,44 @@ test('transactions that were rolled back hold no memory once their requests are 
   for (let n = 100; n < 1_100; n++) await transaction(n);
   assert.ok(heap() - before < 40, `${heap() - before} MB`);
 });
+
+// SQLite gives a new id again after a rollback, so two requests may each have inserted the row `u1`: one with its key, one without.
+const inserted = (steps, id, keyed) => steps.request(id, 'POST').sql(id, keyed ? 'insert into users (id, coins) values ($1, $2)' : INSERT, keyed ? ['u1', 20] : [20], { tx: id })
+  .read(id, 20, id).end('rollback', id);
+
+for (const [first, second] of [[false, true], [true, false]]) {
+  test(`two inserts that were never saved, ${first ? 'the first' : 'the second'} with its key: neither card says that the record was deleted`, async () => {
+    for (const ids of [['page', 'other'], ['other', 'page']]) {
+      const steps = inserted(inserted(app(), ids[0], first), ids[1], second);
+      assert.deepEqual((await ask(steps, 20, 'gone')).causes, [], ids.join());
+    }
+  });
+}
+
+/** Transactions of 100 rows that are told to have written 100 more after their end, each ended `ends` times. */
+async function writtenAfterTheEnd(ends) {
+  const history = new HistoryStore({ requests: 20, cells: 1_000 });
+  await history.add([wide], 'run1');
+  return [history, (n) => {
+    const more = { requestId: 'r' + n, tx: 'tx' + n }, end = { t: 'tx', tx: 'tx' + n, state: 'rollback', savepoint: null, at: n };
+    return history.add([{ t: 'request', id: 'r' + n, method: 'POST', path: '/p', at: n }, insertOf(rowsOf(100, n * 200), more), end, insertOf(rowsOf(100, n * 200 + 100), more), ...(ends > 1 ? [end] : []),
+      { t: 'response', id: 'r' + n, status: 200, at: n }], 'run1');
+  }];
+}
+
+test('what is written after the end of transactions does not keep older ones from being given up', async () => {
+  const [, transaction] = await writtenAfterTheEnd(1);
+  for (let n = 0; n < 100; n++) await transaction(n);
+  const before = heap();
+  for (let n = 100; n < 1_100; n++) await transaction(n);
+  assert.ok(heap() - before < 40, `${heap() - before} MB`);
+});
+
+test('after transactions that ended twice, a read that is told after the end is still known', async () => {
+  const [history, transaction] = await writtenAfterTheEnd(2);
+  for (let n = 0; n < 100; n++) await transaction(n);
+  const steps = saved().request('page', 'POST').write('page', 20, 'last'), ran = steps.now() + 1;
+  steps.end('rollback', 'last').read('page', 20, 'last', ran);
+  await history.add(steps.events, 'run1');
+  assert.equal(history.writtenBefore(history.reads(['page']).at(-1)), 'undone');
+});

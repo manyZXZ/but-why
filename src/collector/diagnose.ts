@@ -143,13 +143,15 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: 
  */
 function wasNeverSaved({ store }: Page, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
   const others = (): CellRead[] => store.looks(read.cell).map((look) => look.read).filter((other) => other !== read);
+  // A read shows what the database has held, unless its transaction had written or inserted that itself and it was not saved.
+  const stayed = (other: CellRead): boolean => (store.writtenBefore!(other) ?? store.insertedBefore?.(other) ?? 'saved') === 'saved';
   // A row that is gone may be the one that the transaction inserted itself, if nobody else has ever seen it.
   const inserted = store.insertedBefore?.(read);
-  if (inserted !== undefined) return inserted !== 'saved' && now !== null && 'gone' in now && !writes.length && others().every((other) => store.insertedBefore!(other) !== undefined);
+  if (inserted !== undefined) return inserted !== 'saved' && now !== null && 'gone' in now && !writes.length && !others().some(stayed);
   const end = store.writtenBefore?.(read);
   if (end === undefined || end === 'saved') return false;
   // The database may have held the value all the same: just before it was read, or a write or a read that had not written it says so afterwards.
-  const outside = others().filter((other) => (store.writtenBefore!(other) ?? 'saved') === 'saved');
+  const outside = others().filter(stayed);
   const before = heldBefore(read.at, writes, outside), isAfter = ({ at }: { at: number }): boolean => at > read.at;
   if ((before !== undefined && holds(before, read.stored)) || writes.some((write) => isAfter(write) && holds(write.stored, read.stored))
     || outside.some((other) => isAfter(other) && other.stored === read.stored)) return false;

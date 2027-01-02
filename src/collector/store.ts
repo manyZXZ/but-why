@@ -294,7 +294,7 @@ export class HistoryStore implements History {
   private readonly open = new Map<string, Transaction>();
   private readonly afterOwn = new WeakMap<CellRead, Own>();   // reads of a cell that their transaction had written before
   private readonly afterInsert = new WeakMap<CellRead, Own>();   // reads of a row that may be one that their transaction had inserted before
-  private readonly late: View[] = [];                          // of ended transactions that still hold what they have written
+  private readonly late: { view: View; rows: number }[] = [];  // of ended transactions that still hold what they have written. rows: as many as were counted
   private lateRows = 0;
   private lastTable = { db: '', schema: '', name: '', id: '', added: '' };   // of the read that was linked last
   private readonly views = new Map<string, View>();          // by open transaction, the one that was used last at the end
@@ -942,11 +942,11 @@ export class HistoryStore implements History {
       if (!columns.size) view.own.delete(id);
     }
     if (!view.own.size) return;
-    this.late.push(view);
+    this.late.push({ view, rows: view.own.size });            // what is told after the end can still be added to it
     this.lateRows += view.own.size;
     while (this.lateRows > MOST_LATE) {
-      const old = this.late.shift()!;
-      this.lateRows -= old.own.size;
+      const { view: old, rows } = this.late.shift()!;
+      this.lateRows -= rows;
       old.own.clear();
     }
   }
