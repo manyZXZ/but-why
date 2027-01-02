@@ -141,7 +141,8 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Node 22.15 or later has to be on your computer, also when your app uses nothing else of Node.
 - Seen in Chrome on Windows with SQLite: Flask 3.1.3, also with SQLAlchemy 2.1.10, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. Each of the three also behind React in Vite.
 - Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, uWSGI, mod_wsgi, Jupyter, Celery workers, gevent and eventlet. With the last two the tool switches itself off and the terminal says so (tried with stand-ins for them).
-- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, uvicorn with `httptools`, which `uvicorn[standard]` brings along, WebSocket, and library versions other than the ones named here, also older ones.
+- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, WebSocket, and library versions other than the ones named here, also older ones.
+- FastAPI was tried with plain `uvicorn`. What `fastapi[standard]` or `uvicorn[standard]` adds to it (`httptools`, `watchfiles`, `websockets`) was not.
 
 ### Starting the app
 
@@ -153,7 +154,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - If the first page uses no database, the terminal says after 4 s that it has not seen a library yet. It names the library once your app uses it.
 - On Windows, `uvicorn --reload` ends its old server with a Ctrl+C that goes to its whole console, with and without But Why. If one command starts both Vite and uvicorn there, the first save of a Python file ends both. Start them in two terminals, each with the tool, or uvicorn without `--reload`. `flask --debug` and `runserver` do not do this.
 - "Will watch" names only the packages in a `requirements*.txt` or `pyproject.toml` of the folder you start in or one above it. Those of a folder below, such as `backend/`, are watched all the same.
-- If your project has a file named like a module of Python that the tool needs, such as `decimal.py`, `uuid.py` or `email.py`, the tool switches itself off and the terminal names the file. Your app runs as without it. Rename the file to use But Why. With an installed command such as `flask run` or `uvicorn`, a file in the folder where you start it counts too.
+- If a file or a package beside the file you start, or in another folder that Python searches, is named like a module of Python that the tool needs, such as `calendar.py`, `csv.py` or `decimal.py`, the tool switches itself off and the terminal names the file. Your app runs as without it. Rename it to use But Why. A file inside a package of yours, such as `shop/email.py`, does no harm. With an installed command such as `flask run` or `uvicorn`, a file in the folder where you start it counts too.
 
 ### What the card shows
 
@@ -199,7 +200,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - If your code changes rows while it still goes through the result of a query on the same connection, the card can take the order of the two the wrong way round.
 - Of a worker that loops on one connection with `isolation_level=None`, the card can say "I did not see who wrote it" about its own write.
 - While the tool reads a value or the tables, mostly for under 1 ms and at worst for 2.5 s, it has your file open to read. If your app deletes or moves the file with Python's own functions, the tool lets go of it first. On Windows another program can be refused in that moment, also one that your app starts, such as `del` or `git`.
-- A write waits for that reading if its connection has a `timeout` of 4 s or more, as `sqlite3` gives it by itself. With a shorter one the tool lets go first, but only in the process that writes. So if several processes use one file with a `timeout` of 0, a write can fail with "database is locked".
+- A write waits for that reading if its connection has a `timeout` of 4 s or more, as `sqlite3` gives it by itself. With a shorter one the tool lets go first, but only in the process that writes. So if several processes use one file with a short `timeout`, above all 0, a write can fail with "database is locked".
 - The tool adds less than 0.1 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns.
 
 ### Postgres with `psycopg` and `psycopg2`
@@ -265,7 +266,7 @@ The other way round, a harmless value can show dots:
 - **Changed tables.** A `RENAME TABLE` goes unnoticed at first. Until the tables are read again, `SELECT *` has no source.
 - **SQLite.** Not seen: `blobopen`, `backup` into a watched file and `deserialize`. Two savepoints with the same name can be confused. A file that does not answer holds up the value now for up to 22 s. On Linux and macOS, a connection whose file is deleted or replaced is not watched any more (not tried).
 - **Postgres.** With tables that inherit from each other, the card can name a write of an `executemany` on the parent that changed nothing (not tried).
-- **MySQL.** With `innodb_rollback_on_timeout=ON`, a write can be told as saved although the server took it back. After a stored procedure that makes a temporary table, its rows can be taken for those of the real table with that name. After one that sets the time zone, the current value of a `timestamp` can come out in another zone. A `TIME` below zero or above 24 hours has no value on the card. A length of time that your code works out, such as `8:30:00`, can be taken for such a column, as a weak match.
+- **MySQL.** With `innodb_rollback_on_timeout=ON`, a write can be told as saved although the server took it back. After a stored procedure that makes a temporary table, its rows can be taken for those of the real table with that name. After one that sets the time zone, the current value of a `timestamp` can come out in another zone. A `TIME` below zero or above 24 hours has no value on the card. A length of time that your code works out, such as `8:30:00`, can be taken for a `TIME` column that holds 08:30:00, as a weak match, and called a stale screen once that column changes.
 - **Values in the code.** Comments and docstrings are not searched. An f-string with the same three quotes inside it hides the rest of its file (Python 3.12 and later).
 
 ## What is seen of a write
