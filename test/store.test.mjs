@@ -1509,3 +1509,14 @@ test('300 texts that are nowhere take no time beside 5,000 decimals', async () =
   for (let i = 0; i < 300; i++) found(`${200_000 + i}.37`);
   assert.ok(performance.now() - from < allowed(100), `${performance.now() - from} ms`);         // it took 2 before decimals were rounded
 });
+
+test('the note that the screen shows a number rounded stands before what is said of the value now', async () => {
+  const { history } = await priced([58.638]);
+  const card = await cardOf(history, '58.64', '7.25');
+  const note = texts.en.card.rounded('58.638');
+  assert.equal(card.unseen !== 'no', true, card.unseen);
+  assert.equal(cardView(card, 'en', 10).notes[0], note);
+  const lines = card.prompt.split('\n'), at = lines.indexOf(note);
+  assert.ok(at >= 0 && lines.findIndex((line) => line.includes('7.25')) > at, card.prompt);
+  assert.equal(cardView(card, 'tr', 10).notes[0], texts.tr.card.rounded('58.638'));
+});

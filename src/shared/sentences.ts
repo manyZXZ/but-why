@@ -276,8 +276,10 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     }
     const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
+    // The note on rounding first: behind a value of now, its "it" would be read as that one.
+    notes.push(...roundedNote(card, source.read, t));
     if (unseen && !said) notes.push(unseen);
-    notes.push(...roundedNote(card, source.read, t), ...elementNotes(card, source.read, lang, now, t));
+    notes.push(...elementNotes(card, source.read, lang, now, t));
     if (card.hasGaps) notes.push(t.hasGaps);
   } else {
     if (inCode) {
@@ -340,8 +342,9 @@ export function cardPrompt(card: Card, lang: Lang): string {
     }
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
+    lines.push(...roundedNote(card, source.read, t));
     if (unseen && !said) lines.push(unseen);
-    lines.push(...roundedNote(card, source.read, t), ...elementNotes(card, source.read, lang, null, t));
+    lines.push(...elementNotes(card, source.read, lang, null, t));
     if (card.hasGaps) lines.push(t.hasGaps);
   } else {
     if (inCode) {
