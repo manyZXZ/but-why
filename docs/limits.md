@@ -204,6 +204,10 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Of a worker that loops on one connection with `isolation_level=None`, the card can say "I did not see who wrote it" about its own write.
 - While the tool reads a value or the tables, mostly for under 1 ms and at worst for 2.5 s, it has your file open to read. If your app deletes or moves the file with Python's own functions, the tool lets go of it first. On Windows another program can be refused in that moment, also one that your app starts, such as `del` or `git`.
 - A write waits for that reading if its connection has a `timeout` of 4 s or more, as `sqlite3` gives it by itself. With a shorter one the tool lets go first, but only in the process that writes. So if several processes use one file with a short `timeout`, above all 0, a write can fail with "database is locked".
+- If your app writes in transactions without a pause and has a `timeout` under 4 s, a value that takes long to read comes only when the app pauses. Until then the card can have no value.
+- With a write-ahead log (`journal_mode = wal`): if your app drops a connection without `close()` just while the tool reads the file, the last writes stay in the `-wal` file next to it. Nothing is lost, and the next connection of your app writes them into the file. If you copy or move the file before that, take the `-wal` file with it.
+- The tool lets go only of the file that a connection was opened with. A write to a file joined with `ATTACH` can fail with "database is locked" if the `timeout` is under 4 s and your app also opens that file by itself.
+- A script that uses a write-ahead log and ends without `close()` can leave `-wal` and `-shm` files. SQLite removes them the next time the file is opened and closed.
 - The tool adds less than 0.1 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns.
 
 ### Postgres with `psycopg` and `psycopg2`
@@ -231,6 +235,7 @@ Read the text before you paste it, as always. These can show:
 
 - A secret on the same line of a `.py` file as the value you click, if the line does not simply give it to its name. Hidden are `password = "..."`, `password="..."` in a call, `"password": "..."`, `os.getenv("API_KEY", "...")` and `set_password("...")`. Not hidden are `login("admin", "...")`, `jwt.encode(data, "...")`, `if token == "..."`, a secret in the text of a query, and one under a name that the tool does not know, such as `pw2` or `Passwort`.
 - A secret under a harmless name inside a JSON value, a list or a text over 100,000 characters.
+- On Postgres, a secret in a whole row that comes as one text (`select u::text from users u`) is not recognised if that text has more than 2,000 characters, or if the query rewrites it, as with `translate(u::text, ...)`. With psycopg the same holds for `select row(u.*)`, which comes as a tuple.
 - A secret in a column that the tool could not place, if it is a number or comes through the `*` of a UNION.
 - A secret given for a `%s` that stands inside quotes or a comment. Such a query can have no source either. Write `%s` without quotes around it, as the drivers ask for.
 - Stored sessions and caches with a harmless name, such as `sessions.data`, `session.sess` and `django_cache_table.value`. `session_data` of Django is hidden.
