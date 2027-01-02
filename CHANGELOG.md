@@ -10,13 +10,15 @@ New: Python. An app with Django, Flask or FastAPI gets the same card as one on N
 - Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, gevent, eventlet and Celery workers.
 - On pages drawn by Django or Jinja templates a match is weak, also when it is right.
 - It is not for production. In Django it switches off with `DEBUG = False`. Flask and FastAPI have no such sign: never put the command in front of a production server.
-- With Python it has run on Windows only. [[CHECK: first CI run]] [What else does not work with Python](docs/limits.md#python), and what has not been tried, stands in the limits.
+- With Python it has run on Windows only: on Linux and macOS it has not run there yet, and neither has the job in CI for Python 3.12 to 3.14. [What else does not work with Python](docs/limits.md#python), and what has not been tried, stands in the limits.
 
 Also, for apps on Node too:
 
 - A value that a request wrote, showed and did not save is no longer called a stale screen. The card says what the database holds.
 - In a table whose key ignores upper and lower case, as is usual in MySQL, the card now names the write also when your app reads and writes the row in transactions. Before, it only said that the table had changed.
 - More secrets are hidden: in JSON that a query puts together or takes apart, in a `CASE` (on Postgres only if it has a name with `AS`), and where JSON writes a letter as `\u015e`.
+- Columns and JSON keys named `session_data` or `session_payload`, and keys such as `storageKey` in JSON, are hidden now.
+- Every Python process that the command starts loads the tool, also in a project of Node, such as a helper script.
 
 ## 0.1.5 (2026-12-30)
 

@@ -1,6 +1,6 @@
 # Known limits
 
-The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.5. [[CHECK: the number of the release that brings Python]]
+The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.5.
 
 ## Where it runs
 
@@ -20,6 +20,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
 - Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers in other languages than Node and Python, production.
 - With your front end and your server in two terminals and But Why in front of the server only, the terminal does not say so when a Next.js server calls the API with its own `fetch`.
+- Commands in two terminals share the history of the one that was started first. When that one ends, the history is gone, also while the others go on, and a page of another app needs a reload.
 - Next.js 16.5.3 is the version tested, with Turbopack. Mongoose is watched there as Next.js runs it by default, outside of its bundles, and in a development bundle of its own.
 
 ## Databases and libraries
@@ -141,7 +142,8 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Node 22.15 or later has to be on your computer, also when your app uses nothing else of Node.
 - Seen in Chrome on Windows with SQLite: Flask 3.1.3, also with SQLAlchemy 2.1.10, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. Each of the three also behind React in Vite.
 - Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, uWSGI, mod_wsgi, Jupyter, Celery workers, gevent and eventlet. With the last two the tool switches itself off and the terminal says so (tried with stand-ins for them).
-- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, WebSocket, and library versions other than the ones named here, also older ones.
+- Not tried: Linux and macOS, `os.fork()`, `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, WebSocket, and library versions other than the ones named here, also older ones.
+- The tests in CI for Linux and macOS, among them those of `os.fork()` on Linux, and the job for Python 3.12 to 3.14 are written and have not run there yet.
 - FastAPI was tried with plain `uvicorn`. What `fastapi[standard]` or `uvicorn[standard]` adds to it (`httptools`, `watchfiles`, `websockets`) was not.
 
 ### Starting the app
@@ -171,6 +173,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 ### Times and numbers
 
+- A write that a background task makes after the answer is named with its request and its line, but the card does not say what the value is now.
 - A time on the page is compared in the time zone of your computer. In Django it is also compared in the one of `TIME_ZONE`. If the two fit different cells, the card says "More than one cell holds this value". After a change of `TIME_ZONE`, start the command again: until then the old zone counts too.
 - Flask and FastAPI have no such setting. A time that they show in another zone is not found, or the card names a row whose local time reads the same. So it is with `timezone.activate()` in Django.
 - A time without a date, such as "6 p.m.", is not found.
@@ -185,7 +188,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 ### Commands beside the server
 
 - Put the tool in front of a command such as `python manage.py migrate` or a script of your own too. While your server runs with it, the card names what the command wrote.
-- Until the server has answered about the same database, the card says "Some writes are still unread: no process has answered about their database yet."
+- Until the server has answered about the same database, the card says "Some writes are still unread: your app has not told me yet what they changed."
 - With Postgres and MySQL, that sentence stays if the command used a database that the server does not use, such as one for tests, or the same one under another name, such as `localhost` in one and `127.0.0.1` in the other. With SQLite, the first card after a command on another file says "Looking for the source." for about 4 s.
 - A command without a server beside it has no card, and its history ends with it.
 - If the database is made anew, or a column renamed, before the server starts, the card can name the old command for a value that it did not write.
@@ -226,7 +229,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 Read the text before you paste it, as always. These can show:
 
-- A secret on the same line of a `.py` file as the value you click, if the line does not simply give it to its name. Hidden are `password = "..."`, `password="..."` in a call, `"password": "..."`, `os.getenv("API_KEY", "...")` and `set_password("...")`. Not hidden are `password, n = "...", 1499`, `login("admin", "...")`, `jwt.encode(data, "...")`, `if token == "..."`, a secret in the text of a query, and one under a name that the tool does not know, such as `pw2` or `Passwort`.
+- A secret on the same line of a `.py` file as the value you click, if the line does not simply give it to its name. Hidden are `password = "..."`, `password="..."` in a call, `"password": "..."`, `os.getenv("API_KEY", "...")` and `set_password("...")`. Not hidden are `login("admin", "...")`, `jwt.encode(data, "...")`, `if token == "..."`, a secret in the text of a query, and one under a name that the tool does not know, such as `pw2` or `Passwort`.
 - A secret under a harmless name inside a JSON value, a list or a text over 100,000 characters.
 - A secret in a column that the tool could not place, if it is a number or comes through the `*` of a UNION.
 - A secret given for a `%s` that stands inside quotes or a comment. Such a query can have no source either. Write `%s` without quotes around it, as the drivers ask for.
@@ -262,6 +265,8 @@ The other way round, a harmless value can show dots:
 - **Names of files.** A few modules of Python are loaded before your app starts. If your app has a file of the same name, it gets the one of Python and can fail, as with "module 'json' has no attribute ...". In a script without a framework these are, among others, `json`, `types`, `enum`, `operator`, `collections`, `socket` and `threading`. With Flask it is only `select` on Python 3.11. The same can happen with a file in a folder that your app adds to `sys.path` only after it has loaded a library such as `sqlite3`.
 - **End.** A process that is killed or ends with `os._exit()` does not tell its last queries. Neither is anything told that happens while Python itself ends, such as the rollback of a transaction that nobody committed. After a Ctrl+C that your app survives, that process may tell nothing more.
 - **Exit code.** After Ctrl+C on an app that `npm` has started, it can be 130 in place of 1.
+- **Deep recursion.** A query within a few calls of Python's recursion limit fails a little earlier with the tool than without it.
+- **What your app can see.** In a WSGI app, such as one of Flask or Django, the `environ` of a request holds one key of the tool, `but_why.sender`. The debug page of Django lists the `BUT_WHY_*` settings of the environment, with the token masked by Django.
 - **Lines.** There is none for a library's coroutine run with `asyncio.run` in a view that is not `async`, for `asyncio.wait_for` on Python 3.11, and for code that is changed while it is loaded, as pytest does.
 - **Changed tables.** A `RENAME TABLE` goes unnoticed at first. Until the tables are read again, `SELECT *` has no source.
 - **SQLite.** Not seen: `blobopen`, `backup` into a watched file and `deserialize`. Two savepoints with the same name can be confused. A file that does not answer holds up the value now for up to 22 s. On Linux and macOS, a connection whose file is deleted or replaced is not watched any more (not tried).

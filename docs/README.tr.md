@@ -162,11 +162,11 @@ Sorgunu değiştirmez, ikinci kez çalıştırmaz. Hücrenin güncel değerini g
 - **Diğer veritabanları.** MySQL 8.4.6 ile `mysql2` 3.27.0, SQLite ile `better-sqlite3` 13.2.0, MongoDB 8.0.13 ile `mongodb` 6.20.0 ve 7.9.0, Mongoose 8.24.15 ve 9.13.7 denendi. Web paneli olan bir bot (Fastify, Mongoose, Svelte) araçla da araçsız da aynı cevapları ve aynı çıktıyı verdi. Her kütüphane yukarıda yazan en eski sürümüyle de çalıştırıldı, Drizzle 0.33'e kadar. Next.js örneği postgres.js, MySQL, SQLite, MongoDB, Mongoose ve MySQL üzerinde Drizzle ile doğru hücreyi, satırları ve sebebi verdi. SvelteKit, Nuxt, Astro ve Express örnekleri de `pg`, postgres.js, MySQL ve SQLite ile.
 - **Supabase.** `@supabase/supabase-js` 2.121.0, Vite'ta ve Next.js 16'da React ile, Supabase'in kullandığı sunucu olan PostgREST 16.8'in arkasındaki Postgres'te denendi. supabase.com'daki bir proje denenmedi.
 - **Python.** Python 3.15.3'te Flask 3.1.3, FastAPI 0.170.9 ve Django 6.1.4, Python 3.11.18'de Django 5.2.19 denendi, hepsi SQLite ile (Flask ayrıca SQLAlchemy 2.1.10 ile), Windows'ta ve Chrome'da. Örnek sayfalarda kart doğru kaydı ve doğru kod satırlarını gösterdi, kaybolan bir yazmada da. Üçü de Vite'taki React'in arkasında da denendi. Postgres'te denenenler: SQLAlchemy ve `psycopg2` 2.9.13 ile Flask, SQLAlchemy ve `psycopg` 3.3.11 ile FastAPI, `psycopg` ile Django 6.1.4. MySQL 8.4.10'da denenenler: PyMySQL 1.2.4 ile Flask, mysqlclient 2.3.2 ile Django 6.1.4.
-- **Paket.** Sıkıştırılmış hâli 536 KB, 110 dosya. [[CHECK: counted at the join f2fec27, count again at the last one]]
+- **Paket.** Sıkıştırılmış hâli 536 KB, 110 dosya.
 
 ## Bilinen sınırlar
 
-Linux ve macOS'ta yalnızca otomatik testler çalıştı, macOS'ta örnek uygulamalar olmadan. Orada henüz kimse araçla çalışmadı. Python ile orada hiçbir şey çalıştırılmadı. [[CHECK: first CI run]]
+Linux ve macOS'ta yalnızca otomatik testler çalıştı, macOS'ta örnek uygulamalar olmadan. Orada henüz kimse araçla çalışmadı. Python ile orada henüz çalıştırılmadı.
 
 - İzlenmeyenler: Postgres dışındaki veritabanlarında Prisma, `node:sqlite`, libSQL (Turso), `mariadb`, `pg.native`, `prisma dev`, Redis, sunucuda `@supabase/supabase-js` ve `@neondatabase/serverless` ile Neon. Supabase ya da Neon veritabanı `pg` veya postgres.js üzerinden her Postgres gibi çalışmalı, ama ikisi de denenmedi.
 - Sayfadan kullanılan Supabase'de bir veritabanı fonksiyonunun (`rpc()`), bir trigger'ın ya da başka birinin yazdığı görülmez. Kart, fonksiyonun çağrıldığı yeri söyler.
