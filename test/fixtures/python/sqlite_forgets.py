@@ -3,6 +3,7 @@ import faulthandler
 import gc
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -12,7 +13,8 @@ import time
 from _but_why import asking
 
 faulthandler.dump_traceback_later(20, exit=True)
-file = os.path.join(tempfile.mkdtemp(prefix='but-why-forgets-'), 'a.db')
+folder = tempfile.mkdtemp(prefix='but-why-forgets-')
+file = os.path.join(folder, 'a.db')
 db = sqlite3.connect(file)
 db.execute('create table notes (id integer primary key, name text)')
 db.commit()
@@ -104,6 +106,8 @@ for how, step in {'forgotten': lambda other: None, 'closed': lambda other: other
     asker.join()
     out[f'the users after {how}'] = [len(asking._users[name]), ask()]
 db.close()
+gc.collect()
+shutil.rmtree(folder, ignore_errors=True)
 json.dump(out, sys.stdout)
 sys.stdout.flush()
 faulthandler.cancel_dump_traceback_later()
