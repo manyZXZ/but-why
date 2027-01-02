@@ -26,7 +26,7 @@ from .guard import is_on, quietly
 from .hooks import when_loaded
 from .link import announce
 from .psycopg3 import BROKEN, CONNECT, GONE, IDLE, JSON, WRAPPERS, Call, Line, Own, Reading, SearchPath, Sent
-from .psycopg3 import as_json, ask, closed, composed, conninfo, ends_of, failure_of, follow, forgotten, look, may_end, name_of, named, readable, statements_of
+from .psycopg3 import as_json, ask, closed, composed, conninfo, ends_of, failure_of, follow, forgotten, look, may_end, name_of, readable, statements_of, with_values
 from .site import place_now
 from .sqltext import UNKNOWN, for_driver
 from .statement import MAX_ROWS, Sets
@@ -416,7 +416,7 @@ def _answered(asked, error):
     if error is None or code:
         call.line.hear(connection)
     sent = asked.sent()
-    seen = sent if type(asked) is _Many else named(sent, asked.ran)                         # of many sets the library keeps only the last text
+    seen = sent if type(asked) is _Many else with_values(sent, asked.ran)                   # of many sets the library keeps only the last text
     follow(call, connection, seen or Sent(''), None if error else _status_of(asked.cursor) or '', code, _state_of(connection), lambda: sent and asked.tell(call.line, sent, error))
 
 

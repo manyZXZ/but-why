@@ -448,6 +448,7 @@ for (const driver of ['psycopg', 'psycopg2']) for (const [version, old, skip] of
     if (!isThree) assert.deepEqual([marked('in').text, marked('in').params], ["select 1 where 'x' in ($1, $2) /* in */", [omitted, 'x']]);
     assert.deepEqual(queries.filter(({ text }) => text.includes('/* sets */')).map((query) => query.params), [[omitted], ['abc']]);
     assert.deepEqual([marked('same path').ownPath, marked('other path').ownPath], [undefined, true], 'a setting whose name is not told can be the search path');
+    for (const where of ['in quotes', 'as code']) assert.deepEqual([marked(`before ${where}`).ownPath, marked(`after ${where}`).ownPath], [undefined, true], `a value ${where} can move the search path`);
     assert.doesNotMatch(JSON.stringify(events).replace(/"was":\["plain text"\]/g, ''), /"plain text"/);
   });
 
@@ -514,9 +515,10 @@ test('psycopg without one of the names that the tool reads is not watched, and t
   const origin = path.join(path.dirname(await python('postgres')), '..', 'Lib', 'site-packages', 'psycopg');
   await cp(origin, copy, { recursive: true, filter: (file) => !file.includes('__pycache__') });
   const files = (await readdir(copy, { recursive: true })).filter((file) => file.endsWith('.py')), texts = await Promise.all(files.map((file) => readFile(path.join(copy, file), 'utf8')));
-  const seen = {}, names = ['_iresult', '_query_cls', '_pos', '_results', '_make_row', '_query', '_encoding'];
+  const seen = {}, names = ['_iresult', '_query_cls', '_pos', '_results', '_make_row', '_query', '_encoding', '_conn', '_pipeline'];
   for (const name of names) {
-    await Promise.all(files.map((file, i) => writeFile(path.join(copy, file), texts[i].replace(new RegExp(`(?<!conn\\.)\\b${name}\\b`, 'g'), `${name}_else`))));
+    const same = name === '_pipeline' ? 'from \\.' : 'conn\\.';    // here it is the name of a file, and there an attribute of libpq
+    await Promise.all(files.map((file, i) => writeFile(path.join(copy, file), texts[i].replace(new RegExp(`(?<!${same})\\b${name}\\b`, 'g'), `${name}_else`))));
     const { got, on, events } = await runCase('psycopg', 'other_names', { env: { PYTHONPATH: folder } });
     seen[name] = [got, on, events.find(({ t, name: library }) => t === 'watching' && library.startsWith('psycopg '))?.known];
   }

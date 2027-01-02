@@ -70,6 +70,41 @@ TEXTS = {
 }
 
 
+class Code(str):
+    """The app puts it into the text just as it is."""
+
+
+# With a cursor that puts the values into the text itself. One that ends its quotes or its comment is more than a value.
+FILLED = {
+    'numbered back': ['begin', ('savepoint s%s', 1), WRITE, ('savepoint s%s', 2), ('rollback to s%s', 1), 'commit'],
+    'name in quotes back': ['begin', ('savepoint "%s"', 'a'), WRITE, ('savepoint "%s"', 'b'), ('rollback to savepoint "%s"', 'a'), 'commit'],
+    'part of a name back': ['begin', ('savepoint "s_%s"', 1), WRITE, ('savepoint "s_%s"', 2), ('rollback to "s_%s"', 1), 'commit'],
+    'percent back': ['begin', ('savepoint "50%%"',), WRITE, ('rollback to "50%%"',), 'commit'],
+    'quotes end back': ['begin', WRITE, ("select '%s'", '; rollback; begin; select '), 'commit'],
+    'quotes end saved': ['begin', WRITE, ("select '%s'", '; commit; begin; select '), 'rollback'],
+    'dollars end back': ['begin', WRITE, ('select $$%s$$', '$$; rollback; begin; select $$'), 'commit'],
+    'comment ends back': ['begin', WRITE, ('select 1 /* /* */ %s */', '*/; rollback; begin; select 1 /*'), 'commit'],
+    'line ends back': ['begin', WRITE, ('-- %s\nselect 1', '\nselect 1; rollback; begin; --'), 'commit'],
+    'only a value back': ['begin', WRITE, ('select %s /* %% */', '; commit; begin; select '), 'rollback'],
+    'code back': ['begin', WRITE, ('%s', Code('rollback; begin')), 'commit'],
+    'code in a select saved': ['begin', WRITE, ('select 1 %s', Code('; commit; begin; select 1')), 'rollback'],
+}
+
+
+def filling(con):
+    """A cursor that puts the values into the text itself. A `Code` stays as it is."""
+    if not is_three:
+        driver.extensions.register_adapter(Code, driver.extensions.AsIs)
+        return con.cursor()
+
+    class AsItIs(driver.adapt.Dumper):
+        def dump(self, obj):
+            return obj.encode()
+        quote = dump
+    con.adapters.register_dumper(Code, AsItIs)
+    return driver.ClientCursor(con)
+
+
 def ends():
     for fate, texts in TEXTS.items():
         con = connect()
@@ -77,16 +112,12 @@ def ends():
         for text in texts:
             attempt(cur.execute, text.replace('{}', fate))
         con.close()
-
-    con = connect()
-    cur = driver.ClientCursor(con) if is_three else con.cursor()                            # both put the values into the text themselves
-    cur.execute('begin')
-    cur.execute('savepoint s%s', (1,))
-    cur.execute(WRITE.format('numbered back'))
-    cur.execute('savepoint s%s', (2,))
-    cur.execute('rollback to s%s', (1,))
-    cur.execute('commit')
-    con.close()
+    for fate, steps in FILLED.items():
+        con = connect()
+        cur = filling(con)
+        for step in steps:
+            cur.execute(step.replace('{}', fate)) if type(step) is str else cur.execute(step[0], step[1:])
+        con.close()
 
     def write(fate, **options):
         con = driver.connect(url, **options)
@@ -481,9 +512,6 @@ def own_ways():
             def __conform__(self, protocol):
                 return ext.QuotedString('enc')
 
-        class Code(str):
-            pass
-
         class OwnJson(extras.Json):
             pass
         for kind, adapter in ((date, OwnDate), (float, lambda value: ext.Float(value) if value == value else ext.AsIs('NULL')), (Secret, lambda text: ext.QuotedString('enc:' + text[::-1])),
@@ -508,6 +536,12 @@ def own_ways():
     cur.execute('select count(*) from owners /* same path */')
     cur.execute('select set_config(%s, %s, false)', (Setting('search_path'), 'public'))
     cur.execute('select count(*) from owners /* other path */')
+    cur = filling(con)
+    for where, text, value in (('in quotes', "select '%s'", '; set search_path to public; select '), ('as code', 'set %s to public', Code('search_path'))):
+        cur.execute('reset search_path')
+        cur.execute(f'select count(*) from owners /* before {where} */')
+        cur.execute(text, (value,))
+        cur.execute(f'select count(*) from owners /* after {where} */')
     return got
 
 

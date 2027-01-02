@@ -53,6 +53,7 @@ class _Text(NamedTuple):
     words: list[Word | None]                                 # what each of them does to the transaction
     moves: bool                                              # it may change the search path
     changes: bool                                            # it may change the tables
+    hides: bool                                              # a value that the driver puts into it would stand in quotes or in a comment, and can end them
 
 
 _START = r'(?:\s|--[^\n]*\n)*+'
@@ -68,6 +69,9 @@ _MOVES = re.compile(r'search_path|\bset_config\b|\bset\s+(?:local\s+|session\s+)
 _PIECE = re.compile(r"""(?<![\w$])e'(?:[^'\\]++|\\[\s\S]|'')*+'|'(?:[^']++|'')*+'|"(?:[^"]++|"")*+"|(?<![\w$])(\$(?:[^\W\d]\w*)?\$)[\s\S]*?\1|--[^\n]*|/\*"""
                     r"""|(?<![\w$])(?:begin|case|end)(?![\w$])|[;()]""", re.I)
 _COMMENT = re.compile(r'/\*|\*/')
+# Only what a parameter can be hidden in. Each part begins with a sign and not with a condition: a long text without them is passed over in no time.
+_QUOTED = re.compile(r"""'(?:(?<=[eE]')(?<![\w$][eE]')(?:[^'\\]++|\\[\s\S]|'')*+|(?:[^']++|'')*+)'|"(?:[^"]++|"")*+"|\$(?<![\w$]\$)((?:[^\W\d]\w*)?\$)[\s\S]*?\$\1|--[^\n]*|/\*""")
+_PLACE = re.compile(r'(?<!%)(?:%%)*+%(?!%)')                   # of a parameter
 _MAKES = re.compile(r'\s*create\s+(?:or\s+replace\s+)?(?:function|procedure)\b', re.I)
 
 
@@ -98,19 +102,27 @@ def statements_of(text: str) -> list[str]:
     return _split(text) if ';' in text.rstrip('; \n') or '/*' in text or '--' in text else [text]
 
 
-def _split(text):
-    """Without comments, as Postgres reads them."""
-    statements, statement, at, inside, blocks = [], '', 0, 0, 0
-    while found := _PIECE.search(text, at):
-        statement += text[at:found.start()]
-        piece, at = found[0], found.end()
-        sign = piece.lower()
-        if sign == '/*':
+def _pieces(text, pattern):
+    """All that a pattern finds, with what stands in front of it. A comment comes whole."""
+    at = 0
+    while found := pattern.search(text, at):
+        before, at = text[at:found.start()], found.end()
+        if found[0] == '/*':
             depth = 1
             while depth and (other := _COMMENT.search(text, at)):                            # one can stand in another
                 depth, at = depth + 1 if other[0] == '/*' else depth - 1, other.end()
-            at, piece = len(text) if depth else at, ' '
-        elif sign[:2] == '--':
+            at = len(text) if depth else at
+        yield before, text[found.start():at]
+    yield text[at:], ''
+
+
+def _split(text):
+    """Without comments, as Postgres reads them."""
+    statements, statement, inside, blocks = [], '', 0, 0
+    for before, piece in _pieces(text, _PIECE):
+        statement += before
+        sign = piece.lower()
+        if sign[:2] in ('/*', '--'):
             piece = ' '
         elif sign == '(':
             inside += 1
@@ -126,14 +138,15 @@ def _split(text):
             statements.append(statement)
             statement, piece, inside = '', '', 0
         statement += piece
-    statements.append(statement + text[at:])
+    statements.append(statement)
     return [one for one in statements if one.strip()] or [text]
 
 
 def _read(text):
     moves = _MOVES.search(text) is not None
     statements = _split(text) if moves else statements_of(text)
-    return _Text(statements, [_word_of(one) for one in statements], moves, changes_tables(text))
+    hides = '%' in text and any(_PLACE.search(piece) for _, piece in _pieces(text, _QUOTED))
+    return _Text(statements, [_word_of(one) for one in statements], moves, changes_tables(text), hides)
 
 
 _remembered = lru_cache(500)(_read)
@@ -446,11 +459,26 @@ def follow(call: Call, connection, sent: Sent, tags: list[str] | str | None, cod
     settle(line, connection)
 
 
-def named(sent: Sent | None, ran: Callable[[], Sent | None]) -> Sent | None:
-    """For `follow`: `sent`, or what Postgres got if the driver itself has put a value into the name of a savepoint."""
-    if sent is None or '%' not in sent.text or all(word is None or word.state != 'unknown' for word in look(sent.text).words):
+def _is_raw(value):
+    """Whether something in a parameter, as `readable` gives it, comes into the text in a way that only the app knows. It may be SQL itself."""
+    if value is UNKNOWN:
+        return True
+    if type(value) not in (list, tuple):
+        return False
+    kinds = {*map(type, value)}
+    return type(UNKNOWN) in kinds or not kinds.isdisjoint((list, tuple)) and any(map(_is_raw, value))
+
+
+def with_values(sent: Sent | None, ran: Callable[[], Sent | None]) -> Sent | None:
+    """
+    For `follow`: `sent`, or the text that Postgres got, if a value that the driver itself has put into it can be more than a value: a part of the name of a
+    savepoint, or one that ends the quotes or the comment around it, or SQL.
+    """
+    if sent is None or sent.params is None or sent.is_native or '%' not in sent.text:
         return sent
-    return ran() or sent
+    text, given = look(sent.text), sent.params
+    is_sure = not text.hides and all(word is None or word.state in ('begin', 'commit', 'rollback') for word in text.words)
+    return sent if is_sure and not _is_raw([*given.values()] if type(given) is dict else given) else ran() or sent
 
 
 def settle(line: Line, connection) -> None:
@@ -805,8 +833,10 @@ def watch(psycopg: ModuleType) -> None:
             *((owner, '_make_row_maker', _make_row_maker) for owner in both), *((owner, 'row_factory', _row_factory) for owner in both),
             (psycopg.Cursor, 'executemany', _execute_many), (psycopg.AsyncCursor, 'executemany', _execute_many_async),
             (psycopg.Connection, 'close', _close), (psycopg.AsyncConnection, 'close', _close_async)]]
-        for read in ('_iresult', '_query_cls', '_pos', '_results', '_make_row', '_query', '_encoding'):
+        for read in ('_iresult', '_query_cls', '_pos', '_results', '_make_row', '_query', '_encoding', '_conn'):
             getattr(BaseCursor, read)
+        if '_pipeline' not in BaseConnection.__init__.__code__.co_names:                    # each connection gets it there
+            raise AttributeError
     except (ImportError, AttributeError, KeyError):
         return announce(name, False)                         # a version that is built in another way
     _psycopg, _Raw, _Transformer, _native, _formats = psycopg, PostgresRawQuery, Transformer, native, tuple(PyFormat)
@@ -889,7 +919,7 @@ class _Asked:
 
     def sent(self, cursor) -> Sent | None:
         """None: there was no text that Postgres could get."""
-        text, kind, made = None, type(self.query), cursor._query
+        text, kind = None, type(self.query)
         if issubclass(kind, str):
             text = str.__str__(self.query)
         elif kind is bytes:
@@ -899,17 +929,17 @@ class _Asked:
         self.as_written = text is not None and not issubclass(cursor._query_cls, _Raw)
         if self.as_written:
             return Sent(text, self.params)
-        if made is None or type(made.query) not in (bytes, bytearray):                      # the values did not fit it
-            return Sent(text) if text else None
+        return self.ran(cursor) or (Sent(text) if text else None)
+
+    def ran(self, cursor) -> Sent | None:
+        """The text that Postgres got. None: the values did not fit it."""
+        made = cursor._query
+        if made is None or type(made.query) not in (bytes, bytearray):
+            return None
         text = bytes(made.query).decode(cursor._encoding, 'replace')
         if hasattr(made, 'template') or not made.params:
             return Sent(text)                                # its values are in the text already
         return Sent(text, self._in_order(made), True)
-
-    def ran(self, cursor) -> Sent | None:
-        """The text that Postgres got."""
-        made = cursor._query
-        return Sent(bytes(made.query).decode(cursor._encoding, 'replace')) if made is not None and type(made.query) in (bytes, bytearray) else None
 
     def _in_order(self, made):
         """The values behind `$1`, `$2` and so on."""
@@ -1109,7 +1139,7 @@ def _answered(cursor, asked, error):
         columns = [((result.fname(i) or b'').decode(cursor._encoding, 'replace'), result.ftable(i), result.ftablecol(i)) for i in range(result.nfields)]
         if reading.expect(columns, result.ntuples):
             cursor._make_row = _Recorder(reading, cursor._make_row, cursor, index)
-    follow(call, connection, named(sent, partial(asked.ran, cursor)) or Sent(''), None if error else _tags_of(results), code, _state_of(connection), report)
+    follow(call, connection, with_values(sent, partial(asked.ran, cursor)) or Sent(''), None if error else _tags_of(results), code, _state_of(connection), report)
 
 
 def _tags_of(results):
