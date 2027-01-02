@@ -151,16 +151,23 @@ interface Row { id: string; table: TableName; key: RowKey | null; places: Map<st
 /** The elements of a list, and the requests that have seen them so. */
 interface Elements { ids: Ids; by: Set<string> }
 interface Column { id: string; names: Set<string> }
-interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null; sight: Sight | null }
+interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number; writes: CellWrite[]; last: { value: Scalar; at: number } | null; sight: Sight | null;
+  met: number }                                              // when a transaction began that has read it before it wrote anything
 /** What the cell held for a read that has seen every write until `saw`, and nothing that did not stay. */
 interface Sight { stored: string | null; saw: number }
 /** `tx`: undefined if the query has also written something. */
-interface KeptRead { read: CellRead; owner: Owner; place: Place; tx: string | null | undefined }
+interface KeptRead { read: CellRead; owner: Owner; place: Place; tx: string | null | undefined; view: View | undefined }
 type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
 /** What one query wrote, before it counts. */
 interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[]; wipes: Wipe[]; lists: List[] }
 type Step = Unsaved | { mark: string | null };
 interface Transaction { steps: Step[]; cells: number }
+/**
+ * What a transaction can see. Its first query ran at `firstAt`, in a request that had started at `began`. `from`: the earliest start of all its
+ * requests. `readAt`: of its last read that counts for `met`. `undoneAt`: when something that it had written was last taken back, or Infinity when
+ * that was forgotten. `isOver`: it has ended or was forgotten, but a read of it may still come.
+ */
+interface View { from: number; began: number; firstAt: number; readAt: number; undoneAt: number; hasWritten: boolean; isOver: boolean }
 interface Timed { at: number; ranAt?: number }
 interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[];
   decimals?: CellRead[] }                                   // those of a decimal column, by value, once somebody asks for a rounded one                    // owners: also later requests that stand in for these
@@ -255,6 +262,8 @@ export class HistoryStore implements History {
   private readonly python = new Map<string, string | null>();      // runs in which a process of Python has reported, with the zone Django has told
   private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
+  private readonly views = new Map<string, View>();          // by open transaction, the one that was used last at the end
+  private readonly over = new Map<string, View>();           // the same of the others: they are many more, and must not push out an open one
   private waiting: Waiting[] = [];
   private held = new Set<Owner>();                           // who has read something that still waits
   private queue: Promise<unknown> = Promise.resolve();
@@ -391,12 +400,14 @@ export class HistoryStore implements History {
     if (place) for (const owner of [...this.readers, ...this.writers]) {
       const answers = new Map<string, number>();
       for (const kept of owner.reads) {
-        const { read, tx } = kept, line = `${read.site?.file}:${read.site?.line}`;
+        const { read, tx, view } = kept, line = `${read.site?.file}:${read.site?.line}`;
         if (kept.place !== place || read.fromWrite) continue;
         // A request may stay open for an hour. A line that reads the cell again asks after its last answer, but a transaction may still show what was there at its start.
-        const since = owner.request ? Math.max(timeOf(owner), tx === null ? answers.get(line) ?? -Infinity : -Infinity) : tx === null ? read.at - SLOW : -Infinity;
-        answers.set(line, read.at);
-        looks.push({ read, since, from: owner.request ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
+        // A transaction that an earlier request began may still see what was there then.
+        const isOld = owner.request !== null && view !== undefined && view.began < timeOf(owner), answer = answers.get(line) ?? -Infinity;
+        const since = isOld ? view.began : owner.request ? Math.max(timeOf(owner), tx === null && answer <= read.at ? answer : -Infinity) : tx === null ? read.at - SLOW : -Infinity;
+        answers.set(line, Math.max(answer, read.at));
+        looks.push({ read, since, from: owner.request && !isOld ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
       }
     }
     return looks.sort((a, b) => a.read.at - b.read.at);
@@ -569,6 +580,7 @@ export class HistoryStore implements History {
         return;
       case 'sql': case 'objects': case 'docs': {
         const { site, at, error, tx } = event, owner = this.ownerOf(event.requestId, run), line = JSON.stringify([event.requestId, run, event.db]);
+        if (event.t === 'sql' && event.ranAt !== undefined) event.ranAt = Number.isFinite(event.ranAt) ? Math.min(event.ranAt, at) : at;
         this.waiting.push({ event, database: this.databaseOf(run, event.db, from), owner, asked: false, size: 0, lines: tx === null ? [line] : [tx, line] });
         this.keep(owner);
         if (event.truncated) owner.truncated = true;
@@ -712,18 +724,25 @@ export class HistoryStore implements History {
   }
 
   private async read(event: Query, catalog: Catalog, database: Database, owner: Owner): Promise<void> {
+    const ranAt = (event.t === 'sql' ? event.ranAt : undefined) ?? event.at;
+    const view = event.tx === null ? undefined : this.viewOf(event.tx, owner.request ? timeOf(owner) : ranAt - MOMENT, ranAt);
     const found = event.t === 'docs' ? docCells(event, catalog, (cell) => this.shapeAt(cell, event)) : null, { wipes, lists } = found ?? { wipes: [], lists: [] };
-    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row) => this.isMet(row, event.tx), owner.id === null ? undefined : owner.secrets) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
+    const changes = found ?? (event.t === 'sql' ? await sqlCells(event, catalog, (row, isWrite) => this.isMet(row, event.tx, isWrite, ranAt), owner.id === null ? undefined : owner.secrets) : objectCells(event as ObjectsEvent, database.models ?? {}, catalog));
     if (event.t === 'sql' && owner.id !== null) owner.moreSecrets ||= renamesSecret(event, catalog);
     this.changed();
     const { writes } = changes, tableWrites = changes.tableWrites.filter(({ rows }) => rows !== 0);
     // A query in a transaction may see what will be rolled back, or only what was there at its start.
     const only = !writes.length && !tableWrites.length && !wipes.length, tx = only ? event.tx : undefined;
+    // Of a text that failed, a part may have run.
+    if (view && (!only || event.error)) {
+      view.hasWritten = true;
+      if (view.readAt > ranAt) this.correct(view, -Infinity, ranAt);
+    }
     // A join gives the same cell in many rows.
     const listed = new Set(isSecondHalf(event) ? [...owner.reads].filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
     for (const read of changes.reads) {
       const id = readIdOf(read);
-      if (!listed.has(id)) this.keepRead(read, owner, database, tx);
+      if (!listed.has(id)) this.keepRead(read, owner, database, tx, view);
       listed.add(id);
     }
     if (owner.id !== null) owner.missed.push(...changes.tableWrites.filter(({ rows }) => rows === 0));            // there is nothing to undo in them
@@ -738,7 +757,8 @@ export class HistoryStore implements History {
       // What a write gave back may be what was there before it.
       const back = event.t === 'docs' && event.writes[0]?.returned === 'before' ? [] : changes.reads;
       const unsaved: Unsaved = { owner, database, site: event.site, at: event.at, writes, tableWrites, reads: owner.id === null ? [] : ownValues(writes, back, database), wipes, lists };
-      if (event.tx === null) this.save(unsaved, event.at);
+      // SQLite saves a write with the last row that the app takes of it, the others before the first one.
+      if (event.tx === null) this.save(unsaved, catalog.dialect === 'sqlite' ? event.at : ranAt);
       else this.addStep(event.tx, unsaved);
     }
     this.forgetCells();
@@ -750,7 +770,11 @@ export class HistoryStore implements History {
     let open = this.open.get(tx);
     if (!open) {
       this.open.set(tx, open = { steps: [], cells: 0 });
-      if (this.open.size > MOST_OPEN) this.open.delete(first(this.open.keys())!);
+      if (this.open.size > MOST_OPEN) {
+        const oldest = first(this.open.keys())!;
+        this.open.delete(oldest);
+        this.end(oldest, true);
+      }
     }
     open.steps.push(step);
     open.cells += cellsIn(step);
@@ -762,11 +786,45 @@ export class HistoryStore implements History {
     }
   }
 
+  /** Python tells a read when its rows are used up, so it may come after the end, and the first query after a later one. */
+  private viewOf(tx: string, from = Infinity, ranAt = Infinity): View {
+    const view = this.views.get(tx) ?? this.over.get(tx) ?? { from: Infinity, began: Infinity, firstAt: Infinity, readAt: -Infinity, undoneAt: -Infinity, hasWritten: false, isOver: false };
+    if (from < view.from) {
+      if (view.readAt > -Infinity) this.correct(view, from);
+      view.from = from;
+    }
+    if (ranAt < view.firstAt) Object.assign(view, { firstAt: ranAt, began: from });
+    const all = view.isOver ? this.over : this.views;
+    all.delete(tx);
+    all.set(tx, view);
+    if (this.views.size > MOST_OPEN) this.end(first(this.views.keys())!, true);
+    return view;
+  }
+
+  private end(tx: string, isForgotten = false): void {
+    const view = this.views.get(tx) ?? this.viewOf(tx);
+    view.isOver = true;
+    if (isForgotten) view.undoneAt = Infinity;
+    this.views.delete(tx);
+    this.over.set(tx, view);
+    if (this.over.size > MOST_GONE * MOST_OPEN) this.over.delete(first(this.over.keys())!);
+  }
+
+  /** What the reads of this transaction after `at` have said for `met` was too much. */
+  private correct(view: View, right: number, at = -Infinity): void {
+    for (const owner of [...this.readers, ...this.writers]) {
+      for (const { read, place, view: its } of owner.reads) if (its === view && read.at > at && place.met === view.from) place.met = right;
+    }
+  }
+
   private change({ tx, state, savepoint, at }: Change): void {
     if (state === 'savepoint') {
       this.addStep(tx, { mark: savepoint });
       return;
     }
+    const view = this.views.get(tx) ?? this.over.get(tx);
+    if (view?.hasWritten && (state === 'rollback' || state === 'rollback-to')) view.undoneAt = Math.max(view.undoneAt, at);
+    if (state === 'commit' || state === 'rollback') this.end(tx);
     const open = this.open.get(tx);
     if (!open) return;
     this.changed();
@@ -836,15 +894,15 @@ export class HistoryStore implements History {
 
   private keepTableWrite(write: TableWrite, owner: Owner, database: Database, at: number): void {
     const id = write.table ? tableIdOf(write.table) : database.catalog!.identity, list = this.tables.get(id) ?? [];
-    write.ranAt = write.at;
+    write.ranAt ??= write.at;
     write.at = at;
     this.tables.set(id, list);
     insert(list, write);
     owner.writes.push({ write, list });
   }
 
-  private keepRead(read: CellRead, owner: Owner, database: Database, tx?: string | null): void {
-    const place = this.placeOf(read), kept = { read, owner, place, tx };
+  private keepRead(read: CellRead, owner: Owner, database: Database, tx?: string | null, view?: View): void {
+    const place = this.placeOf(read), kept = { read, owner, place, tx, view };
     read.cell = place.cell;                                  // one object for all reads of the cell
     read.no = ++this.readNo;
     place.uses++;
@@ -858,6 +916,11 @@ export class HistoryStore implements History {
     if (tx === null && saw > (before?.saw ?? -Infinity)) {
       place.sight = { stored: read.stored, saw };
       settle(place, before);
+    }
+    // It may only see what was there when it began, and what it has written itself can still be taken back.
+    if (view && !view.isOver && !view.hasWritten) {
+      place.met = Math.max(place.met, view.from);
+      view.readAt = Math.max(view.readAt, read.at);
     }
     this.cells++;
     const tables = database.catalog && tablesOf(database.catalog), column = tables?.column(tables.find(read.cell), read.cell.column);
@@ -885,7 +948,7 @@ export class HistoryStore implements History {
       // A path can have an id in it, so there is no end to them.
       let column = dialect ? { id: columnId, names: new Set([nameIn(cell)]) } : this.columns.get(columnId);
       if (!column) this.columns.set(columnId, column = { id: columnId, names: new Set() });
-      row.places.set(cell.column, place = { no: ++this.placeNo, row, cell, column, uses: 0, writes: [], last: null, sight: null });
+      row.places.set(cell.column, place = { no: ++this.placeNo, row, cell, column, uses: 0, writes: [], last: null, sight: null, met: -Infinity });
     }
     return place;
   }
@@ -958,16 +1021,25 @@ export class HistoryStore implements History {
 
   /**
    * Whether this row has been read or written, and nothing can have taken it away since: it may be back with its key in other letters.
-   * `tx`: what that transaction did before counts too, although nobody else sees it.
+   * `tx`: what that transaction did before counts too, although nobody else sees it. `ranAt`: of the query that names the row.
    */
-  private isMet(row: TableName & { key: RowKey }, tx: string | null): boolean {
-    const id = rowIdOf(row), table = tableIdOf(row), places = [...this.rows.get(id)?.places.values() ?? []];
+  private isMet(row: TableName & { key: RowKey }, tx: string | null, isWrite: boolean, ranAt: number): boolean {
+    const id = rowIdOf(row), inAnyLetters = id.toLowerCase(), table = tableIdOf(row), places = [...this.rows.get(id)?.places.values() ?? []];
     const steps = ((tx !== null && this.open.get(tx)?.steps) || []).flatMap((step) => ('owner' in step ? [step] : []));
     const last = inOrder([...places.flatMap(({ writes }) => writes), ...steps.flatMap(({ writes }) => writes.filter(({ cell }) => rowIdOf(cell) === id))]).at(-1);
-    const others = [...[table, row.db].flatMap((list) => this.tables.get(list) ?? []), ...steps.flatMap(({ tableWrites }) => tableWrites.filter((one) => !one.table || tableIdOf(one.table) === table))];
-    const goneAt = others.reduce((at, { how, key, columns, at: other }) => (how !== 'insert' && key === null && columns === null ? Math.max(at, other) : at), last?.how === 'deleted' ? last.at : -Infinity);
+    const takes = ({ how, key, columns }: TableWrite): boolean => how !== 'insert' && columns === null && (key === null || rowIdOf({ ...row, key }).toLowerCase() === inAnyLetters);
+    const own = steps.flatMap(({ tableWrites }) => tableWrites.filter((one) => (!one.table || tableIdOf(one.table) === table) && takes(one)));
+    const others = [table, row.db].flatMap((list) => this.tables.get(list) ?? []).filter(takes), deleted = last?.how === 'deleted' ? [last] : [];
+    const isAfterwards = (at: number): boolean => [...others, ...deleted].some((one) => one.at > at), view = tx === null ? undefined : this.views.get(tx) ?? this.over.get(tx);
+    // A query that is told late may have found the row in other letters.
+    if (isAfterwards(ranAt) || own.some((one) => one.at > ranAt)) return false;
+    // So may an old transaction, and one that had changed them itself.
+    if (!isWrite && view && (view.undoneAt > ranAt || (!own.length && isAfterwards(Math.max(view.from, view.firstAt - MOMENT))))) return false;
+    const gone = inOrder<Timed>([...[...others, ...own].filter(({ key }) => key === null || rowIdOf({ ...row, key }) === id), ...deleted]).at(-1), goneAt = gone?.at ?? -Infinity;
     // The statement that wrote the row may itself have taken away another one.
-    return last !== undefined && last.how !== 'deleted' && last.at >= goneAt || places.some(({ sight }) => sight !== null && sight.saw > goneAt);
+    if (last !== undefined && last.how !== 'deleted' && (!gone || isAfter(last, gone) >= 0)) return true;
+    const isOwnGone = own.length > 0 || steps.some(({ writes }) => writes.some(({ cell, how }) => how === 'deleted' && rowIdOf(cell) === id));
+    return !isOwnGone && places.some(({ sight, met }) => sight !== null && sight.saw > goneAt || met > goneAt);
   }
 
   /** The last write to the row had deleted it: a button that was pressed twice. */
@@ -1390,7 +1462,7 @@ function learnNames({ catalog, models, names }: Database): void {
 function ownValues(writes: CellWrite[], reads: CellRead[], { names }: Database): CellRead[] {
   const nameOf = (cell: Cell, column: string): string => names.get(columnIdOf({ ...cell, column })) ?? nameIn({ ...cell, column });
   const back = new Set(reads.map(({ cell }) => rowIdOf(cell) + cell.column));
-  return writes.flatMap(({ requestId, site, at, cell, value, stored }) => value === undefined || stored === undefined || back.has(rowIdOf(cell) + cell.column) ? [] : [{
+  return writes.flatMap(({ requestId, site, ranAt: at, cell, value, stored }) => value === undefined || stored === undefined || back.has(rowIdOf(cell) + cell.column) ? [] : [{
     requestId, site, at, cell, value, stored, fromWrite: true, codeName: nameOf(cell, cell.column),
     keyNames: Object.fromEntries(Object.keys(cell.key ?? {}).map((column) => [column, nameOf(cell, column)])),
   }]);

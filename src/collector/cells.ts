@@ -142,7 +142,7 @@ const LARGEST: Record<string, number> = { int2: 2 ** 15, int4: 2 ** 31, int8: 2 
 
 interface Field { index: number; table: Table; column: CatalogColumn; codeName: string; as?: ValueForm }
 export type Text = string | null | undefined;                  // undefined: it cannot be told
-type IsMet = (row: TableName & { key: RowKey }) => boolean;
+type IsMet = (row: TableName & { key: RowKey }, isWrite: boolean) => boolean;
 
 class SqlCells {
   readonly changes: CellChanges = { reads: [], writes: [], tableWrites: [] };
@@ -158,7 +158,8 @@ class SqlCells {
 
   constructor(private readonly event: SqlEvent, query: Query | null, catalog: Catalog, private readonly isMet: IsMet = () => false) {
     const tables = tablesOf(catalog);
-    this.seen = { requestId: event.requestId, site: event.site, at: event.at };
+    // What a query reads was there when it ran, however late the app takes the rows.
+    this.seen = { requestId: event.requestId, site: event.site, at: event.ranAt ?? event.at };
     this.dialect = catalog.dialect;
     this.newId = event.newId === '0' ? undefined : event.newId;
     this.tables = tables;
@@ -376,7 +377,9 @@ class SqlCells {
       }
     });
     if (keys.length < count) return;                         // the write to the table says all of it
-    const isLost = this.isMoved(write, table) && !this.rowKey(table, (column) => this.equal(write, table, column));
+    const isMoved = this.isMoved(write, table), before = isMoved ? this.rowKey(table, (column) => this.equal(write, table, column)) : null, isLost = isMoved && !before;
+    // Its new key may be the same text in other letters, and then the old one still finds it.
+    if (before && table.key.some(({ type, anyCase }) => type === 'citext' || anyCase)) this.toTable(write, table, null, null, before, 'delete');
     const others = (isLost ? table.columns.map(({ column }) => column) : this.besides(write, table)).filter((name) => !sets.some((set) => set.column === name));
     this.others(write, table, keys, others, isLost);
   }
@@ -399,7 +402,7 @@ class SqlCells {
   private remove(write: Write, table: Table, count: number): void {
     this.eachRow(write, table, count, count === 1, null, (key) => {
       for (const { column } of table.columns) {
-        this.changes.writes.push({ ...this.seen, cell: { ...table.name, key, column }, value: undefined, stored: undefined, how: 'deleted', ranAt: this.event.at });
+        this.changes.writes.push({ ...this.seen, cell: { ...table.name, key, column }, value: undefined, stored: undefined, how: 'deleted', ranAt: this.seen.at });
       }
     });
   }
@@ -429,7 +432,7 @@ class SqlCells {
     const stored = isKept(back) ? this.back(back, column) : given && !isTriggered(column, ...events) ? this.held(given, column) : undefined;
     // A row that an INSERT meets may as well be new.
     const isAdded = typeof term === 'object' && 'added' in term && stored === undefined && (write.verb === 'update' || this.hasMet(write)) && !isTriggered(column, 'update') && isExact(term.added, column);
-    this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.event.at, ...(isAdded && { added: term.added }) });
+    this.changes.writes.push({ ...this.seen, cell, value, stored, how: given ? 'literal' : 'computed', ranAt: this.seen.at, ...(isAdded && { added: term.added }) });
   }
 
   private toTable(write: Write, table: Table | null, rows: number | null, columns = this.columnsOf(write, table, rows), key = this.keyInWhere(write, table, rows), how = this.howOf(write)): void {
@@ -556,12 +559,12 @@ class SqlCells {
   /** What WHERE says a column of this table is equal to. */
   private equal(statement: Statement, table: Table, column: CatalogColumn): Text {
     const equality = this.equality(statement, table, column), text = equality && this.held(equality.given, column, true);
-    return equality && (isSpelled(column, equality.given.value) || this.isMetAs(table, column, text)) ? text : undefined;
+    return equality && (isSpelled(column, equality.given.value) || this.isMetAs(table, column, text, isWrite(statement))) ? text : undefined;
   }
 
   /** Whether the row whose key is equal to this text has it in these very letters. Another one cannot be equal to it too, or the two would have the same key. */
-  private isMetAs(table: Table, { column }: CatalogColumn, text: Text): boolean {
-    return typeof text === 'string' && table.key.length === 1 && table.key[0]!.column === column && this.isMet({ ...table.name, key: { [column]: text } });
+  private isMetAs(table: Table, { column }: CatalogColumn, text: Text, isWrite: boolean): boolean {
+    return typeof text === 'string' && table.key.length === 1 && table.key[0]!.column === column && this.isMet({ ...table.name, key: { [column]: text } }, isWrite);
   }
 
   private equality(statement: Statement, table: Table, column: CatalogColumn) {

@@ -31,8 +31,8 @@ describe('the card of an app on MySQL', { skip: noMysql }, () => {
       const text = await (await fetch(`${collector.url}/api/${name}`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}` }, body: JSON.stringify(body) })).text();
       return text ? JSON.parse(text) : null;
     };
-    /** The card of a field of an answer, as soon as it has what `isDone` wants. */
-    const card = (answer, key, requestIds, isDone = () => true) => until(async () => {
+    /** The card of a field of an answer, as soon as it has what `isDone` wants: the query of that answer may be heard after the answer. */
+    const card = (answer, key, requestIds, isDone = ({ read }) => read) => until(async () => {
       const evidence = [{ from: 'json', requestId: answer.requestId, key, siblings: { id: answer.body.id }, distance: 99, row: 'none', passed: false, asProp: false }];
       const found = await api('card', { requestIds, shown: shownAs(String(answer.body[key]), { evidence }), label: null, page: '/', lang: 'en' });
       return found.now && !found.now.error && isDone(found) ? found : null;

@@ -847,6 +847,187 @@ test('a key that ignores case names the row that was met before in these letters
   assert.deepEqual(await told(sql("insert into users (id, coins) values ('u1', 1)", [], { at: 5, ...inside }), select([{ id: 'u1', coins: 1 }], { at: 6, ...inside }), tx('rollback', 8), again(), later()), [], 'it was never saved');
 });
 
+test('a key that ignores case: a row that was read inside a transaction is met too, as drivers of Python begin one before every query', async () => {
+  const blind = catalogOf();
+  for (const column of blind.columns) if (column.column === 'id') column.type = 'citext';
+  const read = (more) => select([{ id: 'u1', coins: 5 }], { at: 10, tx: 'tx1', ...more }), gone = sql('delete from users where coins < 9', [], { at: 20 }), later = write(7, { at: 30 });
+  const told = async (...events) => {
+    store = new HistoryStore();
+    await store.add([blind, request('r1', { method: 'POST' }), ...events], 'run1');
+    return stored();
+  };
+  assert.deepEqual(await told(read(), tx('rollback', 11), later), ['7'], 'the transaction only read');
+  assert.deepEqual(await told(read(), { ...later, tx: 'tx2' }, tx('commit', 31, { tx: 'tx2' })), ['7'], 'it is still open');
+  assert.deepEqual(await told(read(), tx('rollback', 11), gone, later), [], 'the row may be gone since');
+  assert.deepEqual(await told(read(), gone, read({ at: 25 }), later), [], 'its transaction still sees what was there when it began');
+  assert.deepEqual(await told(read(), tx('commit', 11), gone, request('r2', { at: 24 }), read({ requestId: 'r2', at: 25, tx: 'tx2' }), later), ['7'], 'seen again in a new one');
+  assert.deepEqual(await told(sql("insert into users (id, coins) values ('u1', 1)", [], { at: 5, tx: 'tx1' }), read(), tx('rollback', 11), later), [], 'it can be a row of its own that was never saved');
+});
+
+/** Which row the last write, `where id = 'u1'`, is told to have changed, in a column that ignores case. Each event is of a request `r1`, unless it names another. */
+async function named(...events) {
+  const blind = catalogOf();
+  for (const column of blind.columns) if (column.column === 'id') column.type = 'citext';
+  store = new HistoryStore();
+  await store.add([blind, request('r1'), request('r2', { at: 20 }), request('r3', { at: 40 }), ...events, write(7, { at: 50, requestId: 'r3', tx: 'last' }), tx('commit', 51, { tx: 'last' })], 'run1');
+  return ['u1', 'U1'].filter((id) => stored(cellOf('coins', id)).includes('7')).join() || null;
+}
+const seen = (at, more) => select([{ id: 'u1', coins: 5 }], { at, tx: 'tx1', ...more });
+const added = (at, more) => sql("insert into users (id, coins) values ('u1', 5)", [], { at, tx: 'tx1', ...more });
+const upper = (at, more) => sql('update users set id = upper(id)', [], { at, ...more });
+const respelled = (at, more) => sql("update users set id = 'U1' where id = 'u1'", [], { at, ...more });
+const end = (state, at, name = 'tx1') => tx(state, at, { tx: name });
+
+test('a key that ignores case: a row whose key was written in other letters is no longer the one that was met', async () => {
+  assert.equal(await named(seen(10), end('rollback', 11), respelled(21, { requestId: 'r2', tx: 'b' }), end('commit', 22, 'b')), null, 'by its key');
+  assert.equal(await named(seen(10, { tx: null }), respelled(21, { requestId: 'r2' })), null, 'without a transaction');
+  assert.equal(await named(seen(10), end('rollback', 11), respelled(21, { requestId: 'r2', tx: 'b' }), end('rollback', 22, 'b')), 'u1', 'but that was taken back');
+
+  // Every write of a transaction gets the time of its COMMIT.
+  const both = [write(6, { at: 21, requestId: 'r2', tx: 'b' }), upper(22, { requestId: 'r2', tx: 'b' })];
+  assert.equal(await named(seen(10), end('rollback', 11), ...both, end('commit', 23, 'b')), null, 'after a write to it in the same transaction');
+  assert.equal(await named(seen(10), end('rollback', 11), upper(21, { requestId: 'r2', tx: 'b' }), sql("update users set id = 'u1'", [], { at: 22, requestId: 'r2', tx: 'b' }),
+    added(23, { requestId: 'r2', tx: 'b' }), end('commit', 24, 'b')), 'u1', 'and there again');
+});
+
+test('a key that ignores case: what a transaction did to the row counts for it more than what others still see', async () => {
+  const mine = { requestId: 'r1', tx: 'last' }, other = [seen(25, { requestId: 'r2', tx: 'b' }), end('rollback', 26, 'b')];
+  assert.equal(await named(upper(5, mine), ...other), null);
+  assert.equal(await named(upper(5, mine), seen(25, { requestId: 'r2', tx: null })), null, 'nor without a transaction');
+  assert.equal(await named(respelled(5, mine), ...other), null, 'by its key');
+  assert.equal(await named(end('savepoint', 4, 'last'), upper(5, mine), tx('rollback-to', 6, { tx: 'last' }), ...other), 'u1', 'taken back');
+});
+
+test('a key that ignores case: a read that is told after the end of its transaction, or after a later query of it', async () => {
+  // Python tells a read when its rows are used up, or when the app lets go of its cursor.
+  assert.equal(await named(added(5), end('rollback', 8), seen(6)), null, 'a row that was never saved');
+  assert.equal(await named(seen(6), added(5), end('rollback', 8)), null, 'its insert is told after it');
+  assert.equal(await named(seen(4), added(5), end('rollback', 8)), 'u1', 'a read before the insert');
+  assert.equal(await named(seen(5), upper(12), end('commit', 22), seen(21, { requestId: 'r2' })), null, 'an old state, read in a later request');
+  assert.equal(await named(upper(12), seen(21, { requestId: 'r2' }), seen(5)), null, 'an old state, whose first read is told last');
+});
+
+test('a key that ignores case: a transaction that was forgotten among a thousand others is not a new one', async () => {
+  const others = (query) => Array.from({ length: 1000 }, (_, i) => query({ tx: `x${i}`, at: 15 }));
+  const reads = others((more) => sql('select 1', [], more)), writes = others((more) => write(1, { id: 'zz', ...more }));
+  assert.equal(await named(seen(5), upper(12), ...reads, seen(21, { requestId: 'r2' })), null, 'it sees an old state');
+  assert.equal(await named(added(5), ...writes, seen(16), end('rollback', 17)), null, 'it has written the row itself');
+  assert.equal(await named(sql('select 1', [], { at: 5, tx: 'tx1' }), ...reads.slice(1), sql('select 1', [], { at: 16, tx: 'tx1' }), ...reads.slice(0, 1), seen(17)), 'u1', 'the one that was used last stays');
+});
+
+test('a key that ignores case: a transaction may have written in ways that no text names', async () => {
+  assert.equal(await named(sql("select add_user('u1')", [], { at: 5, tx: 'tx1', calls: true }), seen(6), end('rollback', 8)), null, 'a function');
+  const half = sql("insert into users (id, coins) values ('u1', 5); insert into nope values (1)", [], { at: 5, tx: 'tx1', rowCount: null, error: { code: '1146', message: 'no table' } });
+  assert.equal(await named(half, seen(6), end('rollback', 8)), null, 'the first half of a text that failed');
+  assert.equal(await named(end('savepoint', 4), seen(6), end('commit', 8)), 'u1', 'a mark is no write');
+});
+
+test('a key that ignores case: a read in an old transaction may find the row in the letters it had then', async () => {
+  const old = (more) => sql("select coins from users where id = 'U1'", [], { fields: [{ name: 'coins', codeName: null, tableId: 20_000, columnId: 2 }], rows: [[5]], at: 30, line: 9, ...more });
+  const changed = [seen(5), sql('delete from users where coins < 9', [], { at: 21, requestId: 'r2' }), select([{ id: 'U1', coins: 50 }], { at: 41, requestId: 'r3', tx: 'c' }), end('rollback', 42, 'c')];
+  const keys = async (more) => {
+    await named(...changed, old(more));
+    return store.reads([more.requestId]).filter((read) => read.site.line === 9).map(({ cell }) => cell.key);
+  };
+  assert.deepEqual(await keys({ requestId: 'r1', tx: 'tx1' }), [null]);
+  assert.deepEqual(await keys({ requestId: 'r3', tx: 'd' }), [{ id: 'U1' }], 'a new one');
+});
+
+test('a read in a transaction that an earlier request began may show what was there then', async () => {
+  const read = (requestId, at, more) => select([{ id: 'u1', coins: 50 }], { requestId, at, tx: 'tx1', ...more }), since = (coins) => coins.map((look) => look.since);
+  const looks = async (...events) => {
+    store = new HistoryStore();
+    await store.add([catalogOf(), ...events], 'run1');
+    return since(store.looks({ db: 'shop:5:1', schema: 'public', table: 'users', key: { id: 'u1' }, column: 'coins' }));
+  };
+  assert.deepEqual(await looks(request('r1', { at: 10 }), read('r1', 11), request('r2', { at: 2000 }), read('r2', 2001)), [10, 10]);
+  assert.deepEqual(await looks(request('r1', { at: 10 }), read('r1', 11), tx('rollback', 12), request('r2', { at: 2000 }), read('r2', 2001, { tx: 'tx2' })), [10, 2000], 'a new one');
+  assert.deepEqual(await looks(request('r1', { at: 10 }), read('r1', 11), request('r2', { at: 2000 }), tx('commit', 2002), read('r2', 2001)), [10, 10], 'told after the end');
+  assert.deepEqual(await looks(request('r1', { at: 10 }), request('r2', { at: 2000 }), read('r2', 2001), read('r1', 11)), [10, 10], 'the first one is told last');
+  assert.deepEqual(await looks(request('r1', { at: 10 }), read('r1', 30, { tx: null, ranAt: 25 }), read('r1', 40, { tx: null, ranAt: 20 }), read('r1', 50, { tx: null })), [10, 10, 25], 'a line that ran twice, and its first rows were taken last');
+  const ended = Array.from({ length: 10_100 }, (_, i) => [sql('select 1', [], { tx: `x${i}`, at: 100 }), tx('commit', 101, { tx: `x${i}` })]).flat();
+  assert.deepEqual(await looks(request('r1', { at: 10 }), read('r1', 11), ...ended, request('r2', { at: 2000 }), read('r2', 2001)), [10, 10], 'it stays open while ten thousand others end');
+  assert.equal((await looks(request('r1', { at: 10 }), request('r2', { at: 2000 }), read('r2', 2001), read('r1', 3000)))[0], 2000, 'a request that began before it only used it later');
+});
+
+test('a query whose rows were taken later: a read is as old as its run, and so is a write', async () => {
+  // Outside of a request nothing else tells when the query began.
+  const job = { requestId: null }, slow = (more) => seen(45, { ...job, ...more });
+  assert.equal(await named(slow(), upper(12, job)), 'u1', 'without the time of the run');
+  assert.equal(await named(slow({ ranAt: 5 }), upper(12, job)), null, 'the change came while the rows were read');
+  assert.equal(await named(slow({ ranAt: 5, tx: null }), upper(12, job)), null, 'without a transaction');
+  assert.equal(await named(upper(2, job), slow({ ranAt: 30 })), 'u1', 'the change came before');
+
+  // `INSERT ... RETURNING`, whose row is fetched after another query of its transaction.
+  assert.equal(await named(seen(6), added(7), end('rollback', 8)), 'u1', 'without the time of the run');
+  assert.equal(await named(seen(6), added(7, { ranAt: 5 }), end('rollback', 8)), null, 'the insert ran first');
+  assert.equal(await named(seen(4), added(7, { ranAt: 5 }), end('rollback', 8)), 'u1', 'the read ran first');
+
+  const both = [write(7, { at: 20, requestId: null }), write(8, { at: 30, ranAt: 10 })], sqlite = { ...catalogOf(), dialect: 'sqlite' };
+  store = new HistoryStore();
+  await store.add([catalogOf(), request('r1'), ...both], 'run1');
+  assert.deepEqual(stored(), ['7', '8'], 'Postgres saves a write before the app takes its rows');
+  store = new HistoryStore();
+  await store.add([sqlite, request('r1'), ...both], 'run1');
+  assert.deepEqual(stored(), ['8', '7'], 'SQLite saves it with the last one');
+
+  store = new HistoryStore();
+  await store.add([catalogOf(), request('r1'), select([{ id: 'u1', coins: 5 }], { at: 9, ranAt: 3 }), write(7, { at: 12, ranAt: 10 }), sql('delete from orders where coins < 9', [], { at: 15, ranAt: 14 })], 'run1');
+  assert.deepEqual(store.reads(['r1']).filter(({ cell }) => cell.column === 'coins').map(({ stored, at }) => [stored, at]).sort(), [['5', 3], ['7', 10]]);
+  assert.deepEqual([...store.writes(cellOf()), ...store.tableWrites(cellOf('coins', 'u1', 'orders'))].map(({ at, ranAt }) => [at, ranAt]), [[10, 10], [14, 14]]);
+});
+
+test('the time of a run that no clock gave, or that is later than the last row, is not taken', async () => {
+  for (const [ranAt, at] of [[5, 5], [99, 9], [null, 9], ['5', 9], ['x', 9], [{}, 9], [NaN, 9], [-Infinity, 9]]) {
+    store = new HistoryStore();
+    await store.add([catalogOf(), request('r1'), select([{ id: 'u1', coins: 5 }], { at: 9, ranAt })], 'run1');
+    assert.equal(store.reads(['r1'])[0].at, at, String(ranAt));
+  }
+});
+
+/** The key of the row that a query `where id = '…'` in line 9 is told to have read, in a column that ignores case. */
+async function readAs(id, more, ...events) {
+  await named(...events, sql('select coins from users where id = $1', [id], { fields: [{ name: 'coins', codeName: null, tableId: 20_000, columnId: 2 }], rows: [[5]], line: 9, ...more }));
+  return [...store.reads(['r1']), ...store.reads(['r2']), ...store.reads(['r3'])].find((read) => read.site.line === 9).cell.key?.id ?? null;
+}
+const met = (id, at) => [select([{ id, coins: 5 }], { at, requestId: 'r3', tx: `met${at}` }), end('rollback', at + 1, `met${at}`)];
+
+test('a key that ignores case: a read that is told late is not judged by what came after it', async () => {
+  const late = { requestId: 'r1', ranAt: 5, at: 45 };
+  assert.equal(await readAs('U1', late, upper(12), ...met('U1', 42)), null, 'the row got these letters after it');
+  assert.equal(await readAs('U1', late, seen(2, { tx: null }), respelled(12), ...met('U1', 42)), null, 'by its key');
+  assert.equal(await readAs('U1', { ...late, ranAt: 44 }, upper(12), ...met('U1', 42)), 'U1', 'it ran after that');
+
+  // Its own transaction had changed the letters, and nobody saved that.
+  const mine = { requestId: 'r1', tx: 'tx1' }, before = [seen(2, { tx: null }), upper(5, mine)];
+  assert.equal(await readAs('u1', { ...mine, at: 6 }, ...before, end('rollback', 8)), null, 'told after the end');
+  assert.equal(await readAs('u1', { ...mine, at: 6 }, seen(2, { tx: null }), tx('savepoint', 4), upper(5, mine), tx('rollback-to', 8)), null, 'told after the way back to a mark');
+  assert.equal(await readAs('u1', { ...mine, at: 9 }, seen(2, { tx: null }), tx('savepoint', 4), upper(5, mine), tx('rollback-to', 8)), 'u1', 'it ran after the way back');
+  assert.equal(await readAs('u1', { ...mine, at: 6 }, seen(2, { tx: null }), write(6, { ...mine, at: 7 }), end('commit', 8)), 'u1', 'a transaction that changed no key');
+});
+
+test('a key that ignores case: a transaction is as old as its first query, not as the request', async () => {
+  const gone = sql('delete from users where coins < 9', [], { at: 12 });
+  assert.equal(await readAs('u1', { requestId: 'r1', tx: 'new', at: 47 }, gone, ...met('u1', 42)), 'u1', 'it began after the change');
+  assert.equal(await readAs('u1', { requestId: 'r1', tx: 'old', at: 47 }, sql('select 1', [], { at: 5, tx: 'old' }), gone, ...met('u1', 42)), null, 'an earlier query of it');
+  assert.equal(await readAs('U1', { requestId: 'r1', tx: 'old', at: 47 }, sql('select 1', [], { at: 5, tx: 'old' }), respelled(12), ...met('U1', 42)), null, 'the letters were others then');
+});
+
+test("a key that ignores case: the queries of one's own transaction count in the order they ran", async () => {
+  const mine = { requestId: 'r1', tx: 'tx1' };
+  assert.equal(await readAs('u1', { ...mine, at: 10 }, added(9, { ranAt: 5 }), upper(7, mine)), null);
+  assert.equal(await readAs('u1', { ...mine, at: 10 }, upper(5, mine), added(9, { ranAt: 7 })), 'u1');
+});
+
+test('a key that ignores case: an open transaction is not forgotten among those that have ended', async () => {
+  const lower = sql('update users set id = lower(id)', [], { at: 5, tx: 'tx1' });
+  const ended = Array.from({ length: 10_100 }, (_, i) => [sql('select 1', [], { tx: `x${i}`, at: 15 }), end('commit', 15, `x${i}`)]).flat();
+  assert.equal(await named(lower, ...ended, seen(16), end('rollback', 17)), null, 'it has written the letters itself');
+  const open = Array.from({ length: 1000 }, (_, i) => write(1, { id: 'zz', tx: `x${i}`, at: 15 })), mine = { requestId: 'r1', tx: 'tx1' };
+  assert.equal(await readAs('u1', { ...mine, at: 18 }, seen(2, { tx: null }), upper(5, mine), end('savepoint', 6), write(6, { ...mine, id: 'zz', at: 7 }), ...open, end('rollback-to', 17)), null,
+    'when what it wrote is forgotten, a way back to a mark does not tell it');
+});
+
 /** A query of SQLite whose driver only gives the names of the columns. */
 const unread = (text, rows, more) => sql(text, [], { dialect: 'sqlite', unread: true, fields: Object.keys(rows[0]).map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows: rows.map((row) => Object.values(row)), ...more });
 const sqlite = (more) => {

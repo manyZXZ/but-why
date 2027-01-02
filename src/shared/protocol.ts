@@ -66,6 +66,7 @@ export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | nul
   warned?: true;                                             // MySQL warns, as when it puts another value in the place of one that does not fit, because of IGNORE
   charset?: string;                                          // of a MySQL connection whose character set lacks letters: a `?` takes their place on the way. `cesu8`, `utf8mb3`: only some signs like emoji
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
+  ranAt?: number;                                            // when the driver had its answer, if the app took rows after that: `at` is then the time of the last one
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
   blind?: true;                                              // the result holds values of which nobody knows the column
   calls?: true;                                              // it called a function of the database, which may have written anything
