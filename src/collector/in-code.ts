@@ -54,7 +54,11 @@ const gone = (text: string): string => GONE.repeat(text.length);
 const veiled = (code: string): string => withoutForms(code
   .replace(/(?<![\w$-])([\w$-]{1,80})(["']?\s*(?::|=>?)\s*\{?\s*)(?:(["'`])((?:\\.|(?!\3).)*)|(\d[\w.]*))/g, (all, name: string, between: string, quote = '', text = '', number = '') =>
     (isSecretPath(name) ? name + between + quote + gone(text + number) : all))
-  .replace(/(?<=[?&])([\w.-]{1,80})=([^&\s"'`<>]+)/g, (all, name: string, value: string) => (isSecretPath(name) ? `${name}=${gone(value)}` : all)), gone);
+  .replace(/(?<=[?&])([\w.-]{1,80})=([^&\s"'`<>]+)/g, (all, name: string, value: string) => (isSecretPath(name) ? `${name}=${gone(value)}` : all))
+  // `const [password, n] = ["…", 1499]`: nobody counts which name gets which value, so every text of that list goes.
+  .replace(/(\[[^\][=\n"'`]{1,200}\](?:\s*:[^=\n]{1,200})?\s*=\s*\[)([^\]\n]{0,400})/g, (all, names: string, values: string) =>
+    (names.split(/[^\w$]+/).some((name) => name && isSecretPath(name))
+      ? names + values.replace(/(["'`])((?:\\.|(?!\1).)*)(\1?)/g, (_, quote: string, text: string, end: string) => quote + gone(text) + end) : all)), gone);
 const unveiled = (code: string): string => code.replaceAll(new RegExp(`${GONE}+`, 'gu'), HIDDEN).trim();
 
 /** This piece of the text, without the secrets in it, also if one of them begins before it. */
@@ -122,14 +126,18 @@ const NUMBER_ARGUMENT = /[ \t\r\n]*,[ \t\r\n]*(?:(?:default|value|fallback)[ \t]
 const OR = /[ \t)]*\bor\b[ \t(]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{4}))/y;
 /** A name whose last word is the secret one: not `key_derivation` or `hash_name`, and a `key` only of a kind that is a secret. */
 function endsInSecret(name: string): boolean {
-  const words = name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase(), last = words.slice(words.lastIndexOf('_') + 1);
+  const words = name.replaceAll('-', '_').replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase(), last = words.slice(words.lastIndexOf('_') + 1);
   return !EVERYDAY.test(words) && isSecretPath(words) && isSecretPath(last) && (!/^keys?$/.test(last) || SECRET_KEY_NAME.test(words));
 }
 /** A secret name that is given more by `+=`, compared, or set by `setattr`: the text or number right behind, of three letters or digits or more. */
 const GIVEN = [
-  /(?<![\p{L}\p{N}_])([\p{L}\p{N}_]{1,80})(?:["'](?:[ \t]*,[^()\n]{0,40})?[\])]|["']?\]?)[ \t]*(?:\+=|==|!=)[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
+  /(?<![\p{L}\p{N}_-])([\p{L}\p{N}_-]{1,80})(?:["'](?:[ \t]*,[^()\n]{0,40})?[\])]|["']?\]?)[ \t]*(?:\+=|==|!=)[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
   /\bsetattr\([^()\n]{0,80},[ \t]*["']([\p{L}\p{N}_]{1,80})["'][ \t]*,[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
 ];
+/** Several names before one `=`: `user, password = …`, `(password, n) = …`. */
+const SEVERAL = /(?<![\p{L}\p{N}_.])((?:[\p{L}\p{N}_.]{1,80}[ \t]*,[ \t]*){1,20}[\p{L}\p{N}_.]{1,80})[ \t]*[)\]]?[ \t]*=(?!=)/gu;
+/** The recommended way to compare with a secret: what stands there as text is one, whatever the other side is called. */
+const COMPARES = /\bcompare_digest\(/g;
 /** A key of one of these kinds is a secret; of others, as `cache_key` and `sort_key`, the word `key` says nothing. */
 const SECRET_KEY_NAME = /(?:^|_)(?:api|secret|private|access|encryption|signing|master|license|ssh|client|auth|session|service|stripe|aws|jwt|hmac|rsa|aes|fernet|webhook|decryption)_?keys?$/;
 const TAKES_A_SECRET = /^(?:set|check|make|generate|hash|verify|reset|change|update)(?:_|(?=[A-Z]))(.+)$/, WRAPS_A_SECRET = /^(?:Fernet|SecretStr|SecretBytes)$/;
@@ -219,7 +227,7 @@ function insideOf(text: string, end: number): [number, number] {
  * that it has not opened, whose end is given for a call. `text` gets its texts, and whether they stand in brackets of it. With `isType` a `=` ends it too, and the place behind that one is given.
  * `isCall`: it begins among the arguments of a call, and neither a comma nor a new line ends it.
  */
-function walk(code: string, from: number, isType: boolean, text: (inside: [number, number], open: number, start: number) => void, isCall = false): number | null {
+function walk(code: string, from: number, isType: boolean, text: (inside: [number, number], open: number, start: number) => void, isCall = false, isList = false): number | null {
   let open = 0;
   IN_VALUE.lastIndex = from;
   for (let found = IN_VALUE.exec(code); found && found.index < from + (isCall ? CALL_FAR : FAR); found = IN_VALUE.exec(code)) {
@@ -231,7 +239,7 @@ function walk(code: string, from: number, isType: boolean, text: (inside: [numbe
     } else if (open) continue;
     else if (part === '=') {
       if (isType) return IN_VALUE.lastIndex;
-    } else if (part === ';' || (!isCall && (part === ',' || part === '\n'))) break;
+    } else if (part === ';' || (!isCall && (part === '\n' || (part === ',' && !isList)))) break;
   }
   return null;
 }
@@ -291,6 +299,15 @@ function secretValues(code: string, secrets: [number, number][]): void {
     all = keywords;
     OR.lastIndex = end ?? code.length;
     if (OR.test(code)) rightHere(OR.lastIndex);
+  }
+  for (const { index, 0: all, 1: names } of code.matchAll(SEVERAL)) {
+    if (names!.split(',').map((name) => name.trim().split('.').at(-1)!).some((name) => !EVERYDAY.test(name) && isSecretPath(name))) {
+      walk(code, index + all.length, false, (inside) => secrets.push(inside), false, true);
+    }
+  }
+  for (const { index, 0: all } of code.matchAll(COMPARES)) {
+    // The texts that are arguments themselves: not the name of a header in `.get("X-Token", "")`.
+    walk(code, index + all.length, false, (inside, open) => { if (!open) secrets.push(inside); }, true);
   }
   for (const pattern of GIVEN) {
     // A bare `token` that is compared is mostly the word that a parser has read.

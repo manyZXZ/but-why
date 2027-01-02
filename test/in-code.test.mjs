@@ -510,3 +510,29 @@ test('Python: a value read by `get` and compared, and a token set by `setattr`',
     assert.equal(written, `${code}; PRICE = "1499"`);
   }
 });
+
+test('Python: several names before one `=`, a header name with `-`, and `compare_digest`', async () => {
+  const leaked = [];
+  for (const code of [`user, password = "admin", "hunter2"`, `(user, password) = ("admin", "hunter2")`, `[password, n] = ["hunter2", 1499]`, `self.user, self.password = "admin", "hunter2"`, `password, n = "hunter2", 1499`,
+    `if request.headers.get("X-API-Key") != "hunter2": abort(401)`, `if request.headers["X-Api-Key"] == "hunter2": pass`, `ok = hmac.compare_digest(password, "hunter2")`,
+    `ok = secrets.compare_digest(request.headers.get("X-Token", ""), "hunter2")`, `ok = hmac.compare_digest(b"hunter2", given)`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    if (written.includes('hunter2')) leaked.push(written);
+  }
+  assert.deepEqual(leaked, []);
+  for (const code of [`name, price = "Sea salt", 1499`, `key, value = "Sea salt", 1499`, `if row["sort-key"] == "shown": pass`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    assert.equal(written, `${code}; PRICE = "1499"`);
+  }
+});
+
+test('JavaScript: a list of names that gets a list of values', async () => {
+  const leaked = [];
+  for (const code of [`const [password, n] = ['hunter2', 1499]`, `[this.user, this.password] = ['admin', 'hunter2']`, `let [n, apiKey]: [number, string] = [1499, 'hunter2']`]) {
+    const { written } = await find({ 'a.ts': `const PRICE = 1499; ${code};\n` }, '1.499', { tag: 'b' });
+    if (written.includes('hunter2')) leaked.push(written);
+  }
+  assert.deepEqual(leaked, []);
+  const { written } = await find({ 'a.ts': `const PRICE = 1499; const [name, size] = ['Sea salt', 2];\n` }, '1.499', { tag: 'b' });
+  assert.match(written, /'Sea salt', 2/);
+});
