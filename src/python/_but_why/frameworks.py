@@ -41,11 +41,11 @@ def proxy(module: ModuleType) -> None:
     module.ProxyFix.__call__ = noted
 
 
-def say_loaded(name: str) -> None:
+def say_loaded(name: str, **more) -> None:
     try:
-        announce(f'{name} {version(name)}')
+        announce(f'{name} {version(name)}', **more)
     except PackageNotFoundError:
-        announce(name)                                       # it was copied into the app
+        announce(name, **more)                               # it was copied into the app
 
 
 _say_loaded = say_loaded                                     # until asgi.py and django_.py use the other name

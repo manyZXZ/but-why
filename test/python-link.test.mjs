@@ -784,6 +784,14 @@ print(guard.is_on())`], collector)).ended;
         { t: 'watching', name: 'Django DEBUG', known: false }]);
     });
 
+    test('a library can say more of itself: that goes along, with the first word only', async (t) => {
+      const collector = await startCollector(t);
+      const { err } = await run(t, collector, `
+        link.announce('Django 6.1.4', zone='Europe/Istanbul'); link.announce('Django 6.1.4', zone='Asia/Tokyo'); link.announce('Django 6.1.4'); link.delivered(5)`).ended;
+      assert.equal(err, '');
+      assert.deepEqual(collector.events, [{ t: 'watching', name: 'Django 6.1.4', known: true, zone: 'Europe/Istanbul' }]);
+    });
+
     test('gevent and eventlet in the place of threads and sockets: one line, and the tool is off. Only loaded, they change nothing', async (t) => {
       // Stand-ins with what the tool asks for. The real ones are not among the packages of the tests.
       const folder = await mkdtemp(path.join(tmpdir(), 'but-why-green-'));

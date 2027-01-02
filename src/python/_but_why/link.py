@@ -477,12 +477,12 @@ def _is_green() -> bool:
     return any(is_changed(name) for is_changed in tuple(_green.values()) for name in ('socket', 'threading', 'thread'))
 
 
-def announce(name: str, known: bool = True) -> None:
+def announce(name: str, known: bool = True, **more) -> None:
     """Tells the command what this process uses, once for each name. `known` False: it cannot be watched. After `turn_off` with the same word
-    it still goes out."""
+    it still goes out. `more`: what else there is to say of it, the first time."""
     if name not in _announced:
         _announced.add(name)
-        send({'t': 'watching', 'name': name, 'known': known}, f'watching {name}')
+        send({'t': 'watching', 'name': name, 'known': known, **more}, f'watching {name}')
 
 
 def delivered(limit: float = _HASTE) -> bool:
