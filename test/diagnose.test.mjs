@@ -181,6 +181,14 @@ test('the last write has an unknown value: stale only if the current value says 
   assert.equal(kinds(look(store, { by: 'open', now: '50' })), 'none');
 });
 
+test('a time that Python prints in its own way: an old one is stale, unless the page has taken over the new one, printed so too', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const [isPython, held, wanted] of [[true, [], 'stale'], [true, ['9:15:00'], 'none'], [true, ['8:15:00'], 'stale'], [false, ['9:15:00'], 'stale']]) {
+    const store = Object.assign(later(page(opens, '08:30:00'), opens, '09:15:00'), { isOfPython: () => isPython });
+    for (const now of ['09:15:00', undefined]) assert.equal(kinds(look(store, { by: 'open', cell: opens, text: '8:30:00', held, now })), wanted, `${isPython} ${held} ${now}`);
+  }
+});
+
 test('a number that the column rounds is no change', () => {
   const store = page(price, '26.99').send('sale', 'POST /api/sale').write('sale', price, 26.991);
   assert.equal(kinds(look(store, { by: 'open', cell: price, now: '26.99' })), 'none');

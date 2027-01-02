@@ -15,6 +15,7 @@ import { withSources } from './select-list.js';
 import { secretNames } from './sql-other.js';
 import { asksSecret, isPath, namesOnPath, secretNamesOfPostgres } from './sql-secrets.js';
 import { keepQuery, readSql } from './sql.js';
+import { lengthText } from './stored.js';
 
 /** Where a database quotes a piece of the statement. */
 const NEAR = new Map([['ER_PARSE_ERROR', /( near ')([^]*)('(?: at line \d+)?)$/], ['SQLITE_ERROR', /^(near "|unrecognized token: ")([^]*)(": syntax error|")$/], ['42601', /^([^"]* at or near ")([^]*)(")$/]]);
@@ -289,6 +290,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
+  private readonly lengths = new ValueIndex<KeptRead>();     // the times among them, as Python prints them
   private readonly python = new Map<string, Set<string>>();       // runs in which a process of Python has reported, with the zones Django has told, the newest last
   private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
@@ -421,7 +423,8 @@ export class HistoryStore implements History {
     const family = this.family(requestIds), { owners, runs, places } = family;
     const fed: CellRead[] = [], older: CellRead[] = [];
     const zones = new Set([...this.python].flatMap(([run, told]) => (runs.has(run) ? [...told] : [])));
-    for (const { read, owner, place } of this.index.find(text, locales, zones, ({ owner }, zone) => this.python.get(owner.run)?.has(zone) === true)) {
+    const asLength = this.lengths.find(text, locales).filter(({ owner }) => this.python.has(owner.run));
+    for (const { read, owner, place } of [...this.index.find(text, locales, zones, ({ owner }, zone) => this.python.get(owner.run)?.has(zone) === true), ...asLength]) {
       if (owners.has(owner)) fed.push(read);
       else if (runs.has(owner.run) && (read.cell.key === null || !places.has(place))) older.push(read);
     }
@@ -1100,6 +1103,8 @@ export class HistoryStore implements History {
     const tables = database.catalog && tablesOf(database.catalog), column = tables?.column(tables.find(read.cell), read.cell.column);
     if ((column?.decimal || column?.type === 'numeric') && typeof read.value === 'number') owner.decimals.add(kept);
     this.index.add(read.value, kept);
+    const length = column?.type === 'time' ? lengthText(read.value) : null;
+    if (length !== read.value) this.lengths.add(length, kept);
     owner.reads.add(kept);
     (owner.saved ? this.writers : this.readers).add(owner);
     return place.row.id;
@@ -1348,6 +1353,7 @@ export class HistoryStore implements History {
         if (!owner.writes.length) this.writers.delete(owner);
       }
       this.index.delete(read.value, kept);
+      this.lengths.delete(lengthText(read.value), kept);
       this.free(place);
     }
   }

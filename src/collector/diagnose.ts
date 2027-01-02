@@ -4,7 +4,7 @@ import { isNotFound, onlyReads } from '../shared/rules.js';
 import { roundsTo, sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
-import { inForm } from './stored.js';
+import { inForm, lengthText } from './stored.js';
 
 export type Diagnosis =
   | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back';
@@ -166,10 +166,12 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   if (wasNeverSaved(page, read, writes, now)) return null;
   const seen = (stored: string | null): Scalar => inForm(stored, read.as) ?? stored;
   // A text that shows the read value only rounded, as of a decimal column, shows a newer one rounded too.
-  const zones = store.zonesOf?.(read.requestId!) ?? [];
-  const isSame = (value: Scalar): boolean => sameValue(shown.text, value, shown.locales) || zones.some((zone) => sameValue(shown.text, value, shown.locales, zone));
+  const zones = [undefined, ...(store.zonesOf?.(read.requestId!) ?? [])];               // undefined: the clock of this computer
   const isRounded = store.isOfPython?.(read.requestId!) === true && !sameValue(shown.text, read.value, shown.locales) && roundsTo(shown.text, read.value, shown.locales);
-  const isShown = (stored: string | null): boolean => stored === read.stored || isSame(seen(stored))
+  // So does one that shows a time as Python prints it.
+  const isLength = store.isOfPython?.(read.requestId!) === true && sameValue(shown.text, lengthText(read.value), shown.locales);
+  const shows = (text: string, stored: string | null): boolean => zones.some((zone) => sameValue(text, seen(stored), shown.locales, zone)) || (isLength && sameValue(text, lengthText(stored), shown.locales));
+  const isShown = (stored: string | null): boolean => stored === read.stored || shows(shown.text, stored)
     || (isRounded && stored !== null && roundsTo(shown.text, Number(stored), shown.locales));
   const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !(holds(stored, read.stored) || isSameMoment(stored, read));
   // What a page does by itself is no surprise to it: the request that read the value changes it too, or an effect counts the visit.
@@ -187,7 +189,7 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
 
   // The page took over a newer value, or the code wrote a list with this item in it. Then the text is a button, a tab or a step of a scale.
   const isHeld = (stored: string | null | undefined): boolean => stored !== undefined && shown.held.some((value) =>
-    (value === null || stored === null ? value === stored : [undefined, ...zones].some((zone) => sameValue(String(value), seen(stored), shown.locales, zone))));
+    (value === null || stored === null ? value === stored : shows(String(value), stored)));
   if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
 
   // Nothing on the page is this row, so the text may be the name of a filter that the row has left.
