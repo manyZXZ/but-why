@@ -93,8 +93,13 @@ def _own_folder() -> str:
 
 
 def _path() -> Iterator[str]:
-    """Where `import` looks, and where it will look once the program runs: a `sitecustomize` of the app may load a library before its folder is in the path."""
-    for folder in (*[''] * _is_command(), *[_own_folder()] * (not sys.flags.safe_path), *sys.path):
+    """
+    Where `import` looks, and where it will look once the program runs: a `sitecustomize` of the app may load a library before its folder is in the path. A child
+    of `multiprocessing` starts as `-c`, but once it runs it has the path of its parent, without the current folder.
+    """
+    is_early = getattr(getattr(sys.modules.get('site'), '__spec__', None), '_initializing', False)
+    has_own = not sys.flags.safe_path and (_PROGRAM != '-c' or is_early)
+    for folder in (*[''] * _is_command(), *[_own_folder()] * has_own, *sys.path):
         if isinstance(folder, str):
             try:
                 yield os.path.abspath(folder)

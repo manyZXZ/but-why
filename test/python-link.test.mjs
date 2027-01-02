@@ -690,6 +690,28 @@ for (const [version, variable] of [['3.15', 'BUT_WHY_PYTHON'], ['3.11', 'BUT_WHY
       assert.deepEqual([status, err], [0, '']);
     });
 
+    test('a process that is off still tells the next collector why, if the first one ends before it hears it', async (t) => {
+      const next = await startCollector(t), { file, name } = await collectorFile(t);
+      const app = run(t, await nowhere(), `
+        guard.turn_off('ValueError in site.py:1'); wait_for(lambda: link._process.lost); say('lost'); word()`, { BUT_WHY_FILE: file });
+      await app.says('lost');
+      await name(next);
+      await until(() => next.events.length, 'the reason', allowed(5_000));
+      assert.deepEqual(next.events, [{ t: 'watching', name: 'switched off: ValueError in site.py:1', known: false }]);
+      app.tell('end');
+      assert.deepEqual(await app.ended, { status: 0, out: 'lost\n', err: '' });
+    });
+
+    test('without any collector a process that is off ends as soon as one that is on, and after a while it stops to look', async (t) => {
+      for (const [until, limit] of [['link._process.lost', 700], ['not link._process.threads[link._process.deliver].is_alive()', 100]]) {
+        const { status, out, err } = await run(t, await nowhere(), `
+          link._GONE = 1; guard.turn_off('ValueError in site.py:1'); wait_for(lambda: ${until})
+          start = time.perf_counter(); link._farewell(); say(time.perf_counter() - start)`).ended;
+        assert.deepEqual([status, err], [0, '']);
+        assert.ok(Number(out) < allowed(limit) / 1000, `${until}: ${out}`);
+      }
+    });
+
     test('a part that cannot be loaded, before the link has begun: the command hears why, also when the app ends at once', async (t) => {
       const collector = await startCollector(t);
       const app = await watch(t, start(program, ['-c', `

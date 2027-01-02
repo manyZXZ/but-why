@@ -223,6 +223,39 @@ for (const [version, variable] of PYTHONS) {
       assert.deepEqual([it.off, it.app], [[offFor('decimal.py')], plain.app]);
     });
 
+    test('a child of `multiprocessing` starts as `python -c` in the current folder, but takes its files from where its parent does', async () => {
+      // On Windows there is no fork server. The last child starts as what such a server does: nothing in its arguments says what it is.
+      const app = (asks) => `import multiprocessing, os, pickle, subprocess, sys
+from multiprocessing import spawn
+def work():
+    import sqlite3
+    sqlite3.connect(':memory:').execute('select 1').fetchall()
+${asks.trim().replace(/^/gm, '    ')}
+if __name__ == '__main__':
+    for method in multiprocessing.get_all_start_methods():
+        if method != 'fork':
+            child = multiprocessing.get_context(method).Process(target=work)
+            child.start()
+            child.join()
+            print(child.exitcode)
+    data = spawn.get_preparation_data('child')
+    del data['authkey']
+    code = f'import pickle, sys; from multiprocessing import spawn; spawn.prepare(pickle.loads({pickle.dumps(data)!r})); sys.modules["__main__"].work()'
+    print(subprocess.run([sys.executable, '-c', code]).returncode)
+`;
+      const script = 'services/api/app.py', root = Object.fromEntries(['platform/__init__.py', 'calendar/__init__.py', 'email.py', 'decimal.py'].map((name) => [name, NOTES]));
+      const deep = await start(program, { ...root, [script]: app(ON) }, { watched: true, script });
+      assert.deepEqual([deep.off, deep.app.err, deep.app.ran, new Set(deep.app.out.trim().split('\n'))], [[], [], '', new Set(['0'])]);
+      // A file beside the program counts in the children too, also if a library is loaded before they have the path of their parent.
+      for (const library of ['', 'early']) {
+        const files = { 'app.py': app(asks('decimal')), 'decimal.py': NOTES, 'platform/__init__.py': NOTES, 'early/sitecustomize.py': 'import sqlite3\n' };
+        const plain = await start(program, files, { watched: false, library }), it = await start(program, files, { watched: true, library });
+        assert.match(plain.app.ran, /^(?:the app asks, decimal runs, ){2,}$/);
+        assert.deepEqual(it.app, plain.app);
+        assert.deepEqual(new Set(it.off), new Set([offFor('decimal.py')]));
+      }
+    });
+
     test('the line leaves the exit code of the app alone if nobody can read it', async () => {
       for (const closed of ['os.close(2)', 'r, w = os.pipe(); os.dup2(w, 2); os.close(w); os.close(r)']) {
         const files = { 'app.py': `import os, time\n${closed}\n${QUERY}time.sleep(1)\n`, 'random.py': NOTES };

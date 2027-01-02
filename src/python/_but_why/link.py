@@ -392,8 +392,8 @@ class _Process:
                     self.waiting.put_back(items)
                     self.waiting.clear()
                 self.sent, self.greeted = None, ''           # should the same one come back, it needs all of `lasting` again
-            if self.is_leaving or not is_on():
-                return
+            if self.is_leaving or not is_on() and time.monotonic() - self.lost_at > _GONE:
+                return                                       # until then the next collector is told why the tool is off
             self.pause.wait(_PAUSE)
             _find_collector()
 
