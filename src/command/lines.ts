@@ -77,7 +77,8 @@ export class Lines {
     seen.add(name);
     if (/^(?:http2?$|production$|switched off$|Node |gevent$|Django DEBUG$|noScript |otherName |otherAddress )/.test(name)) seen.add('server');
     const [, reason] = /^switched off: (.+)$/s.exec(name) ?? [];       // a process of Python writes nothing itself
-    if (reason) return seen.add('server'), this.switchedOff(this.tool.off(reason === 'production' ? this.tool.production : shown(reason)));
+    const [, file] = /^file (.+)$/s.exec(reason ?? '') ?? [];          // of the app, in the place of a module of Python
+    if (reason) return seen.add('server'), this.switchedOff(this.tool.off(reason === 'production' ? this.tool.production : file ? this.tool.ownFile(shown(file)) : shown(reason)));
     if (this.ofPython(name)) return;
     switch (name) {
       case 'http': case 'other page': case 'other library': case 'other command': case 'Drizzle query': case 'Prisma query': return;

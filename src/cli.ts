@@ -76,7 +76,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
       BUT_WHY_URL: shared.url, BUT_WHY_TOKEN: shared.token, BUT_WHY_FILE: shared.file,
       BUT_WHY_ROOT: folderWith(folder, '.git') ?? folder, BUT_WHY_RUN: run,
       // A process with a Python that is too old says this by itself, because nothing else of the tool runs there. It puts its version in.
-      PYTHONPATH: withPythonSide(env.PYTHONPATH), BUT_WHY_OLD_PYTHON: `but-why: ${text.oldPython('{}')}` } : env);
+      PYTHONPATH: withPythonSide(env.PYTHONPATH), BUT_WHY_OLD_PYTHON: `but-why: ${text.oldPython('{}')}`,
+      // So does one that cannot reach the command, because a file of the app is in the way. It puts the name of the file in.
+      BUT_WHY_OWN_FILE: `but-why: ${tool.off(tool.ownFile('{}'))}` } : env);
   } catch (error) {
     say(text.notStarted(argv[0], (error as Error).message));
     return 127;

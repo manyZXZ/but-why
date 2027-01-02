@@ -238,6 +238,8 @@ test('a process of Python that has switched itself off: the command says why, be
   assert.deepEqual(pythonTerminal(t, { lang: 'tr' }, 'switched off: an error\u001b[2J (no)', 60), ['kendini kapattı, uygulaman onsuz sürüyor (an error?[2J)']);
   assert.deepEqual(['en', 'tr'].map((lang) => pythonTerminal(t, { lang }, 'switched off: production (no)', 60)),
     [[texts.en.tool.off(texts.en.tool.production)], [texts.tr.tool.off(texts.tr.tool.production)]], 'as a process of Node says it');
+  assert.deepEqual(['en', 'tr'].map((lang) => pythonTerminal(t, { lang }, 'switched off: file decimal.py (no)', 60)),
+    [['switched off, your app goes on without it (decimal.py has the name of a module of Python)'], ["kendini kapattı, uygulaman onsuz sürüyor (decimal.py, Python'un bir modülüyle aynı adı taşıyor)"]]);
 });
 
 test('in a Python project no server is said without Node, and no library once something of Python was heard', (t) => {

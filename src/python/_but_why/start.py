@@ -1,7 +1,7 @@
 """What the tool does when a Python process of the app starts. It runs while this module is loaded, so once in a process."""
-from importlib import import_module
+import sys
 
-from .guard import quietly
+from .guard import load, quietly, turn_off
 from .hooks import when_loaded
 
 # The parts of the tool: the module, the step in it that begins its work, and the library of the app that it waits for. Then the step
@@ -35,9 +35,12 @@ PARTS: list[tuple[str, str | None, str | None]] = [
 
 
 def _begin(part: str, step: str | None, *library) -> None:
-    module = import_module(f'{__package__}.{part}')
-    if step:
-        getattr(module, step)(*library)
+    name = f'{__package__}.{part}'
+    file = name not in sys.modules and load(part, name)
+    if file:
+        turn_off(f'file {file}')                             # the command has a text for it
+    elif step:
+        getattr(sys.modules[name], step)(*library)
 
 
 for _part, _step, _library in PARTS:

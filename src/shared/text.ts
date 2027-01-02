@@ -6,6 +6,7 @@ const en = {
   tool: {
     off: (reason: string) => `switched off, your app goes on without it (${reason})`,
     production: 'NODE_ENV is production; start it with its dev command, such as npm run dev',
+    ownFile: (file: string) => `${file} has the name of a module of Python`,
     noReader: (reason: string) => `could not read your database on a connection of its own, so values have no source until it can (${reason})`,
     otherPlace: (place: string) => `your app's settings name ${place}, but its own connection goes somewhere else`,
     nothing: (reason: string) => `can show nothing about the values in your database, neither where they came from nor what is stored now (${reason})`,
@@ -265,6 +266,7 @@ const tr: typeof en = {
   tool: {
     off: (reason: string) => `kendini kapattı, uygulaman onsuz sürüyor (${reason})`,
     production: 'NODE_ENV production oldu; onu geliştirme komutuyla başlat, örneğin npm run dev',
+    ownFile: (file: string) => `${file}, Python'un bir modülüyle aynı adı taşıyor`,
     noReader: (reason: string) => `veritabanını kendi bağlantısından okuyamadı, okuyana kadar değerlerin kaynağı görünmez (${reason})`,
     otherPlace: (place) => `uygulamanın ayarlarında ${place} yazıyor, ama bağlantısı başka bir yere gidiyor`,
     nothing: (reason) => `veritabanından hiçbir şey gösteremez, değerlerin ne kaynağını ne de şimdiki halini (${reason})`,

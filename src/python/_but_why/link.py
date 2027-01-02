@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 import time
 from _thread import allocate_lock, start_new_thread
@@ -13,7 +14,7 @@ from functools import partial
 from socket import AF_INET, IPPROTO_TCP, SOCK_STREAM, TCP_NODELAY, socket      # now: an app may put something else in its place later
 
 from .context import _uuid, mark, renew_mark
-from .guard import is_on, quietly, reason_of, turn_off, when_off
+from .guard import is_on, load, quietly, reason_of, turn_off, when_off
 from .hooks import when_loaded
 from .waiting import Item, Kept, Waiting, kept, to_json
 
@@ -39,6 +40,8 @@ _PATIENCE = 20                                               # the same for a qu
 #                                                              5 for a first catalog and 7.5 for the value now (ARRIVAL, FIRST and ANSWER in src/collector)
 
 _RUN, _ROOT, _FILE = (os.environ.get(f'BUT_WHY_{name}', '') for name in ('RUN', 'ROOT', 'FILE'))
+# As `encodeURIComponent` does it. Not with `urllib.parse`: the app may have a file of that name, and nobody has looked for one yet.
+_ROOT = re.sub(rb"[^\w.~!*'()-]", lambda sign: b'%%%02X' % ord(sign[0]), _ROOT.encode(errors='replace')).decode('ascii')
 
 
 def _target_of(url: object, token: object) -> Target | None:
@@ -52,6 +55,21 @@ _finding = allocate_lock()
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 _replaced = ''                                               # the token of one whose port another program has now
 _doubts = 0
+_in_the_way: str | None = None                               # the file of the app in the place of what reads an answer. None: nobody has looked yet
+
+
+def _can_read() -> bool:
+    """Loads what reads an answer. If a file of the app is in the way there is no way to the command either, so this process says it itself: the command has
+    put the line into the environment, as for a Python that is too old."""
+    global _in_the_way
+    if _in_the_way is None:
+        _in_the_way = load('connection', 'hmac', 'http.client')
+        if _in_the_way:
+            text = os.environ.pop('BUT_WHY_OWN_FILE', '')    # taken out, so that the processes this one starts do not say it again
+            if text and sys.__stderr__:
+                sys.__stderr__.write(text.replace('{}', _in_the_way) + '\n')
+            turn_off(f'file {_in_the_way}')
+    return not _in_the_way
 
 
 def _judge(to: Target, status: int) -> None:
@@ -109,7 +127,7 @@ class _Line:
     def prove(self, to: Target) -> bool:
         """Opens the connection and lets the collector prove itself. The token does not go out for that."""
         self.close()
-        if to.token == _replaced:
+        if to.token == _replaced or not _can_read():
             return False
         line = self._socket = socket(AF_INET, SOCK_STREAM)
         try:
@@ -326,8 +344,7 @@ class _Process:
                     self.answers.close()
 
     def headers(self, no: int | None = None) -> dict[str, str]:
-        from urllib.parse import quote
-        who = {'x-but-why-run': _RUN, 'x-but-why-root': quote(_ROOT, safe="!~*'()", errors='replace'), 'x-but-why-process': self.id}
+        who = {'x-but-why-run': _RUN, 'x-but-why-root': _ROOT, 'x-but-why-process': self.id}
         return who if no is None else {**who, 'x-but-why-mark': mark(), 'x-but-why-batch': str(no), 'content-type': 'application/json'}
 
     def deliver(self) -> None:
@@ -378,6 +395,8 @@ class _Process:
 
     def listen(self) -> None:
         """One long answer with a command per line."""
+        if not _can_read():                                  # before the loop: that takes a moment, and a short command may end meanwhile. Then it does not connect any more
+            return
         from http.client import HTTPException
         while is_on() and not (self.is_resting or self.is_leaving):
             to = _target
