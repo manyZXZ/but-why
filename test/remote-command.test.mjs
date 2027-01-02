@@ -282,3 +282,20 @@ test('the collector forgets a name only when the history does: a replaced file i
   }, 'the source of the new page');
   assert.deepEqual(written(card), []);
 });
+
+test('a process lost its way for questions, the history has dropped its name, and it goes on without telling it again: its pages have their source', async (t) => {
+  const collector = await start(t), { file } = database(t), other = database(t), db = `python ${file}`, real = Date.now;
+  let skew = 0;
+  t.mock.method(Date, 'now', () => real() + skew);
+  const app = await server(t, collector, file);
+  await until(async () => (await cardOf(collector)).read, 'the catalog');
+  app.leave();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  skew = 20_000;                                             // longer than `LATE` in server.ts
+  const meanwhile = await server(t, collector, other.file);
+  await until(async () => meanwhile.asked.length, 'the catalog of the new name');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await app.listen();
+  await app.tell(...show(db, 'r2'));
+  await until(async () => (await cardOf(collector, 'r2')).read, 'the source of the new page');
+});

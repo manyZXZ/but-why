@@ -130,9 +130,11 @@ export class RemoteDatabases {
   /** This process can be asked from now on. Where the attempts have ended because it could not, they begin anew. */
   heard(process: string): void {
     for (const database of this.databases.values()) {
-      if (database.questions || !database.processes.has(process)) continue;
+      // Also a name that the history has dropped while the process was away: it may go on without telling it again.
+      const has = (): boolean => !!database.questions && this.isKept(database.run, database.event.db);
+      if (has() || !database.processes.has(process)) continue;
       database.wait = this.wait;
-      void Promise.resolve(database.reading).catch(() => {}).then(() => (database.questions ? undefined : this.renew(database))).catch(() => {});
+      void Promise.resolve(database.reading).catch(() => {}).then(() => (has() ? undefined : this.renew(database))).catch(() => {});
     }
   }
 
