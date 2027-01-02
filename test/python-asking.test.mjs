@@ -282,22 +282,22 @@ say(ask('x'))`);
       assert.deepEqual(results, [1, 2, null]);
     });
 
-    test('a file is ours for no longer than the app has it: the last close ends our connection, and a question waits until that is over', async (t) => {
+    test('a file is ours for no longer than one question takes, and while the app closes it for the last time a question waits', async (t) => {
       const { file } = database(t);
-      const [one, none, waiting, after, again] = await run(program, file, `
+      const [one, two, waiting, after, again] = await run(program, file, `
 log, answers = [], []
 shop(connect=lambda: Conn(log), run=lambda *_: [[1]])
 asking.opened('shop', 1); asking.opened('shop', 2)
-ask('x', keep=500)
-asking.closing('shop', 1); asking.closed('shop', 1); say([threads(), log])
-asking.closing('shop', 2); say(log)
+ask('x', keep=500); say(log)
+asking.closing('shop', 1); asking.closed('shop', 1); ask('x', keep=500); say(log)
+asking.closing('shop', 2)
 asker = threading.Thread(target=lambda: answers.append(ask('x', keep=500))); asker.start(); time.sleep(0.3); say(answers)
 began = time.monotonic(); asking.closed('shop', 2); asker.join(); took = time.monotonic() - began
-until(lambda: not threads()); say([answers, took < 0.5, log])
-asking.opened('shop', 3); ask('x', keep=500); say(threads())`);
-      assert.deepEqual([one, none, waiting], [[1, []], ['close'], []]);
-      assert.deepEqual(after, [[{ rows: [[1]] }], true, ['close', 'close']], 'nothing is kept');
-      assert.equal(again, 1, 'the app has it open again');
+say([answers, took < 0.5, log])
+asking.opened('shop', 3); ask('x', keep=500); say(log)`);
+      assert.deepEqual([one, two, waiting], [['close'], ['close', 'close'], []], 'it is closed before the answer goes out');
+      assert.deepEqual(after, [[{ rows: [[1]] }], true, ['close', 'close', 'close']]);
+      assert.equal(again.length, 4, 'also when the app has it open again');
     });
 
     test('a question that runs when the app closes its file is ended, and asked once more', async (t) => {

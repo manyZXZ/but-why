@@ -4,7 +4,7 @@ It knows no database. Whoever offers one hands over `connect`, which opens a con
 and has limits of its own, and `run`, which asks one question over such a connection and gives the rows. One thread has each connection from its opening
 to its end, so a connection may be one that only its own thread may use. Only `stop` is called from another one.
 
-A driver whose databases are files also tells when the app opens and closes one. Then we have it open for no longer than the app, or for one question.
+A driver whose databases are files also tells when the app opens and closes one. Then we have it open for no longer than one question takes.
 And it tells when the app needs one for itself for a moment. Then none of our questions reads it.
 
 Python may let go of the app's objects anywhere, also inside of our own locked lines or while the app holds a lock of its own. So what runs there takes no lock
@@ -478,8 +478,8 @@ def _ask(source, sql, params, keep, end):
             job.error, job.again = _late(), not _resting and _closed_for(source) > 0     # nobody was asked, so it is no attempt
             return job
         is_new = not line.jobs and not line.has_begun
-        if source.is_left and not _users_of(source.event['db']):
-            job.keep = 0                             # the app is done with this file, or for now
+        if source.is_left or _users_of(source.event['db']):
+            job.keep = 0                             # it is a file, and nobody may notice that we have it open
         line.jobs += 1
         line.put(job)
     if is_new:

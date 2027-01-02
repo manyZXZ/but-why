@@ -109,16 +109,19 @@ def _(name, mode):
 
 @case('forgotten')
 def _(name, mode):
-    """Nothing waits for a question here. One that runs at this moment leaves a write-ahead log behind, so for that it has come to its end."""
+    """Nothing waits for a question here, and with a write-ahead log one that runs at this moment is noticed: see `forgotten meanwhile`. One that has its
+    answer is not."""
     file, db = connect(name, mode)
-    question = Question(file) if mode == 'delete' else Question(file, 'select 1', keep=0)
+    question = Question(file) if mode == 'delete' else Question(file, 'select 1')
     if mode == 'wal':
         question.end()
-        while asking is not None and asking._lines:
-            time.sleep(0.001)
     del db
     gc.collect()                                             # the library's own objects point at each other
-    return finish(file, question)
+    left = files(file)
+    shutil.copy(file, file + ' copy')
+    with contextlib.closing(sqlite3.connect(file + ' copy')) as copy:
+        rows = copy.execute('select name from notes').fetchall()
+    return left, rows, attempt(lambda: os.remove(file + ' copy')), finish(file, question)
 
 
 @case('address', modes=('delete',))
@@ -231,8 +234,47 @@ def _(name, mode):
     return moved, attempt(lambda: shutil.rmtree(inner + ' moved'))
 
 
+def names(file):
+    with contextlib.closing(sqlite3.connect(file)) as db:
+        try:
+            return db.execute('select name from notes').fetchall()
+        except sqlite3.Error as error:
+            return str(error)
+
+
+class Opening:
+    """A connection of ours to a file whose write-ahead log the app is just opening."""
+    still = None
+
+    def set_progress_handler(self, *_):
+        pass
+
+    def execute(self, *_):
+        error = sqlite3.OperationalError('database is locked')
+        error.sqlite_errorname = 'SQLITE_BUSY_RECOVERY'
+        raise error
+
+
 if asking is not None:
     from _but_why import sqlite
+    # A question that runs just when the app forgets its last connection: nobody writes the log into the file then. Nothing is lost, but the file alone is not all.
+    file, db = connect('forgotten meanwhile', 'wal')
+    question = Question(file)
+    del db
+    gc.collect()
+    left = files(file)
+    for end in ('', '-wal'):
+        shutil.copy(file + end, os.path.join(folder, 'both' + end))
+    shutil.copy(file, os.path.join(folder, 'alone'))
+    heard['forgotten meanwhile'] = [left, names(os.path.join(folder, 'alone')), names(os.path.join(folder, 'both'))]
+    question.end()
+    heard['forgotten meanwhile, later'] = [names(file), files(file)]
+    try:
+        sqlite._ask(Opening(), 'select 1', [])
+    except asking.Meanwhile as error:
+        heard['a log that is being opened'] = error.code
+    except sqlite3.Error as error:
+        heard['a log that is being opened'] = str(error)
     file, db = connect('written meanwhile', 'wal')
     db.close()
     own, other = asking._sources[next(name for name in asking._sources if ':written meanwhile:' in name)].connect(), sqlite3.connect(file)

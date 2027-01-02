@@ -172,8 +172,11 @@ def _ask(own, sql, params):
     try:
         return own.execute(sql, params).fetchall()
     except plain.OperationalError as error:
-        if _failure_of(error)[0] == 'SQLITE_INTERRUPT':
+        code = _failure_of(error)[0]
+        if code == 'SQLITE_INTERRUPT':
             raise asking.NoAnswer from None
+        if code == 'SQLITE_BUSY_RECOVERY':                   # the app is just opening a file with a write-ahead log
+            raise asking.Meanwhile('SQLITE_BUSY', 'database is locked') from None
         raise
     finally:
         if own.still and _still(own.path) != own.still:
