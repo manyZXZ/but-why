@@ -65,9 +65,13 @@ def _can_read() -> bool:
     if _in_the_way is None:
         _in_the_way = load('connection', 'hmac', 'http.client')
         if _in_the_way:
-            text = os.environ.pop('BUT_WHY_OWN_FILE', '')    # taken out, so that the processes this one starts do not say it again
-            if text and sys.__stderr__:
-                sys.__stderr__.write(text.replace('{}', _in_the_way) + '\n')
+            text, err = os.environ.pop('BUT_WHY_OWN_FILE', ''), sys.__stderr__               # taken out, so that the processes this one starts do not say it again
+            line = text.replace('{}', _CONTROL.sub('?', _in_the_way)) + os.linesep
+            try:
+                if text:                                     # past the buffer: what nobody can read would stay in there, and then Python ends with 120
+                    getattr(err.buffer, 'raw', err.buffer).write(line.encode(err.encoding, 'backslashreplace'))
+            except Exception:
+                pass                                         # closed, or not there
             turn_off(f'file {_in_the_way}')
     return not _in_the_way
 

@@ -152,6 +152,22 @@ if __name__ == '__main__':
     assert.deepEqual(await run(path.join(folder({ 'app.py': "print('runs')" }), 'app.py'), { old, tool: broken }), { out: 'runs\n', err: '' });
   });
 
+  test('two threads may load two libraries of the same part: the second waits until the part is loaded', async () => {
+    const tool = await withPart('mysql', 'import time\ntime.sleep(0.5)\ndef watch(library): library.seen = True\nload = watch');
+    const place = folder({ 'pymysql/__init__.py': '', 'pymysql/connections.py': '', 'MySQLdb/__init__.py': '', 'app.py': `import json, sys, threading, time
+from importlib import import_module
+from _but_why import guard
+why, names = [], ['pymysql.connections', 'MySQLdb']
+guard.when_off(why.append)
+threads = [threading.Thread(target=import_module, args=(name,)) for name in names]
+for thread in threads:
+    thread.start()
+    time.sleep(0.1)
+for thread in threads: thread.join()
+print(json.dumps([guard.is_on(), why, [getattr(sys.modules[name], 'seen', False) for name in names]]))` });
+    assert.deepEqual(await json(path.join(place, 'app.py'), { old, tool }), [true, [], [true, true]]);
+  });
+
   test('a library is wrapped when the app loads it, not before', async () => {
     const script = path.join(folder({
       'shop/__init__.py': '', 'shop/db.py': 'def connect(): return 1\nready = True', 'broken.py': "raise OSError('no driver')",

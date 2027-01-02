@@ -53,6 +53,7 @@ for name, module in list(sys.modules.items()):
 // Built into every Python, so no file can stand in their place. Others, such as `math`, are built in on Windows only.
 const BUILT_IN = ['atexit', 'errno', 'gc', 'itertools', 'marshal', 'msvcrt', 'nt', 'posix', 'pwd', 'sys', 'time', 'winreg'];
 const ELSEWHERE = ['fcntl', 'grp', 'platform'];              // only loaded on Linux and on a Mac
+const AT_ONCE = ['glob', 'fnmatch'];                         // comes with pathlib in Python 3.13 and 3.14. 3.15 waits until somebody uses it
 
 /** What one part loads, also later in its functions. `connection` is that of the link: it has sent something and got the answer. */
 const NEEDED = `
@@ -93,18 +94,26 @@ async function run(program, script, watched) {
   return stdout.split(/\r?\n/).filter(Boolean);
 }
 
-/** What the whole command does with a small app, and without the tool: what it says, its exit code, and what the files of the app have noted. */
-async function start(program, files, { watched, script = 'app.py' }) {
-  const place = await mkdtemp(path.join(folder, 'app-')), ran = path.join(place, 'ran.txt'), argv = [program, path.join(place, script)];
+/**
+ * What the whole command does with a small app, and without the tool: what it says, its exit code, and what the files of the app have noted. `zips`: files of
+ * the app that only stand in an archive of this name. `library`: what PYTHONPATH says.
+ */
+async function start(program, files, { watched, script = 'app.py', options = [], zips = {}, library = '' }) {
+  const place = await mkdtemp(path.join(folder, 'app-')), ran = path.join(place, 'ran.txt'), argv = [program, ...options, path.resolve(place, script)];
   for (const [name, text] of Object.entries({ 'ran.txt': '', ...files })) {
     await mkdir(path.dirname(path.join(place, name)), { recursive: true });
     await writeFile(path.join(place, name), text);
   }
-  const env = { ...process.env, NODE_ENV: '', PYTHONPATH: '', PYTHONDONTWRITEBYTECODE: '1', RAN: ran, LC_ALL: 'en_US.UTF-8', TEMP: folder, TMP: folder, TMPDIR: folder };
+  for (const [zip, names] of Object.entries(zips)) {
+    await promisify(execFile)(program, ['-m', 'zipfile', '-c', path.join(place, zip), ...names.map((name) => path.join(place, name))]);
+    for (const name of names) await rm(path.join(place, name));
+  }
+  const env = { ...process.env, NODE_ENV: '', PYTHONPATH: library && path.join(place, library), PYTHONDONTWRITEBYTECODE: '1', RAN: ran, LC_ALL: 'en_US.UTF-8', TEMP: folder, TMP: folder, TMPDIR: folder };
   const { stdout, stderr, code = 0 } = await promisify(execFile)(...(watched ? [process.execPath, [cli, ...argv]] : [program, argv.slice(1)]), { cwd: place, env, timeout: 60_000 })
     .catch((error) => error);
   const lines = stderr.split(/\r?\n/).filter(Boolean), own = (line) => line.startsWith('but-why: ');
-  return { told: lines.filter(own).map((line) => line.slice(9)), app: { out: stdout, err: lines.filter((line) => !own(line)), code, ran: await readFile(ran, 'utf8') } };
+  const told = lines.filter(own).map((line) => line.slice(9).replace(`${place.replaceAll('\\', '/')}/`, '<app>/'));
+  return { told, off: told.filter((line) => line.startsWith('switched off')), app: { out: stdout.replaceAll('\r\n', '\n'), err: lines.filter((line) => !own(line)), code, ran: await readFile(ran, 'utf8') } };
 }
 
 const NOTES = "import os\nwith open(os.environ['RAN'], 'a') as notes: notes.write(__name__ + ' runs, ')\nMINE = 'of the app'\n";
@@ -119,6 +128,14 @@ import ${name}
 print(${name}.MINE)
 sys.exit(3)
 `;
+const HOOK = (says) => `import os, sys, time
+from importlib import machinery, util
+class Hook:
+    def find_spec(self, name, path, target):
+        ${says}
+sys.meta_path.insert(0, Hook())
+`;
+const ON = "from _but_why import guard, link\nassert '_but_why.sqlite' in sys.modules and link.delivered(5) and guard.is_on()\n";
 const offFor = (file) => texts.en.tool.off(texts.en.tool.ownFile(file));
 
 const PYTHONS = [['3.15', 'BUT_WHY_PYTHON'], ['3.11', 'BUT_WHY_PYTHON_OLD']];
@@ -144,30 +161,89 @@ for (const [version, variable] of PYTHONS) {
           const files = { 'app.py': app, [file]: NOTES }, plain = await start(program, files, { watched: false }), it = await start(program, files, { watched: true });
           assert.equal(plain.app.ran, ran);
           assert.deepEqual(it.app, plain.app);
-          const off = it.told.filter((line) => line.startsWith('switched off'));
           // The link looks on a thread of its own. If the app was faster with one of these, the tool can do with it.
-          if (off.length || !ran || !['random', 'calendar'].includes(name)) assert.deepEqual(off, [offFor(file)]);
+          if (it.off.length || !ran || !['random', 'calendar'].includes(name)) assert.deepEqual(it.off, [offFor(file)]);
         }
       });
     }
 
     for (const [name, off] of [['decimal', true], ['email', true], ['random', false]]) {
       test(`an own ${name}.py that the app has loaded before: the tool is ${off ? 'off and says why' : 'on, because it can do with it'}`, async () => {
-        const last = off ? '' : "from _but_why import guard, link\nassert '_but_why.sqlite' in sys.modules and link.delivered(5) and guard.is_on()\n";
         const files = { 'app.py': `import ${name}\n${QUERY}print(${name}.MINE)\n`, [`${name}.py`]: NOTES }, plain = await start(program, files, { watched: false });
-        const it = await start(program, { ...files, 'app.py': files['app.py'] + last }, { watched: true });
+        const it = await start(program, { ...files, 'app.py': files['app.py'] + (off ? '' : ON) }, { watched: true });
         assert.equal(plain.app.ran, `${name} runs, `);
         assert.deepEqual(it.app, plain.app);
-        assert.deepEqual(it.told.filter((line) => line.startsWith('switched off')), off ? [offFor(`${name}.py`)] : []);
+        assert.deepEqual(it.off, off ? [offFor(`${name}.py`)] : []);
       });
     }
 
-    test('a file in the current folder counts too: `flask run` puts that one into the path only when Flask is loaded', async () => {
-      const files = { 'bin/run.py': `${QUERY}sys.path.insert(0, os.getcwd())\n${asks('decimal')}`, 'decimal.py': NOTES }, script = 'bin/run.py';
-      const plain = await start(program, files, { watched: false, script }), it = await start(program, files, { watched: true, script });
+    // The line names the folder as well where that is not the one of the program.
+    const decimal = { 'decimal.py': NOTES }, hidden = { 'hidden/decimal.py': NOTES };
+    for (const [where, app, files, how, file] of [
+      ['in the zip that was started', '', decimal, { script: 'app.pyz', zips: { 'app.pyz': ['__main__.py', 'decimal.py'] } }, 'decimal.py'],
+      ['in a zip in the path', '', decimal, { library: 'libs.zip', zips: { 'libs.zip': ['decimal.py'] } }, '<app>/libs.zip/decimal.py'],
+      ['in another folder in the path', '', { 'lib/decimal.py': NOTES }, { library: 'lib' }, '<app>/lib/decimal.py'],
+      ['behind an import hook of the app', HOOK("if name == 'decimal': return util.spec_from_file_location(name, os.path.join(os.path.dirname(__file__), 'hidden', 'decimal.py'))"), hidden, {}, '<app>/hidden/decimal.py'],
+    ]) {
+      test(`an own decimal.py ${where} runs when the app asks for it and at no other time`, async () => {
+        for (const [last, ran] of [['', ''], [asks('decimal'), 'the app asks, decimal runs, ']]) {
+          const all = { ...files, [how.script ? '__main__.py' : 'app.py']: app + QUERY + last };
+          const plain = await start(program, all, { ...how, watched: false }), it = await start(program, all, { ...how, watched: true });
+          assert.equal(plain.app.ran, ran);
+          assert.deepEqual(it.app, plain.app);
+          assert.deepEqual(it.off, [offFor(file)]);
+        }
+      });
+    }
+
+    test('the folder in which an installed program is started counts too: `flask run` puts it into the path only when Flask is loaded', async () => {
+      const environment = path.join(folder, `env-${version}`), scripts = path.join(environment, process.platform === 'win32' ? 'Scripts' : 'bin');
+      await promisify(execFile)(program, ['-m', 'venv', '--without-pip', environment]);
+      const inside = path.join(scripts, path.basename(program)), script = path.join(scripts, 'run.py'), text = `${QUERY}sys.path.insert(0, os.getcwd())\n${asks('decimal')}`;
+      await writeFile(script, text);
+      // On Windows pip makes a zip with the ending `.exe`, which is not always in the folder of this Python.
+      for (const [python, files, how] of [[inside, decimal, { script }], [program, { ...decimal, '__main__.py': text }, { script: 'flask.exe', zips: { 'flask.exe': ['__main__.py'] } }]]) {
+        const plain = await start(python, files, { ...how, watched: false }), it = await start(python, files, { ...how, watched: true });
+        assert.equal(plain.app.ran, 'the app asks, decimal runs, ');
+        assert.deepEqual(it.app, plain.app);
+        assert.deepEqual(it.off, [offFor('<app>/decimal.py')]);
+      }
+    });
+
+    test('a program of the app that lies deeper: the files beside it count, those in the current folder do not', async () => {
+      const script = 'services/api/app.py', root = Object.fromEntries(['platform/__init__.py', 'calendar/__init__.py', 'email.py', 'decimal.py'].map((name) => [name, NOTES]));
+      for (const [options, beside] of [[[], {}], [['-P'], { 'services/api/decimal.py': NOTES }]]) {     // with `-P` Python does not look beside the program either
+        const { off, app } = await start(program, { ...root, ...beside, [script]: QUERY + ON }, { watched: true, script, options });
+        assert.deepEqual([off, app], [[], { out: '[(1,)]\n', err: [], code: 0, ran: '' }], String(options));
+      }
+      // Python puts the folder of the program into the path only behind `sitecustomize`, and that of the app may load a library.
+      const files = { ...root, [script]: QUERY + asks('decimal'), 'services/api/decimal.py': NOTES, 'early/sitecustomize.py': 'import sqlite3\n' }, how = { script, library: 'early' };
+      const plain = await start(program, files, { ...how, watched: false }), it = await start(program, files, { ...how, watched: true });
       assert.equal(plain.app.ran, 'the app asks, decimal runs, ');
-      assert.deepEqual(it.app, plain.app);
-      assert.ok(it.told.includes(offFor('decimal.py')), it.told);
+      assert.deepEqual([it.off, it.app], [[offFor('decimal.py')], plain.app]);
+    });
+
+    test('the line leaves the exit code of the app alone if nobody can read it', async () => {
+      for (const closed of ['os.close(2)', 'r, w = os.pipe(); os.dup2(w, 2); os.close(w); os.close(r)']) {
+        const files = { 'app.py': `import os, time\n${closed}\n${QUERY}time.sleep(1)\n`, 'random.py': NOTES };
+        const plain = await start(program, files, { watched: false }), it = await start(program, files, { watched: true });
+        assert.deepEqual(it.app, { ...plain.app, code: 0 }, closed);
+      }
+    });
+
+    test('an import hook of the app that fails or is slow when the tool asks it: the app notices nothing', async () => {
+      const SLOW = "if name in ('decimal', 'numbers', 'platform', 'sysconfig', 'uuid', 'weakref', 'zoneinfo'): time.sleep(0.5)";     // none that the connection needs
+      for (const [hook, reason] of [["if name == 'numbers': raise ValueError(name)", /\(ValueError in /], [SLOW, /\(TimeoutError in guard\.py/]]) {
+        const app = `${HOOK(hook)}began = time.monotonic()\n${QUERY}print('fast' if time.monotonic() - began < 2.5 else 'slow')\n`;
+        const plain = await start(program, { 'app.py': app }, { watched: false }), it = await start(program, { 'app.py': app }, { watched: true });
+        assert.match(plain.app.out, /fast/);
+        assert.deepEqual(it.app, plain.app);
+        assert.equal(it.off.length, 1, String(it.told));
+        assert.match(it.off[0], reason);
+      }
+      // One that gives what Python itself would take, as the tools do that watch other libraries. It fails for a name that only Linux and a Mac need.
+      const all = await start(program, { 'app.py': HOOK("if name == 'platform' and os.name == 'nt': raise ValueError(name)\n        if name != 'sqlite3': return machinery.PathFinder.find_spec(name, path)") + QUERY + ON }, { watched: true });
+      assert.deepEqual([all.off, all.app], [[], { out: '[(1,)]\n', err: [], code: 0, ran: '' }]);
     });
 
     test('without such a file the tool is on: others only look like one, and Python takes its own module before one that stands later in the path', async () => {
@@ -175,12 +251,9 @@ for (const [version, variable] of PYTHONS) {
       for (const library of ['folder', "os.path.join(folder, '.')"]) {                       // also if the path names the folder of Python in another way
         const app = `import os, sys
 sys.path[:] = [*(${library} if folder == os.path.dirname(os.__file__) else folder for folder in sys.path), 'later']
-${QUERY}
-from _but_why import guard, link
-assert '_but_why.sqlite' in sys.modules and link.delivered(5) and guard.is_on()
-`;
-        const { told, app: { code, err, ran } } = await start(program, { ...like, 'app.py': app }, { watched: true });
-        assert.deepEqual([code, err, ran, told.filter((line) => line.startsWith('switched off'))], [0, [], '', []]);
+${QUERY}${ON}`;
+        const { off, app: { code, err, ran } } = await start(program, { ...like, 'app.py': app }, { watched: true });
+        assert.deepEqual([code, err, ran, off], [0, [], '', []]);
       }
     });
   });
@@ -198,6 +271,6 @@ test('guard.py names all that a part still has to load, and nothing that none of
     const loaded = new Set();
     for (const program of programs) for (const name of (await needed(program, part)).loaded) loaded.add(name);
     assert.deepEqual([...loaded].filter((name) => ![...BUILT_IN, ...names].includes(name)), [], `${part}: not on the list`);
-    assert.deepEqual(names.filter((name) => !loaded.has(name) && !ELSEWHERE.includes(name)), [], `${part}: on the list for nothing`);
+    assert.deepEqual(names.filter((name) => !loaded.has(name) && ![...ELSEWHERE, ...AT_ONCE].includes(name)), [], `${part}: on the list for nothing`);
   }
 });
