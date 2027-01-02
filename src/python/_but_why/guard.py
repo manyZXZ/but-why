@@ -22,7 +22,7 @@ NEEDS = {part: frozenset(names.split()) for part, names in {
     'django_': _ASYNC,
     'sqlite': f'{_VALUES} hashlib ipaddress math urllib warnings',
     'psycopg3': f'{_VALUES} annotationlib ast contextlib hashlib math select selectors typing',
-    'mysql': _VALUES,
+    'mysql': f'{_VALUES} string',
 }.items()}
 _ALL = frozenset().union(*NEEDS.values())
 _LIBRARY = os.path.dirname(os.__file__)
