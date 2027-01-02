@@ -14,7 +14,7 @@ import { allowed } from './support/speed.mjs';
 
 // PyMySQL and mysqlclient over a real MySQL server, with the newest Python and the oldest one.
 
-const [fixture, outcomes, django, letters] = ['behaviour', 'outcomes', 'django', 'letters'].map((name) => `test/fixtures/python/mysql_${name}.py`);
+const [fixture, outcomes, django, letters, traces] = ['behaviour', 'outcomes', 'django', 'letters', 'traces'].map((name) => `test/fixtures/python/mysql_${name}.py`);
 const lines = (await readFile(fixture, 'utf8')).split('\n');
 const lineOf = (mark) => {
   const line = lines.findIndex((text) => text.trimEnd().endsWith(`# ${mark}`)) + 1;
@@ -178,6 +178,19 @@ describe('PyMySQL and mysqlclient', { skip: noPython || noMysql }, () => {
       assert.ok(heard.some(({ text }) => text === "insert into p values ('Şule')"));
       // mysqlclient has lost the message. The name of the error stands for it.
       assert.deepEqual([...new Set(told.map(({ message }) => message))].toSorted(), ['IntegrityError', 'OperationalError', 'ProgrammingError']);
+    });
+
+    test('an error page shows no step of the tool, and a traceback says which ones are of the tool', async () => {
+      const heard = [], bare = await run(driver, { old, args: [traces] }), collector = await startReceiver(heard);
+      const watched = await run(driver, { old, collector, args: [traces] }).finally(collector.stop);
+      assert.deepEqual(heard.filter(({ t }) => t === 'watching').map(({ known }) => known), [true]);
+      assert.deepEqual(Object.keys(watched), ['connection', 'query', 'query without a cursor', 'sets', 'sets of the app', 'whether there are sets', 'converter of the app', 'database', 'next result']);
+      const isOurs = ([file]) => file === '<but_why/mysql.py, passed over like importlib._bootstrap>';
+      for (const [name, { page, python: all, error }] of Object.entries(watched)) {
+        assert.deepEqual([name, page, error], [name, bare[name].page, bare[name].error]);
+        assert.ok(all.some(isOurs), name);
+        assert.deepEqual(all.filter((frame) => !isOurs(frame)), bare[name].python, name);
+      }
     });
 
     test('transactions: of the connection, of its setting and of the SQL', () => {

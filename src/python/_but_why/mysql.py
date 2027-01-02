@@ -608,7 +608,7 @@ class _Line(Session):
 
     def note_many(self, cursor, query, given):
         text = self.text_of(query)
-        if text is None or isinstance(given, (list, tuple)) and not given:
+        if text is None or type(given) in (list, tuple) and not given:                 # a class of the app can have an answer of its own to that
             return None
         return _Many(self, cursor, query, text, given)
 
@@ -930,6 +930,13 @@ _NAMES = {1048: 'ER_BAD_NULL_ERROR', 1050: 'ER_TABLE_EXISTS_ERROR', 1052: 'ER_NO
           1406: 'ER_DATA_TOO_LONG', 1411: 'ER_WRONG_VALUE_FOR_TYPE', 1451: 'ER_ROW_IS_REFERENCED_2', 1452: 'ER_NO_REFERENCED_ROW_2', 3819: 'ER_CHECK_CONSTRAINT_VIOLATED'}
 
 
+def _passed_over(function):
+    """For a step that an error of the library or of the app can pass: `__traceback_hide__` in it keeps it off the error pages of Werkzeug and Django, and its name says
+    in a traceback whose it is. Python does not count a frame of that name for the `stacklevel` of a warning: the library warns the line of the app. See wsgi.py."""
+    function.__code__ = function.__code__.replace(co_filename='<but_why/mysql.py, passed over like importlib._bootstrap>')
+    return function
+
+
 class _Many:
     """
     The sets of an `executemany` on their way from the app to the driver, which walks through them once. Of an INSERT it makes long texts. The set that
@@ -940,10 +947,14 @@ class _Many:
         self.line, self.cursor, self.query, self.text, self.place, self.given = line, cursor, query, text, place_now(text), given
         self.kept, self.walked, self.ran, self.is_over, self.waiting = [], 0, 0, False, []
 
+    @_passed_over
     def __bool__(self):
+        __traceback_hide__ = True
         return bool(self.given)
 
+    @_passed_over
     def __iter__(self):
+        __traceback_hide__ = True
         for one in self.given:
             quietly(self.keep, one)
             yield one
@@ -1030,15 +1041,14 @@ def _places(library, connections):
 def _around(method, make):
     if getattr(method, '_but_why', False):
         return method                                        # one of the two modules was loaded again
-    ours = wraps(method)(make(method))
-    # Python does not count such a frame for the `stacklevel` of a warning: the library warns the line of the app.
-    ours.__code__ = ours.__code__.replace(co_filename='<frozen importlib._bootstrap>')
+    ours = _passed_over(wraps(method)(make(method)))
     ours._but_why = True
     return ours
 
 
 def _init(library, method):
     def __init__(self, *args, **kwargs):
+        __traceback_hide__ = True
         method(self, *args, **kwargs)
         quietly(_met, library, self, args, kwargs)
     return __init__
@@ -1051,6 +1061,7 @@ def _then(step, failed=None):
     """`step` runs when the method has worked. `failed`: what it is in SQL, or `_LEFT`, when an error of it says something about the transaction."""
     def around(method):
         def call(self, *args, **kwargs):
+            __traceback_hide__ = True
             line = _line_of(self)
             if line is None or line.is_busy:
                 return method(self, *args, **kwargs)
@@ -1071,6 +1082,7 @@ def _then(step, failed=None):
 
 def _execute(method):
     def execute(self, query, args=None):
+        __traceback_hide__ = True
         line = _line_of(self.connection)
         if line is None or line.is_busy:
             return method(self, query, args)
@@ -1084,6 +1096,7 @@ def _execute(method):
 
 def _executemany(method):
     def executemany(self, query, args):
+        __traceback_hide__ = True
         line = _line_of(self.connection)
         many = quietly(line.note_many, self, query, args) if line is not None and not line.is_busy else None
         if many is None:
@@ -1099,8 +1112,10 @@ def _executemany(method):
     return executemany
 
 
+@_passed_over
 def _ask(line, cursor, sent, run):
     """`run` is the call of the library that sends this text."""
+    __traceback_hide__ = True
     asked = line.asked or quietly(lambda: _Asked(text := line.text_of(sent), None, place_now(text)))
     line.is_busy, line.has_failed = True, False
     try:
@@ -1118,6 +1133,7 @@ def _ask(line, cursor, sent, run):
 
 def _query(method):
     def _query(self, q):
+        __traceback_hide__ = True
         line = _line_of(self.connection)
         return method(self, q) if line is None or line.is_busy else _ask(line, self, q, partial(method, self, q))
     return _query
@@ -1125,6 +1141,7 @@ def _query(method):
 
 def _direct(method):
     def query(self, sql, *args, **kwargs):
+        __traceback_hide__ = True
         line = _line_of(self)
         run = partial(method, self, sql, *args, **kwargs)
         return run() if line is None or line.is_busy else _ask(line, None, sql, run)
@@ -1133,6 +1150,7 @@ def _direct(method):
 
 def _told_ok(method):
     def _read_ok_packet(self):
+        __traceback_hide__ = True
         result, line = method(self), _line_of(self)
         if line is not None:
             line.warnings = getattr(result, 'warning_count', 0)
@@ -1142,6 +1160,7 @@ def _told_ok(method):
 
 def _next(method):
     def next_result(self, *args, **kwargs):
+        __traceback_hide__ = True
         line = _line_of(self)
         try:
             result = method(self, *args, **kwargs)
