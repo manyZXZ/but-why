@@ -111,7 +111,7 @@ export interface History {
   hasMoreSecrets(requestIds: string[]): boolean;             // than `secrets` tells: a text that nobody knows may be one of them
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
-  zoneOf?(requestId: string): string | undefined;            // in which Django shows times, if it has told it for the run of this request
+  zonesOf?(requestId: string): string[];                     // in which Django shows times, as told for the run of this request: one command can start two projects
   isOfPython?(requestId: string): boolean;                   // a process of Python has reported in the run of this request
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
@@ -264,7 +264,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
-  private readonly python = new Map<string, string | null>();      // runs in which a process of Python has reported, with the zone Django has told
+  private readonly python = new Map<string, Set<string>>();       // runs in which a process of Python has reported, with the zones Django has told, the newest last
   private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private readonly views = new Map<string, View>();          // by open transaction, the one that was used last at the end
@@ -360,13 +360,23 @@ export class HistoryStore implements History {
 
   /** A process of Python has reported in this run, `zone`: Django shows times in it. What is no zone is not taken. */
   reported(run: string, zone?: unknown): void {
-    this.python.set(run, isZone(zone) ? zone : this.python.get(run) ?? null);
+    const zones = this.python.get(run) ?? new Set<string>();
+    this.python.set(run, zones);
+    if (isZone(zone)) {
+      zones.delete(zone);
+      zones.add(zone);
+    }
     this.changed();
   }
 
-  /** The zone that Django has told for the run of this request. */
+  /** The zone that Django has told last for the run of this request. */
   zoneOf(requestId: string): string | undefined {
-    return this.python.get(this.requests.get(requestId)?.run ?? '') ?? undefined;
+    return this.zonesOf(requestId).at(-1);
+  }
+
+  /** All zones that Django has told for the run of this request. */
+  zonesOf(requestId: string): string[] {
+    return [...this.python.get(this.requests.get(requestId)?.run ?? '') ?? []];
   }
 
   /** Whether a process of Python has reported in the run of this request. */
@@ -377,8 +387,8 @@ export class HistoryStore implements History {
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] } {
     const family = this.family(requestIds), { owners, runs, places } = family;
     const fed: CellRead[] = [], older: CellRead[] = [];
-    const zones = new Set([...this.python].flatMap(([run, zone]) => (zone !== null && runs.has(run) ? zone : [])));
-    for (const { read, owner, place } of this.index.find(text, locales, zones, ({ owner }, zone) => this.python.get(owner.run) === zone)) {
+    const zones = new Set([...this.python].flatMap(([run, told]) => (runs.has(run) ? [...told] : [])));
+    for (const { read, owner, place } of this.index.find(text, locales, zones, ({ owner }, zone) => this.python.get(owner.run)?.has(zone) === true)) {
       if (owners.has(owner)) fed.push(read);
       else if (runs.has(owner.run) && (read.cell.key === null || !places.has(place))) older.push(read);
     }

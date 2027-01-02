@@ -1520,3 +1520,15 @@ test('the note that the screen shows a number rounded stands before what is said
   assert.ok(at >= 0 && lines.findIndex((line) => line.includes('7.25')) > at, card.prompt);
   assert.equal(cardView(card, 'tr', 10).notes[0], texts.tr.card.rounded('58.638'));
 });
+
+test('a run keeps every zone that its projects of Django have told', async () => {
+  const history = new HistoryStore(), columns = [['id', 'int4'], ['at', 'timestamptz']].map(([column, type], i) => ({ tableId: 1, schema: 'public', table: 'visits', columnId: i + 1, column, type, modifier: -1, primaryKey: column === 'id' }));
+  await history.add([{ t: 'catalog', db: 'shop', identity: 'shop:1', name: 'shop', searchPath: ['public'], timeZone: null, columns }, request('r1'),
+    sql('select id, at from visits', [], { db: 'shop', fields: columns.map(({ column, columnId }) => ({ name: column, codeName: column, tableId: 1, columnId })), rows: [[1, '2027-07-15T03:00:00+00:00'], [2, '2027-07-15T12:30:00+00:00']] })], 'run1');
+  const ids = () => history.find('July 15, 2027, 8:30 a.m.', ['en'], ['r1']).fed.map(({ cell }) => cell.key.id).sort();
+  history.reported('run1', 'Asia/Kolkata');                  // 03:00 UTC is 8:30 there
+  history.reported('run1', 'America/New_York');              // and 12:30 UTC is 8:30 there
+  history.reported('run1');
+  assert.deepEqual(ids(), ['1', '2'], 'both fit: more than one cell');
+  assert.deepEqual(history.zonesOf('r1'), ['Asia/Kolkata', 'America/New_York']);
+});
