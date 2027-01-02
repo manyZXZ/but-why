@@ -70,6 +70,7 @@ export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | nul
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
   blind?: true;                                              // the result holds values of which nobody knows the column
   calls?: true;                                              // it called a function of the database, which may have written anything
+  even?: true;                                               // one of several sets of values that ran with this text. They have changed as many rows in all as there are sets, `rowCount` is not known
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen, LeftOut { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;

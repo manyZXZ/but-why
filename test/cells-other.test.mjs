@@ -88,6 +88,12 @@ check('mysql', mysql, [
   ['truncate table items', [], { count: 0 }, { tables: ['change items * ?'] }],
   ['call pay(1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
   ['select n from items where id = 1 union select user_id from members', [], { columns: 'n', rows: [[1]] }, {}],
+  // One of several sets of values that have changed as many rows in all. A row that was there counts twice, and a number finds more than one text: one set can make up for another
+  ['insert into items (id, n) values (?, ?)', [3, 1], { count: null, even: true }, { writes: ['items.3.id 3', 'items.3.name …', 'items.3.n 1'] }],
+  ['insert ignore into items (id, n) values (?, ?)', [3, 1], { count: null, even: true }, { writes: ['items.3.id 3', 'items.3.name …', 'items.3.n 1'] }],
+  ['insert into items (id, n) values (?, ?) on duplicate key update n = values(n)', [3, 1], { count: null, even: true }, { tables: ['change items id,name,n ?'] }],
+  ['replace into items (id, n) values (?, ?)', [3, 1], { count: null, even: true }, { tables: ['change items * ?'] }],
+  ['update users set coins = 5 where id = ?', [ID], { count: null, even: true }, { tables: [`change users.${ID} coins,updated_at ?`] }],
 ]);
 
 check('sqlite', sqlite, [
@@ -130,6 +136,19 @@ check('sqlite', sqlite, [
   ['insert into everything values (1)', [], { count: 0 }, { tables: ['change ? * ?'] }],
   ['pragma foreign_keys = on', [], { count: 0 }, {}],
   ['begin immediate', [], { count: null }, {}],
+  // One of several sets of values that have changed as many rows in all: one each, if none can change more
+  ['update users set coins = ? where id = ?', [5, 'u1'], { count: null }, { tables: ['change users.u1 coins ?'] }],
+  ['update users set coins = ? where id = ?', [5, 'u1'], { count: null, even: true }, { writes: ['users.u1.coins 5'] }],
+  ['update users set coins = ? where name = ?', [5, 'Ada'], { count: null, even: true }, { tables: ['change users coins ?'] }],
+  ['update users set coins = ? where id > ?', [5, 'u1'], { count: null, even: true }, { tables: ['change users coins ?'] }],
+  ['delete from items where id = ?', [3], { count: null, even: true }, { writes: ['items.3.id deleted', 'items.3.name deleted', 'items.3.n deleted', 'items.3.twice deleted'] }],
+  ['delete from items where n = ?', [3], { count: null, even: true }, { tables: ['delete items * ?'] }],
+  ['insert into codes values (?, ?)', ['a', 1], { count: null, even: true }, { writes: ['codes.a.id a', 'codes.a.n 1'] }],
+  ['insert into codes values (?, ?)', ['a', 1], { count: null }, { tables: ['insert codes id,n ?'] }],
+  ['insert into codes values (?, 1), (?, 2)', ['a', 'b'], { count: null, even: true }, { tables: ['insert codes id,n ?'] }],
+  ['insert into codes select id, ? from items where n = ?', [1, 2], { count: null, even: true }, { tables: ['insert codes id,n ?'] }],
+  ['insert into codes values (?, ?) on conflict (id) do update set n = excluded.n', ['a', 1], { count: null, even: true }, { writes: ['codes.a.n 1'], tables: ['change codes.a id ?'] }],
+  ['update everything set id = 1 where id = ?', [2], { count: null, even: true }, { tables: ['change ? * ?'] }],
 ]);
 
 test('whether 0 rows are no surprise, with 1 and 0 for yes and no', async () => {

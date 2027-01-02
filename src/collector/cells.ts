@@ -227,10 +227,12 @@ class SqlCells {
 
   /** How many rows a write changed, or an INSERT left in the table. Null: not known. */
   private countOf(write: Write, table: Table | null): number | null {
-    const { event: { rowCount, rows }, dialect } = this, { verb, conflict, lists } = write;
+    const { event: { rowCount, rows, even }, dialect } = this, { verb, conflict, lists } = write;
     // Who asks for one row does not hear of more.
     const isSingle = verb === 'insert' ? lists?.length === 1 : table !== null && table.key.length > 0 && table.key.every((column) => this.equality(write, table, column));
-    if (rowCount === null) return isSingle && rows.length === 1 ? 1 : null;
+    // Of sets that change one row at most, none can make up for another. In MySQL a row that was there counts twice, and the number 5 finds '5' and '05'.
+    const isEven = even === true && verb !== 'other' && (dialect !== 'mysql' || verb === 'insert' && !conflict?.update && !conflict?.replaces);
+    if (rowCount === null) return isSingle && (isEven || rows.length === 1) ? 1 : null;
     // SQLite does not count what a trigger does in the place of a write to a view, MySQL not what TRUNCATE and CALL do.
     if (!rowCount && (dialect === 'sqlite' && !table || dialect !== undefined && verb === 'other')) return null;
     // For a new row that met another one, MySQL counts 2: if it changed that one, or took its place. For one that stayed as it was: 0 or 1.

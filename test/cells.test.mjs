@@ -388,6 +388,20 @@ test('writes in WITH and in several statements: seen, not counted', async () => 
   const two = await run("UPDATE users SET coins = 6 WHERE id = 'u1'; DELETE FROM items WHERE id = 7", [], { count: null });
   assert.deepEqual([two.writes, two.tableWrites.map(({ table, rows, key }) => [table.table, rows, key])], [[], [['users', null, { id: 'u1' }], ['items', null, { id: '7' }]]]);
 });
+test('one of several sets of values that changed as many rows in all: one row each, if none can change more', async () => {
+  const told = async (sql, params) => {
+    const { writes, tableWrites } = await run(sql, params, { count: null, even: true });
+    return [writes.map(({ cell, stored }) => [keyText(cell.key), cell.column, stored]), tableWrites.map(({ rows, key }) => [keyText(key), rows])];
+  };
+  assert.deepEqual(await told('UPDATE users SET coins = $1::INTEGER WHERE users.id = $2::VARCHAR', [5, 'u1']), [[['u1', 'coins', '5']], []]);
+  assert.deepEqual(await told('UPDATE members SET role = $1 WHERE team_id = $2 AND user_id = $3', ['x', 't1', 'u1']), [[['t1+u1', 'role', 'x']], []]);
+  assert.deepEqual(await told('UPDATE members SET role = $1 WHERE team_id = $2', ['x', 't1']), [[], [[null, null]]], 'one team of two members and one of none');
+  assert.deepEqual(await told('UPDATE users SET coins = $1 WHERE id = $2 OR name = $2', [5, 'u1']), [[], [[null, null]]]);
+  assert.deepEqual(await told('UPDATE logs SET note = $1 WHERE note = $2', ['x', 'y']), [[], [[null, null]]], 'a table without a key');
+  assert.deepEqual(await told('WITH x AS (DELETE FROM items WHERE id = $2) UPDATE users SET coins = 5 WHERE id = $1', ['u1', 7]), [[['u1', 'coins', '5']], [['7', null]]]);
+  assert.deepEqual(await told('UPDATE users SET coins = 6 WHERE id = $1; DELETE FROM items WHERE id = $2', ['u1', 7]), [[], [['u1', null], ['7', null]]]);
+  assert.deepEqual(await told('MERGE INTO users USING (SELECT 1) AS s ON users.id = $1 WHEN MATCHED THEN UPDATE SET coins = 5', ['u1']), [[], [[null, null]]]);
+});
 test('queries in WITH that each use the one before twice do not take longer and longer', async () => {
   const twice = (first) => `WITH w0 AS (${first}), ${Array.from({ length: 60 }, (_, index) => `w${index + 1} AS (SELECT a.* FROM w${index} a, w${index} b)`).join(', ')} SELECT * FROM w60`;
   for (const [first, isWritten] of [['SELECT id, name FROM users', false], ['UPDATE users SET coins = 5 RETURNING id, name', true]]) {
