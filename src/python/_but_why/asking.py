@@ -5,13 +5,14 @@ and has limits of its own, and `run`, which asks one question over such a connec
 to its end, so a connection may be one that only its own thread may use. Only `stop` is called from another one.
 
 A driver whose databases are files also tells when the app opens and closes one. Then we have it open for no longer than the app, or for one question.
+And it tells when the app needs one for itself for a moment. Then none of our questions reads it.
 """
 import os
 import re
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable
 from threading import Condition, Event, Lock, Thread, current_thread
 
 from . import link
@@ -65,14 +66,15 @@ class _Job:
         self.reused = False     # the connection had answered another question before
         self.silent = False     # there was no answer
         self.given_up = False
-        self.cut = False        # a fork gave it up, or the app was done with the file
-        self.again = False      # it may be asked again then
+        self.cut = False        # a fork gave it up, or the app was done with the file or needed it for itself
+        self.again = False      # it may be asked again then, or it did not even begin for such a reason
 
 
 _sources: dict[str, _Source] = {}           # the one that was offered longest ago is first
 _lines: set = set()             # whose thread is there
 _users: dict[str, dict[int, bool]] = {}     # of each file that the app has open: its connections, and whether it is just closing that one
-_room = Condition()             # guards all three, and what the threads of the lines share with those that ask
+_alone: dict[str, set] = {}     # of each file: the calls of the app that need it for themselves right now
+_room = Condition()             # guards all four, and what the threads of the lines share with those that ask
 
 
 class _Line:
@@ -281,9 +283,26 @@ def closed(db: str, user: int) -> None:
         users = _users.get(db, {})
         if users.pop(user, None) is not None and not users:
             del _users[db]
+            _alone.pop(db, None)
             if db in _sources:
                 _sources[db].left = time.monotonic()
         _room.notify_all()
+
+
+def alone(db: str, call: Hashable) -> None:
+    """The app is about to do with this file what fails, or has to wait, while somebody reads it. Nothing of ours does when this returns, nor begins to until
+    `shared` comes with the same `call`."""
+    with _room:
+        _alone.setdefault(db, set()).add(call)
+    _leave(db)
+
+
+def shared(db: str, call: Hashable) -> None:
+    with _room:
+        calls = _alone.get(db, set())
+        calls.discard(call)
+        if not calls and _alone.pop(db, None) is not None:
+            _room.notify_all()
 
 
 def moves(names: Iterable[str | bytes]) -> None:
@@ -316,6 +335,8 @@ def _leave(db):
 
 def _closed_for(source):
     """How many seconds nobody of ours may open this file. Called with `_room` held."""
+    if source.event['db'] in _alone:
+        return TOGETHER                                  # `shared` tells when
     users = _users.get(source.event['db'])
     if users:
         return TOGETHER if all(users.values()) else 0    # `closed` tells when
@@ -335,8 +356,12 @@ def answer(command: dict) -> dict | None:
     keep = min(command.get('keep', 0) / 1000, KEEP)
     end = time.monotonic() + TOGETHER
     job = _ask(source, command['sql'], command['params'], keep, end)
-    if (job.again or job.reused and not job.cut and _was_closed(job)) and time.monotonic() < end:
+    if job.reused and not job.cut and _was_closed(job) and time.monotonic() < end:
         job = _ask(source, command['sql'], command['params'], keep, end)
+    while job.again and time.monotonic() < end:
+        job = _ask(source, command['sql'], command['params'], keep, end)
+    if job.again:                                    # as if another program were writing all the time
+        return {'error': {'code': 'SQLITE_BUSY', 'message': 'database is locked'}}
     return {'error': job.error} if job.error else {'rows': job.rows}
 
 
@@ -358,7 +383,7 @@ def _ask(source, sql, params, keep, end):
         if line is None:
             line = _new_line(source, min(LIMIT, end - time.monotonic()))
         if line is None:
-            job.error = _late()                 # nobody was asked, so it is no attempt
+            job.error, job.again = _late(), _closed_for(source) > 0     # nobody was asked, so it is no attempt
             return job
         if source.left is not None and source.event['db'] not in _users:
             job.keep = 0                             # the app is done with this file, or for now
@@ -502,6 +527,7 @@ def _in_child():
     global _room
     _room = Condition()
     _lines.clear()
+    _alone.clear()
     for source in _sources.values():
         source.line, source.unanswered = None, 0
 

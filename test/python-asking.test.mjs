@@ -329,6 +329,56 @@ say(ask('x')['rows'][0][0] < 0.5)`);
       assert.equal(own, true);
     });
 
+    test('while the app needs a file for itself nothing of ours reads it, and a question waits and is asked as often as it takes', async (t) => {
+      const { file } = database(t);
+      const [took, left, early, answers, attempts, often, child] = await run(program, file, `
+free, runs, answers = threading.Event(), [], []
+def wait(*_):
+    runs.append(1)
+    if len(runs) == 1:
+        free.wait()
+        raise asking.NoAnswer
+    return [[2]]
+shop(connect=Conn, run=wait, stop=lambda _: free.set())
+asking.opened('shop', 1); asking.opened('shop', 2)
+asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
+until(lambda: runs); began = time.monotonic(); asking.alone('shop', 'a'); say(time.monotonic() - began < 0.5); say(threads())
+asking.alone('shop', 'b'); asking.alone('of nobody', 'a'); asking.shared('shop', 'a'); asking.shared('shop', 'a'); asking.shared('of nobody', 'x')
+time.sleep(0.3); say([answers, len(runs)])
+asking.shared('shop', 'b'); asker.join(1); say(answers); say([len(runs), asking._sources['shop'].unanswered])
+cut = []
+def slow(*_):
+    runs.append(1)
+    if len(runs) > 5:
+        return [[3]]
+    free.clear(); free.wait()
+    raise asking.NoAnswer
+shop(connect=Conn, run=slow, stop=lambda _: free.set()); runs.clear()
+asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
+while asker.is_alive():
+    if len(runs) > len(cut) and len(cut) < 5: cut.append(1); asking.alone('shop', 'a'); asking.shared('shop', 'a')
+say([answers[1], len(runs)])
+asking.alone('shop', 'never told'); asking.closing('shop', 1); asking.closed('shop', 1); asking.closing('shop', 2); asking.closed('shop', 2)
+say([ask('x'), asking._alone == {'of nobody': {'a'}}])`);
+      assert.deepEqual([took, left, early], [true, 0, [[], 1]]);
+      assert.deepEqual([answers, attempts], [[{ rows: [[2]] }], [2, 0]]);
+      assert.deepEqual(often, [{ rows: [[3]] }, 6]);
+      assert.deepEqual(child, [{ rows: [[3]] }, true], 'after its last close the app needs it no more');
+    });
+
+    test('an app that writes without a pause holds no question up for ever: it is told that the database is busy', async (t) => {
+      const { file } = database(t);
+      const [busy, took, after] = await run(program, file, `
+asking.TOGETHER, stop = 1.0, []
+shop(); asking.opened('shop', 1)
+def write():
+    while not stop: asking.alone('shop', 'a'); time.sleep(0.01); asking.shared('shop', 'a')
+writer = threading.Thread(target=write); writer.start(); until(lambda: asking._alone)
+began = time.monotonic(); say(ask('${STOCK}', ['7'])); say(0.9 < time.monotonic() - began < 2)
+stop.append(1); writer.join(); say(ask('${STOCK}', ['7']))`);
+      assert.deepEqual([busy, took, after], [{ error: { code: 'SQLITE_BUSY', message: 'database is locked' } }, true, { rows: [[142]] }]);
+    });
+
     test('a file that the app has closed is let go of when the app deletes or moves it, or a folder around it', async (t) => {
       const { file } = database(t);
       const results = await run(program, file, `

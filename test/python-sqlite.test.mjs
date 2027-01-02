@@ -364,6 +364,29 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.ok(asked > 20, `${asked} questions`);
   });
 
+  test('what SQLite does only while nobody else reads the file works as without the tool, also while a long question runs there', async () => {
+    const heard = [], [watched, plain] = [await runPython('python/sqlite_alone.py', { old, watch: true, events: heard }), await runPython('python/sqlite_alone.py', { old })];
+    assert.deepEqual(watched.seen, plain.seen);
+    assert.ok(!Object.keys(plain.seen).some((name) => /locked|cannot/.test(JSON.stringify(plain.seen[name]))), 'nothing else is in its way');
+    assert.deepEqual([watched.left, plain.left], [false, false]);
+    assert.deepEqual(watched.heard, { answered: { rows: [[999999, 3]] } }, 'it was asked again after the write');
+    assert.deepEqual([watched.held['the first look'], watched.held['the first look at a new journal']], [1, 3], 'the second counts twice: the pragma gives a row');
+    const open = ['a long busy_timeout', 'insert in a transaction', 'insert with a transaction of Python', 'select', 'commit of nothing', 'begin immediate', 'insert, with a log',
+      'commit, with a log', 'insert, usual'];
+    assert.deepEqual(Object.keys(watched.held).filter((name) => !watched.held[name]), open, 'nobody else makes our questions wait');
+    assert.deepEqual(heard.filter(({ t, known }) => t === 'watching' && !known), [], 'the tool was on to the end');
+  });
+
+  test('an app whose SQLite does not wait has none of its writes refused, while the real collector asks for the tables', async (t) => {
+    const collector = await startCollector(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-'));
+    t.after(async () => { await collector.close(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });
+    const env = { ...process.env, ...watchedEnv(collector, process.cwd()), PYTHONPATH: pythonSide, FOLDER: place };
+    const { stdout, stderr } = await promisify(execFile)(await python('none', { old }), [path.resolve('test/fixtures/python/sqlite_short.py')], { env });
+    const { asked, errors } = JSON.parse(stdout);
+    assert.deepEqual([errors, stderr], [{ 'no timeout': [], busy_timeout: [], journal_mode: [], 'journal_mode, no timeout': [], 'a log, no timeout': [] }, '']);
+    assert.ok(asked > 80, `${asked} questions`);
+  });
+
   test('the tool hears of deleted files and yet keeps no module alive: Python ends as without it', { skip: old && 'Python 3.11 ends in another order with any module of the tool' }, async (t) => {
     const receiver = await startReceiver(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-'));
     t.after(async () => { await receiver.stop(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });

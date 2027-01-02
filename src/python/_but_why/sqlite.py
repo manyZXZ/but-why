@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import _sqlite3 as plain
+from collections import namedtuple
 from datetime import date, datetime, time
 from decimal import Decimal
 from functools import lru_cache, partial, wraps
@@ -25,6 +26,7 @@ from .statement import _is_read, MAX_ROWS, Sets, Session, Statement, begun, ende
 
 OLDEST = (3, 37)                                             # the questions of the collector need `pragma_table_list`
 LIMIT = 1.8                                                  # s for one question. `asking` gives up after 2, and our connection must not hold the file then
+SHORT = 4.0                                                  # s. An app that waits longer for its file never fails because of one question: that is LIMIT, or 2.5 s with busy threads
 LONGEST = 20_000                                             # characters of a text that is remembered
 _library: ModuleType | None = None
 
@@ -61,6 +63,8 @@ class _File(Session):
         self.is_changed = False                              # the tables are, in the open transaction
         self.ends = 0                                        # how often a transaction was over
         self.converts = False                                # `detect_types` was given: only then a converter is called
+        self.is_short = False                                # SQLite does not wait long for this connection when somebody else has the file
+        self.is_in = False                                   # it has read the file. If that has a write-ahead log, nobody who comes or goes is in its way any more
         self.process = os.getpid()
         self.is_open = True
 
@@ -178,6 +182,8 @@ def _opened(connection, args, kwargs):
         session = _File(path)
     except OSError:
         return                                               # it has the file from somewhere else
+    timeout = args[1] if len(args) > 1 else kwargs.get('timeout', 5.0)
+    session.is_short = type(timeout) not in (int, float) or not timeout >= SHORT
     session.converts = bool(args[2] if len(args) > 2 else kwargs.get('detect_types'))
     _session_at.__set__(connection, session)
     _logged.discard(session.db)
@@ -203,6 +209,11 @@ _MAKES = re.compile(rf'\bcreate{_GAP}+(?:(temp|temporary){_GAP}+)?(?:virtual{_GA
                     rf'(?:({_NAME}){_GAP}*\.{_GAP}*)?({_NAME})', re.I)
 _RENAMES = re.compile(rf'\brename{_GAP}+to{_GAP}+({_NAME})', re.I)
 _TRIGGER = re.compile(rf'\bcreate{_GAP}+(?:temp\w*{_GAP}+)?trigger\b', re.I)
+_START = re.compile(rf'{_GAP}*')
+_PRAGMA, _VALUE = rf'''\bpragma{_GAP}+(?:{_NAME}{_GAP}*\.{_GAP}*)?["'`\[]?''', rf'''["'`\]]?{_GAP}*[=(]{_GAP}*'''
+_JOURNAL = re.compile(rf'{_PRAGMA}(?:journal_mode|wal_checkpoint){_VALUE}', re.I)
+_TIMEOUT = re.compile(rf'''{_PRAGMA}busy_timeout{_VALUE}["'`\[]?\+?([0-9]{{0,9}})''', re.I)               # in ms. What is no number, or less than 0, is 0
+_EXCLUSIVE = re.compile(r'\bexclusive\b', re.I)
 _PIECE = re.compile(rf'''{_QUOTED}|{_COMMENT}|[^'"`\[;/-]++|[\s\S]''')
 
 
@@ -250,12 +261,41 @@ def _is_all_inside(statements, is_open):
     return True
 
 
+def _is_short(ms):
+    return int(ms or 0) < SHORT * 1000
+
+
+# When SQLite can run a statement only while nobody else reads the file. 'always': whatever the app has told it about waiting, for a new journal it does not.
+_ALWAYS, _AT_END, _OUTSIDE = 'always', 'at the end of a transaction', 'outside of a transaction'
+
+# What a text with one statement says: its word, whether it can add a row whose number SQLite tells, whether it changes the tables, when it needs the file for
+# itself. And what is so after it, None: as before. Whether SQLite waits only shortly, and whether the connection is in the file.
+_Said = namedtuple('_Said', 'word adds changes needs is_short is_in', defaults=(None, False, False, None, None, None))
+_NOTHING = _Said()
+
+
 def _read(text):
-    """Of a text with one statement: its word, whether it can add a row whose number SQLite tells, whether it changes the tables."""
-    return _word_of(text), bool(_ADDS.match(text)) and not _MERGES.search(text), changes_tables(text)
+    word, start = _word_of(text), _START.match(text).end()
+    adds, changes = bool(_ADDS.match(text)) and not _MERGES.search(text), changes_tables(text)
+    if word:
+        return _Said(word, adds, changes, _AT_END if word[0] in ('commit', 'release') or word[0] == 'begin' and _EXCLUSIVE.search(text) else None)
+    if text[start:start + 6].lower() != 'pragma':
+        return _Said(word, adds, changes, None if _is_read(text) else _OUTSIDE, None, True)
+    if _JOURNAL.match(text, start):
+        return _Said(word, adds, changes, _ALWAYS, None, False)
+    waits = _TIMEOUT.match(text, start)
+    return _Said(word, adds, changes, _OUTSIDE, _is_short(waits[1]) if waits else None)
 
 
 _remembered = lru_cache(500)(_read)
+
+
+def _pragmas_in(script):
+    """When a script needs the file for itself, and whether SQLite waits only shortly after it. None: as before."""
+    small = script.lower()                                   # the patterns need 20 ms each for a million characters
+    needs = ('journal_mode' in small or 'wal_checkpoint' in small) and _JOURNAL.search(script)
+    waits = _TIMEOUT.findall(script) if 'busy_timeout' in small else None
+    return _ALWAYS if needs else _AT_END, _is_short(waits[-1]) if waits else None
 
 
 def _hides(session, text):
@@ -397,15 +437,19 @@ def _session_of(connection):
     return session
 
 
-def _call(own, args, kwargs, tell, notes=None):
-    """The one call of the library. `tell(result, error, notes)` is the tool's step after it."""
+def _call(own, args, kwargs, tell, notes=None, alone=None):
+    """The one call of the library. `tell(result, error, notes)` is the tool's step after it. `alone`: the name of the file, if the call needs that for itself."""
     notes = [] if notes is None else notes
     outer, _notes.now = _notes.now, notes                    # a function of the app that SQL calls may run a query of its own
     try:
         try:
+            if alone:
+                quietly(asking.alone, alone, id(notes))
             result = own(*args, **kwargs)
         finally:
             _notes.now = outer
+            if alone:
+                quietly(asking.shared, alone, id(notes))
     except Exception as error:
         quietly(tell, None, error, notes)
         raise
@@ -433,6 +477,33 @@ def _begins(connection, text):
         return _is_in(connection) or _autocommit_of(connection) == -1 and _level_of(connection) is not None and bool(text and _WRITE.match(text))
     except plain.ProgrammingError:                           # closed
         return False
+
+
+def _alone(connection, session, text, needs):
+    """The name of the file, if the app needs it for itself now. Only to be asked of a connection for which SQLite does not wait long, or if it is 'always'."""
+    if needs != _ALWAYS and session.is_in:
+        if needs == _OUTSIDE and _begins(connection, text) and (_is_in(connection) or _level_of(connection) != 'EXCLUSIVE'):
+            return None
+        if os.path.exists(f'{session.path}-wal'):            # then nobody who reads is in the way of a write
+            return None
+    return session.db
+
+
+def _unsaved(cursor):
+    """The same for a write with `returning` whose rows have not all been read: SQLite saves it when the cursor gives the last one, or is done with it."""
+    last = _held(_result_at, cursor)
+    if last is not None and last.changes is None:
+        return _alone(_connection(cursor), last.session, '', _OUTSIDE)
+
+
+def _before(cursor, connection, session, text):
+    """What the text of a statement says that is about to run, and the name of the file if the app needs it for itself now."""
+    alone = _unsaved(cursor) if session.is_short else None
+    _leave(cursor)
+    said = _NOTHING if text is None else (_remembered if len(text) <= LONGEST else _read)(text)
+    if said.needs == _ALWAYS or session.is_short and (said.needs or not session.is_in):
+        alone = alone or _alone(connection, session, text, said.needs)
+    return said, alone
 
 
 def _follow(session, word):
@@ -475,15 +546,15 @@ def _execute(cursor, own, args, kwargs):
     session = _session_of(connection)
     if session is None:
         return own(*args, **kwargs)
-    quietly(_leave, cursor)
     text = _text_of(args)
+    said, alone = quietly(_before, cursor, connection, session, text, default=(_NOTHING, None))
     if text and _OF_DJANGO.fullmatch(text):
         return own(*args, **kwargs)
 
     def tell(_, error, notes):
         if text is None:
             return
-        word, adds, changes = (_remembered if len(text) <= LONGEST else _read)(text)
+        word, adds, changes, _, is_short, is_in = said
         if word and error is None:                               # what such a word did is told by its `tx` event
             _follow(session, word)
             return _settle(connection, session, 'commit' if word[0] == 'release' else 'rollback')
@@ -503,8 +574,12 @@ def _execute(cursor, own, args, kwargs):
         if changes:
             _hides(session, text)
             session.is_changed = True
+        if error is None and is_short is not None:
+            session.is_short = is_short
+        if error is None and is_in is not None:
+            session.is_in = is_in
         _settle(connection, session)
-    return _call(own, args, kwargs, tell)
+    return _call(own, args, kwargs, tell, alone=alone)
 
 
 def _execute_many(cursor, own, args, kwargs):
@@ -515,6 +590,7 @@ def _execute_many(cursor, own, args, kwargs):
     quietly(_leave, cursor)
     notes, text = [], _text_of(args)
     sets, began, ends = _WatchedSets(args[1], notes), quietly(_begins, connection, text), session.ends
+    alone = quietly(_alone, connection, session, text, _OUTSIDE) if session.is_short else None
 
     def tell(_, error, _notes):
         if text is None:
@@ -523,10 +599,11 @@ def _execute_many(cursor, own, args, kwargs):
         if _is_open(connection) or began and error is not None and session.ends == ends:
             begun(session)
         session.tell()
+        session.is_in = session.is_in or error is None
         failure, total = (None, _row_count_of(cursor)) if error is None else (_failure_of(error), None)
         sets.tell(session, text, place_now(text), failure, total)
         _settle(connection, session)
-    return _call(own, (args[0], sets), kwargs, tell, notes)
+    return _call(own, (args[0], sets), kwargs, tell, notes, alone)
 
 
 def _execute_script(cursor, own, args, kwargs):
@@ -535,12 +612,18 @@ def _execute_script(cursor, own, args, kwargs):
     if session is None:
         return own(*args, **kwargs)
     quietly(_leave, cursor)
-    was_open = quietly(_is_open, connection)
+    was_open, text = quietly(_is_open, connection), _text_of(args)
+    needs, is_short = quietly(_pragmas_in, text or '', default=(None, None))
+    alone = quietly(_alone, connection, session, '', needs) if needs == _ALWAYS or session.is_short else None
 
     def tell(_, error, _notes):
-        text, failure = _text_of(args), _failure_of(error) if error is not None else None
+        failure = _failure_of(error) if error is not None else None
         if text is None or failure and not failure[0]:       # SQLite has not even seen it
             return
+        if is_short is not None:
+            session.is_short = is_short
+        if needs == _ALWAYS:
+            session.is_in = False
         # Before a script Python saves what is open. If that fails, nothing of the script runs.
         if _autocommit_of(connection) == -1 and not (failure and _is_open(connection) and failure[0].startswith(('SQLITE_BUSY', 'SQLITE_CONSTRAINT_FOREIGNKEY'))):
             ended(session, 'commit')
@@ -568,7 +651,7 @@ def _execute_script(cursor, own, args, kwargs):
         if _is_open(connection):
             begun(session)
         _settle(connection, session, 'commit' if words and words[-1][0] == 'release' else 'rollback')
-    return _call(own, args, kwargs, tell)
+    return _call(own, args, kwargs, tell, alone=alone)
 
 
 def _end(connection, own, args, kwargs, state, begins_next=True):
@@ -576,10 +659,20 @@ def _end(connection, own, args, kwargs, state, begins_next=True):
     session = _session_of(connection)
     if session is None:
         return own(*args, **kwargs)
+    alone = quietly(_alone, connection, session, '', _AT_END) if state == 'commit' and session.is_short and quietly(_is_open, connection) else None
 
     def tell(_, error, _notes):
         _settle(connection, session, 'rollback' if error is not None else state, begins_next and error is None and _autocommit_of(connection) == 0)
-    return _call(own, args, kwargs, tell)
+    return _call(own, args, kwargs, tell, alone=alone)
+
+
+def _close(cursor, own, args, kwargs):
+    last = _held(_result_at, cursor)
+    if last is None:
+        return own(*args, **kwargs)
+    result = _call(own, args, kwargs, lambda *_: None, alone=quietly(_unsaved, cursor) if last.session.is_short else None)
+    quietly(_leave, cursor)
+    return result
 
 
 # ---- Results
@@ -651,6 +744,7 @@ def _fetch(cursor, own, args, kwargs, rows_of, is_last):
             return row if factory is None else factory(at, row)
         _set_factory(cursor, take)
     result.is_read = True
+    alone = quietly(_unsaved, cursor) if result.session.is_short else None
 
     def tell(got, error, _):
         texts = _texts_of(_connection(cursor))
@@ -678,7 +772,7 @@ def _fetch(cursor, own, args, kwargs, rows_of, is_last):
         if failure:
             _settle(_connection(cursor), result.session)
     try:
-        return _call(own, args, kwargs, tell)
+        return _call(own, args, kwargs, tell, alone=alone)
     finally:
         result.is_read = False
         if take is not None and _factory_of(cursor) is take:
@@ -724,9 +818,7 @@ class Cursor(plain.Cursor):
         return _fetch(self, super().__next__, (), {}, lambda row: (row,), lambda _: False)
 
     def close(self, *args, **kwargs):
-        result = super().close(*args, **kwargs)
-        quietly(_leave, self)
-        return result
+        return _close(self, super().close, args, kwargs)
 
 
 def _setting(name):
@@ -807,6 +899,6 @@ def _uncounted(code):
     return code.replace(co_filename='<but_why/sqlite.py, passed over like importlib._bootstrap>', co_consts=inner)
 
 
-for _function in (_call, _execute, _execute_many, _execute_script, _fetch, _end, _noted, connect, *vars(Cursor).values(), *vars(Connection).values()):
+for _function in (_call, _execute, _execute_many, _execute_script, _fetch, _end, _close, _noted, connect, *vars(Cursor).values(), *vars(Connection).values()):
     if type(_function) is FunctionType:
         _function.__code__ = _uncounted(_function.__code__)
