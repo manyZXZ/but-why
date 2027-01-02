@@ -138,22 +138,26 @@ What stands in the other parts holds for Python too, unless it names a library o
 
 - You need Python 3.11 or later. An older one runs your app unwatched, and the terminal says so. This was tried only with a newer one that gave itself out as 3.10.
 - Node 22.15 or later has to be on your computer, also when your app uses nothing else of Node.
-- Seen in Chrome on Windows, each with SQLite: Flask 3.1.3, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. [[CHECK: browser runs with Postgres, with MySQL and of FastAPI behind Vite]]
+- Seen in Chrome on Windows with SQLite: Flask 3.1.3, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. Each of the three also behind React in Vite.
+- Seen there with Postgres and MySQL, on Python 3.15.3: what stands under each of them below.
 - Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, uWSGI, mod_wsgi, Jupyter, Celery workers, gevent and eventlet. With the last two the tool switches itself off and the terminal says so. This was tried with stand-ins, not with the two packages.
-- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, and library versions other than the ones named here, also older ones.
+- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, HTTP/2, WebSocket, and library versions other than the ones named here, also older ones.
 
 ### Starting the app
 
-- Django is watched only with `DEBUG = True`. With `DEBUG = False` the tool switches off, also in a command such as `manage.py shell`, and the terminal says so. [[CHECK: fix round 1 of is/asgi]] Flask and FastAPI have no such sign: there only `NODE_ENV=production` keeps the tool out. So never put the command in front of a production server.
+- Django is watched only with `DEBUG = True`. With `DEBUG = False` the tool switches off, also in a command such as `manage.py shell`, and the terminal says so.
+- That goes for an app too that borrows only a part of Django, with `settings.configure(...)` and without `DEBUG=True`. A Flask app that does so is not watched.
+- Flask and FastAPI have no such sign: there only `NODE_ENV=production` keeps the tool out. So never put the command in front of a production server.
 - Not tried: `fastapi dev`, `uv run`, `poetry run` and the Run button of an editor.
 - If the terminal says that it has not seen a Python server, look for `-I`, `-E` or `-S` behind `python`, or for a script that clears or replaces `PYTHONPATH`. The tool comes in through that variable.
+- If the first page uses no database, the terminal says after 4 s that it has not seen a library yet. It names the library once your app uses it.
 - On Windows, `uvicorn --reload` ends its old server with a Ctrl+C that goes to its whole console, with and without But Why. If one command starts both Vite and uvicorn there, the first save of a Python file ends both. Start uvicorn without `--reload`, or the front end and the back end in two terminals, each with the tool. `flask --debug` and Django's `runserver` reload without that Ctrl+C.
 - "Will watch" names only the packages in a `requirements*.txt` or `pyproject.toml` of the folder you start in or one above it. Those of a folder below, such as `backend/`, are watched all the same.
-- The log of your server can also show the tool's own requests. Their paths begin with `/__but-why/`. [[CHECK: ruling R45, piece "kayit" takes them out of the log]]
+- A file of your app that is named like a module of Python, such as `decimal.py` or `uuid.py`, can turn the tool off. The terminal then names the file. Rename it, and the app is watched. [[CHECK: ruling R61, piece golge2, not joined yet]]
 
 ### What the card shows
 
-- Pages drawn by Django or Jinja templates mostly give a weak match. If several rows hold the same value, the card lists them. Strong matches come from React or from JSON with a single record.
+- On a page drawn by Django or Jinja templates a match is weak, also when it is right. If several rows hold the same value, the card lists them. A strong match needs React, or JSON with a single record.
 - With an ORM the card names the line that made the ORM run the query. If a template runs it while it is drawn, that is the line that calls `render`.
 - Django's generic views, such as `ListView` or `UpdateView`, run their queries in Django's own code. The card then names the request, but no line.
 - If a function of yours runs the queries of others, as in `run("select ...")`, the card names the line that asked. It can take the wrong one of the two if the same query stands in both places, if the function has a default query, or if it adds its own text to the one it gets. Where a builder of your own puts the queries together, it shows the line of the function.
@@ -161,52 +165,109 @@ What stands in the other parts holds for Python too, unless it names a library o
 - A query in a thread that your app has started itself counts as outside a request. The card can show its line, but not the request or the click.
 - What your Python app asks another server on your computer is not tied to the click.
 - Only rows that your app fetches are known. If it leaves some unread, the number of rows stays open.
-- `executemany` is told as one entry for each set of values, up to 200, without the number of rows. A set that changed 0 rows is therefore not called "Not saved".
-- A value that a converter or a class of your own has changed is mostly not told, so its card has no source. With `sqlite3`, numbers, dates and true or false are told all the same if they stand like that in the table. [[CHECK: Postgres and MySQL leave them out (R39), fix round 1 of both]]
+- A value that a converter or a class of your own has made is not told, so its card has no source. With `sqlite3`, numbers, dates and true or false are told all the same if they stand like that in the table, and with `psycopg` 3 a value that is the same as in the table.
+- A parameter that an adapter of your own turns into SQL is not told either. The write is known then, but not what it wrote.
+
+### Times and numbers
+
+- A time on the page is compared in the time zone of your computer. In Django it is also compared in the one of `TIME_ZONE`. If the two fit different cells, the card says "More than one cell holds this value".
+- Flask and FastAPI have no such setting. A time that they show in another zone is not found, or the card names a row whose local time reads the same. So it is with `timezone.activate()` in Django.
+- A time without a date, such as "6 p.m.", is not found.
+- A decimal that the page rounds to two or more places is found, and the card says so. The words beside it do not help to find its row, and it does not light up on the page.
+- A decimal that reaches the page as a text with more places than it shows is not found.
+- If one command starts Node and Python together, the numbers on the pages of Node are compared rounded too.
+
+### Writes and transactions
+
+- The drivers of Python begin a transaction by themselves. If your code forgets `commit()`, the write is taken back when the connection closes, and the card does not mention it. The last action says that it was rolled back, but only for a change sent with `fetch`, not for a form.
+- If such a connection stays open, a page that reads through it shows the new value. The card then gives the old one as the current value and can call this a "stale screen", although the new value was never saved.
+- `executemany` is told as one entry for each set of values, up to 200. The driver only says how many rows all sets have changed together. If that is one for each set, and each set names the whole primary key or adds one row, the card names the write. Otherwise it does not know which set changed something, and none of them is called "Not saved".
+
+### Commands beside the server
+
+- Put the tool in front of a command such as `python manage.py migrate` or a script of your own too. While your server runs with it, the card names what the command wrote.
+- Until the server has answered about the same database, the card says "Some writes are still unread: no process has answered about their database yet."
+- That sentence stays if the command used a database that the server does not use, such as one for tests, or the same one under another name, such as `localhost` in one and `127.0.0.1` in the other.
+- A command without a server beside it has no card, and its history ends with it.
+- If the database was made anew, or a column renamed, after the command and before the first start of the server, the card can name the old command for a value that it did not write.
 
 ### SQLite with `sqlite3`
 
 - A database in memory (`:memory:`) is not watched, and neither is an SQLite older than 3.37. The terminal says so. Tested with SQLite 3.55.0, which both Pythons brought along.
 - `sqlite3` tells only the name of a column, not its table, so the tool reads the table out of your query. Where the text leaves more than one answer open, the card says that it does not know the table: a subquery in FROM, WITH, UNION, a table function, a column shared through USING or NATURAL, and the same table twice without an alias.
+- With the same table joined twice under two names, the card knows the table and the column, but not the row.
 - Views, tables of a database joined with `ATTACH`, and `rowid` in a table with another key have no source.
 - `executescript` is one entry, and the rows it changed are not known.
-- The tool adds about 0.07 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns. [[CHECK: figures for Postgres and MySQL after their fix rounds]]
+- If your code changes rows while it still goes through the result of a query on the same connection, the card can take the order of the two the wrong way round.
+- A worker that loops on one connection with `isolation_level=None`: the card can say "I did not see who wrote it" about a write of the worker itself.
+- While the tool reads a value or the tables, mostly for under 1 ms and never for more than 2 s, it has your file open. Before your app closes its last connection, or on Windows deletes or moves the file with Python's own functions, the tool lets go of it. Another program can be refused in that moment on Windows. [[CHECK: piece dosya, not joined yet, and ruling R62: "database is locked" with `timeout=0` and with `pragma journal_mode`]]
+- The tool adds less than 0.1 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns.
 
 ### Postgres with `psycopg` and `psycopg2`
 
-- Run with `psycopg` 3.3.11 and `psycopg2` 2.9.13. [[CHECK: fix round 1 of is/postgres, then its tests and its browser runs again]]
-- Rows that come piece by piece from the server are not watched: cursors with a name, `.iterator()` of Django, `stream_results` of SQLAlchemy and `cursor.stream`. Neither are COPY, statements in a pipeline and the rows of `executemany(returning=True)`. All of them work as without the tool.
+- Seen in Chrome: Flask with SQLAlchemy 2.1.10 and `psycopg2` 2.9.13, FastAPI with SQLAlchemy and `psycopg` 3.3.11, and Django 6.1.4 with `psycopg`.
+- Rows that come piece by piece from the server are not watched: cursors with a name, `.iterator()` of Django, `stream_results` of SQLAlchemy and `cursor.stream`. Neither are COPY, statements and savepoints in a pipeline, and the rows of `executemany(returning=True)`. All of them work as without the tool.
 - Connections of `psycopg2` that are `async`, or that a function of yours makes as `connection_factory`, are not watched.
-- Intervals and ranges have no value on the card.
+- If several threads use one connection of `psycopg2` at the same time, the tool often cannot know whether a write was saved. Then it does not name that write.
+- Intervals, ranges and members of an enum that you have registered with `psycopg` have no value on the card. Neither have the columns for which you have registered a converter with `psycopg2`, as in the recipe that turns `numeric` into a float.
+- The tool adds about 0.6 ms to a query that reads 100 rows of 12 columns.
 
 ### MySQL with PyMySQL and mysqlclient
 
-- Run with PyMySQL 1.2.4 and mysqlclient 2.3.2 on MySQL 8.4.10. [[CHECK: fix round 1 of is/mysql and of 5caad2d (is/mysql-kart) joined, then the browser runs again]] Django over PyMySQL has not been seen in a browser. [[CHECK: Django over PyMySQL, fix round 1 of is/mysql]]
+- Seen in Chrome, on MySQL 8.4.10: Flask with PyMySQL 1.2.4 and Django 6.1.4 with mysqlclient 2.3.2. Django over PyMySQL (`install_as_MySQLdb`) and SQLAlchemy have run on MySQL too, but not in a browser.
 - mysqlclient tells only the names of columns, as `sqlite3` does, with the same limits. A view counts there as the source itself, not the table behind it.
 - Rows read through `SSCursor`, or through `query()` of the connection itself, are not told. What an `SSCursor` writes is.
-- `CALL`, and several statements in one text, are one entry.
+- `CALL`, and several statements in one text, are one entry. With mysqlclient and autocommit, a write after a `CALL` is not named until the next transaction begins or ends.
+- A table without transactions (MyISAM, MEMORY) keeps a write also when the connection closes without a commit. The card then says that it was rolled back, which is wrong.
+- mysqlclient gives a date of zeros as `None`. In a result with several rows, the card shows NULL for it if the column can be NULL.
+- mysqlclient loses the text of an error that is not in UTF-8. The card then shows only its number and its kind.
+- The tool adds about 0.2 ms to a small query, about 0.9 ms to one that reads 100 rows of 12 columns, and up to 3.5 ms if each of them holds a JSON document.
 
 ### Secrets from Python
 
 Read the text before you paste it, as always. These can show:
 
-- A secret on the same line of a `.py` file as the value you click, if it is not simply given to its name. Hidden are `password = "..."`, `password="..."` in a call and `"password": "..."`. Not hidden are `password += "..."`, `password, n = "...", 1499`, `setattr(a, "password", "...")` and `if password == "..."`.
+- A secret on the same line of a `.py` file as the value you click, if the line does not simply give it to its name. Hidden are `password = "..."`, `password="..."` in a call, `"password": "..."`, `os.getenv("API_KEY", "...")` and `set_password("...")`. Not hidden are `password, n = "...", 1499`, `login("admin", "...")`, `jwt.encode(data, "...")`, a secret in the text of a query, and one under a name that the tool does not know, such as `pw2` or `Passwort`.
 - A secret under a harmless name inside a JSON value, a list or a text over 100,000 characters.
 - A secret in a column that the tool could not place, if it is a number or comes through the `*` of a UNION.
 - A secret given for a `%s` that stands inside quotes or a comment. Such a query can have no source either. Write `%s` without quotes around it, as the drivers ask for.
+- Stored sessions and caches with a harmless name, such as `sessions.data`, `session.sess` and `django_cache_table.value`. `session_data` of Django is hidden.
 
-The other way round, a harmless value can show dots when the same query calls a secret by its name.
+A query can also take a secret out of its column in a way that the tool does not recognise. [[CHECK: the texts of piece t4, a8e95f6, not joined yet]]
+
+- An expression that also counts something, such as `length(name) || password`.
+- A secret that only FROM or WHERE names, such as `json_each(users.secret_answers)` with `e.value`, or `json_tree(...) where key = 'password'`.
+- JSON that is taken out under a path given as a parameter. It is judged by the names inside it: of `config -> ?` with `security`, a field called `answer` is shown.
+- A number, such as a PIN, that the query works out or renames in a query inside of it.
+- A secret that your app changes before it shows it: hex with `:`, base32, Base64 for addresses, or only the first letters (`key[:14]`).
+- With `detect_types=sqlite3.PARSE_COLNAMES`, a secret out of a list in JSON without `AS`, such as `json_extract(config, '$.list[0].password')`.
+
+The other way round, a harmless value can show dots:
+
+- when the same query calls a secret by its name. If that query fails, its error message hides the name of a wrong column too.
+- in a line of code, behind `key:` or `password:` in a text, and in a list called `tokens` or `auth`.
+- in JSON under `storageKey`, `primaryKey`, `translationKey`, `s3Key` or `fileKey`. [[CHECK: piece t4, a8e95f6]]
+
+### Servers and pages
+
+- A page that gets the script always comes whole and with `Cache-Control: no-store`. Where your app would say with an `ETag` that it has not changed (304), it comes with 200.
+- A request that names its sender, as a proxy on your own computer does with `X-Forwarded-For`, gets no script and no answers in three cases: with `uvicorn --no-proxy-headers`, with another ASGI server, and in a Flask app or another WSGI app that runs on uvicorn or imports it. The terminal does not say why. The same holds for a web server on a Unix socket, as with `uvicorn --uds` (not tried).
+- Middleware of your own that writes another sender into a request can hide that a visitor comes from another computer. Their page then gets the script, but no answers, because those need a key that only a browser on your computer can get.
+- Under a server other than uvicorn, Flask's and Django's own, the log also has a line for each request of the tool, for paths under `/__but-why/`.
+- If two uvicorn servers run in one event loop and one of them stops, a card that is just being asked for on a page of the other can say that your app cannot reach the `but-why` command, although it can.
+- A page in UTF-16 gets no script.
+- If the first piece of a streamed Flask page is empty, the head goes out with the next piece, and an error right after it becomes a page with status 500.
 
 ### Rare cases
 
-- **Start.** If your project has a file named like a module of Python, such as `queue.py`, your app can get the module of Python in its place and fail, as with "module 'queue' has no attribute ...". Rename the file. [[CHECK: the fix in is/sorular, then another name as the example]] An import hook of your own that loads lazily has no effect on the libraries that are watched. A `;` in the path of the tool's folder on Windows, or a `:` elsewhere, keeps the tool out.
+- **Tracebacks.** The traceback of an error, and a call stack in your log, can show a few lines of the tool. Most of them have `importlib._bootstrap` in the name of their file. The error itself is the one of your app. A tracer or an audit hook of your own sees the calls of the tool.
+- **Start.** An import hook of your own that loads lazily has no effect on the libraries that are watched. A `;` in the path of the tool's folder on Windows, or a `:` elsewhere, keeps the tool out of Python. The terminal says so.
 - **End.** A process that is killed or ends with `os._exit()` does not tell its last queries. Neither is anything told that happens while Python itself ends, such as the rollback of a transaction that nobody committed. On Linux and macOS, uvicorn stopped with SIGTERM may not tell its last ones either (not tried). After a Ctrl+C that your app survives, that process may tell nothing more.
-- **Servers.** A request that names its sender, as a proxy on your own computer does with `X-Forwarded-For`, gets no script and no answers in three cases: with `uvicorn --no-proxy-headers`, with another ASGI server, and in a Flask app or another WSGI app that runs on uvicorn or imports it. The terminal does not say why. The same holds for a web server on a Unix socket, as with `uvicorn --uds` (not tried). Middleware of your own that writes another sender into a request can hide that a visitor comes from another computer. Their page then gets the script, but no answers, because those need a key that only a browser on your computer can get. HTTP/2 has not been tried.
-- **Pages.** A page in UTF-16 gets no script. If the first piece of a streamed Flask page is empty, the head goes out with the next piece, and an error right after it becomes a page with status 500.
+- **Exit code.** After a Ctrl+C on an app that `npm` has started, it can be another one than without the tool, such as 130 in place of 1.
 - **Lines.** There is none for a library's coroutine run with `asyncio.run` in a view that is not `async`, for `asyncio.wait_for` on Python 3.11, and for code that is changed while it is loaded, as pytest does. After an edit and before the reload, lines are missing in files over 300,000 bytes and, from 3.13 on, in functions with a class in them. With `-X no_debug_ranges`, a function that runs the queries of others is always named itself.
-- **Errors.** The traceback of an error can show a few lines of the tool. The error itself is the one of your app. A tracer or an audit hook of your own sees the calls of the tool.
 - **Changed tables.** A `RENAME TABLE`, and a change behind a `#` comment with a single quote mark in it, go unnoticed at first. Until the tables are read again, `SELECT *` has no source.
 - **SQLite.** Not seen: `blobopen`, `backup` into a watched file, `deserialize`, and connection classes built on `_sqlite3.Connection`. An `executescript` with its own transaction that fails is told as a write that happened, next to its error. Two savepoints with the same name can be confused. A file that does not answer holds up the value now for up to 22 s. On Linux and macOS, a connection whose file is deleted or replaced is not watched any more. That has not run there yet.
+- **Postgres.** With tables that inherit from each other, the card can name a write of an `executemany` on the parent that changed nothing (not tried).
 - **Servers of databases.** A question of the tool that gets no answer in time is ended by closing the tool's own connection. The server is not told to cancel it. With `innodb_rollback_on_timeout=ON`, a write of MySQL can be told as saved although the server took it back. After a stored procedure that makes a temporary table, its rows can be taken for those of the real table with that name. After one that sets the time zone, the current value of a `timestamp` can come out in another zone.
 - **Values in the code.** Comments and docstrings are not searched, but a docstring behind a `;` or on the line of its `def` still counts as a place. An f-string with the same three quotes inside it hides the rest of its file (Python 3.12 and later).
 
@@ -257,6 +318,7 @@ The other way round, a harmless value can show dots when the same query calls a 
 - A count that equals two ids, such as 2 beside product 2 and player 2, offers the two ids and does not say that it may be a count.
 - An order number shown alone, as in "Order 40 created" when the answer holds only `orderId`, can be weakly matched to another cell that holds 40, such as a stock.
 - A sentence that starts or ends with a number, such as "30 days left to pay", can be weakly matched to a cell of a page you opened before. The card then says that it may have come from a cache.
+- So can a value that the server has worked out, if an equal one stood in a cell of a page that was opened before.
 - An answer over 2 MB is not read, nor is one that takes more than a second to come in once it has started. Once the answers of a page pass 20 MB together, the oldest are let go. In these cases a match is weak unless a React component holds the whole record.
 - Only the newest 300 requests of a page are kept. Once an answer is gone that no newer request asked for again, the same holds: weak without the whole record.
 - Without the primary key in the result or the condition: table and column only, no history.
@@ -278,6 +340,8 @@ The other way round, a harmless value can show dots when the same query calls a 
 - React, Next.js and Svelte tell the line of an element, Vue only its file, Astro the line but not which page gave a component its value. Where the project alone decides, the card says "possible match".
 - A number that several files hold, and that comes through a list, a store or a request, is a possible match only. All places are named, up to six.
 - The calculation itself is not looked for. The card names the line that shows its result.
+- A sum or a count that a query has worked out can be taken for an equal number in the code, as a possible match.
+- A number that is only a part of a longer text in the code, such as the middle of a phone number, is not found. The card then says that it is not in the code, which is wrong.
 - If the history may lack something, only a line that the framework named itself is shown.
 - A secret on the line that is shown is hidden if its name or its form says that it is one. In Python this does not hold for every way of writing it, see [Secrets from Python](#secrets-from-python).
 
@@ -290,6 +354,7 @@ The other way round, a harmless value can show dots when the same query calls a 
 - A value that one request read and its child request wrote is not named.
 - For two writes less than 20 ms apart from two processes, the next read of the row tells which came last. A cell that is only read inside transactions keeps the order of their times.
 - "Stale screen" is not said for a change made by the request that read the value, or by a request of the page that no click started.
+- A page can show a value that the same request wrote and then rolled back. The card can call that a "stale screen", although the value was never saved.
 - "Not saved" is not said when the request goes on to a local server that runs without the tool.
 - A write that your code rolls back on purpose, as in a dry run, is called "Not saved" when the click saved nothing else.
 - Where it is open whether a text is meant to show the current value, no cause is given and nothing lights up. The card still shows that the value changed.
@@ -326,6 +391,7 @@ The other way round, a harmless value can show dots when the same query calls a 
 - Personal data, such as e-mail addresses, phone numbers and identity numbers, is not masked.
 - A secret that the app only wrote with an `INSERT` without `RETURNING` is not known if it stands in the text of the query instead of a parameter, or if the `INSERT` does not name its columns. Then it can show.
 - So can a password, or a code of letters only, that only your app's own code knows.
+- A click on digits inside a secret, such as `Kedi#9041` or a card number, shows these digits. A click on the value of a secret in your code shows it.
 - A secret of one or two letters or digits that equals a value of the database stays readable there.
 - Error messages of MySQL, SQLite and Postgres are cleaned where the statement names a secret, and those of MySQL in English also where only the index does. Where nothing names it, as in a message that a trigger writes, a secret can show in one.
 - Such a cleaned message can lack a harmless word that the database had put in quotes.
