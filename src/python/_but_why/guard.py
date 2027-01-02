@@ -20,7 +20,7 @@ NEEDS = {part: frozenset(names.split()) for part, names in {
     'logs': _LOGS,
     'asgi': _ASYNC,
     'django_': _ASYNC,
-    'sqlite': f'{_VALUES} hashlib ipaddress math urllib warnings',
+    'sqlite': f'{_VALUES} contextlib hashlib ipaddress math urllib warnings',
     'psycopg3': f'{_VALUES} annotationlib ast contextlib hashlib math select selectors typing',
     'mysql': f'{_VALUES} string',
 }.items()}
