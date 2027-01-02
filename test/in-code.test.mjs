@@ -304,8 +304,8 @@ test('Python: secrets on typed lines and in comments do not reach the card', asy
 test('Python: installed packages, caches and virtual environments are not searched, a folder that is only named env is', async () => {
   const other = 'PRICE = 1499\n';
   const found = await find({ 'venv/pyvenv.cfg': '', 'venv/a.py': other, 'x/site-packages/a.py': other, '__pycache__/a.py': other, '.venv/a.py': other, 'src/env/a.py': other,
-    'shop/migrations/0001.py': other }, '1.499', py);
-  assert.deepEqual([at(found.site), ...places(found)].sort(), ['shop/migrations/0001.py:1', 'src/env/a.py:1']);
+    'shop/models/0001.py': other }, '1.499', py);
+  assert.deepEqual([at(found.site), ...places(found)].sort(), ['shop/models/0001.py:1', 'src/env/a.py:1']);
 });
 
 test('a project in which no Python has reported is searched as before', async () => {
@@ -457,4 +457,23 @@ test('Python: a call that sets a key of a known service or cipher hides it', asy
     if (written.includes('hunter2')) leaked.push(written);
   }
   assert.deepEqual(leaked, []);
+});
+
+test('a number inside of a tag is no text between two tags', async () => {
+  const table = '<table>\n  <tr><th>Order</th></tr>\n  <tr><td colspan="4">No orders yet.</td></tr>\n</table>\n';
+  assert.equal(await find({ 'orders.html': table }, '4', { label: 'Order' }), null);
+  assert.equal((await find({ 'orders.html': '<p>A box of 4 is sent in <3 days.</p>\n' }, '4', { tag: 'p', text: 'A box of 4 is sent in <3 days.' })).how, 'hand');
+  assert.equal((await find({ 'orders.html': '<p>if a < b, take 4 of them</p>\n' }, '4', { tag: 'p', text: 'if a < b, take 4 of them' })).how, 'hand');
+});
+
+test('a number that stands only in a file that does not count is not said to be missing from the code', async () => {
+  const app = 'export function App() {\n  return <strong>{total}</strong>;\n}\n';
+  const found = await find({ 'src/App.tsx': app, 'test/orders.js': 'const TOTAL = 1998;\n' }, '1.998', { tag: 'strong', places: [{ tag: 'strong', file: 'src/App.tsx', line: 2, column: 10 }] });
+  assert.deepEqual([found.how, found.count], ['computed', 1]);
+});
+
+test('an attribute behind a brace is no text between two tags', async () => {
+  const row = '<table>\n  <tr><th>Order</th></tr>\n  <tr><td class="{{ o.kind }}" colspan="24">{{ o.name }}</td></tr>\n</table>\n';
+  assert.equal(await find({ 'orders.html': row }, '24', { label: 'Order' }), null);
+  assert.equal((await find({ 'orders.html': '<p>{{ name }} has 24 items</p>\n' }, '24', { tag: 'p', text: 'Ann has 24 items' })).how, 'hand');
 });

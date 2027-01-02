@@ -1,12 +1,13 @@
 import test, { beforeEach } from 'node:test';
+import { allowed } from './support/speed.mjs';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { answerPage } from '../dist/collector/api.js';
 import { pageOf } from '../dist/collector/diagnose.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { cardPrompt, cardView } from '../dist/shared/sentences.js';
-import { sentByPython, unpacked } from '../dist/shared/value.js';
-import { allowed } from './support/speed.mjs';
+import { texts } from '../dist/shared/text.js';
+import { sameValue, sentByPython, unpacked } from '../dist/shared/value.js';
 
 const NAMES = ['id', 'coins', 'name', 'seen_at', 'level'];
 const TYPES = { id: 'text', coins: 'int4', name: 'text', seen_at: 'timestamptz', level: 'int4' };
@@ -1220,4 +1221,108 @@ test('a driver that names no column: a secret under another name is a secret too
   assert.deepEqual(await hidden('select api_keys.id, api_keys.note from api_keys'), [[], false], 'a table in front is no secret');
   assert.deepEqual(await hidden('select id, count(password) note from users'), [[], false]);
   assert.deepEqual(await hidden('select id, password note from users', { unread: undefined }), [[], false], 'a driver that names the columns has its own way');
+});
+
+// ---- A column that is declared decimal: SQLite keeps a float there, and the app rounds it
+
+/** A history in which one request has read these prices. `python`: a process of Python has reported. */
+async function priced(prices, declared = { type: 'any', decimal: true }, { python = true, before = [] } = {}) {
+  const history = new HistoryStore();
+  const columns = ['id', 'price'].map((column, i) => ({ tableId: 1, schema: 'main', table: 'beans', columnId: i + 1, column, type: 'any', modifier: -1, primaryKey: column === 'id', ...(column === 'price' && declared) }));
+  const read = (requestId, rows) => sql('select id, price from beans', [], { requestId, db: 'shop', dialect: 'sqlite', rows, rowCount: rows.length,
+    fields: columns.map(({ column, columnId }) => ({ name: column, codeName: column, tableId: 1, columnId })) });
+  await history.add([{ t: 'catalog', db: 'shop', identity: 'shop:file', name: 'shop', searchPath: ['main'], dialect: 'sqlite', timeZone: null, columns },
+    request('r0'), read('r0', before.map((price, i) => [100 + i, price])), request('r1'), read('r1', prices.map((price, i) => [i + 1, price]))], 'run1');
+  if (python) history.reported('run1');
+  const found = (text) => history.find(text, ['en'], ['r1']).fed.map(({ cell }) => `${cell.key.id}.${cell.column}`);
+  found.history = history;
+  return found;
+}
+
+test('the number on screen is a decimal of the database rounded to the decimals that are shown', async () => {
+  const found = await priced([58.638, 12.5]);
+  assert.deepEqual(found('58.64'), ['1.price']);
+  assert.deepEqual(found('58.63'), []);
+  assert.deepEqual(found('59'), []);
+});
+
+test('rounding joins no two values: one that is written as it stands wins, and of two that round to the same text neither counts', async () => {
+  const exact = await priced([58.638, 58.64]);
+  assert.deepEqual(exact('58.64'), ['2.price']);
+  const both = await priced([58.638, 58.6401]);
+  assert.deepEqual(both('58.64'), []);
+  assert.deepEqual(both('58.638'), ['1.price']);
+  const same = await priced([58.638, 58.638]);
+  assert.deepEqual(same('58.64').sort(), ['1.price', '2.price']);
+});
+
+test('a column that is not declared decimal is not rounded', async () => {
+  const found = await priced([58.638], { type: 'float8' });
+  assert.deepEqual(found('58.64'), []);
+});
+
+test('only a number with two decimals is looked for rounded: 4.5 stars beside a price of 4.52 are no price', async () => {
+  const found = await priced([4.52, 12.46]);
+  assert.deepEqual(found('4.5'), []);
+  assert.deepEqual(found('12.5'), []);
+  assert.deepEqual(found('4.52'), ['1.price']);
+});
+
+test('what an earlier request has exactly counts more than a rounded value of this one', async () => {
+  const found = await priced([58.638], undefined, { before: [58.64] });
+  assert.deepEqual(found('58.64'), []);
+  assert.deepEqual(found.history.find('58.64', ['en'], ['r1']).older.map(({ value }) => value), [58.64]);
+});
+
+test('without Python no decimal is rounded, so a Node app gets the answers it had', async () => {
+  const found = await priced([58.638], undefined, { python: false });
+  assert.deepEqual(found('58.64'), []);
+  assert.deepEqual(found('58.638'), ['1.price']);
+});
+
+const asShown = (text) => ({ text, locales: ['en'], evidence: [], rowHints: [], rival: false, literal: false, cut: false, origin: null });
+const cardOf = (history, text, stored) => answerPage({ store: history, readNow: async () => ({ stored }), root: () => null }, 'card', { requestIds: ['r1'], shown: asShown(text), label: null, page: '/', lang: 'en' });
+
+test('a process of Python counts for its own run, not for another one in the same folder', async () => {
+  const { history } = await priced([58.638], undefined, { python: false });
+  history.reported('run2');
+  assert.equal((await cardOf(history, '58.64', '58.638')).source.kind, 'missing');
+  history.reported('run1');
+  assert.equal((await cardOf(history, '58.64', '58.638')).source.kind, 'weak');
+});
+
+test('a card says that the screen shows a number rounded, with the value that was read, also where a float only has a rest', async () => {
+  const note = (card) => viewOf(card).notes.filter((one) => one.includes('rounded'));
+  const viewOf = (card) => cardView(card, 'en', 10);
+  for (const [read, text, said] of [[4.496, '4.50', '4.496'], [107.69000000000001, '107.69', '107.69000000000001'], [12.9, '12.90', null], [58.638, '58.638', null]]) {
+    const { history } = await priced([read]);
+    const card = await cardOf(history, text, String(read));
+    assert.equal(card.source.kind, 'weak', text);
+    assert.deepEqual(note(card), said === null ? [] : [texts.en.card.rounded(said)], text);
+    assert.equal(card.prompt.includes(texts.en.card.rounded(said)), said !== null, text);
+  }
+  assert.notEqual(texts.tr.card.rounded('1'), texts.en.card.rounded('1'));
+});
+
+test('the zone that Django shows times in is kept for its run, and what is no zone is refused', async () => {
+  const history = new HistoryStore(), columns = [['id', 'int4'], ['at', 'timestamptz']].map(([column, type], i) => ({ tableId: 1, schema: 'public', table: 'visits', columnId: i + 1, column, type, modifier: -1, primaryKey: column === 'id' }));
+  const moment = '2027-07-15T03:00:00+00:00', shown = 'July 15, 2027, 8:30 a.m.';
+  await history.add([{ t: 'catalog', db: 'shop', identity: 'shop:1', name: 'shop', searchPath: ['public'], timeZone: null, columns }, request('r1'),
+    sql('select id, at from visits', [], { db: 'shop', fields: columns.map(({ column, columnId }) => ({ name: column, codeName: column, tableId: 1, columnId })), rows: [[1, moment]] })], 'run1');
+  const found = () => history.find(shown, ['en'], ['r1']).fed.length;
+  const local = sameValue(shown, moment, ['en']) ? 1 : 0;
+  for (const junk of ['Mars/Base', '', 5, null, {}]) history.reported('run1', junk);
+  assert.equal(found(), local);
+  history.reported('run2', 'Asia/Kolkata');
+  assert.equal(found(), local);
+  history.reported('run1', 'Asia/Kolkata');
+  assert.equal(found(), 1);
+});
+
+test('300 texts that are nowhere take no time beside 5,000 decimals', async () => {
+  const found = await priced(Array.from({ length: 5_000 }, (_, i) => i + 0.001));
+  found('1.00');
+  const from = performance.now();
+  for (let i = 0; i < 300; i++) found(`${200_000 + i}.37`);
+  assert.ok(performance.now() - from < allowed(100), `${performance.now() - from} ms`);         // it took 2 before decimals were rounded
 });

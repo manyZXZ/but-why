@@ -66,3 +66,11 @@ test('the columns of a schema and the value of a cell, at once and later', async
   assert.deepEqual([(await read({ id: '1' }, 'nothing')).code, (await read({ coins: '120' }, 'id')).code], ['42P01', '42703']);
   assert.match((await read({ id: '1' }, 'photo')).message, /binary/);
 });
+
+test('a column that is declared decimal or numeric is said to be one: SQLite keeps a float there', () => {
+  const kept = new Database(':memory:');
+  kept.exec('create table prices (id integer primary key, price decimal, total NUMERIC(10, 2), rate DEC(5), share real, name text, note)');
+  const [[...columns]] = drive(columnsIn('main', 'main'), (sql, ...params) => kept.prepare(sql).raw().safeIntegers().all(...params));
+  kept.close();
+  assert.deepEqual(columns.filter(({ decimal }) => decimal).map(({ column }) => column), ['price', 'total', 'rate']);
+});

@@ -3,7 +3,7 @@ import { covers, isPlaced, lastName, type DocsEvent, type DocValue } from '../sh
 import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Rule, Scalar, Seen, Site, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
 import { HIDDEN } from '../shared/sentences.js';
-import { isSecretPath, namesOfParams, Secrets, sentByPython, UNKNOWN, ValueIndex, wasIn } from '../shared/value.js';
+import { isSecretPath, isZone, namesOfParams, roundedFrom, Secrets, sentByPython, UNKNOWN, ValueIndex, wasIn } from '../shared/value.js';
 import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { isName, isValueColumn, OF_KEYS } from './card.js';
 import { rememberSecrets, safeMessage } from './docs-errors.js';
@@ -111,6 +111,8 @@ export interface History {
   hasMoreSecrets(requestIds: string[]): boolean;             // than `secrets` tells: a text that nobody knows may be one of them
   reads(requestIds: string[]): CellRead[];                   // with child requests and with what the requests wrote themselves (fromWrite)
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] };   // that fit the text; older: only from the runs of these requests, cells they did not read
+  zoneOf?(requestId: string): string | undefined;            // in which Django shows times, if it has told it for the run of this request
+  isOfPython?(requestId: string): boolean;                   // a process of Python has reported in the run of this request
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
   looks(cell: Cell): Look[];                                 // every read of this cell that is kept, oldest first, without what writes gave back
@@ -160,7 +162,22 @@ interface Unsaved { owner: Owner; database: Database; site: Site | null; at: num
 type Step = Unsaved | { mark: string | null };
 interface Transaction { steps: Step[]; cells: number }
 interface Timed { at: number; ranAt?: number }
-interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[] }                    // owners: also later requests that stand in for these
+interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[];
+  decimals?: CellRead[] }                                   // those of a decimal column, by value, once somebody asks for a rounded one                    // owners: also later requests that stand in for these
+
+const decimalsOf = (owners: Owner[]): CellRead[] => owners.flatMap(({ decimals }) => [...decimals].map(({ read }) => read)).sort((a, b) => (a.value as number) - (b.value as number));
+/** Those of reads in the order of their values that lie in this range. */
+function between(sorted: CellRead[], [from, to]: [number, number]): CellRead[] {
+  let low = 0, high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((sorted[middle]!.value as number) < from) low = middle + 1;
+    else high = middle;
+  }
+  let end = low;
+  while (end < sorted.length && (sorted[end]!.value as number) <= to) end++;
+  return sorted.slice(low, end);
+}
 
 /** A request, or a part of what a command does outside of requests. */
 class Owner {
@@ -174,6 +191,7 @@ class Owner {
   parent: Owner | null = null;
   readonly children: Owner[] = [];
   readonly reads = new Set<KeptRead>();                      // the oldest first
+  readonly decimals = new Set<KeptRead>();                   // those of them that read a column that is declared decimal
   readonly writes: KeptWrite[] = [];
   readonly missed: TableWrite[] = [];                        // that changed 0 rows
   readonly wrote: (RequestInfo['wrote'][number] & { id: string | null; at: number })[] = [];                 // id: names the table. It stays when the cells are forgotten
@@ -234,6 +252,7 @@ export class HistoryStore implements History {
   private readonly columns = new Map<string, Column>();
   private readonly tables = new Map<string, TableWrite[]>(); // by table, and by database for those whose table is not known
   private readonly index = new ValueIndex<KeptRead>();
+  private readonly python = new Map<string, string | null>();      // runs in which a process of Python has reported, with the zone Django has told
   private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private waiting: Waiting[] = [];
@@ -325,12 +344,34 @@ export class HistoryStore implements History {
     return [...this.family(requestIds).reads];
   }
 
+  /** A process of Python has reported in this run, `zone`: Django shows times in it. What is no zone is not taken. */
+  reported(run: string, zone?: unknown): void {
+    this.python.set(run, isZone(zone) ? zone : this.python.get(run) ?? null);
+    this.changed();
+  }
+
+  /** The zone that Django has told for the run of this request. */
+  zoneOf(requestId: string): string | undefined {
+    return this.python.get(this.requests.get(requestId)?.run ?? '') ?? undefined;
+  }
+
+  /** Whether a process of Python has reported in the run of this request. */
+  isOfPython(requestId: string): boolean {
+    return this.python.has(this.requests.get(requestId)?.run ?? '');
+  }
+
   find(text: string, locales: string[], requestIds: string[]): { fed: CellRead[]; older: CellRead[] } {
-    const { owners, runs, places } = this.family(requestIds);
+    const family = this.family(requestIds), { owners, runs, places } = family;
     const fed: CellRead[] = [], older: CellRead[] = [];
-    for (const { read, owner, place } of this.index.find(text, locales)) {
+    const zones = new Set([...this.python].flatMap(([run, zone]) => (zone !== null && runs.has(run) ? zone : [])));
+    for (const { read, owner, place } of this.index.find(text, locales, zones, ({ owner }, zone) => this.python.get(owner.run) === zone)) {
       if (owners.has(owner)) fed.push(read);
       else if (runs.has(owner.run) && (read.cell.key === null || !places.has(place))) older.push(read);
+    }
+    // A decimal that the app has rounded. Only if nothing is written so as it stands, and all that round to this text are one value: no two are taken for one.
+    if (!fed.length && !older.length) {
+      const near = roundedFrom(text, locales).flatMap((range) => between(family.decimals ??= decimalsOf([...owners].filter(({ run }) => this.python.has(run))), range));
+      if (new Set(near.map(({ value }) => Number((value as number).toPrecision(15)))).size === 1) fed.push(...near);
     }
     return { fed, older };
   }
@@ -819,6 +860,8 @@ export class HistoryStore implements History {
       settle(place, before);
     }
     this.cells++;
+    const tables = database.catalog && tablesOf(database.catalog), column = tables?.column(tables.find(read.cell), read.cell.column);
+    if ((column?.decimal || column?.type === 'numeric') && typeof read.value === 'number') owner.decimals.add(kept);
     this.index.add(read.value, kept);
     owner.reads.add(kept);
     (owner.saved ? this.writers : this.readers).add(owner);
@@ -1052,6 +1095,7 @@ export class HistoryStore implements History {
     for (const kept of reads) {
       const { read, owner, place } = kept;
       owner.reads.delete(kept);
+      owner.decimals.delete(kept);
       if (!owner.reads.size) {
         this.readers.delete(owner);
         if (!owner.writes.length) this.writers.delete(owner);

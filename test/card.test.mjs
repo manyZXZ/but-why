@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { answerPage } from '../dist/collector/api.js';
+import { cardFor } from '../dist/collector/card.js';
 import { actionView, cardView } from '../dist/shared/sentences.js';
 import { texts } from '../dist/shared/text.js';
 import { cellOf, shownAs, sourcesOf, story } from './support/history.mjs';
@@ -753,4 +754,51 @@ test('no text claims to be certain', () => {
   walk(texts);
   assert.ok(found.length > 200);
   for (const text of found) assert.doesNotMatch(String(text), /kesin|certain/i);
+});
+
+// ---- What the code says about a value that may be in the database
+
+const inCode = (exact) => ({ how: 'constant', exact, isNumber: true, site: { file: 'app.py', line: 3 }, form: null, shownAt: null, givenBy: null, name: null, written: '4', others: [], more: 0, count: null });
+/** The card of a value that no row of this page holds for sure. */
+const codeOf = async (source, found, request = {}) => {
+  const store = story().send('page', 'GET /orders', request).read('page', item('name'), 'Bowl');
+  const question = { requestIds: ['page'], incomplete: false, late: false, older: false, shown: shownAs('4'), label: null, page: '/orders', lang: 'en', inCode: found };
+  return (await cardFor(sourcesOf(store), source, question)).inCode;
+};
+
+test('with a row that is known by its key, only the very place in the code counts', async () => {
+  const place = { requestId: 'page', site: null, at: 1, cell: item('id', '4'), codeName: 'id', keyNames: {}, value: 4, stored: '4', fromWrite: false };
+  for (const source of [{ kind: 'missing', place }, { kind: 'computed', requestId: 'page', key: 'no', place }]) {
+    assert.equal(await codeOf(source, inCode(false)), null, source.kind);
+    assert.deepEqual(await codeOf(source, inCode(true)), inCode(true), source.kind);
+  }
+  assert.deepEqual(await codeOf({ kind: 'missing' }, inCode(false)), inCode(false));
+});
+
+test('when the page read values of which nobody knows the column, only the very place in the code counts', async () => {
+  assert.equal(await codeOf({ kind: 'missing' }, inCode(false), { blind: true }), null);
+  assert.deepEqual(await codeOf({ kind: 'missing' }, inCode(true), { blind: true }), inCode(true));
+});
+
+test('the line that shows the value counts also then, and with a known row a constant whose line of showing is known', async () => {
+  const place = { requestId: 'page', site: null, at: 1, cell: item('id', '4'), codeName: 'id', keyNames: {}, value: 4, stored: '4', fromWrite: false };
+  const shownAt = { file: 'App.tsx', line: 18 };
+  const computed = { ...inCode(false), how: 'computed', site: null, shownAt, written: '{products.length}', count: 0 }, constant = { ...inCode(false), shownAt };
+  for (const source of [{ kind: 'missing', place }, { kind: 'computed', requestId: 'page', key: 'no', place }]) {
+    assert.deepEqual(await codeOf(source, computed), computed, source.kind);
+    assert.deepEqual(await codeOf(source, constant), constant, source.kind);
+  }
+  assert.deepEqual(await codeOf({ kind: 'missing' }, computed, { blind: true }), computed);
+  assert.equal(await codeOf({ kind: 'missing' }, constant, { blind: true }), null);
+});
+
+test('with a known row the card of a computed value says whose key it also is, and where it is shown', async () => {
+  const place = { requestId: 'page', site: null, at: 1, cell: item('id', '4'), codeName: 'id', keyNames: {}, value: 4, stored: '4', fromWrite: false };
+  const found = { ...inCode(false), how: 'computed', site: null, shownAt: { file: 'App.tsx', line: 18 }, written: '{products.length}', count: 0 };
+  const store = story().send('page', 'GET /orders').read('page', item('name'), 'Bowl');
+  const question = { requestIds: ['page'], incomplete: false, late: false, older: false, shown: shownAs('4'), label: null, page: '/orders', lang: 'en', inCode: found };
+  const card = await cardFor(sourcesOf(store), { kind: 'missing', place }, question);
+  const t = texts.en.card, { lines } = viewOf(card);
+  assert.deepEqual(lines.slice(0, 2), [{ name: t.source, text: t.countOr('items 4', 'id') }, { name: t.shownBy, text: 'App.tsx:18' }]);
+  assert.ok(card.prompt.includes(`${t.source}: ${t.countOr('items 4', 'id')}`) && card.prompt.includes('App.tsx:18'), card.prompt);
 });

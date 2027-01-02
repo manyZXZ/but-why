@@ -71,16 +71,21 @@ export class Wanted {
   }
 }
 
-/** The texts, strings and numbers in this stretch of code that are the wanted value. `hasMarkup`: it can hold elements, as JSX does. */
-export function literalsIn(text: string, wanted: Wanted, hasMarkup: boolean, from = 0, to = text.length): Literal[] {
+/** The texts, strings and numbers in this stretch of code that are the wanted value. `hasMarkup`: it can hold elements, as JSX does. 'tags': only in its strings, as
+ *  Python does, where a brace is the border of no text: between the `}` of one f-string and the `{` of the next stands code. */
+export function literalsIn(text: string, wanted: Wanted, hasMarkup: boolean | 'tags', from = 0, to = text.length): Literal[] {
   const code = text.slice(from, to), found: Literal[] = [], texts: { at: number; end: number }[] = [];
   if (hasMarkup) {
     for (const { at, end } of wanted.placesIn(code)) {
-      const start = Math.max(code.lastIndexOf('>', at - 1), code.lastIndexOf('}', at - 1)), rest = code.slice(end).search(/[<{]/), stop = end + rest;
+      const braces = hasMarkup !== 'tags';
+      const start = Math.max(code.lastIndexOf('>', at - 1), braces ? code.lastIndexOf('}', at - 1) : -1), rest = code.slice(end).search(braces ? /[<{]/ : /</), stop = end + rest;
       // `a => 5`, `a > 5` and `5 < a` are no text between two tags.
       if (start < 1 || rest < 0 || /[=\s]/.test(code[start - 1]!) && code[start] === '>' && !/\n\s*$/.test(code.slice(0, start)) || !/^(?:<[/\p{L}>]|\{)/u.test(code.slice(stop, stop + 2))) continue;
+      // `<td class="{{ kind }}" colspan="4">`: the brace stands inside of a tag that has begun and not ended.
+      if (code[start] === '}' && /^<[\p{L}\/!][^>]*$/u.test(code.slice(code.lastIndexOf('<', start), start))) continue;
       const between = code.slice(start + 1, stop);
-      if (/[;"'`]\s*$|=>|&&|\|\||^\s*[,);\]]/.test(between)) continue;
+      // `<td colspan="4">`: a tag begins in there, so the value can stand in its attributes. `a < b` and `<3` begin none.
+      if (/[;"'`]\s*$|=>|&&|\|\||^\s*[,);\]]|<[\p{L}\/!]/u.test(between)) continue;
       texts.push({ at: start + 1, end: stop });
       found.push({ kind: 'text', at: from + at, end: from + end, value: wanted.shown, key: null, whole: wanted.isAll(between) });
     }

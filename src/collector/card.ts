@@ -6,7 +6,7 @@ import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, Ta
 import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, hasHistory, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
-import { isSecret, isSecretAt, isSecretPath, pathWith, sameValue, Secrets, type Shown } from '../shared/value.js';
+import { isSecret, isSecretAt, isSecretPath, isShownRounded, pathWith, sameValue, Secrets, type Shown } from '../shared/value.js';
 import { isSecretWord } from './cells.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
@@ -23,6 +23,7 @@ export interface Card { source: Source; page: string; label: string | null; read
   truncated: boolean; blind?: true; incomplete: boolean;                                                       // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
+  rounded?: true;                                                                                              // the screen shows the value that was read only rounded
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
   inCode: InCode | null;                                                                                       // where the value stands in the code, when it did not come from the database
@@ -466,9 +467,14 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-/** If something else can be the reason that the value was not found, only the very place counts. */
-function codeFor({ older, unwatched }: Pick<Card, 'older' | 'unwatched'>, inCode: InCode | null): InCode | null {
-  if (!inCode || ((older || unwatched) && !inCode.exact) || (inCode.name && isSecretPath(inCode.plain ?? inCode.name))) return null;
+/**
+ * If something else can be the reason that the value was not found, or a row is known whose key it is, only the very place in the code counts. The line that shows
+ * the value blames no value, so it counts unless the history may be the reason; with a known row so does a value whose line of showing is known, as `useState(3)`.
+ */
+function codeFor({ older, unwatched, blind, source }: Pick<Card, 'older' | 'unwatched' | 'blind' | 'source'>, inCode: InCode | null): InCode | null {
+  if (!inCode || (inCode.name && isSecretPath(inCode.plain ?? inCode.name))) return null;
+  const isKnownRow = 'place' in source && source.place !== undefined, isShownHere = inCode.how === 'computed' || (!blind && inCode.how === 'constant' && inCode.shownAt !== null);
+  if (!inCode.exact && (older || unwatched || ((blind || isKnownRow) && !(inCode.how === 'computed' || (isKnownRow && isShownHere))))) return null;
   return inCode;
 }
 
@@ -483,6 +489,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
 
   if ('read' in source) {
     const { read } = source;
+    if (isShownRounded(shown.text, read.value, shown.locales)) Object.assign(facts, { rounded: true as const });
     if (!read.fromWrite) Object.assign(facts, { read, readAt: linesOf(read, store) });
     if (hasHistory(read.cell)) {
       const askedAt = Date.now(), now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));

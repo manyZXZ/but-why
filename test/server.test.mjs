@@ -698,3 +698,11 @@ test('close() ends every open answer and question', async (t) => {
   await assert.rejects((async () => { for await (const _ of body); throw new Error('ended'); })());
   await assert.rejects(collector.call('/health'));
 });
+
+test('the event that says which Django is watched may tell the zone it shows times in: the history keeps it for that run', async (t) => {
+  const collector = await start(t);
+  const said = [];
+  collector.store.reported = (run, zone) => said.push([run, zone]);
+  assert.equal((await collector.call('/events', { body: [{ t: 'watching', name: 'Django 6.1.4', known: true, zone: 'Asia/Kolkata' }, { t: 'watching', name: 'pg 8.23.1', known: true }] })).status, 200);
+  assert.deepEqual(said.filter(([, zone]) => zone), [['run-1', 'Asia/Kolkata']]);
+});

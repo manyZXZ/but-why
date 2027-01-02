@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { allowed } from './support/speed.mjs';
 
 process.env.TZ = 'Europe/Istanbul';                          // the page of these tests is in UTC+3
-const { isSecret, isSecretAt, isSecretPath, leftOut, namesOfParams, sameValue, Secrets, unpacked, ValueIndex, withSecrets } = await import('../dist/shared/value.js');
+const { isSecret, isSecretAt, isSecretPath, leftOut, namesOfParams, roundsTo, sameValue, Secrets, unpacked, ValueIndex, withSecrets } = await import('../dist/shared/value.js');
 
 const languages = ['tr', 'en', 'en-US', 'en-IN', 'hi-IN', 'de', 'de-CH', 'fr', 'fr-CH', 'es', 'es-MX', 'it', 'pt-BR', 'pt-PT', 'nl', 'sv', 'nb', 'da',
   'fi', 'pl', 'cs', 'ru', 'uk', 'hu', 'ro', 'ja', 'zh-CN', 'ko', 'ar', 'ar-EG', 'fa', 'he', 'id', 'vi', 'th'];
@@ -436,4 +436,121 @@ test('a value that came in a shape that cannot be read is left out, and nothing 
     assert.deepEqual([told('recovery_code', value), told('bio', value)], [[true, true], [false, false]], JSON.stringify(value));
   }
   assert.deepEqual(told('recovery_code', { omitted: true, was: null }), [false, false], 'there was nothing');
+});
+
+// What `formats.date_format` of Django 5.2 and 6.1 prints for the languages en and tr, with the moment that it is of.
+const DJANGO = [
+  ['2027-01-01 22:55:00', 'Jan. 1, 2027', 'Jan. 1, 2027, 10:55 p.m.', '01/01/2027 10:55 p.m.'],
+  ['2026-09-05 18:00:00', 'Sept. 5, 2026', 'Sept. 5, 2026, 6 p.m.', '09/05/2026 6 p.m.'],
+  ['2026-03-03 12:00:00', 'March 3, 2026', 'March 3, 2026, noon', '03/03/2026 noon'],
+  ['2026-06-01 00:00:00', 'June 1, 2026', 'June 1, 2026, midnight', '06/01/2026 midnight'],
+  ['2026-08-09 04:05:00', 'Aug. 9, 2026', 'Aug. 9, 2026, 4:05 a.m.', '08/09/2026 4:05 a.m.'],
+  ['2026-10-09 01:00:00', 'Oct. 9, 2026, 1 a.m.'], ['2026-11-30 13:30:00', 'Nov. 30, 2026, 1:30 p.m.'], ['2026-02-28 23:00:00', 'Feb. 28, 2026, 11 p.m.'], ['2026-12-31 12:30:00', 'Dec. 31, 2026, 12:30 p.m.'],
+];
+const DJANGO_TR = [['2027-01-01 22:55:00', '01 Ocak 2027', '01 Ocak 2027 22:55', '01 Oca 2027', '01 Oca 2027 22:55'], ['2026-09-05 00:00:00', '05 Eylül 2026', '05 Eyl 2026 00:00']];
+
+test('a date as Django writes it: the months of English with their dots, hours without minutes, a.m. and p.m., noon and midnight', () => {
+  for (const [list, language] of [[DJANGO, 'en'], [DJANGO_TR, 'tr']]) {
+    for (const [moment, ...shown] of list) {
+      const index = new ValueIndex();
+      index.add(moment, 'row');
+      for (const text of shown) {
+        assert.equal(sameValue(text, moment, [language]), true, text);
+        assert.deepEqual(index.find(text, [language]), ['row'], text);
+      }
+    }
+  }
+});
+
+test('a date as Django writes it is not another moment', () => {
+  for (const [text, moment] of [['Sept. 5, 2026', '2026-09-06 00:00:00'], ['Sept. 5, 2026, 6 p.m.', '2026-09-05 18:30:00'], ['Sept. 5, 2026, 6 p.m.', '2026-09-05 06:00:00'],
+    ['March 3, 2026, noon', '2026-03-03 00:00:00'], ['March 3, 2026, midnight', '2026-03-03 12:00:00'], ['Jan. 1, 2027, 10:55 a.m.', '2027-01-01 22:55:00'],
+    ['Jan. 1, 2027', '2027-01-02'], ['Jun. 1, 2026', '2026-06-01'], ['noon', '2026-03-03 12:00:00']]) {
+    const index = new ValueIndex();
+    index.add(moment, 'row');
+    assert.equal(sameValue(text, moment, ['en']), false, `${text} ${moment}`);
+    assert.deepEqual(index.find(text, ['en']), [], text);
+  }
+});
+
+/** An index with these values, each read by a request of a run in which Django has told this zone, or none. */
+function inZones(values) {
+  const index = new ValueIndex(), zones = Object.values(values).map(([, zone]) => zone).filter(Boolean);
+  for (const [item, [value]] of Object.entries(values)) index.add(value, item);
+  return (text, locales = ['en'], asked = zones) => index.find(text, locales, asked, (item, zone) => values[item][1] === zone).sort();
+}
+
+// The clock of this computer at 19:55, and 19:55 UTC: two moments wherever the computer is not in UTC.
+const HERE = new Date(2027, 0, 1, 19, 55).toISOString().replace('Z', '+00:00'), THERE = '2027-01-01T19:55:00+00:00';
+const SHOWN = ['Jan. 1, 2027, 7:55 p.m.', '2027-01-01, 7:55 p.m.'];         // as Django writes it, and as a browser does in en-CA
+
+test('in the zone that Django has told, a moment is compared as well as in the local one: if both find something, all of it counts', () => {
+  const find = inZones({ local: [HERE, 'UTC'], utc: [THERE, 'UTC'] });
+  assert.deepEqual(find(SHOWN[0]), HERE === THERE ? ['local', 'utc'] : ['local', 'utc']);
+  assert.equal(sameValue(SHOWN[0], THERE, ['en'], 'UTC'), true);
+});
+
+test('without a zone a time is a local one, as a browser writes it, and a zone holds only for the rows of its own run', () => {
+  const find = inZones({ django: [THERE, 'UTC'], node: [THERE] });
+  assert.deepEqual(find(SHOWN[0]), HERE === THERE ? ['django', 'node'] : ['django']);
+  if (HERE !== THERE) for (const [text, locale] of [[SHOWN[0], 'en'], [SHOWN[1], 'en-CA']]) {
+    assert.equal(sameValue(text, THERE, [locale]), false, text);
+    assert.deepEqual(find(text, [locale], []), [], text);
+  }
+});
+
+test('summer time and a zone with half an hour: also a moment without a zone, which Django keeps as UTC, and in the way of writing that a template chooses', () => {
+  for (const [zone, moment, shown] of [
+    ['Europe/London', '2027-01-15T12:00:00+00:00', 'Jan. 15, 2027, noon'], ['Europe/London', '2027-07-15T12:00:00+00:00', 'July 15, 2027, 1 p.m.'],
+    ['America/Toronto', '2027-07-15 12:00:00', '2027-07-15 08:00'], ['America/Toronto', '2027-01-15 12:00:00', '15.01.2027 07:00'],
+    ['Asia/Kolkata', '2027-03-01T20:45:00+00:00', 'March 2, 2027, 2:15 a.m.'], ['Asia/Kolkata', '2027-03-01 20:45:00.123456', 'March 2, 2027'],
+    ['Australia/Adelaide', '2027-12-31T14:00:00+00:00', '01 Ocak 2028 00:30'],
+  ]) {
+    const find = inZones({ row: [moment, zone] });
+    assert.deepEqual(find(shown, ['en', 'tr']), ['row'], `${shown} ${zone}`);
+    assert.equal(sameValue(shown, moment, ['en', 'tr'], zone), true, `${shown} ${zone}`);
+  }
+});
+
+test('a day without a time is in no zone, and rows that were added or taken out later are found or not', () => {
+  assert.deepEqual(inZones({ row: ['2027-01-15', 'Pacific/Kiritimati'] })('Jan. 16, 2027'), []);
+  const index = new ValueIndex(), find = () => index.find('Jan. 15, 2027, 9 p.m.', ['en'], ['Asia/Tokyo'], () => true);
+  assert.deepEqual(find(), []);
+  index.add('2027-01-15T12:00:00+00:00', 'row');
+  assert.deepEqual(find(), ['row']);
+  index.delete('2027-01-15T12:00:00+00:00', 'row');
+  assert.deepEqual(find(), []);
+});
+
+test('a float that has a rounding rest after fifteen digits is found by the number without it', () => {
+  const index = new ValueIndex();
+  index.add(107.69000000000001, 'row');
+  assert.equal(sameValue('107.69', 107.69000000000001, ['en']), true);
+  assert.deepEqual(index.find('107.69', ['en']), ['row']);
+  assert.deepEqual(index.find('107.69000000000001', ['en']), ['row']);
+  assert.equal(sameValue('58.64', 58.638, ['en']), false);                       // only a column that is declared decimal is rounded further
+  index.delete(107.69000000000001, 'row');
+  assert.deepEqual(index.find('107.69', ['en']), []);
+});
+
+test('whether a number is shown rounded: to the decimals that are written, and to at least one', () => {
+  for (const [text, value] of [['58.64', 58.638], ['$58.64', 58.638], ['58,64', 58.638], ['1,234.50', 1234.4951], ['0.12', 0.125], ['60.00', 59.999]]) assert.equal(roundsTo(text, value, ['en', 'tr']), true, text);
+  for (const [text, value] of [['58.64', 58.65], ['58.64', 58.6351 - 0.001], ['59', 58.638], ['4.5', 4.52], ['12.5', 12.46], ['1,234', 1233.9], ['58.64', -58.638], ['x', 1]]) assert.equal(roundsTo(text, value, ['en']), false, `${text} ${value}`);
+});
+
+test('a session that a framework keeps in a table is a secret', () => {
+  for (const name of ['session_data', 'session_payload', 'sessiondata', 'SessionData']) assert.equal(isSecret(name), true, name);
+  assert.equal(isSecretPath('django_session.session_data'), true);
+  for (const name of ['session_date', 'expire_date', 'session_count', 'session_data_mb', 'training_session_data']) assert.equal(isSecret(name), false, name);
+});
+
+test('with a zone of Django, 300 times on 2,000 rows of one day take no time', () => {
+  const index = new ValueIndex(), all = Array.from({ length: 2_000 }, (_, i) => new Date(Date.UTC(2027, 0, 5) + i * 43_000).toISOString().replace('Z', '+00:00'));
+  all.forEach((moment, i) => index.add(moment, i));
+  const texts = all.slice(0, 300).map((moment) => new Date(moment).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' }));
+  const find = (text) => index.find(text, ['en-CA'], ['Asia/Kolkata'], () => true);
+  find(texts[0]);
+  const from = performance.now();
+  for (const text of texts) find(text);
+  assert.ok(performance.now() - from < allowed(50), `${performance.now() - from} ms`);
 });

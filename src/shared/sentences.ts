@@ -201,8 +201,10 @@ const codeSource = ({ how, exact, isNumber, form, count }: InCode, t: Texts): st
   : how === 'constant' ? t.constant(isNumber, form) + (exact ? '' : ` (${t.possible})`) : count === null ? t.maybeComputed : t.computedFrom(isNumber, count));
 
 /** `all`: the text for the AI has more of it than the card. */
-function codeLines(inCode: InCode, t: Texts, all: boolean): CardView['lines'] {
-  const { how, site, shownAt, givenBy, written } = inCode, lines = [{ name: t.source, text: codeSource(inCode, t) }];
+function codeLines(inCode: InCode, t: Texts, all: boolean, source: Card['source']): CardView['lines'] {
+  const { how, site, shownAt, givenBy, written } = inCode;
+  // A row whose key the number is stays said beside the line that shows it.
+  const lines = [{ name: t.source, text: how === 'computed' && 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : codeSource(inCode, t) }];
   if (site) lines.push({ name: t.place, text: siteText(site) });
   if (shownAt) lines.push({ name: t.shownBy, text: siteText(shownAt) });
   if (givenBy && (all || how === 'computed')) lines.push({ name: t.givenBy, text: siteText(givenBy) });
@@ -242,6 +244,9 @@ const isOfPage = ({ source }: Card): boolean => 'read' in source && isInPage(sou
 export const hasHistory = ({ key, column }: CellRead['cell']): boolean => key !== null && !isPlaced(column);
 
 /** What can be said of an element that is only known by its place. */
+/** The value that was read, where the screen has fewer of its decimals. A hidden one is a text, and stays hidden. */
+const roundedNote = ({ rounded }: Card, { value }: CellRead, t: Texts): string[] => (rounded && typeof value === 'number' ? [t.rounded(String(value))] : []);
+
 function elementNotes(card: Card, { cell }: CellRead, lang: Lang, now: number | null, t: Texts): string[] {
   if (cell.key === null || !isPlaced(cell.column)) return [];
   const { element } = texts[lang], { suspect } = card;
@@ -272,11 +277,11 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
     if (unseen && !said) notes.push(unseen);
-    notes.push(...elementNotes(card, source.read, lang, now, t));
+    notes.push(...roundedNote(card, source.read, t), ...elementNotes(card, source.read, lang, now, t));
     if (card.hasGaps) notes.push(t.hasGaps);
   } else {
     if (inCode) {
-      lines.push(...codeLines(inCode, t, false));
+      lines.push(...codeLines(inCode, t, false, source));
       hints.push(...codeHints(card, inCode, t));
       if (card.noQuery && inCode.how === 'computed') notes.push(t.noQuery);
     } else line(t.source, sourceText(card, t));
@@ -333,11 +338,11 @@ export function cardPrompt(card: Card, lang: Lang): string {
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
     if (unseen && !said) lines.push(unseen);
-    lines.push(...elementNotes(card, source.read, lang, null, t));
+    lines.push(...roundedNote(card, source.read, t), ...elementNotes(card, source.read, lang, null, t));
     if (card.hasGaps) lines.push(t.hasGaps);
   } else {
     if (inCode) {
-      lines.push(...codeLines(inCode, t, true).map(({ name, text }) => `${name}: ${text}`));
+      lines.push(...codeLines(inCode, t, true, source).map(({ name, text }) => `${name}: ${text}`));
       if (inCode.how === 'computed') lines.push(...(card.noQuery ? [t.noQuery] : []), t.lookFor(inCode.name));
       else if (inCode.others.length) lines.push(`${(inCode.exact ? t.elsewhereToo : t.elsewhereOr)(inCode.isNumber)}: ${sitesText(inCode, t)}`);
     } else lines.push(`${t.source}: ${sourceText(card, t)}`);

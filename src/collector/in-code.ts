@@ -26,6 +26,13 @@ const ONE_BRACE = /\.(?:svelte|astro|[cm]?[jt]sx?)$/i;
 const NO_FOLDER = /^(?:\..*|node_modules|bower_components|dist|build|out|coverage|vendor|generated|__generated__)$/i;
 const NO_FILE = /(?:^|[.-])(?:lock|min)\.|^(?:package|tsconfig[^/]*|components|vercel)\.json$|\.d\.[cm]?ts$|\.config\.[cm]?[jt]s$/i;
 const TEST = /(?:^|\/)(?:tests?|__tests__|__mocks__|e2e|cypress|fixtures)\/|\.(?:test|spec|stories)\.[^/]+$|(?:^|\/)(?:test_[^/]*|[^/]*_test|tests|conftest)\.py$/i;
+/**
+ * Files of Python that put rows into a database. A value that stands there as well most likely came out of it, so they rank as tests do:
+ * `seed.py` and its kin, `populate*.py` and `factories.py` (factory_boy) make rows up; `migrations/`, `alembic/versions/` and the `management/commands/`
+ * of Django change what is stored; `scripts/` are run by hand. None of them draws a page. In `seeds/`, `factories/` and `scripts/` a file with the name of one
+ * that draws pages is spared, as are `routes/seeds.py` and a product's `sunflower_seeds.py`.
+ */
+const FILLS = /(?:^|\/)(?:(?:seeds?|seeders|factories|scripts)\/(?:.*\/)?(?!(?:views|routes|models|app|main)\.py$)[^/]*|(?:migrations|alembic\/versions|management\/commands)\/(?:.*\/)?[^/]*|(?<!(?:^|\/)(?:routes|views)\/)seeds?(?:_[^/]*)?|[^/]*_seed|(?:db_)?seeder|init_db|load_data|sample_data|populate[^/]*|factories)\.py$/i;
 /** Names that a number of the layout or of the machine has. */
 const LAYOUT = /^(?:(?:min|max|line|font|border|stroke|z|tab|letter|grid|flex|data|aria|stagger)?-?(?:width|height|size|index|weight|radius|spacing|offset|gap|columns?|rows?|grow|shrink)|[xyrwh]|[cdr]?[xy][12]?|padding\w*|margin\w*|inset|top|left|right|bottom|opacity|scale|rotate|duration|delay|timeout|interval|ttl|port|status|code|viewBox|d|points|colspan|rowspan|maxlength|limit|priority|version)$/i;
 const NOT_SHOWN = /^(?:class|className|style|id|key|ref|on\w+|width|height|src|href|type|name)$/;
@@ -625,16 +632,16 @@ class Search {
     const { key, kind, at } = literal, lines = text.split('\n'), line = siteAt({ file, text }, at).line;
     const around = wordsIn(lines.slice(Math.max(0, line - 1 - NEAR), line + NEAR).join(' ').slice(0, 2_000));
     return (key && names.has(key) ? 4 : key && LAYOUT.test(key) ? -4 : 0) + (this.near.length && this.near.every((word) => around.includes(word)) ? 2 : 0)
-      + (files.has(file) ? 1 : 0) + (TEST.test(file) ? -5 : 0) + (kind === 'text' && literal.whole ? 2 : 0);
+      + (files.has(file) ? 1 : 0) + (TEST.test(file) || FILLS.test(file) ? -5 : 0) + (kind === 'text' && literal.whole ? 2 : 0);
   }
 
   /** Every place in the project that has the value, the likeliest first. */
-  private candidates(names = new Set<string>(), files = new Set<string>()): Candidate[] {
+  private candidates(names = new Set<string>(), files = new Set<string>(), least?: number): Candidate[] {
     // 5 and 20 stand everywhere, and 100 nearly so.
     const digits = this.wanted.shown.replace(/\D/g, '').length, needed = !this.wanted.isNumber ? 0 : digits <= 2 ? 2 : this.wanted.digits.length === 1 ? 1 : 0;
     return this.sources.filter(({ text }) => this.wanted.mayBeIn(text))
-      .flatMap((source) => literalsIn(source.text, this.wanted, !/\.json$/i.test(source.file)).map((literal) => ({ ...source, literal, score: this.score({ ...source, literal }, names, files) })))
-      .filter(({ score }) => score >= needed).sort((a, b) => b.score - a.score);
+      .flatMap((source) => literalsIn(source.text, this.wanted, /\.py$/i.test(source.file) ? 'tags' : !/\.json$/i.test(source.file)).map((literal) => ({ ...source, literal, score: this.score({ ...source, literal }, names, files) })))
+      .filter(({ score }) => score >= (least ?? needed)).sort((a, b) => b.score - a.score);
   }
 
   private constant(source: Source, literal: Literal, exact: boolean, shownAt: Site | null, givenBy: Site | null, others?: Candidate[]): InCode {
@@ -649,7 +656,8 @@ class Search {
     const all = this.candidates(names, new Set(chain.map(({ file }) => file))), possible = all.filter(({ literal }) => literal.kind !== 'text');
     const best = possible.filter(({ score }) => score === possible[0]!.score);
     if (best.length && best.length <= UNDECIDED) return { ...this.constant(best[0]!, best[0]!.literal, false, seen.shownAt, null, possible), givenBy: seen.givenBy };
-    return { ...this.result({ how: 'computed', exact: false, site: null, ...seen }, []), count: this.all ? all.length : null };
+    return { ...this.result({ how: 'computed', exact: false, site: null, ...seen }, []), // "Not in the code" only if it stands nowhere, also not where it does not count: a seed, a test.
+    count: this.all ? this.candidates(names, new Set(), -Infinity).length : null };
   }
 
   /** Without help from a framework: a page as it is written, a template, or an app that was built. */

@@ -172,6 +172,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
     if (root) roots.set(run, root);
     for (const event of events) {
       if (event.t === 'watching') hear(run, event.name, event.known);
+      if (event.t === 'watching' && event.zone !== undefined) store.reported(run, event.zone);
       if (event.t === 'database') remote.told(event, run, from);
     }
     for (const db of new Set(events.flatMap((event) => ('db' in event ? event.db : [])))) remote.used(run, db);

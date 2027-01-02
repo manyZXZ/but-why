@@ -46,7 +46,8 @@ export interface CatalogColumn { tableId: number; schema: string; table: string;
   anyCase?: true;                                            // to the database a text in other letters is the same one, like `A` and `a`
   labels?: string[];                                         // of an enum of MySQL, which takes them in any letters and writes them as they stand here
   onUpdate?: true;                                           // MySQL puts the time into it when an UPDATE changes the row: ON UPDATE CURRENT_TIMESTAMP
-  onlyKey?: true }                                           // of the table, MySQL and SQLite: only its primary key is unique, so a new row can meet no other row than the one with its key
+  onlyKey?: true;                                            // of the table, MySQL and SQLite: only its primary key is unique, so a new row can meet no other row than the one with its key
+  decimal?: true }                                           // SQLite: declared decimal or numeric. It keeps a float there, whatever `type` says
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   dialect?: Dialect;
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
@@ -91,7 +92,8 @@ export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent | DatabaseEvent
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
   | { t: 'gone'; db: string }                                // a name of Prisma, so of one process: nobody can be asked under it before its next catalog
-  | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
+  | { t: 'watching'; name: string; known: boolean;                                 // "pg 8.23.1"; known false: cannot be watched
+    zone?: string };                                         // Django with USE_TZ: the IANA name of the zone it shows times in
 
 /** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. ask: only for one that has sent a `database` event.
  *  keep: how many ms the connection stays for the next question. */
