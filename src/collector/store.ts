@@ -404,12 +404,7 @@ export class HistoryStore implements History {
     this.changed();
   }
 
-  /** The zone that Django has told last for the run of this request. */
-  zoneOf(requestId: string): string | undefined {
-    return this.zonesOf(requestId).at(-1);
-  }
-
-  /** All zones that Django has told for the run of this request. */
+  /** All zones that Django has told for the run of this request, the newest last. */
   zonesOf(requestId: string): string[] {
     return [...this.python.get(this.requests.get(requestId)?.run ?? '') ?? []];
   }

@@ -49,7 +49,7 @@ test("a time on a page of Django is found in the zone of its settings, which is 
   const { collector, open } = await start(t, 'UTC'), SHOWN = 'May 4, 2026, 2:05 p.m.';
   const one = await open('/Ada');
   assert.ok(one.body.includes(`Ada: <b>${SHOWN}</b>`), one.body);
-  assert.equal(collector.store.zoneOf(one.id), 'UTC');
+  assert.deepEqual(collector.store.zonesOf(one.id), ['UTC']);
   const { read } = await one.card(SHOWN);
   assert.deepEqual([read?.cell.table, read?.cell.key, read?.cell.column], ['visits', { id: '1' }, 'at']);
 
@@ -64,6 +64,6 @@ test('each start tells its own zone', { skip: noPython }, async (t) => {
   const { collector, open } = await start(t, 'America/New_York'), SHOWN = 'May 4, 2026, 7:05 a.m.';
   const { id, body, card } = await open('/');
   assert.ok(body.includes(`Berk: <b>${SHOWN}</b>`), body);
-  assert.equal(collector.store.zoneOf(id), 'America/New_York');
+  assert.equal(collector.store.zonesOf(id).at(-1), 'America/New_York');
   assert.deepEqual((await card(SHOWN)).read?.cell.key, { id: '2' });
 });

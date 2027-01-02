@@ -716,5 +716,5 @@ test('a framework or a driver of Python tells the history that this run is one o
   await tell('django', request('r3'), watching('Django 6.1.4', { zone: 'Asia/Kolkata' }));
   await tell('django', watching('psycopg 3.3.11'));
   assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.isOfPython(id)), [true, false, true]);
-  assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.zoneOf(id)), [undefined, undefined, 'Asia/Kolkata']);
+  assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.zonesOf(id)), [[], [], ['Asia/Kolkata']]);
 });
