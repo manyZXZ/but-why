@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -185,6 +185,11 @@ test('attached files', async () => {
   assert.deepEqual([await read('t', { id: '1' }, 'n'), await read('t', { id: '1' }, 'n', 'second')], ['1', '7']);
 });
 
+test('a schema that the app has attached nowhere is like a table that is not there', async () => {
+  const { read } = await open('create table t (id integer primary key, n int); insert into t values (1, 1)');
+  assert.deepEqual(await read('t', { id: '1' }, 'n', 'nowhere'), { code: '42P01', message: 'no such table: nowhere' });
+});
+
 test('a database in memory: only through the app, and only while no transaction is open', async () => {
   const sql = 'create table t (id integer primary key, n int); insert into t values (1, 50); create temp table own (id integer primary key)', file = ':memory:';
   const { catalog, read, run: step } = await open(sql, { file });
@@ -199,6 +204,21 @@ test('a database in memory: only through the app, and only while no transaction 
   assert.deepEqual(await step('return [...own.rows]'), [{ 1: 2 }]);
   const second = await open(sql, { file });
   assert.notEqual(second.catalog.identity, catalog.identity);
+});
+
+test('a query of the app that runs inside a question of the tool has only lines of the app', async () => {
+  const file = path.join(folder, 'rate.cjs');
+  await writeFile(file, `exports.addRate = (db, rates) => {
+  const query = rates.prepare('select rate from rates').pluck();
+  db.function('rate', { deterministic: true }, () => query.get());
+};`);
+  const { read, run: step } = await open('create table other (id integer primary key)', { file: ':memory:' });
+  await step(`const rates = own.rates = new Database(':memory:'); rates.exec('create table rates (rate int); insert into rates values (3)');
+    require(${JSON.stringify(file)}).addRate(db, rates); db.exec('create table items (id integer primary key, price int as (rate())); insert into items (id) values (1)')`);
+  assert.equal(await read('items', { id: '1' }, 'price'), '3');
+  // The one of `insert` belongs to the request that ran the step.
+  const { stack } = await until(() => collector.events.find(({ t, text, requestId }) => t === 'sql' && text === 'select rate from rates' && !requestId), 'the query of the function');
+  assert.deepEqual(stack.map(({ file, line }) => `${path.basename(file)}:${line}`), ['rate.cjs:3']);
 });
 
 test('the function that hears every statement of a database in memory hears nothing of the tool, so nothing can be shown', async () => {

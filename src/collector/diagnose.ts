@@ -1,10 +1,10 @@
 import { isPlaced } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Site, TableWrite } from '../shared/protocol.js';
 import { isNotFound, onlyReads } from '../shared/rules.js';
-import { sameValue, type Shown } from '../shared/value.js';
+import { roundsTo, sameValue, type Shown } from '../shared/value.js';
 import type { Source } from './match.js';
 import type { History, Now, RequestInfo } from './store.js';
-import { inForm } from './stored.js';
+import { inForm, lengthText } from './stored.js';
 
 export type Diagnosis =
   | { kind: 'not-saved'; request: RequestInfo; reason: 'error' | 'rejected' | 'zero-rows' | 'rolled-back';
@@ -132,15 +132,52 @@ function ranAgain({ store, requests }: Page, { origin }: Shown, read: CellRead, 
 /** Whether it is open that the text shows this cell at all. Then nothing that happened to the cell is a cause: the text may stand in the code, or show something else with the same value. A strong match can only have one of the last doubts. */
 function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: Found): boolean {
   const { text, evidence, origin, literal, rival } = shown, isDigit = isNumber(read.value) && text.match(/\p{Nd}/gu)?.length === 1;
+  const isEmpty = kind !== 'strong' && text.trim() === '0:00:00' && read.value !== '0:00:00';         // every empty length of time in Python, and a TIME of midnight
   return literal || rival || (!inRow && isNumber(read.value) && evidence.length > 0 && evidence.every(({ row }) => row === 'loose'))
-    || (!confirmed && (origin === null || isDigit || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
+    || (!confirmed && (origin === null || isDigit || isEmpty || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
+}
+
+/** Whether the database has surely held what this read shows: nothing that its transaction had done before, and that was not saved, can have made it. */
+export const hasStayed = (store: History, read: CellRead): boolean => (store.writtenBefore?.(read) ?? store.insertedBefore?.(read) ?? 'saved') === 'saved';
+/** Whether it surely shows what its own transaction had written and not saved. Between the two: an `update ... where` or an insert may have been about other rows. */
+export const isOwnUnsaved = (store: History, read: CellRead): boolean => (store.namedBefore?.(read) ?? 'saved') !== 'saved';
+
+/**
+ * The transaction that read the value had written the cell itself, and that was not saved: then nothing has happened to the record since.
+ * Of an open one it is taken for granted, a forgotten `commit()` is far more common than one that is never told. Where the end is not known,
+ * only the current value can show it: it is what the cell held before.
+ */
+export function wasNeverSaved(store: History, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
+  const others = (): CellRead[] => store.looks(read.cell).map((look) => look.read).filter((other) => other !== read);
+  const stayed = (other: CellRead): boolean => hasStayed(store, other);
+  // A row that is gone may be the one that the transaction inserted itself, if nobody else has ever seen it.
+  const inserted = store.insertedBefore?.(read);
+  if (inserted !== undefined) return inserted !== 'saved' && now !== null && 'gone' in now && !writes.length && !others().some(stayed);
+  const end = store.writtenBefore?.(read);
+  if (end === undefined || end === 'saved') return false;
+  // The database may have held the value all the same: just before it was read, or a write or a read that had not written it says so afterwards.
+  const outside = others().filter(stayed);
+  const before = heldBefore(read.at, writes, outside), isAfter = ({ at }: { at: number }): boolean => at > read.at;
+  if ((before !== undefined && holds(before, read.stored)) || writes.some((write) => isAfter(write) && holds(write.stored, read.stored))
+    || outside.some((other) => isAfter(other) && other.stored === read.stored)) return false;
+  if (end !== 'lost') return true;
+  // Another request that wrote later may have put the old value back.
+  return before !== undefined && now !== null && 'stored' in now && now.stored === before && !writes.some((write) => isAfter(write) && write.requestId !== read.requestId);
 }
 
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
+  if (wasNeverSaved(store, read, writes, now)) return null;
   const seen = (stored: string | null): Scalar => inForm(stored, read.as) ?? stored;
-  const isShown = (stored: string | null): boolean => stored === read.stored || sameValue(shown.text, seen(stored), shown.locales);
+  // A text that shows the read value only rounded, as of a decimal column, shows a newer one rounded too.
+  const zones = [undefined, ...(store.zonesOf?.(read.requestId!) ?? [])];               // undefined: the clock of this computer
+  const isRounded = store.isOfPython?.(read.requestId!) === true && !sameValue(shown.text, read.value, shown.locales) && roundsTo(shown.text, read.value, shown.locales);
+  // So does one that shows a time as Python prints it, also if the app has written it as such a text. The database keeps it with the zero, and another text as it is.
+  const isLength = store.isOfPython?.(read.requestId!) === true && lengthText(read.stored) !== null && [read.value, lengthText(read.value)].some((value) => sameValue(shown.text, value, shown.locales));
+  const shows = (text: string, stored: string | null): boolean => zones.some((zone) => sameValue(text, seen(stored), shown.locales, zone))
+    || (isLength && sameValue(text, lengthText(stored), shown.locales)) || (isRounded && stored !== null && roundsTo(text, Number(stored), shown.locales));
+  const isShown = (stored: string | null): boolean => stored === read.stored || shows(shown.text, stored);
   const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !(holds(stored, read.stored) || isSameMoment(stored, read));
   // What a page does by itself is no surprise to it: the request that read the value changes it too, or an effect counts the visit.
   const quiet = new Set([store.outermost(read.requestId!), ...page.requests.filter(({ clickId }) => clickId === null).map(({ id }) => id)]);
@@ -157,7 +194,7 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
 
   // The page took over a newer value, or the code wrote a list with this item in it. Then the text is a button, a tab or a step of a scale.
   const isHeld = (stored: string | null | undefined): boolean => stored !== undefined && shown.held.some((value) =>
-    (value === null || stored === null ? value === stored : sameValue(String(value), seen(stored), shown.locales)));
+    (value === null || stored === null ? value === stored : shows(String(value), stored)));
   if (shown.rowHints.includes(shown.text.trim()) || writes.some((write) => isLater(write, read) && isHeld(write.stored)) || (now && 'stored' in now && isHeld(now.stored))) return null;
 
   // Nothing on the page is this row, so the text may be the name of a filter that the row has left.
@@ -209,14 +246,14 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
   const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads(store.together(id)))(read.cell));
   const chosen = new Set(writes.filter((write) => isWinners(write) && write.how === 'literal').map(({ ranAt }) => ranAt));
   const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
-  const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
+  const wasThere = (one: CellRead): boolean => !isOwnUnsaved(store, one), readBefore = newestOf(known.filter((one) => !one.fromWrite && wasThere(one)));
   if (!readBefore || known.some(({ at, stored }) => at >= overwritten.at || holds(overwritten.stored, stored))) return null;
 
   if (overwritten.stored === undefined) {
     if (overwritten.how !== 'computed') return null;
     // Close to each other their order says little: a locked read waits for the other COMMIT, but its answer may be recorded first. The value tells whether it saw the other write.
     const others = known.filter(({ stored }) => stored !== readBefore.stored);
-    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one)), ...others, ...readsOf(overwritten.requestId)]);
+    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one)), ...others, ...readsOf(overwritten.requestId)].filter(wasThere));
     if (overwritten.ranAt < readBefore.at + LATE && (before === undefined ? overwritten.ranAt <= readBefore.at : before !== readBefore.stored)) return null;
   }
   const wroteItBack = holds(winner.stored, readBefore.stored);

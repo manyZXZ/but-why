@@ -1,0 +1,17 @@
+{% extends "layout.html" %}{% block title %}Home{% endblock %}{% block body %}
+  <h1 id="name"></h1>
+  <p>Coins <strong id="coins"></strong></p>
+  <button data-post="buy">Buy</button> <button data-post="daily">Daily reward</button>
+  {% csrf_token %}
+  <script>
+    async function load() {
+      const user = await (await fetch('/api/me')).json();
+      document.getElementById('name').textContent = user.name;
+      document.getElementById('coins').textContent = user.coins;
+    }
+    for (const button of document.querySelectorAll('button')) button.addEventListener('click', async () => {
+      await fetch('/api/' + button.dataset.post, { method: 'POST', headers: { 'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value } });
+      await load();
+    });
+    load();
+  </script>{% endblock %}

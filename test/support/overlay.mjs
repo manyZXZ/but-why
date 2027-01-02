@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { MARK } from '../../dist/shared/page.js';
@@ -26,7 +27,7 @@ export async function startPage(body, answers = {}, headers = {}, head = '', fir
     response.setHeader('content-type', 'text/html; charset=utf-8')
       .end(`<!doctype html><html lang="en"><head>${first}<script src="/__but-why/overlay.js" data-request="page"></script><link rel="icon" href="data:,">${head}</head><body>${body}</body></html>`);
   }).listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
+  await once(server, 'listening');                           // throws if there is no port left
   return { url: `http://127.0.0.1:${server.address().port}`, asked, bodies: (name) => asked.filter((one) => one.name === name).map((one) => one.body),
     stop: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
 }

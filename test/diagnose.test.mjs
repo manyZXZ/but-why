@@ -181,6 +181,49 @@ test('the last write has an unknown value: stale only if the current value says 
   assert.equal(kinds(look(store, { by: 'open', now: '50' })), 'none');
 });
 
+test('a time that Python prints in its own way: an old one is stale, unless the page has taken over the new one, printed so too', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const [isPython, held, wanted] of [[true, [], 'stale'], [true, ['9:15:00'], 'none'], [true, ['8:15:00'], 'stale'], [false, ['9:15:00'], 'stale']]) {
+    const store = Object.assign(later(page(opens, '08:30:00'), opens, '09:15:00'), { isOfPython: () => isPython });
+    for (const now of ['09:15:00', undefined]) assert.equal(kinds(look(store, { by: 'open', cell: opens, text: '8:30:00', held, now })), wanted, `${isPython} ${held} ${now}`);
+  }
+});
+
+test('a number that the page shows rounded: an old one is stale, unless the page has taken over the new one, rounded so too', () => {
+  for (const [isPython, held, wanted] of [[true, [], 'stale'], [true, ['61.21'], 'none'], [true, [61.21], 'none'], [true, ['61.22'], 'stale'], [true, ['61'], 'stale'], [false, ['61.21'], 'stale']]) {
+    const store = Object.assign(later(page(price, 58.638), price, 61.214), { isOfPython: () => isPython });
+    for (const now of ['61.214', undefined]) assert.equal(kinds(look(store, { by: 'open', cell: price, text: '58.64', held, now })), wanted, `${isPython} ${held} ${now}`);
+  }
+});
+
+test('a time that the app has written as text, as Python prints it, is one too: the database keeps it with the zero', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const [value, stored, next, held, wanted] of [['6:30:00', '06:30:00', '07:30:00', ['7:30:00'], 'none'], ['6:30:00', '06:30:00', '07:30:00', [], 'stale'],
+    ['4:30:00.000400', '04:30:00', '07:30:00.000500', ['7:30:00.000500'], 'none'], ['4:30:00.000400', '04:30:00', '07:30:00.000500', ['7:30:00'], 'stale']]) {
+    const store = Object.assign(later(page(opens, value, { stored }), opens, next), { isOfPython: () => true });
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, held, now: next })), wanted, `${value} ${held}`);
+  }
+  const same = Object.assign(page(opens, '4:30:00.000400', { stored: '04:30:00' }), { isOfPython: () => true });
+  assert.equal(kinds(look(same, { by: 'open', cell: opens, now: '04:30:00.000400' })), 'none', 'the database still has it');
+});
+
+test('an empty length of time is printed like every time of midnight: where nothing says that it is this row, nothing that happened to it is a cause', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const [value, text, kind, confirmed, wanted] of [['00:00:00', '0:00:00', 'weak', false, 'none'], ['00:00:00', '0:00:00', 'weak', true, 'stale'], ['00:00:00', '0:00:00', 'strong', false, 'stale'],
+    ['08:30:00', '8:30:00', 'weak', false, 'stale'], ['0:00:00', '0:00:00', 'weak', false, 'stale']]) {
+    const store = Object.assign(later(page(opens, value), opens, '09:15:00'), { isOfPython: () => true });
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, text, kind, confirmed, origin: 'server', now: '09:15:00' })), wanted, `${value} ${kind} ${confirmed}`);
+  }
+});
+
+test('a text that looks like a time but has no zero in front is none: written with one it is another text', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const held of [[], ['8:30:00'], ['9:00:00']]) {
+    const store = Object.assign(later(page(opens, '8:30:00'), opens, held[0] === '9:00:00' ? '09:00:00' : '08:30:00'), { isOfPython: () => true });
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, held, now: held[0] === '9:00:00' ? '09:00:00' : '08:30:00' })), 'stale', `${held}`);
+  }
+});
+
 test('a number that the column rounds is no change', () => {
   const store = page(price, '26.99').send('sale', 'POST /api/sale').write('sale', price, 26.991);
   assert.equal(kinds(look(store, { by: 'open', cell: price, now: '26.99' })), 'none');

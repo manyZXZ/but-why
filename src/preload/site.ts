@@ -23,8 +23,8 @@ interface Spot { block: string; spot: string; texts: Texts }
 interface Mapped { file: string; line: number; column: number; source: string | null; own: Kept | null }
 
 export const projectRoot = realPath(process.env.BUT_WHY_ROOT ?? process.cwd());
-const ownFolder = new URL('.', import.meta.url).href;
-const ownPath = fileURLToPath(ownFolder);
+// The tool's own code in this process. Its questions can stand in the stack of a query too: SQLite calls a function of the app while the tool reads a column that is computed with it.
+const ownFolders = ['.', '../questions/'].map((folder) => new URL(folder, import.meta.url).href).flatMap((folder) => [folder, fileURLToPath(folder)]);
 
 // By path with "/", and by address for a module that Next.js replaced while it ran. Null: cannot be read.
 const kept = new Map<string, Kept | null>();
@@ -80,7 +80,7 @@ export function framesOf(sites = callSites()): Frame[] {
   return sites.flatMap((site) => {
     const file = site.getFileName() ?? site.getScriptNameOrSourceURL();
     const line = site.getLineNumber();
-    if (!file || !line || file.startsWith('node:') || file.startsWith(ownFolder) || file.startsWith(ownPath)) return [];
+    if (!file || !line || file.startsWith('node:') || ownFolders.some((folder) => file.startsWith(folder))) return [];
     return [{ file, line, column: site.getColumnNumber() ?? 1, script: site }];
   });
 }

@@ -1035,6 +1035,24 @@ test('a secret that a query read is hidden in the words of the page at any lengt
   }
 });
 
+test('a secret is also hidden as Python writes it: in JSON, as the repr of a text, and as bytes', async () => {
+  // As json.dumps and repr of Python 3.15 and 3.11 write them. Other tools write the digits of \u015e in capitals.
+  const hidden = [['Şifre-gizli', String.raw`{"visits": 641, "password": "\u015eifre-gizli"}`], ['Şifre-gizli', String.raw`{"password": "\u015Eifre-gizli"}`], ['kedi ş ürkek', String.raw`["kedi \u015f \u00fcrkek"]`], ['gül😀bahçe', String.raw`"g\u00fcl\ud83d\ude00bah\u00e7e"`],
+    ['gül😀bahçe', String.raw`"g\u00FCl\uD83D\uDE00bah\u00E7e"`], ['it\'s "ok" now', String.raw`ValueError: 'it\'s "ok" now'`], ['ş\'"\\bahçe', String.raw`ValueError: 'ş\'"\\bahçe'`], ['bah\uface', String.raw`"bah\uface"`], ['bah\uface', String.raw`"bah\uFACE"`], ['say "a\\b" twice', String.raw`ValueError: 'say "a\\b" twice'`], ['ab\u00a0cd\u200bef', String.raw`KeyError: 'ab\xa0cd\u200bef'`],
+    ['Şifre-gizli', String.raw`got b'\xc5\x9eifre-gizli'`], ['gül😀"\'bahçe', String.raw`got b'g\xc3\xbcl\xf0\x9f\x98\x80"\'bah\xc3\xa7e'`], ['8f02415cff27', String.raw`got b"\x8f\x02A\\\xff'"`]];
+  for (const [secret, text] of hidden) {
+    const w = people({ pin: secret }), { error } = (await visits(w, {}, { error: text })).now;
+    assert.ok(error.includes('•••') && !/gizli|kedi|rkek|bah|uface|now|twice|xa0cd|200bef|x8f|xff/i.test(error), `${secret} in ${text}: ${error}`);
+  }
+  // Bytes that are all letters have been found as a text before, and a number is no name for other letters.
+  for (const [secret, text] of [['414243', 'ABC of Ali'], ['12345678', '4Vx of Ali'], ['Şifre-gizli', 'u015e is the sign of S']]) assert.equal((await visits(people({ pin: secret }), {}, { error: text })).now.error, text);
+  // The row of a list that was read has it in its JSON.
+  const config = String.raw`{"visits": 641, "password": "\u015eifre-gizli", "theme": "dark"}`, w = world({ people: { id: 'int4!', visits: 'int4', config: 'text' } }).request('list', 'GET /api/people')
+    .sql('list', 'app.py:5', 'SELECT id, visits, config FROM people', [], { table: 'people', rows: [{ id: 1, visits: 20, config }] }).response('list');
+  const card = await w.card(shownAs(config, { evidence: [inAnswer('list', 'config', { id: 1, visits: 20, config })] }), ['list'], config);
+  assert.ok(!/ifre-gizli/.test(JSON.stringify(card)) && card.prompt.includes('"password": "•••", "theme": "dark"'), card.prompt);
+});
+
 test('a key or a password that stands beside the value is hidden everywhere, whatever its length', async () => {
   for (const [name, secret, text, safe] of [['password', 'hunter2', 'Password: hunter2', 'Password: •••'], ['pin', 4821, 'PIN 4821', 'PIN •••'], ['access_code', 'ABC-123', 'Code ABC-123', 'Code •••'], ['pin', 1, 'Floor 1', 'Floor 1']]) {
     const w = people({ pin: 'v1.aesgcm.9f8e7d6c5b4a' }), siblings = { id: 1, visits: 20, [name]: secret };
@@ -1581,10 +1599,40 @@ test('what a query takes out of a secret column has another name, or none', asyn
     ["select config->'smtp'->>'password' as p from users", 'p'], ["select config->>'password' from users", '?column?'], ['select recovery_codes[1] from users', 'recovery_codes'], ['select coalesce(nick, reset_token) as x, 1 as y from users', 'x'],
     ['select (select token from keys limit 1) AS t', 't'], ['select upper(api_key) from users', 'upper(api_key)']]) hides(await of(text, [name], [secret]), secret);
   hides(await of('select array_agg(token) as list from keys', ['list'], [{ omitted: true }]), secret);
+  // Two names that follow each other on a path are one, as when the whole JSON is read, and a name can have a space.
+  const paths = ["config ->> '$.security.answer'", "json_extract(config, '$.security.answer')", 'json_extract(config, "$.security.answer")', "config -> 'security' ->> 'answer'", "(config::jsonb -> 'security')::jsonb ->> 'answer'", "config -> 'card' -> 0 ->> 'number'", "config #>> '{security,answer}'",
+    "config #>> array['security', 'answer']", "jsonb_extract_path_text(config, 'security', 'answer')", "json_extract(config, '$.security') ->> 'answer'", "config['security']['answer']", "upper(config ->> '$.a.\"api key\"')", "config ->> 'api key'", "jsonb_path_query_first(config, 'strict $.security.answer') #>> '{}'"];
+  for (const path of paths) hides(await of(`select id, ${path} as x, nick from users`, ['id', 'x', 'nick'], [1, secret, 'Ada']), secret);
+  hides(await of("select config -> 'security' -> 'answer' as x from users", ['x'], [{ omitted: true }]), secret);
+  // A result that is JSON says itself what is in it.
+  for (const [text, value] of [["select config -> '$.auth' as x from users", `{"token":"${secret}","on":true}`], ["select json_extract(config, '$.security') as x from users", `{"answer":"${secret}"}`], ['select upper(config) as x from users', `{"PASSWORD": "${secret}"}`],
+    ["select json_extract(config, '$.services') as x from users", `[{"api_key": "${secret}"}]`], ['select x from (select config as x from users) u', `{"smtp":{"password":"${secret}"}}`]]) {
+    hides(await of(text, ['x'], [value]), secret);
+    hides(await of(text, ['x'], [value], value), secret);
+  }
+  // Of a CASE the results count, not what it asks.
+  for (const expression of ['case when score > 2000 then password else api_key end', "case when nick is null then 'none' else upper(password) end", "case kind when 'a' then nick when 'b' then (case when 1 = 1 then password end) end", "coalesce(case when a = 'the end' then config ->> '$.password' end, nick)"])
+    for (const name of ['x', 'case']) hides(await of(`select id, ${expression}${name === 'x' ? ' as x' : ''} from users`, ['id', name], [1, secret]), secret);
+  // Words in a text count nothing, and of a list each part is judged alone.
+  for (const expression of ["'it is, ' || password", "'https://x/?count=1,' || token", "password || ', is it'", "'there is ' || password", "concat('length, count', password)"]) hides(await of(`select id, ${expression} as x from users`, ['id', 'x'], [1, secret]), secret);
+  hides(await of('select id, "it is, " || password as x from users', ['id', 'x'], [1, secret]), secret);
+  for (const list of ['array[length(name)::text, password]', 'array[password, length(name)::text]', "array['count, is ' || password, length(name)::text]", 'array[tags[1], count(*)::text, password]', "case when a then array['a, b', length(name)::text, password] end",
+    // JSON that is only asked for a part of the list makes no JSON of it.
+    'array[jsonb_typeof(config), reset_token]', "array[json_extract_path_text(config, 'theme'), password]", 'tags || array[jsonb_typeof(config), password]', 'case when a then null else array[jsonb_typeof(config[1]), password] end',
+    'array[(array[(array[name, length(name)::text])[1], jsonb_typeof(config)])[1], password]', "array[name, exists(select 1) || config #>> '{smtp,password}']", "array[(array[password, name])[1] || (name is null), '[']", "array[']', jsonb_typeof(config), password]"]) hides(await of(`select id, ${list} as x from users`, ['id', 'x'], [1, { omitted: true }]), secret);
+  for (const list of ['array[length(password)::text, name]', "array[length(config ->> 'api-key')::text, name]", 'array[name, (password is null)::text]', 'count(array[name, password])']) assert.match((await of(`select id, ${list} as x from users`, ['id', 'x'], [1, { omitted: true }])).prompt, /^Value on screen: K7P2-QX9M /m, list);
+  // Each CASE goes to its own end, and one with a name is another column.
+  for (const text of ['select case when a then nick end, case when b then (case when c then nick end) when d then password end from users', 'select case when "end" > now() then password end from users', "select /* it's */ case when a = 'b' then password end from users"])
+    hides(await of(text, ['case'], [secret]), secret);
+  for (const text of ['select case when a then nick end, u.password, case when b then c end from users u', 'select case when a then nick end, case when b then password end as p from users', "select case when a = 'case' then (case when b then nick end) end, password as end from users"])
+    assert.match((await of(text, ['case'], [secret])).prompt, /^Value on screen: K7P2-QX9M /m, text);
   // These are no secrets.
   for (const [text, name] of [['select password, upper(nick) as x from users', 'x'], ['select upper(nick) as x, token as t from users', 'x'], ["select case when token is null then 'a' else 'K7P2-QX9M' end as x from users", 'x'],
-    ['select nick || tag as x from users where token = 1', 'x']]) assert.match((await of(text, [name], [secret])).prompt, /^Value on screen: K7P2-QX9M /m, text);
-  assert.match((await of('select json_agg(json_build_array(id, token)) as data from users', ['data'], [{ omitted: true }])).prompt, /^Value on screen: K7P2-QX9M /m, 'Drizzle tells the names in another event');
+    ['select nick || tag as x from users where token = 1', 'x'], ["select case when password is null then 'no password' else 'password set' end as x from users", 'x'], ["select case when case when a then password end = 'x' then nick end as x from users", 'x'], ["select case token when 'x' then nick else case when api_key = 'a' then tag end end as x from users", 'x'],
+    ["select case when count(token) > 1 then nick end as x from users", 'x'], ["select case when nick = 'a' then nick end from users where password = 'b'", 'case'], ["select config ->> '$.security.level' as x from users", 'x'], ["select config -> 'security' ->> 'level' as x, other ->> 'answer' as y from users", 'x'], ["select concat(config ->> 'security', config ->> 'answer') as x from users", 'x'],
+    ["select config ->> '$.file.key' as x from users", 'x'], ["select concat(nick, 'security', 'answer') as x from users", 'x'], ["select concat(nick, 'your security answer') as x from users", 'x']]) assert.match((await of(text, [name], [secret])).prompt, /^Value on screen: K7P2-QX9M /m, text);
+  for (const text of ["select config -> 'key' as x from users", "select concat('${key}', nick) as x from users", "select config -> '$.look' as x from users"]) assert.match((await of(text, ['x'], [`{"theme":"${secret}"}`])).prompt, /^Value on screen: K7P2-QX9M /m, text);
+  for (const made of ['json_agg(json_build_array(id, token))', 'json_agg(array[id::text, token])']) assert.match((await of(`select ${made} as data from users`, ['data'], [{ omitted: true }])).prompt, /^Value on screen: K7P2-QX9M /m, 'Drizzle tells the names in another event');
 });
 
 // ---- The pages of fixtures/scenarios, as data: what their requests do, and what the page shows

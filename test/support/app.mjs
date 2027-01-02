@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -37,7 +38,7 @@ export async function startReceiver(events = []) {
       response.end();
     });
   }).listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
+  await once(server, 'listening');                           // throws if there is no port left
   return { events, url: `http://127.0.0.1:${server.address().port}`, token,
     stop: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
 }
@@ -90,7 +91,7 @@ export async function startApp(command, { cwd = process.cwd(), env = {}, port } 
   };
   try {
     await until(async () => {
-      if (child.exitCode !== null) throw new Error(`The app ended with ${child.exitCode}`);
+      if (hasEnded(child)) throw new Error(`The app ended with ${child.exitCode ?? child.signalCode}`);
       return answers();
     }, 'the app', allowed(60_000));
   } catch (error) {
@@ -103,15 +104,17 @@ export async function startApp(command, { cwd = process.cwd(), env = {}, port } 
     if (!line) throw new Error(`No "// ${mark}" in ${file}`);
     return { file, line };
   };
+  /** The error for a request that got no answer: with the state of the app, and with all that it wrote. */
+  const noAnswer = async (request, error) => {
+    await until(() => hasEnded(child), 'its end', 500).catch(() => {});                  // an app that has fallen is heard of a moment later
+    const { exitCode, signalCode } = child, state = hasEnded(child) ? `has ended with ${exitCode ?? signalCode}` : 'still runs';
+    return new Error(`${request} got no answer (${error.cause?.code ?? error.message}). The app ${state} and wrote:\n${output.join('')}`, { cause: error });
+  };
   return {
-    url, events: receiver.events, output, site,
+    url, events: receiver.events, output, site, noAnswer,
     lineOf: (name) => site(entry, name).line,
     async get(address, options) {
-      const response = await fetch(url + address, options).catch(async (error) => {
-        await until(() => hasEnded(child), 'its end', 500).catch(() => {});              // an app that has fallen is heard of a moment later
-        const { exitCode, signalCode } = child, state = hasEnded(child) ? `has ended with ${exitCode ?? signalCode}` : 'still runs';
-        throw new Error(`${address} got no answer (${error.cause?.code ?? error.message}). The app ${state} and wrote:\n${output.join('')}`, { cause: error });
-      });
+      const response = await fetch(url + address, options).catch(async (error) => { throw await noAnswer(address, error); });
       return { id: new URL(address, 'http://a').searchParams.get('id'), requestId: response.headers.get('x-but-why-request'),
         status: response.status, body: await response.text() };
     },

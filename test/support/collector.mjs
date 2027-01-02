@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import http from 'node:http';
 import { giveProof } from '../../dist/shared/proof.js';
 import { knowsToken, until } from './app.mjs';
@@ -32,6 +33,7 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
         it.done.push(`answer ${content.id}`);
         return response.end();
       }
+      if (!Array.isArray(content)) throw new Error(`The collector of the tests takes events and answers, not ${request.method} ${request.url} ${body}`);
       it.headers = request.headers;
       it.atOnce = Math.max(it.atOnce, ++open);
       setTimeout(() => {
@@ -45,7 +47,7 @@ export async function startCollector(t, { host = '127.0.0.1', delay = 0, silent 
       }, delay);
     });
   }).listen(0, host);
-  await new Promise((resolve) => server.once('listening', resolve));
+  await once(server, 'listening');                           // throws if there is no port left
   it.stop = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
   t.after(it.stop);
   it.ask = async (command) => {

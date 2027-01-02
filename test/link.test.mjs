@@ -250,6 +250,15 @@ test('the collector reads values and asks for the catalog', async (t) => {
   assert.equal((await app.ended).err, '');
 });
 
+test('SQL from the collector is for a process of another language that has a database under the same name: this one says nothing', async (t) => {
+  const collector = await startCollector(t);
+  run(t, collector, `${listening} await word();`);
+  const [stream] = await until(() => collector.streams.length && collector.streams, 'the open request');
+  stream.write(`${JSON.stringify({ id: '1', do: 'ask', db: 'a', sql: 'select 1', params: [], keep: 0 })}\n${JSON.stringify({ id: '2', do: 'catalog', db: 'a' })}\n`);
+  await until(() => collector.answers.some(({ id }) => id === '2'), 'the answer to the next question');
+  assert.deepEqual(collector.answers, [{ id: '2', done: true }]);
+});
+
 test('delivered: what was sent before it has arrived, also what was on its way', async (t) => {
   const collector = await startCollector(t, { delay: 100 });
   const app = run(t, collector, `send(event(0)); await new Promise((resolve) => { setTimeout(resolve, 50); });

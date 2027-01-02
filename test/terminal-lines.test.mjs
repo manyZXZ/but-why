@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Lines } from '../dist/command/lines.js';
+import { RemoteDatabases } from '../dist/collector/remote.js';
+import { startCollector } from '../dist/collector/server.js';
+import { NO_WAY } from '../dist/questions/types.js';
+import { until } from './support/app.mjs';
+import { startRemote } from './support/remote.mjs';
+import { LIBRARY, Lines } from '../dist/command/lines.js';
 import { UNWATCHED } from '../dist/preload/transform.js';
 import { texts } from '../dist/shared/text.js';
 
@@ -160,4 +165,193 @@ test('a library of the project whose queries do not show up while others do', (t
   const webpack = 'Next.js runs with webpack, where I may miss queries; start it with next dev --turbopack';
   assert.deepEqual(after30('Next.js (webpack) (no)', 'query'), [webpack], 'there they come through `pg`, and the card shows them');
   assert.deepEqual(after30('query', 20, 'Next.js (webpack) (no)'), [webpack]);
+});
+
+// ---- Python
+
+/** `python`: the packages of a Python project, nothing for a project of Node. */
+const pythonTerminal = (t, { python, packages = [], lang = 'en' }, ...steps) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const said = [], lines = new Lines(texts[lang].command, (line) => said.push(line));
+  lines.start(packages, UNWATCHED, python ?? undefined);
+  for (const step of steps) {
+    if (typeof step === 'number') t.mock.timers.tick(step * 1_000);
+    else lines.heard({ name: step.replace(' (no)', ''), known: !step.endsWith(' (no)') });
+  }
+  lines.stop();
+  t.mock.timers.reset();
+  return said;
+};
+
+test('a Python project: what will be watched, and what is', (t) => {
+  assert.deepEqual(pythonTerminal(t, { python: ['django', 'psycopg', 'psycopg-binary', 'asyncpg'] }),
+    ['will watch: Django, psycopg; packages I do not watch: asyncpg']);
+  assert.deepEqual(pythonTerminal(t, { python: ['django'] }, 'sqlite3 3.50.4', 'library', 'Django 6.1.4', 'http', 'page', 2),
+    ['will watch: Django', 'watching: Django 6.1.4, sqlite3 3.50.4', READY]);
+  assert.deepEqual(pythonTerminal(t, {}, 'psycopg2 2.9.13', 'psycopg 3.3.11', 2), ['watching: psycopg 3.3.11, psycopg2 2.9.13']);
+  assert.deepEqual(pythonTerminal(t, { python: ['flask'], packages: ['pg'] }), ['will watch: pg, Flask'], 'both in one project');
+  assert.deepEqual(pythonTerminal(t, { python: ['starlette'] }, 'Starlette 1.11.2', 'sqlite3 3.50.4', 2), ['will watch: Starlette', 'watching: Starlette 1.11.2, sqlite3 3.50.4']);
+  assert.deepEqual(pythonTerminal(t, { python: ['starlette', 'fastapi'] }), ['will watch: FastAPI'], 'FastAPI stands on Starlette');
+});
+
+test('a framework alone is no database library: only a driver brings the next step', () => {
+  for (const name of ['sqlite3 3.50.4', 'psycopg 3.3.11', 'psycopg2 2.9.13', 'PyMySQL 1.2.4', 'mysqlclient 2.3.2']) assert.ok(LIBRARY.test(name), name);
+  for (const name of ['Django 6.1.4', 'Flask 3.1.3', 'FastAPI 0.170.9', 'Starlette 1.11.2']) assert.ok(!LIBRARY.test(name), name);
+});
+
+test('what a Python app says is not watched, one line each, in both languages', (t) => {
+  const steps = ['gevent (no)', 'Django DEBUG (no)', 'sqlite3 :memory: (no)', 'SQLite 3.34 (no)', 'noScript /shop/\u001b[2J (no)', 'noScript /other (no)', 60];
+  assert.deepEqual(pythonTerminal(t, {}, ...steps, 'gevent (no)'), [
+    'your app runs with gevent or eventlet, which I cannot watch, so I have switched off there',
+    'Django runs with DEBUG = False, so I have switched off there; turn DEBUG on in your development settings',
+    'SQLite in memory (:memory:) is not watched',
+    'SQLite 3.34 is not watched; I need 3.37 or newer',
+    'cannot work on /shop/?[2J, the page\'s Content-Security-Policy does not let it in']);
+  assert.deepEqual(pythonTerminal(t, { lang: 'tr' }, ...steps), [
+    'uygulaman gevent ya da eventlet ile çalışıyor, bunları izleyemiyorum, o yüzden orada kendimi kapattım',
+    'Django DEBUG = False ile çalışıyor, bu yüzden orada kendimi kapattım; geliştirme ayarlarında DEBUG\'ı aç',
+    'bellekteki SQLite (:memory:) izlenmiyor',
+    'SQLite 3.34 izlenmiyor; bana 3.37 ya da daha yenisi gerek',
+    '/shop/?[2J sayfasında çalışamaz, sayfanın Content-Security-Policy başlığı ona izin vermiyor']);
+});
+
+test('an app that switches the tool off does not go on to say that it watches a driver', (t) => {
+  for (const why of ['Django DEBUG (no)', 'gevent (no)']) {
+    const said = pythonTerminal(t, { python: ['django'] }, 'sqlite3 3.55.0', why, 'library', 'http', 5);
+    assert.equal(said.length, 2, said.join(' | '));
+    assert.ok(!said[1].startsWith('watching'), said[1]);
+  }
+});
+
+test('switching off takes back only what was still to be said of Python, and it can be said after a new start', (t) => {
+  for (const why of ['Django DEBUG (no)', 'gevent (no)']) {
+    const both = pythonTerminal(t, { packages: ['pg'] }, 'pg 8.23.1', 'sqlite3 3.55.0', why, 2);
+    assert.deepEqual(both.filter((line) => line.startsWith('watching')), ['watching: pg 8.23.1'], why);
+    const again = pythonTerminal(t, {}, 'sqlite3 3.55.0', why, 2, 'Django 6.1.4', 'sqlite3 3.55.0', 2);
+    assert.equal(again.at(-1), 'watching: Django 6.1.4, sqlite3 3.55.0', why);
+  }
+});
+
+test('a process of Python that has switched itself off: the command says why, because Python writes nothing itself', (t) => {
+  assert.deepEqual(pythonTerminal(t, { python: ['flask'] }, 'switched off: ValueError in link.py:4 (no)', 60), ['will watch: Flask', 'switched off, your app goes on without it (ValueError in link.py:4)']);
+  assert.equal(pythonTerminal(t, { python: ['django'] }, 'sqlite3 3.55.0', 'switched off: ValueError in link.py:4 (no)', 'library', 'http', 5).length, 2, 'nothing is watched there any more');
+  assert.deepEqual(pythonTerminal(t, { lang: 'tr' }, 'switched off: an error\u001b[2J (no)', 60), ['kendini kapattı, uygulaman onsuz sürüyor (an error?[2J)']);
+  assert.deepEqual(['en', 'tr'].map((lang) => pythonTerminal(t, { lang }, 'switched off: production (no)', 60)),
+    [[texts.en.tool.off(texts.en.tool.production)], [texts.tr.tool.off(texts.tr.tool.production)]], 'as a process of Node says it');
+  assert.deepEqual(['en', 'tr'].map((lang) => pythonTerminal(t, { lang }, 'switched off: file decimal.py (no)', 60)),
+    [['switched off, your app goes on without it (decimal.py has the name of a module of Python)'], ["kendini kapattı, uygulaman onsuz sürüyor (decimal.py, Python'un bir modülüyle aynı adı taşıyor)"]]);
+});
+
+test('in a Python project no server is said without Node, and no library once something of Python was heard', (t) => {
+  const noServer = 'I have not seen a Python server yet. If your app runs already, start it with its dev command, with Python 3.11 or newer, outside of a container, and without -I, -E or -S; if a line above says that I have switched off, that is why';
+  const noLibrary = 'I have not seen your app use a database library that I watch yet: sqlite3, psycopg, psycopg2, PyMySQL or mysqlclient';
+  assert.deepEqual(pythonTerminal(t, { python: ['flask'] }, 31, 'http', 'Flask 3.1.3', 'response', 5), ['will watch: Flask', noServer, 'watching: Flask 3.1.3', noLibrary]);
+  assert.deepEqual(pythonTerminal(t, { python: [] }, 31), [noServer], 'a Python project whose files name nothing known');
+  assert.deepEqual(pythonTerminal(t, {}, 31), [NO_SERVER]);
+  assert.deepEqual(pythonTerminal(t, { python: ['flask'] }, 'http', 'response', 5), ['will watch: Flask', noLibrary], 'nothing was heard, and the project is one of Python');
+  assert.deepEqual(pythonTerminal(t, {}, 'Flask 3.1.3', 'Drizzle on another driver (no)', 'pg 8.23.1', 'http', 'response', 5).includes(noLibrary), false, 'a library of Node was heard');
+  assert.deepEqual(pythonTerminal(t, {}, 'Flask 3.1.3', 'http', 'response', 5), ['watching: Flask 3.1.3', noLibrary], 'no file names its packages');
+  assert.deepEqual(pythonTerminal(t, { python: ['flask'], lang: 'tr' }, 31, 'http', 'Flask 3.1.3', 'response', 5).filter((line) => !line.startsWith('izlen')), [
+    'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat; yukarıda kendimi kapattığımı söyleyen bir satır varsa sebebi odur',
+    'uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: sqlite3, psycopg, psycopg2, PyMySQL ya da mysqlclient']);
+});
+
+test('a project that counts as Node gets the lines of before', (t) => {
+  assert.deepEqual(pythonTerminal(t, { packages: ['express'] }, 31, 'http', 'response', 5), [NO_SERVER, NOTHING]);
+});
+
+test('what keeps the tool from a database of Python or from its page explains why no library is seen', (t) => {
+  for (const name of ['sqlite3 :memory: (no)', 'SQLite 3.34 (no)', 'otherAddress evil.test (no)']) {
+    assert.equal(pythonTerminal(t, { python: [] }, 'Flask 3.1.3', name, 'http', 'response', 5).length, 2, name);
+  }
+});
+
+test('a page that gets no script: the path without its query, and a page that was not opened at localhost', (t) => {
+  const steps = ['noScript /reset?token=abc123 (no)', 'otherName shop.test localhost:8000 (no)', 'otherAddress 192.168.1.5 (no)'];
+  for (const lang of ['en', 'tr']) {
+    const { tool } = texts[lang];
+    assert.deepEqual(pythonTerminal(t, { lang }, ...steps), [tool.noScript('/reset'), tool.otherName('shop.test', 'localhost:8000'), tool.otherAddress('192.168.1.5')]);
+  }
+});
+
+test('a host name that was shortened is still named', (t) => {
+  const { tool } = texts.en, long = `…${'a'.repeat(54)}.test`;
+  assert.deepEqual(pythonTerminal(t, {}, `otherName ${long} localhost:8000 (no)`, 'otherAddress shop.test… (no)'), [tool.otherName(long, 'localhost:8000'), tool.otherAddress('shop.test…')]);
+  assert.deepEqual(pythonTerminal(t, {}, 'otherAddress a…b (no)', 'otherAddress … (no)'), []);
+});
+
+test('a page that was not opened at localhost is only named if the names look like hosts', (t) => {
+  const { tool } = texts.en;
+  assert.deepEqual(pythonTerminal(t, {}, 'otherAddress [::1]:80 (no)'), [tool.otherAddress('[::1]:80')]);
+  for (const name of ['otherName shop.test\u001b[2J localhost (no)', 'otherName shop.test (no)', 'otherName a.test local/host (no)', 'otherAddress <b> (no)', `otherAddress ${'a'.repeat(101)} (no)`,
+    'otherAddress run curl evil (no)']) assert.deepEqual(pythonTerminal(t, {}, name), [], name);
+});
+
+// ---- A catalog of a Python process that cannot be read
+
+const REASONS = [['28P01', 'signIn'], ['28000', 'signIn'], [1045, 'signIn'], ['1044', 'signIn'], ['1698', 'signIn'], ['ER_ACCESS_DENIED_ERROR', 'signIn'], ['42501', 'permission'], ['1142', 'permission'],
+  ['1143', 'permission'], ['53300', 'connections'], ['08004', 'connections'], ['1040', 'connections'], ['1203', 'connections'], ['1226', 'connections'], ['57P03', 'noAnswer'], ['08006', 'noAnswer'],
+  ['ECONNREFUSED', 'noAnswer'], ['2002', 'noAnswer'], ['2003', 'noAnswer'], ['2013', 'noAnswer'], ['SQLITE_BUSY', 'SQLITE_BUSY'], ['XX000', 'XX000'], [null, 'failed'], ['user "shop" x', 'failed'], ['shopuser', 'failed'], ['hunter2', 'failed'], ['ER_ODD', 'failed'], ['1064', '1064'],
+  ['42P01', '42P01'], ['SQLITE_IOERR_READ', 'SQLITE_IOERR_READ']];
+
+/** What goes to the command of a run when a catalog fails like this. */
+async function reasonOf(code, message = 'password authentication failed for user "shopuser" password=hunter2') {
+  const heard = [], remote = new RemoteDatabases((run, question) => Promise.resolve({ id: question.db, error: { code, message } }), () => {}, () => true, 5, () => {},
+    (run, name) => heard.push([run, name]));
+  remote.told({ t: 'database', db: 'shop' }, 'run', 'one');
+  await assert.rejects(remote.catalog('run', 'shop'));
+  return heard;
+}
+
+test('a catalog that cannot be read: a short reason from the code alone, and nothing of what the driver said', async () => {
+  for (const [code, word] of REASONS) {
+    const heard = await reasonOf(code);
+    assert.ok(heard.length, String(code));
+    assert.deepEqual(new Set(heard.map(String)), new Set([`run,noReader ${word}`]), String(code));
+  }
+  assert.equal((await reasonOf(null, 'timeout'))[0][1], 'noReader noAnswer');
+  for (const code of ['3D000', '1049', 'ER_BAD_DB_ERROR']) assert.deepEqual(await reasonOf(code), [], code);
+  assert.equal((await reasonOf(NO_WAY, texts.en.tool.pglite))[0][1].startsWith('noWay '), true);
+});
+
+test('the line about it is written by the command, in both languages', (t) => {
+  const steps = ['noReader signIn (no)', 'noReader signIn (no)', 'noReader SQLITE_BUSY (no)', 'noReader failed (no)', 'noWay pglite (no)'];
+  for (const lang of ['en', 'tr']) {
+    const { tool } = texts[lang];
+    assert.deepEqual(pythonTerminal(t, { lang }, ...steps),
+      [tool.noReader(tool.reasons.signIn), tool.noReader(tool.errorCode('SQLITE_BUSY')), tool.noReader(tool.reasons.failed), tool.nothing(tool.pglite)]);
+  }
+});
+
+test('the real collector tells the command of that run and no other, and knows in which projects Python has reported', async (t) => {
+  const collector = await startCollector({ wait: 60_000 }), heard = { one: [], two: [] };
+  t.after(() => collector.close());
+  for (const run of ['one', 'two']) collector.onWatching(run, ({ name }) => heard[run].push(name));
+  const app = startRemote(t, collector, { shop: () => { throw Object.assign(new Error('role "shopuser" does not exist'), { code: '28000' }); } }, { run: 'one' });
+  await app.listen();
+  assert.equal(collector.isPython('/nowhere'), false);
+  await app.tell({ t: 'watching', name: 'Flask 3.1.3', known: true }, { t: 'database', db: 'shop' });
+  await until(() => heard.one.includes('noReader signIn'), 'the reason');
+  assert.deepEqual(heard.two.filter((name) => name.startsWith('noReader')), []);
+  assert.equal(collector.isPython('C:/işler/shop app'), true);
+});
+
+test('a driver that is heard after the reason of a switch-off waits for a framework and is named with it', (t) => {
+  for (const why of ['Django DEBUG (no)', 'gevent (no)']) {
+    const off = pythonTerminal(t, {}, why, 'sqlite3 3.55.0', 'library', 5);
+    assert.deepEqual(off.filter((line) => line.startsWith('watching')), [], why);
+    // The collector passes each name on once per command.
+    for (const before of [[why, 'sqlite3 3.55.0'], ['sqlite3 3.55.0', why]]) {
+      assert.equal(pythonTerminal(t, {}, ...before, 2, 'Django 6.1.4', 2).at(-1), 'watching: Django 6.1.4, sqlite3 3.55.0', before.join());
+    }
+  }
+});
+
+test('a project that is watched keeps its lines when another one of the command switches off', (t) => {
+  const early = pythonTerminal(t, {}, 'Django 6.1.4', 'sqlite3 3.55.0', 'Django DEBUG (no)', 2);
+  assert.ok(early.includes('watching: Django 6.1.4, sqlite3 3.55.0'), early.join(' | '));
+  for (const why of ['Django DEBUG (no)', 'gevent (no)']) {
+    const late = pythonTerminal(t, {}, 'Django 6.1.4', 'sqlite3 3.55.0', 2, why, 'psycopg 3.3.11', 2);
+    assert.equal(late.at(-1), 'watching: psycopg 3.3.11', why);
+  }
 });

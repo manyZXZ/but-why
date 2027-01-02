@@ -310,7 +310,7 @@ async function commands(to: Target, take: (command: Command) => Promise<void>): 
 
 async function obey(to: Target, command: Command, answers: Answers): Promise<void> {
   const { id, db } = command;
-  if (!answers.knows(db)) return;                            // another process does
+  if (command.do === 'ask' || !answers.knows(db)) return;    // another process does
   const ask = async (): Promise<Omit<Answer, 'id'>> => {
     if (command.do === 'read') {
       const value = await answers.read(command.cell, db);

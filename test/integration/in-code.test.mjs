@@ -77,7 +77,7 @@ describe('values in the code', { concurrency: 3 }, () => {
       assert.equal(twin.prompt, ['Value on screen: 1.499 TL (page /, next to "Dev")', 'Source: written by hand, it did not come from the database', 'Place: index.html:9', 'In the code: <span class="price">1.499 TL</span>',
         'The same number is also here, but this is not what was clicked: index.html:8, a.js:1', 'Task: This is the only place to change. If the user did not say what it should be, ask. Do not touch unrelated code.'].join('\n'));
       const total = await ask(page, page.locator('#total'));
-      assert.deepEqual([total.Source, total['Shown by'], total.Place], ['may be computed, this number is not in the code', 'a.js:1', undefined]);
+      assert.deepEqual([total.Source, total['Shown by'], total.Place], ['may be computed, this value is not in the code', 'a.js:1', undefined]);
       assert.deepEqual(said, []);
       return;
     }
@@ -98,7 +98,7 @@ describe('values in the code', { concurrency: 3 }, () => {
       assert.match(plan.prompt, /First confirm in the code/);
     }
     const total = await ask(page, page.locator('strong'));
-    assert.deepEqual([total.Source, total['Shown by'], total.Place], ['may be computed, this number is not in the code', sum, undefined]);
+    assert.deepEqual([total.Source, total['Shown by'], total.Place], ['may be computed, this value is not in the code', sum, undefined]);
     assert.deepEqual(total.boxes, ['I did not see the calculation itselfLook at the code that makes the value of total.']);
     assert.deepEqual(said, []);
   });

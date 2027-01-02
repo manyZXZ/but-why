@@ -8,7 +8,9 @@ $calls = '
 [DllImport("kernel32.dll")] public static extern bool FreeConsole();
 [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint process);
 [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
-[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint name, uint group);'
+[DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint name, uint group);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool WriteConsole(IntPtr console, string text, uint length, out uint written, IntPtr reserved);'
 foreach ($try in 1..5) {   # it writes a library first, and a virus scanner can take that away for a moment
   try { $console = Add-Type -PassThru -Name Console -Namespace ButWhy -MemberDefinition $calls -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 }
 }
@@ -32,5 +34,18 @@ export async function pressCtrlC(child) {
 if (-not $console::AttachConsole(${child.pid})) { exit 1 }
 $console::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null
 if (-not $console::GenerateConsoleCtrlEvent(0, 0)) { exit 1 }`);
+  await promisify(execFile)(program, args, { windowsHide: true });
+}
+
+/**
+ * Writes a space on that terminal. Windows hands on the Ctrl+C that a program sends to one of its own processes, as `uvicorn --reload` does to start
+ * again, only when something uses the console. uvicorn writes there itself for that reason, but here its output goes to the test.
+ */
+export async function touch(child) {
+  if (!windows) return;
+  const [program, args] = powershell(`$console::FreeConsole() | Out-Null
+if (-not $console::AttachConsole(${child.pid})) { exit 1 }
+$written = 0
+if (-not $console::WriteConsole($console::CreateFile('CONOUT$', 3221225472, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero), ' ', 1, [ref]$written, [IntPtr]::Zero)) { exit 1 }`);
   await promisify(execFile)(program, args, { windowsHide: true });
 }

@@ -117,7 +117,7 @@ async function card(sources: Sources, page: Page, { shown, label, page: address,
   const chosen = source.kind === 'candidates' ? source.reads.find(({ no }) => no !== undefined && no === choice) : undefined;
   const hint = source.kind === 'missing' || source.kind === 'computed' ? codeHintOf(code) : null;
   const near = orNull(label)?.slice(0, LABEL) ?? null, at = orNull(address)?.slice(0, ADDRESS) ?? '/';
-  const inCode = hint && await findInCode(hint, text, near, at, projects).catch(() => null);
+  const inCode = hint && await findInCode(hint, text, near, at, projects, (root) => sources.isPython?.(root) ?? false).catch(() => null);
   const asked: { look?: Look } = {};
   const readNow: Sources['readNow'] = async (cell) => {
     if (!isInPage(cell.db)) return sources.readNow(cell);

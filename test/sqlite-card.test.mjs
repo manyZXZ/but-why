@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { after, before, describe, test } from 'node:test';
 import { startCollector } from '../dist/collector/server.js';
 import { startApp, until } from './support/app.mjs';
@@ -16,8 +17,8 @@ after(() => rm(folder, { recursive: true, force: true, maxRetries: 5 }));
 async function start(t, library, isInMemory = false) {
   const collector = await startCollector();
   t.after(() => collector.close());
-  const app = await startApp([process.execPath, file], { env: { BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, LIBRARY: library,
-    DATABASE_FILE: isInMemory ? ':memory:' : path.join(folder, `${++count}.db`) } });
+  const databaseFile = isInMemory ? ':memory:' : path.join(folder, `${++count}.db`);
+  const app = await startApp([process.execPath, file], { env: { BUT_WHY_URL: collector.url, BUT_WHY_TOKEN: collector.token, LIBRARY: library, DATABASE_FILE: databaseFile } });
   t.after(() => app.stop());
   const send = async (line) => {
     const [method, address] = line.split(' '), response = await fetch(app.url + address, { method });
@@ -41,7 +42,9 @@ async function start(t, library, isInMemory = false) {
       return found?.request.id === sent.requestId && found.request.status !== null ? found : null;
     }, `the card of ${line}`) };
   };
-  return { ...app, send, card, click, at: (name) => ({ file, line: app.lineOf(`${library} ${name}`) }) };
+  /** Another program changes the database, and the tool sees nothing of it. */
+  const change = (text) => { const own = new Database(databaseFile); own.exec(text); own.close(); };
+  return { ...app, send, card, click, change, at: (name) => ({ file, line: app.lineOf(`${library} ${name}`) }) };
 }
 
 for (const library of ['plain', 'drizzle']) describe(library, { concurrency: true }, () => {
@@ -79,6 +82,19 @@ for (const library of ['plain', 'drizzle']) describe(library, { concurrency: tru
     assert.ok(writes.length + later.length <= 1);
   });
 
+  test('a value of a transaction that was taken back: of the record the card says what it says without it, until somebody changes it', async (t) => {
+    const { send, card, change } = await start(t, library), trial = await send('POST /trial'), nowIn = ({ prompt }) => prompt.split('\n').find((line) => line.startsWith('Current value: '));
+    assert.equal(trial.body.coins, 20);
+    const first = await card(trial, 'coins', [trial.requestId]);
+    assert.deepEqual([first.read.stored, first.now, first.diagnoses], ['20', { stored: '50' }, []], first.prompt);
+    const me = await send('GET /me'), plain = await card(me, 'coins', [me.requestId]);
+    assert.deepEqual([me.body.coins, nowIn(first)], [50, nowIn(plain)]);
+    assert.doesNotMatch(first.prompt, /I did not see this change/);
+    change("update users set coins = 7 where id = 'u1'");
+    const second = await card(trial, 'coins', [trial.requestId]);
+    assert.equal(nowIn(second), 'Current value: 7. I did not see this change.');
+  });
+
   test('an action that saved nothing: no row, a rule of the database, a transaction that was taken back', async (t) => {
     const { click, send, at } = await start(t, library);
     await send('GET /me');
@@ -92,6 +108,28 @@ for (const library of ['plain', 'drizzle']) describe(library, { concurrency: tru
     assert.match(email[2], /UNIQUE constraint failed: users\.email/);
     assert.ok(email[2].includes(`${file}:${at('email').line}`), email[2]);
   });
+});
+
+for (const [address, coins, causes] of [['/saw', 171, []], ['/tried', 51, [['lost-update', 50]]]]) {
+  test(`what a request reads in a transaction that it takes back is known to it: ${address}`, async (t) => {
+    const { send, click, card } = await start(t, 'plain'), slow = click(`POST ${address}`);
+    await send('GET /has-read');
+    await click('POST /other');
+    await new Promise((resolve) => setTimeout(resolve, 600));                // two writes at about the same time have no order for the tool
+    await send('POST /paid');
+    await slow;
+    const me = await send('GET /me'), { diagnoses, prompt } = await card(me, 'coins', [me.requestId]);
+    assert.equal(me.body.coins, coins);
+    assert.deepEqual(diagnoses.map(({ kind, readBefore }) => [kind, readBefore?.value]), causes, prompt);
+  });
+}
+
+test('a change from outside is told of, also if only the transaction that was taken back had read the record before', async (t) => {
+  const { send, card, change } = await start(t, 'plain'), edit = await send('POST /edit');
+  change("update users set coins = 7 where id = 'u1'");
+  const { read, prompt } = await card(edit, 'coins', [edit.requestId]);
+  assert.equal(read.stored, '20');
+  assert.ok(prompt.includes('Current value: 7. I did not see this change.'), prompt);
 });
 
 test('Drizzle: a boolean and a date stand on the card as the page shows them', async (t) => {

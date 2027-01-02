@@ -9,7 +9,9 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import { startCollector } from '../dist/collector/server.js';
+import { cardPrompt, cardView } from '../dist/shared/sentences.js';
 import { DRIVERS } from '../dist/preload/transform.js';
 import { stopTree, until } from './support/app.mjs';
 import { allowed } from './support/speed.mjs';
@@ -155,6 +157,52 @@ test('events are in the history once they are answered, with the run and the roo
   assert.deepEqual(collector.store.writes(cell()).map(({ stored }) => stored), ['20']);
   assert.equal(collector.store.request('r1').run, 'run-1');
   assert.deepEqual([collector.root('run-1'), collector.root('run-2')], ['C:/işler/shop app', null]);
+});
+
+test('a process that cannot judge what it leaves out sends it raw: the collector takes the secrets out, and keeps nothing else of it', async (t) => {
+  const collector = await start(t), secret = 'k-12345678', raw = { omitted: true, was: { apiKey: secret, theme: 'dark' } };
+  const settings = column('settings', 'jsonb', 4), field = ({ column: name, columnId }) => ({ name, codeName: null, tableId: 20_000, columnId });
+  const read = { ...write(0), text: 'select id, coins, settings from users where id = $1', params: ['u1'], fields: [catalog.columns[0], catalog.columns[1], settings].map(field),
+    rows: [['u1', 20, raw]], packed: true };
+  const saved = { ...write(0), text: 'update users set settings = $1 where id = $2', params: [raw, 'u1'], packed: true, at: 2 };
+  const events = [{ ...catalog, columns: [...catalog.columns, settings] }, { t: 'request', id: 'r1', method: 'POST', path: '/buy', at: 1 }, read, saved,
+    { t: 'response', id: 'r1', status: 200, at: 3 }, { t: 'initiator', tab: 'tab', requestId: 'r1', clickId: 'c1', label: 'Buy' }];
+  assert.equal((await collector.call('/events', { body: events, headers: { 'x-but-why-root': encodeURIComponent('C:/shop') } })).status, 200);
+
+  await collector.call('/api/page', { body: [events.at(-1)] });          // as the script in the page does, for `/ai`
+  const answers = [await lastLine(collector)];
+  for (const text of ['20', secret, 'dark', 'nowhere']) {
+    answers.push(await (await collector.call('/api/card', { body: { requestIds: ['r1'], shown: { text }, lang: 'en' } })).text());
+  }
+  assert.equal(JSON.parse(answers[1]).read?.cell.column, 'coins', answers[1]);          // the card of `20` found its cell
+  for (const about of ['value', 'action']) {
+    const answer = await (await collector.call('/ai', { body: { about, folder: 'C:/shop', count: 5, lang: 'en' } })).text();
+    assert.ok(JSON.parse(answer).found.length, `${about}: ${answer}`);
+    answers.push(answer);
+  }
+  assert.ok(answers.every((answer) => answer && !answer.includes(secret)), answers.join('\n'));
+  assert.ok(collector.store.reads(['r1']).length && collector.store.writes(cell('settings')).length, 'the query and the write are in the history');
+
+  // The list of the secrets is kept on purpose, it hides them on the card. Everything else that the store holds is without them.
+  assert.deepEqual(collector.store.secrets(['r1']), [secret]);
+  const request = collector.store.requests.get('r1');
+  request.secrets.clear();
+  request.leftOut.clear();
+  const kept = inspect(collector.store, { depth: Infinity, maxArrayLength: Infinity, maxStringLength: Infinity, breakLength: Infinity });
+  assert.deepEqual([kept.includes(secret), kept.includes('theme')], [false, false]);
+});
+
+test('a Python process: a secret that a parameter asks for stays hidden on the card, and nothing holds on to it', async (t) => {
+  const collector = await start(t), secret = 'hunter two', field = (name, columnId) => ({ name, codeName: null, tableId: columnId ? 20_000 : 0, columnId });
+  const ask = async (id, event) => {
+    await collector.call('/events', { body: [catalog, { t: 'request', id, method: 'GET', path: '/', at: 1 }, { ...write(0), text: 'SELECT "users"."id" AS "id", ("users"."config" -> $1) AS "x" FROM "users"', params: ['password'],
+      fields: [field('id', 1), field('x', 0)], rows: [['u1', { omitted: true, was: [secret] }]], packed: true, requestId: id, ...event }, { t: 'response', id, status: 200, at: 3 }] });
+    return (await collector.call('/api/card', { body: { requestIds: [id], shown: { text: secret }, lang: 'en' } })).text();
+  };
+  assert.ok(!(await ask('r1')).includes(secret));
+  assert.ok(!(await ask('r2', { text: 'SELECT id, config #>> $1 AS x FROM users', params: [{ omitted: true, was: ['smtp', 'password'] }] })).includes(secret));
+  assert.deepEqual(collector.store.secrets(['r1']), [secret]);
+  assert.ok((await ask('r3', { params: ['theme'] })).includes(secret), 'another field is no secret');
 });
 
 test('a body that cannot be read is refused, and the next one is taken', async (t) => {
@@ -650,4 +698,38 @@ test('close() ends every open answer and question', async (t) => {
   assert.deepEqual(await now, { error: 'not connected' });
   await assert.rejects((async () => { for await (const _ of body); throw new Error('ended'); })());
   await assert.rejects(collector.call('/health'));
+});
+
+test('the event that says which Django is watched may tell the zone it shows times in: the history keeps it for that run', async (t) => {
+  const collector = await start(t);
+  const said = [];
+  collector.store.reported = (run, zone) => said.push([run, zone]);
+  assert.equal((await collector.call('/events', { body: [{ t: 'watching', name: 'Django 6.1.4', known: true, zone: 'Asia/Kolkata' }, { t: 'watching', name: 'pg 8.23.1', known: true }] })).status, 200);
+  assert.deepEqual(said.filter(([, zone]) => zone), [['run-1', 'Asia/Kolkata']]);
+});
+
+test('a framework or a driver of Python tells the history that this run is one of Python, a library of Node does not, and the zone stays', async (t) => {
+  const collector = await start(t), request = (id) => ({ t: 'request', id, method: 'GET', path: '/', at: 1 });
+  const watching = (name, more) => ({ t: 'watching', name, known: true, ...more });
+  const tell = (run, ...events) => collector.call('/events', { body: events, headers: { 'x-but-why-run': run, 'x-but-why-root': encodeURIComponent('C:/shop') } });
+  await tell('python', request('r1'), watching('sqlite3 3.55.0'));
+  await tell('node', request('r2'), watching('pg 8.23.1'));
+  await tell('django', request('r3'), watching('Django 6.1.4', { zone: 'Asia/Kolkata' }));
+  await tell('django', watching('psycopg 3.3.11'));
+  assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.isOfPython(id)), [true, false, true]);
+  assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.zonesOf(id)), [[], [], ['Asia/Kolkata']]);
+});
+
+test('an app on Python without a query is told the libraries of Python, not those of Node', async (t) => {
+  const collector = await start(t), tell = tellFrom(collector);
+  const told = async (id) => {
+    const card = await (await collector.call('/api/card', { body: { requestIds: [id], shown: { text: 'nowhere' } } })).json();
+    return JSON.stringify(cardView(card, 'en')) + cardPrompt(card, 'en');
+  };
+  await tell('py', 'shop', { t: 'watching', name: 'Flask 3.1.3', known: true }, opened('api'));
+  await tell('js', 'blog', opened('post'));
+  const python = await told('api');
+  assert.match(python, /sqlite3, psycopg, psycopg2, PyMySQL or mysqlclient/);
+  assert.doesNotMatch(python, /better-sqlite3|mysql2/);
+  assert.match(await told('post'), /better-sqlite3/);
 });

@@ -1,0 +1,10 @@
+{% extends "layout.html" %}{% block title %}Server{% endblock %}{% block body %}
+  <h1>From the server</h1>
+  <table><thead><tr><th>Product</th><th>Price</th><th>Stock</th><th></th></tr></thead><tbody id="products">{% for product in products %}<tr data-product="{{ product.id }}"><td>{{ product.name }}</td><td class="price">{{ product.price }}</td><td class="stock">{{ product.stock }}</td>
+  <td><button data-post="take">Take one</button> <button data-post="failing">Reserve</button></td></tr>{% endfor %}</tbody></table>
+  {% csrf_token %}
+  <script>
+    document.getElementById('products').addEventListener('click', ({ target }) => {
+      if (target.dataset.post) fetch('/api/' + target.dataset.post + '?id=' + target.closest('tr').dataset.product, { method: 'POST', headers: { 'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value } });
+    });
+  </script>{% endblock %}

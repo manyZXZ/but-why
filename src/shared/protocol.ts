@@ -4,6 +4,9 @@ export type Scalar = string | number | boolean | null;     // dates are ISO text
 export type Stored = Scalar | { omitted: true };            // JSON, arrays, binary data, intervals and text over 2,000 characters: the place is kept, the value is not
 /** What the code makes of the number in the database: flag: `true` of 1. The others: the date that is so long after 1970. */
 export type ValueForm = 'flag' | 'seconds' | 'ms';
+/** A value that the history does not take, as it was: the collector takes the secrets out and makes `{ omitted: true }` of it.
+ *  cut: it was longer than 100,000 characters and was not sent. */
+export type Packed = Scalar | { omitted: true; was?: unknown; hex?: string; cut?: true };
 export interface Failure { code: string | null; message: string }
 export interface Site { file: string; line: number }        // relative to the project root, with "/"
 /** block: the code around the call, a statement or a function. spot: where in it. Both stay the same when the file is edited somewhere else. wrote: it holds the text of the query. */
@@ -42,8 +45,10 @@ export interface CatalogColumn { tableId: number; schema: string; table: string;
   auto?: true;                                               // MySQL and SQLite number new rows by this column, see `newId` of an SqlEvent
   anyCase?: true;                                            // to the database a text in other letters is the same one, like `A` and `a`
   labels?: string[];                                         // of an enum of MySQL, which takes them in any letters and writes them as they stand here
+  hidden?: true;                                             // `SELECT *` leaves it out
   onUpdate?: true;                                           // MySQL puts the time into it when an UPDATE changes the row: ON UPDATE CURRENT_TIMESTAMP
-  onlyKey?: true }                                           // of the table, MySQL and SQLite: only its primary key is unique, so a new row can meet no other row than the one with its key
+  onlyKey?: true;                                            // of the table, MySQL and SQLite: only its primary key is unique, so a new row can meet no other row than the one with its key
+  decimal?: true }                                           // SQLite: declared decimal or numeric. It keeps a float there, whatever `type` says
 export interface Catalog { db: string; identity: string; name: string; searchPath: string[]; columns: CatalogColumn[];
   dialect?: Dialect;
   timeZone: string | null }                                  // only when Prisma goes through an `adapter`: the time zone of the session
@@ -56,21 +61,29 @@ export interface ColumnName { schema: string | null; table: string; column: stri
 export interface LeftOut { secrets?: string[]; moreSecrets?: true }
 export interface SqlEvent extends Seen, LeftOut { t: 'sql'; via: 'drizzle' | null; db: string; tx: string | null; dialect?: SqlDialect; text: string; params: Stored[];
   names?: string[];                                          // of the parameters, one for each, without the sign in front, where the query names them
+  packed?: true;                                             // `params` and `rows` have `Packed` values: the process could not take the secrets out itself
+  unread?: true;                                             // the driver gives only the names of the result columns: `from` is found in the text
   fields: { name: string; codeName: string | null; tableId: number; columnId: number; from?: ColumnName; as?: ValueForm }[]; rows: Stored[][];   // from: in place of the ids, where the database gives names
   newId?: string;                                            // the number that the database gave to the first row an INSERT added
   warned?: true;                                             // MySQL warns, as when it puts another value in the place of one that does not fit, because of IGNORE
   charset?: string;                                          // of a MySQL connection whose character set lacks letters: a `?` takes their place on the way. `cesu8`, `utf8mb3`: only some signs like emoji
   truncated: boolean; rowCount: number | null; error: Failure | null;              // truncated: only when rows were dropped
+  ranAt?: number;                                            // when the driver had its answer, if the app took rows after that: `at` is then the time of the last one
   stack?: Place[];                                           // the calls in the app's own code that led to it, `site` first, as far as no library is between them
   blind?: true;                                              // the result holds values of which nobody knows the column
   calls?: true;                                              // it called a function of the database, which may have written anything
+  even?: true;                                               // one of several sets of values that ran with this text. They have changed as many rows in all as there are sets, `rowCount` is not known
   ownPath?: true }                                           // the connection has changed its search_path: a name without a schema tells nothing
 export interface ObjectsEvent extends Seen, LeftOut { t: 'objects'; via: 'prisma' | 'drizzle'; db: string; tx: string | null; model: string | null;
   action: string; args: unknown; result: unknown; truncated: boolean; error: Failure | null;
   stack?: Place[]; ownPath?: true }                          // as in SqlEvent: a model without a schema tells nothing
 /** Whether a permission rule in the database may have kept a write from a row. there: the row is known to be there. maybe: or there is none. */
 export type Rule = 'there' | 'maybe';
-export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
+/** A process that only runs questions uses this database: it says so before its first query there, and again after every change of the tables. The collector then asks for the catalog. */
+export interface DatabaseEvent { t: 'database'; db: string; dialect?: SqlDialect;
+  file?: string;                                             // SQLite: the full path of the file
+  database?: string | null; zone?: string | null; isMaria?: boolean; ownMode?: boolean; ownSteps?: boolean }          // MySQL: the current database, and what the app has set for its session
+export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent | DatabaseEvent
   | { t: 'request'; id: string; method: string; path: string; at: number;          // path: without the query parameters
       job?: string;                                            // the same for requests of a page that one call of a function has sent
       rule?: Rule                                              // its write changed 0 rows
@@ -83,12 +96,16 @@ export type AppEvent = SqlEvent | ObjectsEvent | DocsEvent
   | ({ t: 'catalog' } & Catalog)
   | { t: 'models'; db: string; models: Models }
   | { t: 'gone'; db: string }                                // a name of Prisma, so of one process: nobody can be asked under it before its next catalog
-  | { t: 'watching'; name: string; known: boolean };                               // "pg 8.23.1"; known false: cannot be watched
+  | { t: 'watching'; name: string; known: boolean;                                 // "pg 8.23.1"; known false: cannot be watched
+    zone?: string };                                         // Django with USE_TZ: the IANA name of the zone it shows times in
 
-/** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. */
-export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id: string; do: 'catalog'; db: string };
-/** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. */
-export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { error: Failure });
+/** What the collector asks a process, one JSON object per line of `GET /commands`. A process that does not know `db` says nothing. ask: only for one that has sent a `database` event.
+ *  keep: how many ms the connection stays for the next question. */
+export type Command = { id: string; do: 'read'; db: string; cell: Cell } | { id: string; do: 'catalog'; db: string }
+  | { id: string; do: 'ask'; db: string; sql: string; params: Scalar[]; keep: number };
+/** The body of `POST /answers`. value: "column"::text. done: the new `catalog` event was accepted by `/events` before this answer left. rows: what `ask` gave. In them a text is never
+ *  cut, a whole number over 2^53 is a text, and only bytes are left out. */
+export type Answer = { id: string } & ({ value: string | null } | { gone: true } | { done: true } | { rows: Stored[][] } | { error: Failure });
 
 export interface PostgresJsHooks {
   born(query: object): void;                                // a query of postgres.js was created in the code, or a part of one

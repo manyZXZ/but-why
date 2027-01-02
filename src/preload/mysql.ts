@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { errorMonitor, type EventEmitter } from 'node:events';
 import { isDate } from 'node:util/types';
 import type { SqlEvent, Stored } from '../shared/protocol.js';
+import { isPlainMode } from '../shared/rules.js';
 import { leftOut, withSecrets } from '../shared/value.js';
 import { bindContext, current, goOnIn, originOf, runInRequest, takeCall, tick, type Call } from './context.js';
 import { isOn, quietly } from './guard.js';
 import { send } from './link.js';
 import { readWithMysql, wayOfMysql, type MysqlConfig } from './mysql-reader.js';
-import { firstWords, isPlainMode, isReadDirectly, statementsOf, temporaryTable, txWordOf, type Part } from './mysql-text.js';
+import { firstWords, isReadDirectly, statementsOf, temporaryTable, txWordOf, type Part } from './mysql-text.js';
 import { dateText, failureOf, stored, type TxWord } from './pg.js';
 import { tryAgain } from './reader.js';
 

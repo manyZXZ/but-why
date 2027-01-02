@@ -102,7 +102,7 @@ function unseenText(card: Card, t: Texts, longest?: number): string | null {
   if (now === null) return null;
   if ('error' in now) return t.cannotRead;
   const state = 'gone' in now ? t.gone : t.current(valueText(now.stored, longest));
-  if (unseen === 'no') return 'gone' in now ? state : null;
+  if (unseen === 'no') return 'gone' in now || card.neverSaved ? state : null;
   return `${state} ${unseen === 'yes' ? t.unseen : suspectText(card, t)}`;
 }
 
@@ -201,8 +201,10 @@ const codeSource = ({ how, exact, isNumber, form, count }: InCode, t: Texts): st
   : how === 'constant' ? t.constant(isNumber, form) + (exact ? '' : ` (${t.possible})`) : count === null ? t.maybeComputed : t.computedFrom(isNumber, count));
 
 /** `all`: the text for the AI has more of it than the card. */
-function codeLines(inCode: InCode, t: Texts, all: boolean): CardView['lines'] {
-  const { how, site, shownAt, givenBy, written } = inCode, lines = [{ name: t.source, text: codeSource(inCode, t) }];
+function codeLines(inCode: InCode, t: Texts, all: boolean, source: Card['source']): CardView['lines'] {
+  const { how, site, shownAt, givenBy, written } = inCode;
+  // A row whose key the number is stays said beside the line that shows it.
+  const lines = [{ name: t.source, text: how === 'computed' && 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : codeSource(inCode, t) }];
   if (site) lines.push({ name: t.place, text: siteText(site) });
   if (shownAt) lines.push({ name: t.shownBy, text: siteText(shownAt) });
   if (givenBy && (all || how === 'computed')) lines.push({ name: t.givenBy, text: siteText(givenBy) });
@@ -226,7 +228,9 @@ const isSingle = (source: Card['source']): boolean => source.kind === 'candidate
 /** A key or a position that has the number, in a few words: "orders 1042". */
 const rowText = ({ cell: { key, ...table } }: CellRead): string => [tableText(table), Object.entries(key ?? {}).map(([column, value]) => onlyIds(value, column)).join(', ')].join(' ').trim();
 
-const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : isSingle(source) ? t.candidate : 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : t[source.kind]);
+/** A developer of Python is told of the libraries of Python. */
+const noQueryText = (onlyPython: true | undefined, t: Texts): string => (onlyPython ? t.noQueryPython : t.noQuery);
+const sourceText = ({ source, older, noQuery, onlyPython, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? noQueryText(onlyPython, t) : isSingle(source) ? t.candidate : 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
@@ -242,6 +246,9 @@ const isOfPage = ({ source }: Card): boolean => 'read' in source && isInPage(sou
 export const hasHistory = ({ key, column }: CellRead['cell']): boolean => key !== null && !isPlaced(column);
 
 /** What can be said of an element that is only known by its place. */
+/** The value that was read, where the screen has fewer of its decimals. A hidden one is a text, and stays hidden. */
+const roundedNote = ({ rounded }: Card, { value }: CellRead, t: Texts): string[] => (rounded && typeof value === 'number' ? [t.rounded(String(value))] : []);
+
 function elementNotes(card: Card, { cell }: CellRead, lang: Lang, now: number | null, t: Texts): string[] {
   if (cell.key === null || !isPlaced(cell.column)) return [];
   const { element } = texts[lang], { suspect } = card;
@@ -265,20 +272,22 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     if (hasHistory(cell)) {
       const writer = card.writerSeen ? card.writes[0] : undefined, { before } = card;
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
-      else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
+      else line(t.written, missing(card, t) ?? t.notSeen);
       if (before) line(t.before, ...('how' in before ? [writeText(before, t, ON_CARD), whoAndWhere(card, before, t)] : beforeText(card, before, ON_CARD, t)));
       for (const write of card.later) line(t.then, writeText(write, t, ON_CARD), agoText(write.at, now, t), whoAndWhere(card, write, t));
     }
     const unseen = unseenText(card, t, ON_CARD);
     const said = card.now && 'gone' in card.now && card.unseen === 'no' && card.diagnoses.some(({ kind }) => kind === 'stale');
+    // The note on rounding first: behind a value of now, its "it" would be read as that one.
+    notes.push(...roundedNote(card, source.read, t));
     if (unseen && !said) notes.push(unseen);
     notes.push(...elementNotes(card, source.read, lang, now, t));
     if (card.hasGaps) notes.push(t.hasGaps);
   } else {
     if (inCode) {
-      lines.push(...codeLines(inCode, t, false));
+      lines.push(...codeLines(inCode, t, false, source));
       hints.push(...codeHints(card, inCode, t));
-      if (card.noQuery && inCode.how === 'computed') notes.push(t.noQuery);
+      if (card.noQuery && inCode.how === 'computed') notes.push(noQueryText(card.onlyPython, t));
     } else line(t.source, sourceText(card, t));
     if (source.kind === 'computed' && isOpen(inCode)) {
       const request = card.requests[source.requestId];
@@ -307,14 +316,18 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
     const place = placeText(write, card.changedFiles, t) ?? '';
     if (!lost || !isWinner(write)) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
     const { site, value } = lost.readBefore;
-    const readAt = site && site.file === write.site?.file ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
+    // In the same file as the write, the name of the file is enough. Not for Python, whose AI text gives the path as the card does.
+    const readAt = site && site.file === write.site?.file && !/\.py$/i.test(site.file) ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
   };
-  const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), card.forgotWrites ? t.forgotWrites : t.writerUnseen]]), ...writes.map(row)];
+  const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), missing(card, t) ?? t.writerUnseen]]), ...writes.map(row)];
   if (before && !('how' in before)) rows.splice(later.length + 1, 0, beforeText(card, before, 40, t).map((part) => part ?? ''));
   const widths = [0, 1, 2].map((column) => Math.max(...rows.map((cells) => (cells.length > 2 || column === 0 ? cells[column]!.length : 0))));
   return rows.map((cells) => `  ${cells.map((cell, column) => cell.padEnd((widths[column] ?? 0) + 2)).join('')}`.trimEnd());
 }
+
+/** Why a write may be missing that the history should have. */
+const missing = (card: Card, t: Texts): string | undefined => (card.forgotWrites ? t.forgotWrites : card.unreadWrites ? t.unreadWrites : undefined);
 
 /** The text that is copied for an AI. */
 export function cardPrompt(card: Card, lang: Lang): string {
@@ -328,17 +341,18 @@ export function cardPrompt(card: Card, lang: Lang): string {
     if (card.read) lines.push(`${t.read}: ${readText(card, card.read, card.readAt, t)}`);
     if (hasHistory(cell)) {
       if (card.writes.length || card.later.length || card.before) lines.push(t.history, ...historyText(card, source.read, t));
-      else lines.push(card.forgotWrites ? t.forgotWrites : t.noHistory);
+      else lines.push(missing(card, t) ?? t.noHistory);
     }
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);
+    lines.push(...roundedNote(card, source.read, t));
     if (unseen && !said) lines.push(unseen);
     lines.push(...elementNotes(card, source.read, lang, null, t));
     if (card.hasGaps) lines.push(t.hasGaps);
   } else {
     if (inCode) {
-      lines.push(...codeLines(inCode, t, true).map(({ name, text }) => `${name}: ${text}`));
-      if (inCode.how === 'computed') lines.push(...(card.noQuery ? [t.noQuery] : []), t.lookFor(inCode.name));
+      lines.push(...codeLines(inCode, t, true, source).map(({ name, text }) => `${name}: ${text}`));
+      if (inCode.how === 'computed') lines.push(...(card.noQuery ? [noQueryText(card.onlyPython, t)] : []), t.lookFor(inCode.name));
       else if (inCode.others.length) lines.push(`${(inCode.exact ? t.elsewhereToo : t.elsewhereOr)(inCode.isNumber)}: ${sitesText(inCode, t)}`);
     } else lines.push(`${t.source}: ${sourceText(card, t)}`);
     if (!isOpen(inCode)) return [...lines, inCode!.exact ? t.changeHere : t.confirmPlace].join('\n');

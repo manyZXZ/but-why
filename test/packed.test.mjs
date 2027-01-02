@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { exec } from 'node:child_process';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { PACKED, unpack } from '../dist/overlay/packed.js';
 
 // The lists are what devalue 6.0.4 writes for these values.
@@ -42,4 +46,15 @@ test('what is not packed is never read as if it were', () => {
 test('the addresses of packed data, also behind a page that ends in .html', () => {
   for (const path of ['/__data.json', '/shop/__data.json', '/shop.html__data.json', '/_payload.json', '/shop/_payload.json']) assert.ok(PACKED.test(path), path);
   for (const path of ['/data.json', '/my__data.json', '/__data.json/x', '/my_payload.json']) assert.ok(!PACKED.test(path), path);
+});
+
+test('the npm package holds the Python side, and nothing that Python has written beside it', async (t) => {
+  const repo = fileURLToPath(new URL('..', import.meta.url)), folder = `${repo}/dist/python/_but_why/__pycache__`, written = `${folder}/other.cpython-311.pyc`;
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(written, '');
+  t.after(() => rmSync(written));
+  const { stdout } = await promisify(exec)('npm pack --dry-run --json --ignore-scripts --offline', { cwd: repo, maxBuffer: 1 << 26 });
+  const files = JSON.parse(stdout)[0].files.map((file) => file.path), parts = readdirSync(`${repo}/src/python/_but_why`).filter((name) => name.endsWith('.py'));
+  for (const file of ['sitecustomize.py', ...parts.map((name) => `_but_why/${name}`)]) assert.ok(files.includes(`dist/python/${file}`), file);
+  assert.deepEqual(files.filter((file) => file.includes('__pycache__') || file.endsWith('.pyc')), []);
 });

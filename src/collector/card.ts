@@ -6,11 +6,11 @@ import type { Cell, CellRead, CellWrite, Failure, RowKey, Scalar, Seen, Site, Ta
 import { onlyReads } from '../shared/rules.js';
 import { actionLine, actionPrompt, cardPrompt, fileOfRequest, hasHistory, HIDDEN, newestQuery, oneLine, rowsOf } from '../shared/sentences.js';
 import type { Lang } from '../shared/text.js';
-import { isSecret, isSecretAt, isSecretPath, pathWith, sameValue, Secrets, type Shown } from '../shared/value.js';
+import { isSecret, isSecretAt, isSecretPath, isShownRounded, pathWith, sameValue, Secrets, type Shown } from '../shared/value.js';
 import { isSecretWord } from './cells.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
-import { Timeline } from './past.js';
+import { isSame, Timeline } from './past.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
 import { inForm } from './stored.js';
@@ -20,10 +20,13 @@ export interface Card { source: Source; page: string; label: string | null; read
   requests: Record<string, RequestInfo>;                                                                       // with what the texts need: of the table writes only some with 0 rows, of the queries only the newest line
   readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
+  unreadWrites?: true;                                                                                         // as in `History`
   truncated: boolean; blind?: true; incomplete: boolean;                                                       // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
-  noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
+  rounded?: true;                                                                                              // the screen shows the value that was read only rounded
+  neverSaved?: true;                                                                                           // the value on screen was never saved, and nothing but `now` tells what the cell holds, as in `Past`
+  noQuery: boolean; onlyPython?: true; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
   inCode: InCode | null;                                                                                       // where the value stands in the code, when it did not come from the database
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
@@ -32,7 +35,7 @@ export interface ActionCard { line: string; request: RequestInfo; diagnosis: Dia
   noQuery: boolean; hasGaps: boolean }                                                                         // the app has not used a database yet; no diagnosis was made because the history lacks something
 
 /** What a card is made from. Without a value now the database was not asked. */
-export type Sources = Pick<Collector, 'store' | 'root'> & { readNow(cell: Cell): Promise<Now | null> };
+export type Sources = Pick<Collector, 'store' | 'root' | 'isPython'> & { readNow(cell: Cell): Promise<Now | null> };
 export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang; inCode?: InCode | null }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
@@ -70,14 +73,14 @@ const groupOf = (table: TableName & { column?: string }): string => tableOf(tabl
 const SETTING = /^(?:(?:setting|config|option|ayar)_?)?(?:key|anahtar)$/i;
 const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Set(['value', 'val', 'content', 'data', 'setting', 'deger', 'değer']);
 const lastWord = (column: string): string => lastName(column).replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
-const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
+export const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
 const isWords = (name: Scalar): boolean => typeof name === 'string' && name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
 /** In a table with a name like this a column called `key` holds keys, whatever they look like. */
-const OF_KEYS = /invit(?:e|ation)|licen[cs]e|coupon|voucher|credential|session|token|secret|webhook|share|link|gift|meeting|join|room|davet|lisans|kupon/i;
+export const OF_KEYS = /invit(?:e|ation)|licen[cs]e|coupon|voucher|credential|session|token|secret|webhook|share|link|gift|meeting|join|room|davet|lisans|kupon/i;
 /** Up to three ordinary words, like "checkout" or "orders:read". A key can be made of letters alone, but then it is longer. */
 const PLAIN = /^\p{Ll}{1,15}(?:[_.:/-]\p{Ll}{1,15}){0,2}$/u;
 /** Whether a value in columns that are called like a secret only names something: the setting whose value stands beside it, or else a feature, a page or a right. */
-const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string'
+export const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string'
   && (besideValue ? columns.every((column) => SETTING.test(lastName(column))) && isWords(value) : columns.every((column) => /^(?:key|anahtar)$/i.test(lastName(column))) && PLAIN.test(value) && !isSecret(value));
 /** `session_id: 12` and `key: 3` are the number of a row, which stands in many texts by chance. A PIN is in a column of another name. */
 const isRowNumber = (column: string, value: Scalar): boolean => /(?:key|id|anahtar)$/i.test(column) && /^\d{1,3}$/.test(String(value));
@@ -148,7 +151,8 @@ class Form {
     const inGroups = this.hasDigit && this.letters.length >= LONG && /^[\p{L}\p{N}\s-]+$/u.test(this.core);
     const pattern = (text: string): string => text.split(/\s+/).map(literally).join('\\s+');
     const [before = '', after = ''] = this.core.length < SHORT ? [] : this.text.split(this.core).map((marks) => (marks ? `(?:${pattern(marks)})?` : ''));
-    const found = inGroups ? [...this.core.replace(/[\s-]/g, '')].join('[\\s-]?') : before + pattern(this.core.length < SHORT ? this.text : this.core) + after;
+    const sign = this.text.startsWith('\\') ? before : '';                       // of `\u015e`, which begins a secret in JSON
+    const found = inGroups ? sign + [...this.core.replace(/[\s-]/g, '')].join('[\\s-]?') : before + pattern(this.core.length < SHORT ? this.text : this.core) + after;
     return new RegExp(alone ? `(?<!${WORD})${found}(?!${WORD})` : `(?<!${WORD})${WORD}*${found}${WORD}*`, this.hasDigit ? 'giu' : 'gu');
   }
 
@@ -167,9 +171,29 @@ class Form {
   }
 }
 
-/** A secret, also as JSON and as an address write it. */
+const hex = (code: number, digits: number): string => code.toString(16).padStart(digits, '0');
+/** As `repr` of Python writes a text or the bytes in it, without the quotes around it. */
+function reprOf(text: string, unseen: RegExp): string {
+  const isBoth = text.includes("'") && text.includes('"');
+  return text.replace(unseen, (sign) => {
+    const code = sign.codePointAt(0)!, known = { '\\': '\\\\', "'": isBoth ? "\\'" : "'", '\n': '\\n', '\r': '\\r', '\t': '\\t' }[sign];
+    return known ?? (code < 0x100 ? `\\x${hex(code, 2)}` : code < 0x10000 ? `\\u${hex(code, 4)}` : `\\U${hex(code, 8)}`);
+  });
+}
+
+/** A secret, also as JSON and as an address write it, and as Python does. */
 function formsOf(secret: string): Form[] {
-  const all = [secret, JSON.stringify(secret).slice(1, -1)];
+  const json = JSON.stringify(secret).slice(1, -1), all = [secret, json];
+  // Most are made of letters and digits, and look the same there.
+  if (/[^ -~]|["'\\]/.test(secret)) {
+    for (const capital of [false, true]) all.push(json.replace(/[^ -~]/g, (sign) => `\\u${capital ? hex(sign.charCodeAt(0), 4).toUpperCase() : hex(sign.charCodeAt(0), 4)}`));
+    all.push(reprOf(secret, /[\\']|(?! )[\p{C}\p{Z}]/gu), reprOf(Buffer.from(secret).toString('latin1'), /[\\']|[^ -~]/g));
+  }
+  // Bytes have come as their digits. A text in them is known too.
+  if (/^(?:[\da-f]{2}){3,}$/.test(secret)) {
+    const bytes = reprOf(Buffer.from(secret, 'hex').toString('latin1'), /[\\']|[^ -~]/g);
+    if (bytes.includes('\\x')) all.push(bytes);
+  }
   try {
     all.push(encodeURIComponent(secret));
   } catch {}                                                 // half of a letter
@@ -445,9 +469,14 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
   return [...new Set(seen.map((one) => one?.requestId))].flatMap((id) => (id ? store.request(id) ?? [] : []));
 }
 
-/** If something else can be the reason that the value was not found, only the very place counts. */
-function codeFor({ older, unwatched }: Pick<Card, 'older' | 'unwatched'>, inCode: InCode | null): InCode | null {
-  if (!inCode || ((older || unwatched) && !inCode.exact) || (inCode.name && isSecretPath(inCode.name))) return null;
+/**
+ * If something else can be the reason that the value was not found, or a row is known whose key it is, only the very place in the code counts. The line that shows
+ * the value blames no value, so it counts unless the history may be the reason; with a known row so does a value whose line of showing is known, as `useState(3)`.
+ */
+function codeFor({ older, unwatched, blind, source }: Pick<Card, 'older' | 'unwatched' | 'blind' | 'source'>, inCode: InCode | null): InCode | null {
+  if (!inCode || (inCode.name && isSecretPath(inCode.plain ?? inCode.name))) return null;
+  const isKnownRow = 'place' in source && source.place !== undefined, isShownHere = inCode.how === 'computed' || (!blind && inCode.how === 'constant' && inCode.shownAt !== null);
+  if (!inCode.exact && (older || unwatched || ((blind || isKnownRow) && !(inCode.how === 'computed' || (isKnownRow && isShownHere))))) return null;
   return inCode;
 }
 
@@ -456,12 +485,15 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
   const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false, before: null as Card['before'],
     truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), ...(requestIds.some((id) => store.request(id)?.blind) && { blind: true as const }), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
+    ...(('read' in source ? store.unreadFor?.(source.read.cell.db) : store.unreadWrites) && { unreadWrites: true as const }),
     older: source.kind === 'missing' && older, hasGaps: false,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
+    ...(requestIds.length > 0 && requestIds.every((id) => store.isOfPython?.(id)) && { onlyPython: true as const }),     // which libraries to name
     unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };
 
   if ('read' in source) {
     const { read } = source;
+    if (isShownRounded(shown.text, read.value, shown.locales)) Object.assign(facts, { rounded: true as const });
     if (!read.fromWrite) Object.assign(facts, { read, readAt: linesOf(read, store) });
     if (hasHistory(read.cell)) {
       const askedAt = Date.now(), now = await sources.readNow(read.cell).catch((error: unknown) => ({ error: String(error) }));
@@ -470,8 +502,10 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       facts.now = now;
       Object.assign(facts, { writes, later, writerSeen: writer !== null, before });
       if (now && !('error' in now)) {
-        const { unseen, suspect } = timeline.ofNow(now, read, askedAt, Date.now());
-        Object.assign(facts, { unseen, suspect });
+        const { unseen, suspect, neverSaved } = timeline.ofNow(now, read, askedAt, Date.now());
+        // The newest line of the history may say it already.
+        const [last] = later, isSaid = 'stored' in now && last?.stored !== undefined && isSame({ stored: last.stored, value: last.value }, now);
+        Object.assign(facts, { unseen, suspect, ...(neverSaved && !isSaid && { neverSaved }) });
       }
       const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
       facts.diagnoses = diagnoseValue(...asked).map((diagnosis) => withValues(diagnosis, [...writes, ...later]));

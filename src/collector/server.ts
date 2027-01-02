@@ -2,17 +2,19 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { IN_PAGE, LIBRARY } from '../command/lines.js';
+import { IN_PAGE, LIBRARY, PYTHON_LOADED } from '../command/lines.js';
 import { LOCAL } from '../shared/page.js';
 import { giveProof, tokenOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
 import { oneLine } from '../shared/sentences.js';
 import { isInPage } from '../shared/supabase.js';
 import { texts } from '../shared/text.js';
+import { unpacked } from '../shared/value.js';
 import { answerAi, answerPage } from './api.js';
 import { tablesOf } from './cells.js';
 import type { AiQuestion } from './evidence.js';
-import { HistoryStore, type Database, type Now } from './store.js';
+import { RemoteDatabases } from './remote.js';
+import { HistoryStore, LATE, type Database, type Now } from './store.js';
 import { storedText } from './stored.js';
 
 type Watching = { name: string; known: boolean };
@@ -20,7 +22,8 @@ type Question = Command extends infer Each ? Each extends Command ? Omit<Each, '
 
 export interface Collector { url: string; token: string; store: HistoryStore; readNow(cell: Cell): Promise<Now>;
   root(run: string): string | null;                          // the project root of that command
-  onWatching(run: string, listener: (event: Watching) => void): void; close(): Promise<void> }
+  onWatching(run: string, listener: (event: Watching) => void): void; close(): Promise<void>;
+  isPython?(root: string): boolean }                          // whether a process of Python has reported for the project in this folder
 
 const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
 const ARRIVAL = 2_000;                                       // ms for events that are on their way
@@ -29,25 +32,27 @@ const PATIENCE = 1_000;                                      // ms until the nex
 
 /**
  * Takes what the app's processes report and asks them for what the database holds now. Only this computer can reach it. Without the token
- * it tells who it is, and gives a page of this computer the key to its questions, and nothing else.
+ * it tells who it is, and gives a page of this computer the key to its questions, and nothing else. `wait`: that of `RemoteDatabases`.
  */
-export async function startCollector(): Promise<Collector> {
+export async function startCollector({ wait }: { wait?: number } = {}): Promise<Collector> {
   const store = new HistoryStore();
   const key = randomBytes(32).toString('hex'), token = tokenOf(key);
   const roots = new Map<string, string>();
   const processes = new Map<ServerResponse, { run: string; process: string }>();                       // the open answers to `GET /commands`
-  const questions = new Map<string, (answer: Answer | null) => void>();
+  const opened = new Set<string>();                          // processes that have ever done so
+  const questions = new Map<string, { run: string; line: string; done: (answer: Answer | null) => void }>();
   const common = new Map<string, Set<string>>();             // by root: what every command there hears
   let anyLibrary = false;                                    // some command has loaded one
+  const python = new Set<string>();                          // roots where a process of Python has reported
   const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
-  const batches = new Map<string, { no: number; taken: Promise<void> }>();       // the last one of every process
+  const batches = new Map<string, { no: number; mark: string; taken: Promise<void> }>();       // the last one of every process
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
 
   /** The first answer counts: a process that does not know this database says nothing. Null: none can be asked, or all are gone. */
   const ask = (run: string, question: Question, limit = ANSWER): Promise<Answer | null> | null => {
     const asked = [...processes].filter(([, its]) => its.run === run);
     if (!asked.length) return null;
-    const id = randomUUID();
+    const id = randomUUID(), line = lineOf({ id, ...question });
     return new Promise((resolve) => {
       const done = (answer: Answer | null): void => {
         clearTimeout(timer);
@@ -55,15 +60,20 @@ export async function startCollector(): Promise<Collector> {
         resolve(answer);
       };
       const timer = setTimeout(() => done({ id, error: { code: null, message: 'timeout' } }), limit).unref();
-      questions.set(id, done);
-      for (const [stream] of asked) stream.write(lineOf({ id, ...question }));
+      questions.set(id, { run, line, done });
+      for (const [stream] of asked) stream.write(line);
     });
   };
-  store.askCatalog = (run, db) => (isInPage(db) ? null : ask(run, { do: 'catalog', db }));
+  const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost),
+    (process, late = LATE) => (opened.has(process) ? store.isThere(process, late) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost),
+    (run, name) => hear(run, name, false), (run, db) => store.holds(run, db));
+  store.isRemote = (run, db) => remote.has(run, db);
+  store.mayBe = (run, db, identity) => remote.mayBe(run, db, identity);
+  store.askCatalog = (run, db) => (isInPage(db) ? null : remote.has(run, db) ? remote.catalog(run, db) : ask(run, { do: 'catalog', db }));
 
   const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
     const { run, db, catalog } = database;
-    const answer = await ask(run, { do: 'read', db, cell }, limit);
+    const answer = await (remote.has(run, db) ? remote.read(run, db, cell, limit) : ask(run, { do: 'read', db, cell }, limit));
     if (!answer) throw new Error('not connected');
     if ('gone' in answer) return { gone: true };
     if ('value' in answer) {
@@ -123,6 +133,10 @@ export async function startCollector(): Promise<Collector> {
         const { run: asked = '' } = store.request(event.id) ?? {};
         if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
       }
+      if (event.t === 'watching' && event.known && PYTHON_LOADED.test(event.name)) {
+        python.add(root);
+        store.reported(run);
+      }
       if (event.t === 'watching' && event.known && LIBRARY.test(event.name)) {
         names.add('library');
         anyLibrary = true;
@@ -136,28 +150,39 @@ export async function startCollector(): Promise<Collector> {
     }
   };
 
+  /** The app does not send it again, it would only fail again. The message of JSON.parse shows a part of the text. */
+  const lost = (error: Error): void => {
+    store.forgotWrites = true;
+    process.emitWarning(`could not read events of the app, a write may be missing (${error instanceof SyntaxError ? 'not a list in JSON' : oneLine(error.message)})`, 'But Why');
+  };
+
   /** An app whose call timed out, as at a breakpoint, sends the same batch again. Until its body is complete a batch does not count. */
   const takeOnce = async (request: IncomingMessage): Promise<void> => {
     const from = headerOf(request, 'process'), no = Number(headerOf(request, 'batch'));
     const text = await textOf(request), last = batches.get(from);
     if (last && no && no <= last.no) return last.taken;
-    const taken = take(text, headerOf(request, 'run'), headerOf(request, 'root'), from, headerOf(request, 'mark')).catch((error: Error) => {
-      // The app does not send it again, it would only fail again. The message of JSON.parse shows a part of the text.
-      store.forgotWrites = true;
-      process.emitWarning(`could not read events of the app, a write may be missing (${error instanceof SyntaxError ? 'not a list in JSON' : oneLine(error.message)})`, 'But Why');
+    const mark = headerOf(request, 'mark'), taken = take(text, headerOf(request, 'run'), headerOf(request, 'root'), from, mark).catch((error: Error) => {
+      lost(error);
       throw error;
     });
-    if (no) batches.set(from, { no, taken });
+    if (no) batches.set(from, { no, mark, taken });
     return taken;
   };
 
   const take = async (text: string, run: string, rootHeader: string, from: string, mark: string): Promise<void> => {
     const events = JSON.parse(text) as AppEvent[], root = decodeURIComponent(rootHeader);
     if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
+    // In place, so that nothing holds on to the raw values. What `unpacked` remembers of them, the history forgets when it takes the event.
+    for (const [i, event] of events.entries()) if (event?.t === 'sql' && event.packed) events[i] = unpacked(event);
     if (root) roots.set(run, root);
-    for (const event of events) if (event.t === 'watching') hear(run, event.name, event.known);
+    for (const event of events) {
+      if (event.t === 'watching') hear(run, event.name, event.known);
+      if (event.t === 'watching' && event.zone !== undefined) store.reported(run, event.zone);
+      if (event.t === 'database') remote.told(event, run, from);
+    }
+    for (const db of new Set(events.flatMap((event) => ('db' in event ? event.db : [])))) remote.used(run, db);
     notice(run, root, events);
-    await store.add(events.filter(({ t }) => t !== 'watching'), run, from, mark);
+    await store.add(events.filter(({ t }) => t !== 'watching' && t !== 'database'), run, from, mark);
   };
 
   /** An answer that stays open and gets a line now and then. */
@@ -190,12 +215,15 @@ export async function startCollector(): Promise<Collector> {
           if (![...processes.values()].some(({ process }) => process === its.process)) store.connected(its.process, false);
         });
         processes.set(response, its);
+        opened.add(its.process);
         store.connected(its.process, true);
+        remote.heard(its.process);
+        for (const { run, line } of questions.values()) if (run === its.run) response.write(line);        // it may be the one that an open question is for
         return;
       }
       case 'POST /answers': {
         const reply = await bodyOf(request) as Answer;
-        questions.get(reply.id)?.(reply);
+        questions.get(reply.id)?.done(reply);
         return void response.end();
       }
       case 'GET /watching': {
@@ -238,9 +266,10 @@ export async function startCollector(): Promise<Collector> {
   const collector: Collector = {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token, store, readNow,
     root: (run) => roots.get(run) ?? null,
+    isPython: (root) => python.has(root),
     onWatching: (run, listener) => void listen(run, listener),
     async close() {
-      for (const done of [...questions.values()]) done(null);
+      for (const { done } of [...questions.values()]) done(null);
       if (!server.listening) return;
       await new Promise((resolve) => {
         server.close(resolve);

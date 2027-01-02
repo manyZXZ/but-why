@@ -21,6 +21,7 @@ const plain = {
   vip: (vip) => client.prepare('update users set vip = ? where id = ?').run(Number(vip), 'u1'), // plain vip
   joined: () => client.prepare('update users set joined = ? where id = ?').run(1_798_448_400, 'u1'), // plain joined
   back: () => client.transaction(() => { plain.set(1); throw new Error('no money'); })(), // plain back
+  trial: () => { let seen; try { client.transaction(() => { plain.set(20); seen = plain.me(); throw new Error('only a trial'); })(); } catch {} return seen; },
 };
 const withDrizzle = {
   me: async () => (await db.select().from(users).where(eq(users.id, 'u1')))[0], // drizzle me
@@ -32,24 +33,43 @@ const withDrizzle = {
   vip: (vip) => db.update(users).set({ vip }).where(eq(users.id, 'u1')).run(), // drizzle vip
   joined: () => db.update(users).set({ joined: new Date(1_798_448_400_000) }).where(eq(users.id, 'u1')).run(), // drizzle joined
   back: () => db.transaction((tx) => { tx.update(users).set({ coins: 1 }).where(eq(users.id, 'u1')).run(); throw new Error('no money'); }), // drizzle back
+  trial: () => { let seen; try { db.transaction((tx) => { tx.update(users).set({ coins: 20 }).where(eq(users.id, 'u1')).run(); seen = tx.select().from(users).where(eq(users.id, 'u1')).get(); throw new Error('only a trial'); }); } catch {} return seen; },
 };
 const use = LIBRARY === 'drizzle' ? withDrizzle : plain;
 
+/** Tries a change of the others, takes it back, and gives what it has read of Ada meanwhile. */
+function tryOthers() {
+  client.exec('begin');
+  client.prepare('update users set coins = ? where vip = ?').run(0, 1);
+  const { coins } = plain.me();
+  client.exec('rollback');
+  return coins;
+}
+
 const read = Promise.withResolvers(), paid = Promise.withResolvers();
+/** What happens between reading and writing: the others get their turn. */
+const pause = () => { read.resolve(); return paid.promise; };
 const routes = {
   'GET /me': () => use.me(),
   'POST /daily': async () => { await use.add(100); },
   'POST /buy': async () => {
     const coins = await use.coins();
-    read.resolve();
-    await paid.promise;
+    await pause();
     await use.set(coins - 30);
   },
+  // It has seen what somebody else wrote, in a transaction that was taken back.
+  'POST /saw': async () => { plain.coins(); await pause(); plain.set(tryOthers() + 1); },
+  // It has read only in such a transaction, and what somebody else wrote then is lost.
+  'POST /tried': async () => { const coins = tryOthers(); await pause(); plain.set(coins + 1); },
+  /** Reads, changes and reads again, as a form that is saved, and takes it back. */
+  'POST /edit': () => { let seen; try { client.transaction(() => { plain.me(); plain.set(20); seen = plain.me(); throw new Error('no money'); })(); } catch {} return seen; },
+  'POST /other': () => plain.set(170),
   'GET /has-read': () => read.promise,
   'POST /paid': () => paid.resolve(),
   'POST /nobody': () => use.setNobody(),
   'POST /email': () => use.email(),
   'POST /back': () => { try { use.back(); } catch {} },
+  'POST /trial': () => use.trial(),
   'POST /vip': () => use.vip(true),
   'POST /joined': () => use.joined(),
   // Another program, or somebody at a console: the tool sees nothing of it.

@@ -1,5 +1,5 @@
 import { namesOn } from './docs.js';
-import type { LeftOut, ObjectsEvent, Scalar, SqlEvent, Stored } from './protocol.js';
+import type { LeftOut, ObjectsEvent, Packed, Scalar, SqlEvent, Stored } from './protocol.js';
 
 /** An object that carries the value on screen: found by the page, read by the collector. */
 export interface Evidence { from: 'json' | 'react'; requestId: string | null;
@@ -41,6 +41,8 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
 const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_keys?|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
+/** In JSON some of them are a real key where they are written `storageKey`: of Azure, DeepL or S3, or the key that a file is encrypted with. `storage_key` is the place of a file. */
+const MAY_BE_KEY = /^(?:storage|primary|translation|s3|file)[^\p{L}]?keys?$/iu;
 // Anywhere in the name without its separators, which may be in the wrong place, APIkey, or not there at all: Postgres makes passhash of passHash.
 const SECRET = new RegExp([
   /password|passwd|pwd|(?:pass|pw|pin|otp|user)hash(?!tag)|hashedpw|passphrase|passcode|pincode|otpcode|sessionid(?!le)|(?<!dis)cardnum|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
@@ -52,16 +54,21 @@ const SECRET_WORDS = new RegExp([
   /(?:^|_)(?:database|db|redis|mongo(?:db)?|amqp|webhook|connection)_?ur[li]s?(?:_|$)/,  // often with a password in it
   /(?:^|_)(?:private|public|access|encryption|signing|master|license|ssh|session|service|client|auth)[^_]*keys?(?:_|$)/,
   /(?:^|_)(?:authorization(?:_?(?:header|code))?|bcrypt|argon2(?:id|i|d)?)$/,
+  // What a framework keeps of a session: `django_session.session_data` is signed, not encrypted.
+  /^session_?(?:data|payload)$/,
   // In Turkish the token of an access is a `jeton` too, but alone it is the coin of a game.
   /(?:erisim|yenileme|oturum|api|kimlik|dogrulama|cihaz|sifirlama)_?jeton(?:lar)?[iu]?(?:_|$)/,
   // Tokens in the plural are something to count, unless one of these words comes before them. So is token_count.
   /(?:(?:access|refresh|session|auth|api|device|push|reset)_?tokens|token(?!s(?:_|$)))(?!_?(?:count|used|usage|limit|max|total|left|balance|price)(?:_|$))/,
 ].map(({ source }) => source).join('|'));
 
+/** `sortKey`, `sort-key` and `SORT_KEY` as `sort_key`. */
+const inSnakeCase = (name: string): string => name.normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
+  .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_');
+
 /** Whether this column holds something that must not be shown. */
 export function isSecret(column: string): boolean {
-  const name = column.normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
-    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_');
+  const name = inSnakeCase(column);
   if (HARMLESS.test(name)) return false;
   // `signature_date` is a date, `password_for_order` still a password: the word right before one of these does not count.
   const rest = name.replace(/(?:^|_)[^_]+_(?:date|count|type|order|status)$/, '');
@@ -72,7 +79,7 @@ export function isSecret(column: string): boolean {
 export function isSecretPath(path: string): boolean {
   // A number called `tokens` is a count, but a list of that name has tokens in it.
   const names = namesOn(path.replace(/(?:(token|webhook|otp|iban|jwt|hash|signature|nonce)e?s|jeton(?:lar[ıi]?)?)(?=\[)/gi, (_, one: string = 'token') => one));
-  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && !HARMLESS.test(name) && isSecret(`${names[i - 1]}_${name}`)));
+  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && isSecret(`${names[i - 1]}_${name}`) && !HARMLESS.test(MAY_BE_KEY.test(name) ? name : inSnakeCase(name))));
 }
 
 /** The path of a field that holds this value, for `isSecretPath`. A text under `tokens` is one of them and no count, unless it is a number after all: drivers give those of eight bytes so. */
@@ -224,6 +231,39 @@ export function withSecrets<T extends SqlEvent | ObjectsEvent>(event: T): T {
   return { ...event, params, ...secrets.told(event.truncated) };
 }
 
+/** Stands for a value that nobody can judge. To `Secrets` it is an object of a class: under the name of a secret there are then more of them. In a list, to take the name as one. */
+export const UNKNOWN = [new (class Unknown {})()];
+
+/**
+ * For the event of a process that does not know this rule: what it leaves out came as it was. Here it goes through `leftOut` and `withSecrets`
+ * as in a Node app, before the history takes the event. A value that was not sent, or came in a shape that cannot be read, may be a secret.
+ */
+export function unpacked(event: SqlEvent): SqlEvent {
+  const { packed: _, ...rest } = event;
+  const read = (value: Stored): Stored => (typeof value !== 'object' || value === null ? value : leftOut(wasIn(value)));
+  const plain = withSecrets({ ...rest, params: rest.params.map(read), rows: rest.rows.map((row) => row.map(read)) });
+  fromPython.set(plain, event);
+  return plain;
+}
+
+/** What stands in a value of such an event. */
+export function wasIn(value: Stored): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  const { was, hex, cut } = value as Extract<Packed, object>;
+  if (!cut && typeof hex === 'string' && /^(?:[\da-f]{2})*$/i.test(hex)) return Buffer.from(hex, 'hex');
+  return cut || was === undefined ? UNKNOWN : was;
+}
+
+/** The events that `unpacked` made, and what a process of Python had sent. It is no field of the event, so no process can say this of itself. */
+const fromPython = new WeakMap<SqlEvent, SqlEvent>();
+
+/** What a process of Python had sent for this event, with all that it leaves out. Undefined: it came from Node. It is told once: after this nothing holds on to those values. */
+export function sentByPython(event: SqlEvent): SqlEvent | undefined {
+  const sent = fromPython.get(event);
+  fromPython.delete(event);
+  return sent;
+}
+
 const WORDS_OF_PRISMA = new Set(['set', 'push', 'equals', 'not', 'in', 'notIn', 'has', 'hasSome', 'hasEvery']);
 
 /** `isAsked`: what the app gave. A text in there may be in no row that comes back. An object inside is a row of another table, so only the name of the field itself counts. */
@@ -290,11 +330,16 @@ interface Reading {
 interface Short { minus: boolean; number: number; decimals: number; factor: number }
 interface Time { hour: number; minute: string; second: string | undefined; words: string }      // words: the rest of the text, AM or PM among it
 /** What a value is. A face is what a clock shows at that moment: 2026-12-07T12:05:00.000. Without a time zone there are two. */
-type Form = { kind: 'text'; text: string } | { kind: 'number'; number: string; decimals: number } | { kind: 'date'; local: string[]; utc: string[] };
+type Form = { kind: 'text'; text: string } | { kind: 'number'; number: string; decimals: number; clean?: { number: string; decimals: number } }     // clean: without what a float adds
+  | { kind: 'date'; local: string[]; utc: string[]; moment: number | null };                                      // moment: null for a day alone, which is in no zone
 
 const NUMBER = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
 const MOMENT = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)? ?(Z|[+-]\d\d(?::?\d\d){0,2})?)?$/;
 const TIME = /(?<![\d.:/-])(\d{1,2})(?:[:.]| ?h ?)(\d\d)(?:[:.](\d\d)(?:[.,]\d+)?)?(?!\d|[.:/-]\d)/g;
+// Django's `P`: "6 p.m.", "noon", "midnight". With minutes, "10:55 p.m.", TIME reads it.
+const DJANGO_TIME = /(?<![\d.:/-])(\d{1,2}) ([ap])\.m\.|\b(noon|midnight)\b/g;
+// Django's `N`, the months of its English format: four have no dot, five a shorter name than Intl gives them.
+const DJANGO_MONTHS = ['Jan.', 'Feb.', 'March', 'April', 'May', 'June', 'July', 'Aug.', 'Sept.', 'Oct.', 'Nov.', 'Dec.'];
 const GROUPED = /^([1-9]\d{0,2}([,.' ])(?:\d{2,3}\2)*\d{3})(?:(?!\2)[.,](\d+))?$/;
 const PLAIN = /^(0|[1-9]\d*)(?:[.,](\d+))?$/;
 
@@ -422,11 +467,15 @@ function daysIn(shown: string): Reading['days'] {
   if (shown.length > LONGEST || !/\p{Nd}/u.test(shown)) return [];
   const text = latin(shown);
   const found: Reading['days'] = [{ name: dayName(text), time: null }];
-  for (const match of text.matchAll(TIME)) {
+  const times = [
+    ...[...text.matchAll(TIME)].map((match) => ({ match, hour: Number(match[1]), minute: match[2]!, second: match[3], half: '' })),
+    ...[...text.matchAll(DJANGO_TIME)].map((match) => ({ match, hour: match[3] ? (match[3] === 'noon' ? 12 : 0) : Number(match[1]), minute: '00', second: undefined, half: match[2] ? `${match[2]}m` : '' })),
+  ];
+  for (const { match, hour, minute, second, half } of times) {
     const [before, after] = [text.slice(0, match.index), text.slice(match.index + match[0].length)].map((part) => part.split(' ').filter(Boolean)) as [string[], string[]];
     const add = (day: string[], ...rest: string[][]): void => {
       if (day.some((word) => /\d/.test(word))) found.push({ name: dayName(day.join(' ')),
-        time: { hour: Number(match[1]), minute: match[2]!, second: match[3], words: letters(rest.flat().join('')) } });
+        time: { hour, minute, second, words: half + letters(rest.flat().join('')) } });
     };
     // Between day and time stand up to three words: "at", "a las", "오후". In Vietnamese the time comes first.
     for (let words = 0; words <= 3; words++) {
@@ -442,7 +491,7 @@ const faceOf = (at: number): string => new Date(at).toISOString().slice(0, 23);
 const localFaceOf = (at: number): string => faceOf(at - new Date(at).getTimezoneOffset() * 60_000);
 
 /** The clock faces of a moment written as 2026-12-07T09:05:00.000Z, as Postgres writes it, or as a day alone. */
-function facesOf(text: string): { local: string[]; utc: string[]; zoned: boolean } | null {
+function facesOf(text: string): { local: string[]; utc: string[]; zoned: boolean; moment: number | null } | null {
   const [, day, time = '00:00', second = '00', fraction = '', zone] = MOMENT.exec(text) ?? [];
   if (!day) return null;
   const face = `${day}T${time}:${second}.${fraction.slice(0, 3).padEnd(3, '0')}`;
@@ -451,7 +500,8 @@ function facesOf(text: string): { local: string[]; utc: string[]; zoned: boolean
   const [sign, hours, minutes = 0, seconds = 0] = zone && zone !== 'Z' ? [zone[0] === '-' ? -1 : 1, ...zone.slice(1).match(/\d\d/g)!.map(Number)] : [0, 0];
   const moments = zone ? [asUtc - sign! * (hours! * 3600 + minutes * 60 + seconds) * 1000] : [asUtc, Date.parse(face)];
   if (zone === 'Z' && face.endsWith('T00:00:00.000')) moments.push(Date.parse(face));                      // a column of type date, as Prisma gives it
-  return { local: [...new Set(moments.map(localFaceOf))], utc: [...new Set(moments.map(faceOf))], zoned: zone !== undefined };
+  // Without a zone it is the one of UTC, as Django keeps it in SQLite.
+  return { local: [...new Set(moments.map(localFaceOf))], utc: [...new Set(moments.map(faceOf))], zoned: zone !== undefined, moment: MOMENT.exec(text)![2] ? moments[0]! : null };
 }
 
 function clockIn(text: string): Reading['clock'] {
@@ -473,9 +523,46 @@ function read(shown: string, locales: string[]): Reading {
 function formOf(value: Exclude<Scalar, null>): Form {
   const text = String(value);
   const number = NUMBER.exec(text);
-  if (number) return { kind: 'number', number: plainNumber(number[1] === '-', number[2]!, number[3]), decimals: number[3]?.length ?? 0 };
+  if (number) {
+    const form: Form = { kind: 'number', number: plainNumber(number[1] === '-', number[2]!, number[3]), decimals: number[3]?.length ?? 0 };
+    // 107.69000000000001 is what a float makes of 107.69: databases and most of what prints one stop at 15 digits.
+    const short = typeof value === 'number' && !Number.isInteger(value) ? NUMBER.exec(String(Number(value.toPrecision(15)))) : null;
+    if (short && short[0] !== text) form.clean = { number: plainNumber(short[1] === '-', short[2]!, short[3]), decimals: short[3]?.length ?? 0 };
+    return form;
+  }
   const faces = facesOf(text);
-  return faces ? { kind: 'date', local: faces.local, utc: faces.utc } : { kind: 'text', text: clean(text) };
+  return faces ? { kind: 'date', local: faces.local, utc: faces.utc, moment: faces.moment } : { kind: 'text', text: clean(text) };
+}
+
+const zones = new Map<string, Intl.DateTimeFormat | null>();
+function formatOf(zone: string): Intl.DateTimeFormat | null {
+  let format = zones.get(zone);
+  if (format === undefined) {
+    try {
+      format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch {
+      format = null;
+    }
+    zones.set(zone, format);
+  }
+  return format;
+}
+
+/** Whether this names a time zone that a time can be shown in, as "Asia/Kolkata". */
+export const isZone = (zone: unknown): zone is string => typeof zone === 'string' && zone !== '' && formatOf(zone) !== null;
+
+const clockFaces = new Map<string, string>();               // `Intl` takes long beside the rest of a comparison
+
+/** What a clock in this zone shows at that moment, as a face. */
+function faceIn(zone: string, moment: number): string {
+  const key = `${zone} ${moment}`;
+  let face = clockFaces.get(key);
+  if (face !== undefined) return face;
+  const parts = Object.fromEntries(formatOf(zone)!.formatToParts(moment).map(({ type, value }) => [type, value]));
+  face = `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.${faceOf(moment).slice(20)}`;
+  if (clockFaces.size >= 100_000) clockFaces.clear();
+  clockFaces.set(key, face);
+  return face;
 }
 
 const DAY_FORMATS: Intl.DateTimeFormatOptions[] = [{ dateStyle: 'full' }, { dateStyle: 'long' }, { dateStyle: 'medium' }, { dateStyle: 'short' }, {},
@@ -489,7 +576,10 @@ class Calendar {
   private readonly names = new Map<string, Set<string>>();
   private readonly formats: Intl.DateTimeFormat[];
 
+  private readonly isEnglish: boolean;
+
   constructor(language: string) {
+    this.isEnglish = /^en\b/i.test(language);
     this.formats = DAY_FORMATS.map((format) => new Intl.DateTimeFormat(language, format));
     const hours = new Intl.DateTimeFormat(language, { hour: 'numeric', hour12: true });
     this.halves = Array.from({ length: 24 }, (_, hour) =>
@@ -504,7 +594,9 @@ class Calendar {
     let names = this.names.get(day);
     if (!names) {
       const noon = new Date(`${day}T12:00:00`);
-      names = new Set([day, ...this.formats.map((format) => format.format(noon))].map((name) => dayName(latin(clean(name)))));
+      const month = DJANGO_MONTHS[noon.getMonth()]!, date = noon.getDate();
+      const django = this.isEnglish ? [`${month} ${date}`, `${month} ${date}, ${noon.getFullYear()}`] : [];
+      names = new Set([day, ...django, ...this.formats.map((format) => format.format(noon))].map((name) => dayName(latin(clean(name)))));
       this.names.set(day, names);
       for (const name of names) this.days.set(name, [...this.days.get(name) ?? [], day]);
     }
@@ -537,24 +629,57 @@ function sameTime({ hour, minute, second, words }: Time, face: string, known: Ca
   return hour === real && !halves.some((each) => each.some((half) => words.includes(half)));
 }
 
-function fits(shown: Reading, value: Exclude<Scalar, null>, locales: string[]): boolean {
+/** `zone`: compares a moment by its clock in that zone only. */
+function fits(shown: Reading, value: Exclude<Scalar, null>, locales: string[], zone?: string): boolean {
   if (!shown.text) return false;
   const form = formOf(value);
+  if (zone !== undefined && (form.kind !== 'date' || form.moment === null)) return false;
   if (form.kind === 'text') return shown.text === form.text;
   if (shown.text === String(value)) return true;
   if (form.kind === 'number' && shown.short) return isShortFor(shown.short, form.number);
-  if (form.kind === 'number') return shown.numbers.some(({ number, decimals = form.decimals }) => number === form.number && decimals === form.decimals)
+  if (form.kind === 'number') return [form, ...(form.clean ? [form.clean] : [])].some((one) => shown.numbers.some(({ number, decimals = one.decimals }) => number === one.number && decimals === one.decimals))
     && !(shown.beside && calendarsOf(locales).some((calendar) => calendar.words.has(shown.beside)));
   const { clock, days } = shown;
-  if (clock && [...form.utc, ...(clock.utc ? [] : form.local)].some((face) => face.startsWith(clock.face))) return true;
+  const faces = zone === undefined ? form.local : [faceIn(zone, form.moment!)];
+  if (clock && (zone === undefined ? [...form.utc, ...(clock.utc ? [] : form.local)] : clock.utc ? [] : faces).some((face) => face.startsWith(clock.face))) return true;
   const known = calendarsOf(locales);
-  return days.some(({ name, time }) => form.local.some((face) =>
+  return days.some(({ name, time }) => faces.some((face) =>
     (!time || sameTime(time, face, known)) && known.some((calendar) => calendar.namesOf(face.slice(0, 10)).has(name))));
 }
 
-/** Whether this text on screen shows this value. Dates are written the usual ways and compared, never parsed. 57.3K shows every value that is rounded to it. */
-export function sameValue(text: string, value: Scalar, locales: string[]): boolean {
-  return value !== null && fits(read(text, locales), value, locales);
+/**
+ * The values that the text shows if they are rounded to the decimals that it is written with, at least two, as money has: from, to. With one, as "4.5" stars, too
+ * many numbers would fit. Only for a column that is declared decimal, and only in an app of Python, as Django's converter of SQLite rounds.
+ */
+export function roundedFrom(text: string, locales: string[]): [from: number, to: number][] {
+  const shown = read(text, locales), written = /[.,](\d+)\D*$/.exec(latin(shown.text))?.[1];
+  if (!written || written.length < 2) return [];
+  const half = 0.5 / 10 ** written.length, slack = (number: number): number => half + half * 1e-6 + Math.abs(number) * 1e-12;
+  return shown.numbers.filter(({ number, decimals }) => decimals === undefined && (number.split('.')[1] ?? '') === written.replace(/0+$/, ''))
+    .map(({ number }) => [Number(number) - slack(Number(number)), Number(number) + slack(Number(number))]);
+}
+
+/** Whether the text is this number rounded so. */
+export const roundsTo = (text: string, value: Scalar, locales: string[]): boolean =>
+  typeof value === 'number' && roundedFrom(text, locales).some(([from, to]) => value >= from && value <= to);
+
+/** Whether the text shows this number only after it was rounded: to the decimals of a decimal column, or without the rest that a float has. */
+export function isShownRounded(text: string, value: Scalar, locales: string[]): boolean {
+  if (typeof value !== 'number') return false;
+  const shown = read(text, locales), form = formOf(value);
+  if (form.kind !== 'number' || shown.short || shown.text === String(value)) return false;
+  const isWritten = (one: { number: string; decimals: number }): boolean => shown.numbers.some(({ number, decimals = one.decimals }) => number === one.number && decimals === one.decimals);
+  return !isWritten(form) && ((form.clean !== undefined && isWritten(form.clean)) || roundsTo(text, value, locales));
+}
+
+/**
+ * Whether this text on screen shows this value. Dates are written the usual ways and compared, never parsed. 57.3K shows every value that is rounded to it.
+ * `zone`: Django has told that it shows times in this zone, which counts as well as the local one.
+ */
+export function sameValue(text: string, value: Scalar, locales: string[], zone?: string): boolean {
+  if (value === null) return false;
+  const shown = read(text, locales);
+  return fits(shown, value, locales) || (zone !== undefined && fits(shown, value, locales, zone));
 }
 
 type Values = Set<Exclude<Scalar, null>>;
@@ -568,7 +693,9 @@ export class ValueIndex<T> {
   private sizes: Map<string, Values> | null = null;          // the same numbers by their size, once somebody asks for a shortened one
   private readonly local: Faces = new Map();
   private readonly utc: Faces = new Map();
-  private readonly days: string[] = [];                      // every local day seen so far
+  private readonly inZone = new Map<string, Faces>();        // by the clock of each zone that was asked for
+  private readonly days: string[] = [];                      // every day seen so far, local or of a zone
+  private readonly seenDays = new Set<string>();
   private readonly named = new Map<Calendar, number>();      // how many of them this language has named
 
   add(value: Scalar, item: T): void {
@@ -596,35 +723,67 @@ export class ValueIndex<T> {
     });
   }
 
-  /** Every item whose value fits, once, in no particular order. */
-  find(text: string, locales: string[]): T[] {
+  /**
+   * Every item whose value fits, once, in no particular order. `zones`: those in which Django shows times. A value that fits by the clock of one of them counts
+   * as well, for the items that `isIn` says it holds for: never one instead of the other.
+   */
+  find(text: string, locales: string[], zones: Iterable<string> = [], isIn: (item: T, zone: string) => boolean = () => false): T[] {
     const shown = read(text, locales);
     if (!shown.text) return [];
     const found = new Set<Exclude<Scalar, null>>(this.texts.get(shown.text));
     const check = (values: Values | undefined): void => values?.forEach((value) => { if (fits(shown, value, locales)) found.add(value); });
-    const all = (times: Map<string, Values> | undefined): void => times?.forEach((values) => values.forEach((value) => found.add(value)));
     for (const { number } of shown.numbers) check(this.numbers.get(number));
     if (shown.short) {
       this.sizes ??= this.bySize();
       for (const size of sizesOf(shown.short)) check(this.sizes.get(size));
     }
+    this.lookIn(shown, locales, [this.utc, this.local], check, found);
+    const items = new Set([...found].flatMap((value) => [...this.items.get(value)!]));
+    for (const zone of zones) {
+      const values = new Set<Exclude<Scalar, null>>();
+      this.lookIn(shown, locales, [this.facesIn(zone)], (more) => more?.forEach((value) => { if (fits(shown, value, locales, zone)) values.add(value); }), null);
+      for (const value of values) for (const item of this.items.get(value)!) if (isIn(item, zone)) items.add(item);
+    }
+    return [...items];
+  }
+
+  /** The moments by the clock of this zone, from the first time that it is asked for. */
+  private facesIn(zone: string): Faces {
+    let faces = this.inZone.get(zone);
+    if (!faces) {
+      this.inZone.set(zone, faces = new Map());
+      for (const value of this.items.keys()) this.placeIn(zone, faces, value as Exclude<Scalar, null>, (places, key) => {
+        const values = places.get(key);
+        if (values) values.add(value as Exclude<Scalar, null>);
+        else places.set(key, new Set([value as Exclude<Scalar, null>]));
+      });
+    }
+    return faces;
+  }
+
+  /**
+   * Shows to `check` the values whose day and time the text may name. `maps`: by UTC and by the local time, or by the clock of a zone alone. `found`: takes the
+   * values of a day that is named without a time as they are; null: they are checked too.
+   */
+  private lookIn(shown: Reading, locales: string[], maps: Faces[], check: (values: Values | undefined) => void, found: Values | null): void {
+    const [byUtc, byClock] = maps.length > 1 ? maps as [Faces, Faces] : [undefined, maps[0]!];
+    const all = (times: Map<string, Values> | undefined): void => times?.forEach((values) => { if (found) values.forEach((value) => found.add(value)); else check(values); });
     if (shown.clock) {
       const [day, time] = shown.clock.face.split('T');
-      for (const faces of shown.clock.utc ? [this.utc] : [this.utc, this.local]) {
-        if (time) check(faces.get(day!)?.get(time.slice(0, 5)));
-        else all(faces.get(day!));
+      for (const faces of shown.clock.utc ? (byUtc ? [byUtc] : []) : [byUtc, byClock]) {
+        if (time) check(faces?.get(day!)?.get(time.slice(0, 5)));
+        else all(faces?.get(day!));
       }
     }
     if (shown.days.length && this.days.length) for (const calendar of calendarsOf(locales)) {
       for (let i = this.named.get(calendar) ?? 0; i < this.days.length; i++) calendar.namesOf(this.days[i]!);
       this.named.set(calendar, this.days.length);
       for (const { name, time } of shown.days) for (const day of calendar.days.get(name) ?? []) {
-        const times = this.local.get(day);
+        const times = byClock.get(day);
         if (!time) all(times);
         else for (const hour of [time.hour, (time.hour + 12) % 24]) check(times?.get(`${String(hour).padStart(2, '0')}:${time.minute}`));
       }
     }
-    return [...new Set([...found].flatMap((value) => [...this.items.get(value)!]))];
   }
 
   private bySize(): Map<string, Values> {
@@ -641,17 +800,27 @@ export class ValueIndex<T> {
   private place(value: Exclude<Scalar, null>, each: (places: Map<string, Values>, key: string) => void): void {
     const form = formOf(value);
     if (form.kind === 'number') each(this.numbers, form.number);
+    if (form.kind === 'number' && form.clean) each(this.numbers, form.clean.number);
     if (form.kind === 'number' && this.sizes) each(this.sizes, sizeOf(form.number));
     if (form.kind === 'text') each(this.texts, form.text);
     if (form.kind !== 'date') return;
-    for (const [faces, places] of [[form.local, this.local], [form.utc, this.utc]] as const) for (const face of faces) {
-      const day = face.slice(0, 10);
-      let times = places.get(day);
-      if (!times) {
-        places.set(day, times = new Map());
-        if (places === this.local) this.days.push(day);
-      }
-      each(times, face.slice(11, 16));
+    for (const [faces, places] of [[form.local, this.local], [form.utc, this.utc]] as const) for (const face of faces) this.placeAt(places, face, places === this.local, each);
+    for (const [zone, places] of this.inZone) this.placeIn(zone, places, value, each);
+  }
+
+  private placeIn(zone: string, places: Faces, value: Exclude<Scalar, null>, each: (places: Map<string, Values>, key: string) => void): void {
+    const form = formOf(value);
+    if (form.kind === 'date' && form.moment !== null) this.placeAt(places, faceIn(zone, form.moment), true, each);
+  }
+
+  private placeAt(places: Faces, face: string, isNamed: boolean, each: (places: Map<string, Values>, key: string) => void): void {
+    const day = face.slice(0, 10);
+    let times = places.get(day);
+    if (!times) places.set(day, times = new Map());
+    if (isNamed && !this.seenDays.has(day)) {
+      this.seenDays.add(day);
+      this.days.push(day);
     }
+    each(times, face.slice(11, 16));
   }
 }

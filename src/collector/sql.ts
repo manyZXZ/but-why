@@ -11,9 +11,11 @@ export interface Given { value: Scalar | undefined; casts: string[] }           
 /** What a column is set to. 'kept': `COALESCE(null, column)` writes nothing. 'default': the word DEFAULT, not told for Postgres. excluded: what VALUES gave this column. added: `column + 1`, `column - 1`. */
 export type Term = Given | 'computed' | 'default' | 'kept' | { excluded: string; orKept: boolean } | { added: number };
 export interface Named { schema: string | null; name: string | null; column: string }  // a column and the name in front of it
-export interface Equality extends Named { given: Given }
+export interface Equality extends Named { given: Given; byIs?: true }                     // byIs: to IS of SQLite, NULL is equal to NULL
 export interface Asked extends Named { is: boolean; given: Given }                     // WHERE wants rows where the column is (or is not) this
 export interface Assignment { column: string; term: Term }
+/** A column of the result: `*` or `star.*`, a column with what the text calls it there, or something that the database computes. */
+export type ListItem = { star: string | null } | { column: string; table: string | null; schema: string | null; name: string } | { computed: true };
 
 /** What a statement takes its rows from. */
 export interface Statement {
@@ -22,6 +24,9 @@ export interface Statement {
   only: TableRef | null;                                                               // the table of a column without a name in front
   sources: Source[];                                                                   // every table whose columns the result can hold, once per reference
   equalities: Equality[];                                                              // of the topmost ANDs of WHERE
+  list?: ListItem[] | null;                                                            // what SELECT or RETURNING lists. null: it could not be read. Not told for Postgres
+  hides?: Set<string>;                                                                 // FROM holds more than `tables`: queries, names of WITH and functions, called so, with any columns
+  merges?: true;                                                                       // USING or NATURAL makes one column of two
 }
 export interface Write extends Statement {
   verb: 'insert' | 'update' | 'delete' | 'other';
@@ -53,8 +58,14 @@ export const isWrite = (statement: Statement): statement is Write => statement.v
 /** The part of an event that says what was sent. */
 export type Sent = Pick<SqlEvent, 'text' | 'params' | 'dialect' | 'names' | 'charset'>;
 
+const known = new WeakMap<Sent, Query | null>();
+/** Hands on what was read from this event, or from the one it was made of: `readSql` then reads it no more. */
+export const keepQuery = (event: SqlEvent, query: Query | null): void => { known.set(event, query); };
+
 /** What the text reads and writes, as far as the text alone can tell. Null: the parser does not know this syntax. */
-export async function readSql({ text, params, dialect, names, charset }: Sent): Promise<Query | null> {
+export async function readSql(sent: Sent): Promise<Query | null> {
+  const { text, params, dialect, names, charset } = sent, before = known.get(sent);
+  if (before !== undefined) return before;
   if (dialect) return readOther(text, params, dialect, names, charset);
   const tree = await parse(text).catch(() => null);
   if (!tree) return null;

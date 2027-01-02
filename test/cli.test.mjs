@@ -2,7 +2,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -14,6 +14,7 @@ import { commandLine } from '../dist/command/run.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
+import { noPython, python } from './support/python.mjs';
 import { allowed } from './support/speed.mjs';
 import { temporary } from './support/temporary.mjs';
 
@@ -177,11 +178,29 @@ describe('but-why', { concurrency: 4 }, () => {
   after(() => postgres.stop());
 
   test('without a command: the usage. Exit code 0 only for somebody who asked for it, or for the version', async (t) => {
-    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp\n', version = `${manifest.version}\n`;
+    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev or but-why python manage.py runserver\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp\n', version = `${manifest.version}\n`;
     for (const [args, ...expected] of [[[], 1, '', usage], [['--port'], 1, '', usage], [['--help'], 0, usage, ''], [['-h'], 0, usage, ''], [['--version'], 0, version, ''], [['-v'], 0, version, '']]) {
       const terminal = app.run(args);
       assert.deepEqual([await terminal.ended, terminal.out, terminal.err], expected, args.join(' '));
     }
+  });
+
+  test('a tool in a folder whose name holds the separator of paths says at once that it cannot watch Python from there', async (t) => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), 'bw-sep-'));
+    t.after(() => rm(folder, { recursive: true, force: true }));
+    const tool = path.join(folder, `a${path.delimiter}b`), app = path.join(folder, 'app');
+    await cp(dist, path.join(tool, 'dist'), { recursive: true });
+    await cp(path.join(repo, 'package.json'), path.join(tool, 'package.json'));
+    symlinkSync(path.join(repo, 'node_modules'), path.join(tool, 'node_modules'), 'junction');
+    mkdirSync(app);
+    writeFileSync(path.join(app, 'requirements.txt'), 'flask\n');
+    const { stderr } = await promisify(execFile)(process.execPath, [path.join(tool, 'dist', 'cli.js'), 'node', '-e', ''], { cwd: app, env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' } });
+    const line = `but-why: the folder of But Why has a ${path.delimiter} in its path, so I cannot watch Python from there; install it in a folder without one`;
+    assert.equal(stderr.trim(), line);
+    // A project of both, started as one of Node.
+    writeFileSync(path.join(app, 'package.json'), '{}');
+    const both = await promisify(execFile)(process.execPath, [path.join(tool, 'dist', 'cli.js'), 'node', '-e', ''], { cwd: app, env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' } });
+    assert.equal(both.stderr.trim(), line);
   });
 
   test('`but-why mcp` by hand: it says who starts it, and does not wait for an AI', async (t) => {
@@ -246,6 +265,40 @@ describe('but-why', { concurrency: 4 }, () => {
     // A command of another install around this one has put its tool there too. Both would report every query to this one's collector.
     const inside = app.run(['node', cli, ...command], { env: { NODE_OPTIONS }, command: await install(app.folder, '99.0.0') });
     assert.equal(await inside.said('options'), await terminal.said('options'));
+  });
+
+  test('PYTHONPATH of the user stays, and an empty part of it, which means the current folder, is neither added nor lost', async (t) => {
+    const app = await project(t, { 'mine/dist/python/own.py': '' }), command = await install(app.folder, '99.0.0');
+    const print = ['node', '-e', 'console.log("path " + JSON.stringify(process.env.PYTHONPATH))'];
+    const side = path.join(dist, 'python'), mine = path.join(app.folder, 'mine/dist/python'), { delimiter } = path;
+    for (const [PYTHONPATH, expected] of [[undefined, side], ['', side], [mine, side + delimiter + mine], [delimiter + mine, side + delimiter + delimiter + mine]]) {
+      assert.equal(JSON.parse(await app.run(print, { env: { PYTHONPATH } }).said('path')), expected);
+      // As with NODE_OPTIONS: a command of another install around this one.
+      assert.equal(JSON.parse(await app.run(['node', cli, ...print], { env: { PYTHONPATH }, command }).said('path')), expected);
+    }
+  });
+
+  test('a tool whose own folder has the sign in its name that parts PYTHONPATH: the variable stays as it is', async (t) => {
+    const app = await project(t, {}, `one${path.delimiter}two`), command = await install(app.folder);
+    const print = ['node', '-e', 'console.log("path " + process.env.PYTHONPATH + " " + !!process.env.BUT_WHY_URL)'];
+    for (const PYTHONPATH of [undefined, 'mine']) assert.equal(await app.run(print, { env: { PYTHONPATH }, command }).said('path'), `${PYTHONPATH} true`);
+  });
+
+  test('a Python app loads the tool, also from a folder with a space and Turkish letters', { skip: noPython }, async (t) => {
+    const app = await project(t, { 'görünüm.py': "import sys\nprint('loaded', '_but_why.start' in sys.modules, sys.argv[1:] == ['bir iki'])" }, 'Dükkân projem');
+    const program = await python('none'), command = await install(app.folder);
+    for (const how of [{}, { command }]) assert.equal(await app.run([program, 'görünüm.py', 'bir iki'], how).said('loaded'), 'True True');
+  });
+
+  test('a Python that is too old: one line in the language of the terminal', { skip: noPython }, async (t) => {
+    const pretends = "import os, sys\nsys.version_info = (3, 10, 4, 'final', 0)\nsys.path.remove(os.path.dirname(__file__))\ndel sys.modules['sitecustomize']\nimport sitecustomize";
+    const app = await project(t, { 'old/sitecustomize.py': pretends, 'start.cjs': `require('node:child_process').execFileSync(process.argv[2], ['-c', 'pass'], { stdio: 'inherit',
+      env: { ...process.env, PYTHONPATH: require('node:path').resolve('old') + require('node:path').delimiter + process.env.PYTHONPATH } });` });
+    for (const [LC_ALL, line] of [['en_US.UTF-8', 'Python 3.10.4 is not watched; I need 3.11 or newer'], ['tr_TR.UTF-8', 'Python 3.10.4 izlenmiyor; bana 3.11 ya da daha yenisi gerek']]) {
+      const terminal = app.run(['node', 'start.cjs', await python('none')], { env: { LC_ALL } });
+      assert.equal(await terminal.ended, 0, terminal.err);
+      assert.deepEqual(terminal.lines(), [line]);
+    }
   });
 
   test('every process gets the address of the collector, the root and an id of this run', async (t) => {
