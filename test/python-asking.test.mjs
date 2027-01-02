@@ -282,6 +282,74 @@ say(ask('x'))`);
       assert.deepEqual(results, [1, 2, null]);
     });
 
+    test('a file is ours for no longer than the app has it: the last close ends our connection, and a question waits until that is over', async (t) => {
+      const { file } = database(t);
+      const [one, none, waiting, after, again] = await run(program, file, `
+log, answers = [], []
+shop(connect=lambda: Conn(log), run=lambda *_: [[1]])
+asking.opened('shop', 1); asking.opened('shop', 2)
+ask('x', keep=500)
+asking.closing('shop', 1); asking.closed('shop', 1); say([threads(), log])
+asking.closing('shop', 2); say([threads(), log])
+asker = threading.Thread(target=lambda: answers.append(ask('x', keep=500))); asker.start(); time.sleep(0.3); say(answers)
+began = time.monotonic(); asking.closed('shop', 2); asker.join(); took = time.monotonic() - began
+until(lambda: not threads()); say([answers, took > 0.05, log])
+asking.opened('shop', 3); ask('x', keep=500); say(threads())`);
+      assert.deepEqual([one, none, waiting], [[1, []], [0, ['close']], []]);
+      assert.deepEqual(after, [[{ rows: [[1]] }], true, ['close', 'close']], 'not at once, and then nothing is kept');
+      assert.equal(again, 1, 'the app has it open again');
+    });
+
+    test('a question that runs when the app closes its file is ended, and asked once more', async (t) => {
+      const { file } = database(t);
+      const [took, left, answers, attempts, stuck, late, own] = await run(program, file, `
+free, runs = threading.Event(), []
+def wait(*_):
+    runs.append(1)
+    if len(runs) == 1:
+        free.wait()
+        raise asking.NoAnswer
+    return [[2]]
+def close(user=1):
+    began = time.monotonic(); asking.closing('shop', user); took = time.monotonic() - began; asking.closed('shop', user)
+    return took
+shop(connect=Conn, run=wait, stop=lambda _: free.set())
+asking.opened('shop', 1)
+answers = []
+asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
+until(lambda: runs); took = close(); say(took < 0.5); say(threads()); asker.join(); say(answers); say([len(runs), asking._sources['shop'].unanswered])
+shop(connect=Conn, run=lambda *_: time.sleep(3) or [[3]])
+asking.opened('shop', 2)
+asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
+until(lambda: any(line.running for line in asking._lines)); say(0.9 < close(2) < 2); asker.join(); say(answers[1]); until(lambda: not threads())
+asking.opened('shop', 3); shop(connect=Conn, run=lambda *_: [[close(3)]])      # Python may let go of a forgotten connection in any thread
+say(ask('x')['rows'][0][0] < 0.5)`);
+      assert.deepEqual([took, left, answers, attempts], [true, 0, [{ rows: [[2]] }], [2, 0]]);
+      assert.deepEqual([stuck, late], [true, { error: { code: null, message: 'timeout' } }], 'one that nothing can end holds the app up for a second');
+      assert.equal(own, true);
+    });
+
+    test('a file that the app has closed is let go of when the app deletes or moves it, or a folder around it', async (t) => {
+      const { file } = database(t);
+      const results = await run(program, file, `
+place, name = os.path.split(file)
+def asked(*names):
+    """Whether these end the question."""
+    free, runs = threading.Event(), []
+    def wait(*_):
+        runs.append(1)
+        free.wait(0.3)
+        return [[1]]
+    shop(connect=Conn, run=wait, stop=lambda _: free.set())
+    asker = threading.Thread(target=ask, args=('x',)); asker.start()
+    until(lambda: runs); asking.moves(names); ended = free.is_set(); asker.join()
+    return ended
+asking.opened('shop', 1); say(asked(file)); asking.closing('shop', 1); asking.closed('shop', 1)
+say([asked(one) for one in (file, name.upper(), file.encode(), file + '-wal', place, 'other.db', place + 'x', b'\\xff')])
+say(asked('other.db', file))`);
+      assert.deepEqual(results, [false, [true, true, true, true, true, false, false, false], true]);
+    });
+
     test('no more than 50 databases are kept, those offered longest ago go first, never one with an open question', async (t) => {
       const { file } = database(t);
       const [known] = await run(program, file, `

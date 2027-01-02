@@ -3,14 +3,16 @@
 It knows no database. Whoever offers one hands over `connect`, which opens a connection of the tool's own, not a wrapped one of the app, that only reads
 and has limits of its own, and `run`, which asks one question over such a connection and gives the rows. One thread has each connection from its opening
 to its end, so a connection may be one that only its own thread may use. Only `stop` is called from another one.
+
+A driver whose databases are files also tells when the app opens and closes one. Then we have it open for no longer than the app, or for one question.
 """
 import os
 import re
 import sys
 import time
 from collections import deque
-from collections.abc import Callable
-from threading import Condition, Event, Lock, Thread
+from collections.abc import Callable, Iterable
+from threading import Condition, Event, Lock, Thread, current_thread
 
 from . import link
 from .guard import is_on, quietly, when_off
@@ -19,6 +21,8 @@ CONNECT = 5.0           # a database far away needs about ten round trips
 LIMIT = 2.0
 KEEP = 0.5              # no connection is kept longer for a next question
 STOP = 0.2              # how long who gave a question up waits for its connection to end
+LEAVE = 1.0             # how long the app waits at most until our connection to its file is closed. It takes under 1 ms, unless other threads keep Python busy
+PAUSE = 0.1             # how long nobody of ours opens a file that the app has just closed: most apps that delete or move one do so at once
 ANSWERS = 0.1           # of the time that a fork waits, what is kept for the link: its threads that answer end after ours
 MOST = 3                # connections of our own at once in this process: an app's user is often allowed only a few
 PATIENCE = 5            # attempts without an answer
@@ -49,6 +53,8 @@ class _Source:
         self.event = self.connect = self.run = self.stop = None
         self.line = None
         self.unanswered = 0
+        self.left = None        # when the app was last done with this file. None: it has not been, or it is no file
+        self.places = set()     # the names of the file, of its log and of the folders around it
 
 
 class _Job:
@@ -59,12 +65,14 @@ class _Job:
         self.reused = False     # the connection had answered another question before
         self.silent = False     # there was no answer
         self.given_up = False
-        self.cut = False        # a fork gave it up
+        self.cut = False        # a fork gave it up, or the app was done with the file
+        self.again = False      # it may be asked again then
 
 
 _sources: dict[str, _Source] = {}           # the one that was offered longest ago is first
 _lines: set = set()             # whose thread is there
-_room = Condition()             # guards both, and what the threads of the lines share with those that ask
+_users: dict[str, dict[int, bool]] = {}     # of each file that the app has open: its connections, and whether it is just closing that one
+_room = Condition()             # guards all three, and what the threads of the lines share with those that ask
 
 
 class _Line:
@@ -88,6 +96,15 @@ class _Line:
             self.source.line = None
         self.put(None)
 
+    def cut(self, again=False):
+        """Gives every open question up: who asked hears so at once. Called with `_room` held."""
+        for job in (self.turn, *self.queue):
+            if job is not None:
+                job.cut, job.given_up, job.again = True, True, again
+                job.opened.set()
+                job.done.set()
+        self.end()
+
     def put(self, job):
         """Called with `_room` held."""
         self.queue.append(job)
@@ -110,6 +127,17 @@ class _Line:
         self.stopper = Thread(target=end_it, name='but-why ask', daemon=True)
         self.stopper.start()
         return True
+
+    def interrupt(self):
+        """What `stop` of a file does is done at once, so it needs no thread."""
+        if self.closing.acquire(blocking=False):     # else the connection is just being closed
+            try:
+                if self.connection is not None and self.source.stop is not None:
+                    self.source.stop(self.connection)
+            except Exception:
+                pass
+            finally:
+                self.closing.release()
 
     def _work(self):
         try:
@@ -142,8 +170,7 @@ class _Line:
         finally:
             self._close()
             with _room:
-                if self.source.line is self:
-                    self.source.line = None
+                self.cut(again=True)                 # a question that came after the end
                 _lines.discard(self)
                 _room.notify_all()
 
@@ -182,7 +209,7 @@ def offer(db: str, event: dict, connect: Callable[[], object], run: Callable[[ob
     transaction before it returns or raises: the connection may be kept for 0.5 s. `connect` has a limit of its own of at most 4 s, `run` of at most
     2 s, where the driver can do that. `stop(connection)` is called from another thread when the tool gives a question up. It shuts the socket of the
     connection down, without closing it, and returns at once. It never asks the server. A driver that gives no socket has no `stop`; then the question
-    keeps its place until the driver's own limit ends it.
+    keeps its place until the driver's own limit ends it. For a database that is a file, see `opened`, the app's own thread calls it.
     """
     if not is_on():
         return
@@ -190,6 +217,8 @@ def offer(db: str, event: dict, connect: Callable[[], object], run: Callable[[ob
         source = _sources.pop(db, None) or _Source()
         _sources[db] = source
         source.event, source.connect, source.run, source.stop = {**event, 't': 'database', 'db': db}, connect, run, stop
+        file = event.get('file', '').lower()
+        source.places = {*file.split(os.sep), f'{os.path.basename(file)}-wal', f'{os.path.basename(file)}-shm'}
         if source.line is not None and not source.unanswered:
             source.line.end()                        # it was opened with what we knew before
         _forget()
@@ -227,6 +256,72 @@ def try_again(db: str) -> None:
     link.send(source.event, f'database {db}')
 
 
+def opened(db: str, user: int) -> None:
+    """The app has this file open, with a connection of this number. Only a driver whose databases are files says so, and then also the two below."""
+    with _room:
+        _users.setdefault(db, {})[user] = False
+        _room.notify_all()
+
+
+def closing(db: str, user: int) -> None:
+    """The app is about to close this connection. If it is its last one, nothing of ours has the file open when this returns, and nothing opens it until
+    `closed`. So the app's own is the last of all: that one writes a write-ahead log into the file. And on Windows nobody can delete an open file."""
+    with _room:
+        users = _users.get(db, {})
+        if users.get(user, True):
+            return
+        users[user] = True
+        if not all(users.values()):
+            return
+    _leave(db)
+
+
+def closed(db: str, user: int) -> None:
+    with _room:
+        users = _users.get(db, {})
+        if users.pop(user, None) is not None and not users:
+            del _users[db]
+            if db in _sources:
+                _sources[db].left = time.monotonic()
+        _room.notify_all()
+
+
+def moves(names: Iterable[str | bytes]) -> None:
+    """The app is about to delete or to move these. If one is a file that it has closed, or a folder around it, then nothing of ours has that open when this
+    returns, and nothing opens it in the next moment. Only the names count: a file with the same name in another folder is only asked a little later."""
+    texts = [name if isinstance(name, str) else name.decode('utf-8', 'replace') for name in names]
+    ends = [os.path.basename(os.path.normpath(text)).lower() for text in texts]
+    with _room:
+        dbs = [db for db, source in _sources.items() if source.left is not None and db not in _users and not source.places.isdisjoint(ends)]
+        for db in dbs:
+            _sources[db].left = time.monotonic()
+    for db in dbs:
+        _leave(db)
+
+
+def _leave(db):
+    """Gives up our questions about this file, and waits until it is closed: mostly less than 1 ms, and never longer than `LEAVE`."""
+    with _room:
+        lines = [line for line in _lines if line.source.event['db'] == db]
+        for line in lines:
+            line.cut(again=True)
+    end = time.monotonic() + LEAVE
+    for line in lines:
+        line.interrupt()
+    for line in lines:
+        # Python may let go of a forgotten connection of the app in any thread, and at its very end no other thread goes on.
+        if line.thread is not current_thread() and not sys.is_finalizing():
+            line.thread.join(max(0.0, end - time.monotonic()))
+
+
+def _closed_for(source):
+    """How many seconds nobody of ours may open this file. Called with `_room` held."""
+    users = _users.get(source.event['db'])
+    if users:
+        return TOGETHER if all(users.values()) else 0    # `closed` tells when
+    return 0 if source.left is None else max(0.0, source.left + PAUSE - time.monotonic())
+
+
 def answer(command: dict) -> dict | None:
     """The body of the answer, without the id. None: this process does not know the database."""
     db = command.get('db')
@@ -240,7 +335,7 @@ def answer(command: dict) -> dict | None:
     keep = min(command.get('keep', 0) / 1000, KEEP)
     end = time.monotonic() + TOGETHER
     job = _ask(source, command['sql'], command['params'], keep, end)
-    if job.reused and not job.cut and _was_closed(job) and time.monotonic() < end:
+    if (job.again or job.reused and not job.cut and _was_closed(job)) and time.monotonic() < end:
         job = _ask(source, command['sql'], command['params'], keep, end)
     return {'error': job.error} if job.error else {'rows': job.rows}
 
@@ -265,6 +360,8 @@ def _ask(source, sql, params, keep, end):
         if line is None:
             job.error = _late()                 # nobody was asked, so it is no attempt
             return job
+        if source.left is not None and source.event['db'] not in _users:
+            job.keep = 0                             # the app is done with this file, or for now
         line.jobs += 1
         line.put(job)
     for step, limit in ((job.opened, CONNECT), (job.done, LIMIT)):
@@ -277,7 +374,7 @@ def _ask(source, sql, params, keep, end):
             return given
     if job.cut:                                      # it says nothing about the database, and its line may still write into it
         given = _Job(sql, params, keep)
-        given.error, given.cut = _late(), True
+        given.error, given.cut, given.again = _late(), True, job.again
         return given
     source.unanswered = source.unanswered + 1 if job.silent else 0
     return job
@@ -299,14 +396,20 @@ def _new_line(source, limit):
     def is_free():
         if source.line is not None:
             return True                              # somebody else has opened it while we waited
+        if _closed_for(source):
+            return False
         for other in _lines:
             if len(_lines) >= MOST and not other.jobs:
                 other.end()                          # one that is only kept gives up its place
         # A database has one connection, also while an older one of it is still ending.
         return len(_lines) < MOST and all(other.source is not source for other in _lines)
 
-    if not _room.wait_for(is_free, max(0.0, limit)):
-        return None
+    end = time.monotonic() + limit
+    while not is_free():
+        left = end - time.monotonic()
+        if left <= 0:
+            return None
+        _room.wait(min(left, _closed_for(source) or left))
     if source.line is None:
         line = _Line(source)
         line.thread.start()
@@ -385,12 +488,7 @@ def _end_idle():
         lines = list(_lines)
         busy = [line for line in lines if line.jobs]
         for line in lines:
-            for job in (line.turn, *line.queue):
-                if job is not None:
-                    job.cut = job.given_up = True
-                    job.opened.set()
-                    job.done.set()
-            line.end()
+            line.cut()
     for line in busy:
         line.stop()
     for line in lines:
