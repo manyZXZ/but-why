@@ -6,6 +6,9 @@ to its end, so a connection may be one that only its own thread may use. Only `s
 
 A driver whose databases are files also tells when the app opens and closes one. Then we have it open for no longer than the app, or for one question.
 And it tells when the app needs one for itself for a moment. Then none of our questions reads it.
+
+Python may let go of the app's objects anywhere, also inside of our own locked lines or while the app holds a lock of its own. So what runs there takes no lock
+and waits for nobody: it calls `forgotten`. And while `_room` is held here nothing is done that needs another lock, as the start of a thread does.
 """
 import os
 import re
@@ -13,6 +16,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Callable, Hashable, Iterable
+from functools import wraps
 from threading import Condition, Event, Lock, Thread, current_thread
 
 from . import link
@@ -23,7 +27,10 @@ LIMIT = 2.0
 KEEP = 0.5              # no connection is kept longer for a next question
 STOP = 0.2              # how long who gave a question up waits for its connection to end
 LEAVE = 1.0             # how long the app waits at most until our connection to its file is closed. It takes under 1 ms, unless other threads keep Python busy
-PAUSE = 0.1             # how long nobody of ours opens a file that the app has just closed: most apps that delete or move one do so at once
+PAUSE = 0.1             # how long nobody of ours opens a file that the app is about to delete or to move
+PUT_OFF = 0.2           # after this time without an answer a question about a file gets a turn: the app waits for it,
+TURN = 0.1              # but never longer than this,
+NEXT = 1.0              # and if that was not enough, again after this
 ANSWERS = 0.1           # of the time that a fork waits, what is kept for the link: its threads that answer end after ours
 MOST = 3                # connections of our own at once in this process: an app's user is often allowed only a few
 PATIENCE = 5            # attempts without an answer
@@ -47,6 +54,10 @@ class Failed(Exception):
         self.code, self.message = code, message
 
 
+class Meanwhile(Failed):
+    """The app has changed the file while the question read it. It is asked again, as long as there is time."""
+
+
 class _Source:
     """A database under its name."""
 
@@ -54,8 +65,10 @@ class _Source:
         self.event = self.connect = self.run = self.stop = None
         self.line = None
         self.unanswered = 0
-        self.left = None        # when the app was last done with this file. None: it has not been, or it is no file
+        self.is_left = False    # it is a file, and the app has been done with it
+        self.moved = None       # when the app was last about to delete or to move it
         self.places = set()     # the names of the file, of its log and of the folders around it
+        self.late = {}          # the questions without an answer, and when each gets a turn
 
 
 class _Job:
@@ -74,7 +87,8 @@ _sources: dict[str, _Source] = {}           # the one that was offered longest a
 _lines: set = set()             # whose thread is there
 _users: dict[str, dict[int, bool]] = {}     # of each file that the app has open: its connections, and whether it is just closing that one
 _alone: dict[str, set] = {}     # of each file: the calls of the app that need it for themselves right now
-_room = Condition()             # guards all four, and what the threads of the lines share with those that ask
+_forgotten: deque[tuple[str, int]] = deque()     # connections that the app has let go of without a close. Who holds `_room` next takes them out of `_users`
+_room = Condition()             # guards the other four, and what the threads of the lines share with those that ask
 
 
 class _Line:
@@ -90,7 +104,20 @@ class _Line:
         self.connection = None
         self.closing = Lock()    # `stop` never runs while the connection is closed, or after: its socket number may be the app's by then
         self.stopper = None
+        self.has_begun = False
+        self.gone = Event()     # its connection is closed, and it opens no other
         self.thread = Thread(target=self._work, name='but-why ask', daemon=True)
+
+    def begin(self):
+        """Called without `_room` held."""
+        try:
+            self.thread.start()
+        except BaseException:                        # there are too many threads
+            with _room:
+                self.cut(again=True)
+                _lines.discard(self)
+                _room.notify_all()
+            raise
 
     def end(self):
         """After the questions that wait. Called with `_room` held."""
@@ -142,6 +169,7 @@ class _Line:
                 self.closing.release()
 
     def _work(self):
+        self.has_begun = True
         try:
             while True:
                 with _room:
@@ -149,11 +177,10 @@ class _Line:
                         if not self.jobs:
                             self.end()
                         continue
-                    job = self.queue.popleft()
+                    job = self.turn = self.queue.popleft()
                 if job is None:
                     break
-                with _room:
-                    self.turn, skipped = job, job.given_up
+                skipped = job.given_up
                 if not skipped:
                     self._answer(job)
                 with _room:
@@ -171,6 +198,7 @@ class _Line:
                 self.keep = job.keep
         finally:
             self._close()
+            self.gone.set()
             with _room:
                 self.cut(again=True)                 # a question that came after the end
                 _lines.discard(self)
@@ -191,7 +219,7 @@ class _Line:
         except (NoAnswer, TimeoutError):
             job.silent, job.error = True, _late()
         except BaseException as error:              # nothing may end this thread while somebody waits for it
-            job.error = _failure(error, self.connection is not None)
+            job.error, job.again = _failure(error, self.connection is not None), isinstance(error, Meanwhile)
         job.opened.set()
 
     def _close(self):
@@ -204,6 +232,18 @@ class _Line:
                     pass                             # it is gone then
 
 
+def _not_at_the_end(step):
+    """For what the app's own threads call. At the very end of Python one of ours can have been stopped while it held `_room`, and nobody ever lets go of it."""
+    is_ending = sys.is_finalizing
+
+    @wraps(step)
+    def first(*args, **kwargs):
+        if not is_ending():
+            return step(*args, **kwargs)
+    return first
+
+
+@_not_at_the_end
 def offer(db: str, event: dict, connect: Callable[[], object], run: Callable[[object, str, list], list[list]], stop: Callable[[object], None] | None = None) -> None:
     """Says that this process uses the database and can run questions there. Again after every change of its tables, and when another file has its name.
 
@@ -239,12 +279,14 @@ def _forget():
             del _sources[db]
 
 
+@_not_at_the_end
 def knows(name: str) -> bool:
     """Whether this database is still here: one that was forgotten has to be offered again."""
     with _room:
         return name in _sources
 
 
+@_not_at_the_end
 def try_again(db: str) -> None:
     """The app has got a new connection to this database, so the tool may get one too."""
     with _room:
@@ -258,45 +300,83 @@ def try_again(db: str) -> None:
     link.send(source.event, f'database {db}')
 
 
+@_not_at_the_end
 def opened(db: str, user: int) -> None:
-    """The app has this file open, with a connection of this number. Only a driver whose databases are files says so, and then also the two below."""
+    """The app has this file open, with a connection of this number. Only a driver whose databases are files says so, and then also the others below."""
     with _room:
+        _users_of(db)                                # first: the number can be the one of a connection that is no more
         _users.setdefault(db, {})[user] = False
         _room.notify_all()
 
 
+@_not_at_the_end
 def closing(db: str, user: int) -> None:
-    """The app is about to close this connection. If it is its last one, nothing of ours has the file open when this returns, and nothing opens it until
-    `closed`. So the app's own is the last of all: that one writes a write-ahead log into the file. And on Windows nobody can delete an open file."""
+    """The app is about to close this connection to a file with a write-ahead log. If it is its last one, nothing of ours has the file open when this returns,
+    and nothing opens it until `closed`. So the app's own is the last of all: only that one writes the log into the file."""
+    is_free = not _room._is_owned()
     with _room:
-        users = _users.get(db, {})
+        users = _users_of(db)
         if users.get(user, True):
             return
+        if is_free and all(is_closing for other, is_closing in users.items() if other != user):
+            _let_late_ones_go_first(db)
         users[user] = True
         if not all(users.values()):
             return
     _leave(db)
 
 
+@_not_at_the_end
 def closed(db: str, user: int) -> None:
+    """The app has closed this connection, with or without `closing`. Who wants to delete the file then calls `moves`."""
     with _room:
-        users = _users.get(db, {})
-        if users.pop(user, None) is not None and not users:
-            del _users[db]
-            _alone.pop(db, None)
-            if db in _sources:
-                _sources[db].left = time.monotonic()
+        _users_of(db)
+        _take_out(db, user)
         _room.notify_all()
 
 
+def forgotten(db: str, user: int) -> None:
+    """In the place of `closed`, for a `__del__`. A question that is just reading the file goes on."""
+    _forgotten.append((db, user))
+
+
+def _users_of(db):
+    """Called with `_room` held."""
+    while _forgotten:
+        _take_out(*_forgotten.popleft())
+    return _users.get(db, {})
+
+
+def _take_out(db, user):
+    users = _users.get(db, {})
+    if users.pop(user, None) is not None and not users:
+        del _users[db]
+        _alone.pop(db, None)
+        if db in _sources:
+            _sources[db].is_left = True
+
+
+@_not_at_the_end
 def alone(db: str, call: Hashable) -> None:
     """The app is about to do with this file what fails, or has to wait, while somebody reads it. Nothing of ours does when this returns, nor begins to until
     `shared` comes with the same `call`."""
+    is_free = not _room._is_owned()
     with _room:
+        if is_free:
+            _let_late_ones_go_first(db)
         _alone.setdefault(db, set()).add(call)
     _leave(db)
 
 
+def _let_late_ones_go_first(db):
+    """Called with `_room` held, which others get meanwhile. Else an app that writes or opens its file all the time would put a question off for ever."""
+    source, now = _sources.get(db), time.monotonic()
+    late = [job for job, due in source.late.items() if due <= now] if source and source.late else None
+    if late and not _room.wait_for(lambda: source.late.keys().isdisjoint(late), TURN):
+        source.late.update(dict.fromkeys(source.late, time.monotonic() + NEXT))
+
+
+@_not_at_the_end
 def shared(db: str, call: Hashable) -> None:
     with _room:
         calls = _alone.get(db, set())
@@ -305,42 +385,45 @@ def shared(db: str, call: Hashable) -> None:
             _room.notify_all()
 
 
+@_not_at_the_end
 def moves(names: Iterable[str | bytes]) -> None:
     """The app is about to delete or to move these. If one is a file that it has closed, or a folder around it, then nothing of ours has that open when this
     returns, and nothing opens it in the next moment. Only the names count: a file with the same name in another folder is only asked a little later."""
     texts = [name if isinstance(name, str) else name.decode('utf-8', 'replace') for name in names]
     ends = [os.path.basename(os.path.normpath(text)).lower() for text in texts]
     with _room:
-        dbs = [db for db, source in _sources.items() if source.left is not None and db not in _users and not source.places.isdisjoint(ends)]
+        dbs = [db for db, source in _sources.items() if not source.places.isdisjoint(ends) and not _users_of(db) and source.is_left]
         for db in dbs:
-            _sources[db].left = time.monotonic()
+            _sources[db].moved = time.monotonic()
     for db in dbs:
-        _leave(db)
+        _leave(db, all_of_them=True)
 
 
-def _leave(db):
-    """Gives up our questions about this file, and waits until it is closed: mostly less than 1 ms, and never longer than `LEAVE`."""
+def _leave(db, all_of_them=False):
+    """Gives up our questions about this file, and waits until it is closed: mostly less than 1 ms, and never longer than `LEAVE`. Else only those of a connection
+    that others notice: one with `is_apart` takes no lock in the file and uses no log."""
     with _room:
-        lines = [line for line in _lines if line.source.event['db'] == db]
+        lines = [line for line in _lines if line.source.event['db'] == db and (all_of_them or not getattr(line.connection, 'is_apart', False))]
         for line in lines:
             line.cut(again=True)
     end = time.monotonic() + LEAVE
     for line in lines:
         line.interrupt()
+    if _room._is_owned():                            # an end of an object of the app calls this inside of our own locked lines, and our threads need them too
+        return
     for line in lines:
-        # Python may let go of a forgotten connection of the app in any thread, and at its very end no other thread goes on.
-        if line.thread is not current_thread() and not sys.is_finalizing():
-            line.thread.join(max(0.0, end - time.monotonic()))
+        if line.has_begun and line.thread is not current_thread():       # one that has not finds its question given up, and opens nothing
+            line.gone.wait(max(0.0, end - time.monotonic()))
 
 
 def _closed_for(source):
     """How many seconds nobody of ours may open this file. Called with `_room` held."""
+    users = _users_of(source.event['db'])
     if source.event['db'] in _alone:
         return TOGETHER                                  # `shared` tells when
-    users = _users.get(source.event['db'])
     if users:
         return TOGETHER if all(users.values()) else 0    # `closed` tells when
-    return 0 if source.left is None else max(0.0, source.left + PAUSE - time.monotonic())
+    return 0 if source.moved is None else max(0.0, source.moved + PAUSE - time.monotonic())
 
 
 def answer(command: dict) -> dict | None:
@@ -353,13 +436,20 @@ def answer(command: dict) -> dict | None:
         if source is None:
             return None
         _sources[db] = _sources.pop(db)              # one that is asked about is the last to be forgotten
+        key = object()
+        source.late[key] = time.monotonic() + PUT_OFF
     keep = min(command.get('keep', 0) / 1000, KEEP)
     end = time.monotonic() + TOGETHER
-    job = _ask(source, command['sql'], command['params'], keep, end)
-    if job.reused and not job.cut and _was_closed(job) and time.monotonic() < end:
+    try:
         job = _ask(source, command['sql'], command['params'], keep, end)
-    while job.again and time.monotonic() < end:
-        job = _ask(source, command['sql'], command['params'], keep, end)
+        if job.reused and not job.cut and _was_closed(job) and time.monotonic() < end:
+            job = _ask(source, command['sql'], command['params'], keep, end)
+        while job.again and time.monotonic() < end:
+            job = _ask(source, command['sql'], command['params'], keep, end)
+    finally:
+        with _room:
+            source.late.pop(key, None)
+            _room.notify_all()
     if job.again:                                    # as if another program were writing all the time
         return {'error': {'code': 'SQLITE_BUSY', 'message': 'database is locked'}}
     return {'error': job.error} if job.error else {'rows': job.rows}
@@ -385,10 +475,13 @@ def _ask(source, sql, params, keep, end):
         if line is None:
             job.error, job.again = _late(), _closed_for(source) > 0     # nobody was asked, so it is no attempt
             return job
-        if source.left is not None and source.event['db'] not in _users:
+        is_new = not line.jobs and not line.has_begun
+        if source.is_left and not _users_of(source.event['db']):
             job.keep = 0                             # the app is done with this file, or for now
         line.jobs += 1
         line.put(job)
+    if is_new:
+        line.begin()
     for step, limit in ((job.opened, CONNECT), (job.done, LIMIT)):
         limit = max(0.0, min(limit, end - time.monotonic()))
         if not step.wait(limit):
@@ -436,10 +529,8 @@ def _new_line(source, limit):
             return None
         _room.wait(min(left, _closed_for(source) or left))
     if source.line is None:
-        line = _Line(source)
-        line.thread.start()
-        _lines.add(line)
-        source.line = line
+        source.line = _Line(source)                  # who asks has it begin
+        _lines.add(source.line)
     return source.line
 
 
@@ -517,9 +608,10 @@ def _end_idle():
     for line in busy:
         line.stop()
     for line in lines:
-        for thread in (line.thread, line.stopper):
-            if thread is not None:
-                thread.join(max(0.0, end - ANSWERS - time.monotonic()))
+        if line.gone.wait(max(0.0, end - ANSWERS - time.monotonic())):          # it may be about to begin
+            line.thread.join(max(0.0, end - ANSWERS - time.monotonic()))
+        if line.stopper is not None:
+            line.stopper.join(max(0.0, end - ANSWERS - time.monotonic()))
     link.join_answers(max(0.0, end - time.monotonic()))     # the link ran its step first: its threads that answer can only end now
 
 
@@ -529,7 +621,7 @@ def _in_child():
     _lines.clear()
     _alone.clear()
     for source in _sources.values():
-        source.line, source.unanswered = None, 0
+        source.line, source.unanswered, source.late = None, 0, {}
 
 
 def _let_go(reason):

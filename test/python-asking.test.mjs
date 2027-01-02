@@ -290,20 +290,20 @@ shop(connect=lambda: Conn(log), run=lambda *_: [[1]])
 asking.opened('shop', 1); asking.opened('shop', 2)
 ask('x', keep=500)
 asking.closing('shop', 1); asking.closed('shop', 1); say([threads(), log])
-asking.closing('shop', 2); say([threads(), log])
+asking.closing('shop', 2); say(log)
 asker = threading.Thread(target=lambda: answers.append(ask('x', keep=500))); asker.start(); time.sleep(0.3); say(answers)
 began = time.monotonic(); asking.closed('shop', 2); asker.join(); took = time.monotonic() - began
-until(lambda: not threads()); say([answers, took > 0.05, log])
+until(lambda: not threads()); say([answers, took < 0.5, log])
 asking.opened('shop', 3); ask('x', keep=500); say(threads())`);
-      assert.deepEqual([one, none, waiting], [[1, []], [0, ['close']], []]);
-      assert.deepEqual(after, [[{ rows: [[1]] }], true, ['close', 'close']], 'not at once, and then nothing is kept');
+      assert.deepEqual([one, none, waiting], [[1, []], ['close'], []]);
+      assert.deepEqual(after, [[{ rows: [[1]] }], true, ['close', 'close']], 'nothing is kept');
       assert.equal(again, 1, 'the app has it open again');
     });
 
     test('a question that runs when the app closes its file is ended, and asked once more', async (t) => {
       const { file } = database(t);
-      const [took, left, answers, attempts, stuck, late, own] = await run(program, file, `
-free, runs = threading.Event(), []
+      const [left, took, answers, attempts, stuck, late, own] = await run(program, file, `
+free, runs, log = threading.Event(), [], []
 def wait(*_):
     runs.append(1)
     if len(runs) == 1:
@@ -313,18 +313,18 @@ def wait(*_):
 def close(user=1):
     began = time.monotonic(); asking.closing('shop', user); took = time.monotonic() - began; asking.closed('shop', user)
     return took
-shop(connect=Conn, run=wait, stop=lambda _: free.set())
+shop(connect=lambda: Conn(log), run=wait, stop=lambda _: free.set())
 asking.opened('shop', 1)
 answers = []
 asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
-until(lambda: runs); took = close(); say(took < 0.5); say(threads()); asker.join(); say(answers); say([len(runs), asking._sources['shop'].unanswered])
+until(lambda: runs); asking.closing('shop', 1); say(log); took = close(); say(took < 0.5); asker.join(); say(answers); say([len(runs), asking._sources['shop'].unanswered])
 shop(connect=Conn, run=lambda *_: time.sleep(3) or [[3]])
 asking.opened('shop', 2)
 asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
 until(lambda: any(line.running for line in asking._lines)); say(0.9 < close(2) < 2); asker.join(); say(answers[1]); until(lambda: not threads())
 asking.opened('shop', 3); shop(connect=Conn, run=lambda *_: [[close(3)]])      # Python may let go of a forgotten connection in any thread
 say(ask('x')['rows'][0][0] < 0.5)`);
-      assert.deepEqual([took, left, answers, attempts], [true, 0, [{ rows: [[2]] }], [2, 0]]);
+      assert.deepEqual([left, took, answers, attempts], [['close'], true, [{ rows: [[2]] }], [2, 0]]);
       assert.deepEqual([stuck, late], [true, { error: { code: null, message: 'timeout' } }], 'one that nothing can end holds the app up for a second');
       assert.equal(own, true);
     });
@@ -332,17 +332,17 @@ say(ask('x')['rows'][0][0] < 0.5)`);
     test('while the app needs a file for itself nothing of ours reads it, and a question waits and is asked as often as it takes', async (t) => {
       const { file } = database(t);
       const [took, left, early, answers, attempts, often, child] = await run(program, file, `
-free, runs, answers = threading.Event(), [], []
+free, runs, answers, log = threading.Event(), [], [], []
 def wait(*_):
     runs.append(1)
     if len(runs) == 1:
         free.wait()
         raise asking.NoAnswer
     return [[2]]
-shop(connect=Conn, run=wait, stop=lambda _: free.set())
+shop(connect=lambda: Conn(log), run=wait, stop=lambda _: free.set())
 asking.opened('shop', 1); asking.opened('shop', 2)
 asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
-until(lambda: runs); began = time.monotonic(); asking.alone('shop', 'a'); say(time.monotonic() - began < 0.5); say(threads())
+until(lambda: runs); began = time.monotonic(); asking.alone('shop', 'a'); say(time.monotonic() - began < 0.5); say(log)
 asking.alone('shop', 'b'); asking.alone('of nobody', 'a'); asking.shared('shop', 'a'); asking.shared('shop', 'a'); asking.shared('of nobody', 'x')
 time.sleep(0.3); say([answers, len(runs)])
 asking.shared('shop', 'b'); asker.join(1); say(answers); say([len(runs), asking._sources['shop'].unanswered])
@@ -358,25 +358,55 @@ asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start()
 while asker.is_alive():
     if len(runs) > len(cut) and len(cut) < 5: cut.append(1); asking.alone('shop', 'a'); asking.shared('shop', 'a')
 say([answers[1], len(runs)])
-asking.alone('shop', 'never told'); asking.closing('shop', 1); asking.closed('shop', 1); asking.closing('shop', 2); asking.closed('shop', 2)
-say([ask('x'), asking._alone == {'of nobody': {'a'}}])`);
-      assert.deepEqual([took, left, early], [true, 0, [[], 1]]);
+asking.alone('shop', 'never told'); asking.closing('shop', 1); asking.closed('shop', 1); asking.forgotten('shop', 2)
+say([ask('x'), asking._alone == {'of nobody': {'a'}}, asking._users])`);
+      assert.deepEqual([took, left, early], [true, ['close'], [[], 1]]);
       assert.deepEqual([answers, attempts], [[{ rows: [[2]] }], [2, 0]]);
       assert.deepEqual(often, [{ rows: [[3]] }, 6]);
-      assert.deepEqual(child, [{ rows: [[3]] }, true], 'after its last close the app needs it no more');
+      assert.deepEqual(child, [{ rows: [[3]] }, true, {}], 'after its last close the app needs it no more, nor when it has forgotten the last one');
     });
 
-    test('an app that writes without a pause holds no question up for ever: it is told that the database is busy', async (t) => {
+    test('an app that writes without a pause holds no question up for long: it gets a turn, and only one that lasts is told that the database is busy', async (t) => {
       const { file } = database(t);
-      const [busy, took, after] = await run(program, file, `
-asking.TOGETHER, stop = 1.0, []
+      const [short, soon, long, late, waited, after] = await run(program, file, `
+stop, waits = [], []
 shop(); asking.opened('shop', 1)
 def write():
-    while not stop: asking.alone('shop', 'a'); time.sleep(0.01); asking.shared('shop', 'a')
+    while not stop:
+        began = time.monotonic(); asking.alone('shop', 'a'); waits.append(time.monotonic() - began); time.sleep(0.005); asking.shared('shop', 'a')
 writer = threading.Thread(target=write); writer.start(); until(lambda: asking._alone)
-began = time.monotonic(); say(ask('${STOCK}', ['7'])); say(0.9 < time.monotonic() - began < 2)
-stop.append(1); writer.join(); say(ask('${STOCK}', ['7']))`);
-      assert.deepEqual([busy, took, after], [{ error: { code: 'SQLITE_BUSY', message: 'database is locked' } }, true, { rows: [[142]] }]);
+began = time.monotonic(); say(ask('${STOCK}', ['7'])); say(time.monotonic() - began < 1)
+asking.TOGETHER = 1.5; waits.clear()
+def last(own, *_):
+    if own.over.wait(5): raise asking.NoAnswer
+class Long(Conn):
+    def __init__(self): super().__init__(); self.over = threading.Event()
+shop(connect=Long, run=last, stop=lambda own: own.over.set())
+began = time.monotonic(); say(ask('x')); say(1.4 < time.monotonic() - began < 3)
+say([wait > 0.08 for wait in waits].count(True))
+stop.append(1); writer.join(); shop(); say(ask('${STOCK}', ['7']))`);
+      assert.deepEqual([short, soon], [{ rows: [[142]] }, true]);
+      assert.deepEqual([long, late], [{ error: { code: 'SQLITE_BUSY', message: 'database is locked' } }, true]);
+      assert.ok(waited >= 1 && waited <= 3, `the app has waited ${waited} times for it, and not each time it writes`);
+      assert.deepEqual(after, { rows: [[142]] });
+    });
+
+    test('no thread begins while the lock is held that the end of a connection of the app needs: Python has a lock for that too', async (t) => {
+      const { file } = database(t);
+      const [began, answers, failed, after] = await run(program, file, `
+start, held = threading.Thread.start, []
+def watched(thread):
+    held.append(asking._room._is_owned())
+    start(thread)
+threading.Thread.start = watched
+shop(); say([ask('${STOCK}', ['7']), held]); say([ask('${STOCK}', ['7'], keep=100), ask('${STOCK}', ['7'])])
+def full(thread): raise RuntimeError("can't start new thread")
+until(lambda: not threads()); threading.Thread.start = full
+try: say(ask('${STOCK}', ['7']))
+except RuntimeError as error: say(str(error))
+threading.Thread.start = start; answer = ask('${STOCK}', ['7']); until(lambda: not asking._lines); say([answer, len(asking._lines)])`);
+      assert.deepEqual([began, answers], [[{ rows: [[142]] }, [false]], [{ rows: [[142]] }, { rows: [[142]] }]]);
+      assert.deepEqual([failed, after], ["can't start new thread", [{ rows: [[142]] }, 0]]);
     });
 
     test('a file that the app has closed is let go of when the app deletes or moves it, or a folder around it', async (t) => {
@@ -396,8 +426,14 @@ def asked(*names):
     return ended
 asking.opened('shop', 1); say(asked(file)); asking.closing('shop', 1); asking.closed('shop', 1)
 say([asked(one) for one in (file, name.upper(), file.encode(), file + '-wal', place, 'other.db', place + 'x', b'\\xff')])
-say(asked('other.db', file))`);
-      assert.deepEqual(results, [false, [true, true, true, true, true, false, false, false], true]);
+say(asked('other.db', file))
+time.sleep(0.2); shop()
+def waits(times):
+    took = []
+    for _ in range(times): began = time.monotonic(); ask('select 1'); took.append(time.monotonic() - began)
+    return min(took) > 0.08
+say([waits(5), asking.moves([file]), waits(1), waits(5)])`);
+      assert.deepEqual(results, [false, [true, true, true, true, true, false, false, false], true, [false, null, true, false]]);
     });
 
     test('no more than 50 databases are kept, those offered longest ago go first, never one with an open question', async (t) => {

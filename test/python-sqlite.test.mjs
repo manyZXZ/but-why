@@ -387,6 +387,82 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.ok(asked > 80, `${asked} questions`);
   });
 
+  test('an app that never closes its file ends, wherever a thread of the tool was stopped', async (t) => {
+    const collector = await startCollector(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-')), program = await python('none', { old }), said = [];
+    t.after(async () => { await collector.close(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });
+    const env = { ...process.env, ...watchedEnv(collector, process.cwd()), PYTHONPATH: pythonSide };
+    for (const how of ['held', 'clock', ...Array.from({ length: 40 }, (_, n) => String(n))]) {
+      const app = promisify(execFile)(program, [path.resolve('test/fixtures/python/sqlite_ends.py'), path.join(place, `${said.length}.db`), how], { env, timeout: 15_000 });
+      os.setPriority(app.child.pid, os.constants.priority.PRIORITY_LOW);
+      said.push(await app.then(({ stderr }) => stderr, ({ killed, stderr }) => (killed ? `${how}: it never ended` : stderr)));
+    }
+    assert.deepEqual(said.filter(Boolean), []);
+  });
+
+  test('a connection that the app forgets holds nobody up, wherever Python lets go of it', async () => {
+    const { stdout } = await promisify(execFile)(await python('none', { old }), [path.resolve('test/fixtures/python/sqlite_forgets.py')], { env: { ...process.env, ...watchedEnv({ url: 'http://127.0.0.1:9', token: 'x' }, process.cwd()), PYTHONPATH: pythonSide } });
+    const { 'the users after forgotten': forgotten, 'the users after closed': closed, ...times } = JSON.parse(stdout);
+    assert.deepEqual([forgotten, closed], [[1, { rows: [[0]] }], [1, { rows: [[0]] }]], 'it does not count as open any more');
+    assert.ok(Object.values(times).every((time) => time < 0.5), JSON.stringify(times));
+  });
+
+  test('our questions get an answer while requests come quickly and each opens the file, and while the app writes without a pause', async () => {
+    const came = await runPython('python/sqlite_requests.py', { old, watch: true });
+    for (const [name, { value: [noValue, longestValue], long: [noLong, longest], errors, slowest }] of Object.entries(came)) {
+      assert.deepEqual([noValue, noLong, errors], [[], [], []], name);
+      assert.ok(longestValue < 1.5 && longest < 2.5, `${name}: a value after ${longestValue} s, a long question after ${longest} s`);
+      assert.ok(slowest < 0.6, `${name}: a request took ${slowest} s`);
+    }
+  });
+
+  test('the real collector gets the tables of an app that opens its file for each request', async (t) => {
+    const collector = await startCollector(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-')), code = `
+import os, sqlite3, sys, time
+for n in range(150):
+    with sqlite3.connect(sys.argv[1]) as db:
+        db.execute('create table if not exists notes (id integer primary key)')
+        db.execute('select id from notes').fetchall()
+    db.close()
+    time.sleep(0.02)`;
+    t.after(async () => { await collector.close(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });
+    const env = { ...process.env, ...watchedEnv(collector, process.cwd()), PYTHONPATH: pythonSide };
+    const ended = promisify(execFile)(await python('none', { old }), ['-c', code, path.join(place, 'shop.db')], { env }).then(() => 'the app has ended');
+    const { store } = collector, add = store.add.bind(store), arrived = new Promise((resolve) => {
+      store.add = (events, ...rest) => {
+        for (const { t, columns } of events) if (t === 'catalog' && columns.length) resolve(columns.map(({ table, column }) => `${table}.${column}`));
+        return add(events, ...rest);
+      };
+    });
+    assert.deepEqual(await Promise.race([arrived, ended]), ['notes.id']);
+    await ended;
+  });
+
+  test('a close that is broken off while it waits for a question leaves the file open', async () => {
+    const code = `
+import _thread, json, sqlite3, sys, time
+from _but_why import asking
+db = sqlite3.connect(sys.argv[1])
+db.execute('pragma journal_mode = wal').fetchall()
+db.execute('create table notes (id integer primary key)')
+real = asking._leave
+def broken(*args):
+    _thread.interrupt_main()
+    time.sleep(0.05)
+    real(*args)
+asking._leave = broken
+try:
+    db.close()
+    sys.exit('not broken off')
+except KeyboardInterrupt:
+    asking._leave = real
+began = time.monotonic()
+answer = asking.answer({'id': '1', 'do': 'ask', 'db': next(iter(asking._sources)), 'sql': 'select count(*) from notes', 'params': [], 'keep': 0})
+print(json.dumps([db.execute('select 1').fetchall(), answer, time.monotonic() - began < 1]))
+db.close()`;
+    const { stdout } = await promisify(execFile)(await python('none', { old }), ['-c', code, path.join(folder, 'broken off.db')], { env: { ...process.env, ...watchedEnv({ url: 'http://127.0.0.1:9', token: 'x' }, process.cwd()), PYTHONPATH: pythonSide } });
+    assert.deepEqual(JSON.parse(stdout), [[[1]], { rows: [[0]] }, true]);
+  });
+
   test('the tool hears of deleted files and yet keeps no module alive: Python ends as without it', { skip: old && 'Python 3.11 ends in another order with any module of the tool' }, async (t) => {
     const receiver = await startReceiver(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-'));
     t.after(async () => { await receiver.stop(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });

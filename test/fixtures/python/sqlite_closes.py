@@ -23,8 +23,8 @@ seen, heard, waited = {}, {}, {}
 class Question:
     """One of the collector that is running when this returns."""
 
-    def __init__(self, file, sql=ENDLESS):
-        self.answer, self.file = None, file
+    def __init__(self, file, sql=ENDLESS, keep=500):
+        self.answer, self.file, self.keep = None, file, keep
         self.thread = threading.Thread(target=self.ask, args=(sql,))
         if asking is not None:
             self.thread.start()
@@ -35,7 +35,7 @@ class Question:
 
     def ask(self, sql):
         db = next(name for name in asking._sources if f':{os.path.basename(self.file)}:' in name)
-        self.answer = asking.answer({'id': '1', 'do': 'ask', 'db': db, 'sql': sql, 'params': [], 'keep': 500})
+        self.answer = asking.answer({'id': '1', 'do': 'ask', 'db': db, 'sql': sql, 'params': [], 'keep': self.keep})
 
     def end(self):
         if asking is not None:
@@ -109,8 +109,13 @@ def _(name, mode):
 
 @case('forgotten')
 def _(name, mode):
+    """Nothing waits for a question here. One that runs at this moment leaves a write-ahead log behind, so for that it has come to its end."""
     file, db = connect(name, mode)
-    question = Question(file)
+    question = Question(file) if mode == 'delete' else Question(file, 'select 1', keep=0)
+    if mode == 'wal':
+        question.end()
+        while asking is not None and asking._lines:
+            time.sleep(0.001)
     del db
     gc.collect()                                             # the library's own objects point at each other
     return finish(file, question)

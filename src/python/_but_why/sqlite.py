@@ -26,7 +26,7 @@ from .statement import _is_read, MAX_ROWS, Sets, Session, Statement, begun, ende
 
 OLDEST = (3, 37)                                             # the questions of the collector need `pragma_table_list`
 LIMIT = 1.8                                                  # s for one question. `asking` gives up after 2, and our connection must not hold the file then
-SHORT = 4.0                                                  # s. An app that waits longer for its file never fails because of one question: that is LIMIT, or 2.5 s with busy threads
+SHORT = 4.0                                                  # s. Who waits longer for its file never fails because of one question: that lasts LIMIT, or 2.5 s with busy threads
 LONGEST = 20_000                                             # characters of a text that is remembered
 _library: ModuleType | None = None
 
@@ -84,17 +84,29 @@ class _File(Session):
             asking.offer(self.db, {'dialect': 'sqlite', 'file': self.path}, partial(_Own, self.db, self.path), _ask, _Own.stop)
 
     def leaves(self) -> None:
-        (_logged.add if os.path.exists(f'{self.path}-wal') else _logged.discard)(self.db)
-        asking.closing(self.db, id(self))
+        if self.notes_log():                                 # without one it does not matter who closes the file last
+            asking.closing(self.db, id(self))
+
+    def notes_log(self) -> bool:
+        has_log = os.path.exists(f'{self.path}-wal')
+        (_logged.add if has_log else _logged.discard)(self.db)
+        return has_log
 
     def left(self) -> None:
         self.is_open = False
         asking.closed(self.db, id(self))
 
-    def __del__(self):
+    def lets_go(self) -> None:
+        self.notes_log()
+        asking.forgotten(self.db, id(self))
+
+    def __del__(self, is_ending=sys.is_finalizing):
+        """Runs anywhere, also inside of our own locked lines or while the app holds a lock of Python. So it waits for nobody, and takes no lock but that of the
+        clock. At the very end of Python, where a lock can stay taken for ever, it does nothing."""
+        if is_ending():
+            return
         if getattr(self, 'is_open', False):                      # a forgotten connection is closed right after this
-            quietly(self.leaves)
-            quietly(self.left)
+            quietly(self.lets_go)
         if getattr(self, 'tx', None) and self.process == os.getpid():
             quietly(ended, self, 'rollback')                 # SQLite takes back what a forgotten connection has not saved
 
@@ -131,6 +143,7 @@ class _Own(plain.Connection):
     def __init__(self, db: str, path: str):
         from urllib.parse import quote
         self.path, self.still, self.is_over = path, _still(path) if db in _logged else None, False
+        self.is_apart = self.still is not None               # for `asking`
         name = path.replace(os.sep, '/')
         address = f"file://{'' if name.startswith('/') else '/'}{quote(os.fsencode(name), safe='/:')}?mode=ro{'&immutable=1' if self.still else ''}"
         super().__init__(address, uri=True, timeout=0, cached_statements=0)
@@ -163,7 +176,7 @@ def _ask(own, sql, params):
         raise
     finally:
         if own.still and _still(own.path) != own.still:
-            raise asking.Failed('SQLITE_BUSY', 'database is locked') from None      # somebody has written meanwhile. The collector asks again
+            raise asking.Meanwhile('SQLITE_BUSY', 'database is locked') from None      # somebody has written
 
 
 def _opened(connection, args, kwargs):
@@ -862,10 +875,10 @@ class Connection(plain.Connection):
         session = _held(_session_at, self)
         if session is None:
             return super().close(*args, **kwargs)
-        quietly(session.leaves)
         try:
+            quietly(session.leaves)
             result = _end(self, super().close, args, kwargs, 'rollback', begins_next=False)
-        except BaseException:
+        except BaseException:                                # also Ctrl+C while it waits for a question of ours
             quietly(asking.opened, session.db, id(session))      # it still is
             raise
         quietly(session.left)
