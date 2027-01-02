@@ -802,3 +802,11 @@ test('with a known row the card of a computed value says whose key it also is, a
   assert.deepEqual(lines.slice(0, 2), [{ name: t.source, text: t.countOr('items 4', 'id') }, { name: t.shownBy, text: 'App.tsx:18' }]);
   assert.ok(card.prompt.includes(`${t.source}: ${t.countOr('items 4', 'id')}`) && card.prompt.includes('App.tsx:18'), card.prompt);
 });
+
+test('the text for an AI gives a file of Python the same path where it says what had been read', async () => {
+  const store = story().send('first', 'POST /api/first').write('first', coins, 20).send('me', 'GET /api/me').read('me', coins, 20)
+    .send('save', 'PUT /api/me').read('save', coins, 20, { site: 'shop/shop_sqlite3.py:24' }).send('daily', 'POST /api/daily').write('daily', coins, 150)
+    .write('save', coins, 20, { site: 'shop/shop_sqlite3.py:31' });
+  const { prompt } = await cardOf(store, '20', { ids: ['me', 'save'], evidence: [inAnswer('me', 'coins', { id: 'u1' })] });
+  assert.match(prompt, /shop\/shop_sqlite3\.py:31 {2}\(had read 20: shop\/shop_sqlite3\.py:24\)$/m);
+});

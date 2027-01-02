@@ -314,7 +314,8 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
     const place = placeText(write, card.changedFiles, t) ?? '';
     if (!lost || !isWinner(write)) return [writeText(write, t, 40), requestText(card, write.requestId, t), place];
     const { site, value } = lost.readBefore;
-    const readAt = site && site.file === write.site?.file ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
+    // In the same file as the write, the name of the file is enough. Not for Python, whose AI text gives the path as the card does.
+    const readAt = site && site.file === write.site?.file && !/\.py$/i.test(site.file) ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
   };
   const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), missing(card, t) ?? t.writerUnseen]]), ...writes.map(row)];
