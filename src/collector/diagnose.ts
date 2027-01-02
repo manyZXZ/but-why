@@ -145,7 +145,7 @@ export const hasStayed = (store: History, read: CellRead): boolean => (store.wri
  * Of an open one it is taken for granted, a forgotten `commit()` is far more common than one that is never told. Where the end is not known,
  * only the current value can show it: it is what the cell held before.
  */
-function wasNeverSaved({ store }: Page, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
+export function wasNeverSaved(store: History, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
   const others = (): CellRead[] => store.looks(read.cell).map((look) => look.read).filter((other) => other !== read);
   const stayed = (other: CellRead): boolean => hasStayed(store, other);
   // A row that is gone may be the one that the transaction inserted itself, if nobody else has ever seen it.
@@ -166,7 +166,7 @@ function wasNeverSaved({ store }: Page, read: CellRead, writes: CellWrite[], now
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
-  if (wasNeverSaved(page, read, writes, now)) return null;
+  if (wasNeverSaved(store, read, writes, now)) return null;
   const seen = (stored: string | null): Scalar => inForm(stored, read.as) ?? stored;
   // A text that shows the read value only rounded, as of a decimal column, shows a newer one rounded too.
   const zones = [undefined, ...(store.zonesOf?.(read.requestId!) ?? [])];               // undefined: the clock of this computer

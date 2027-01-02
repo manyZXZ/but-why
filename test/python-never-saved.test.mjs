@@ -35,6 +35,6 @@ for (const [name, set, file, address, now] of [['Flask with sqlite3 and no commi
       body: JSON.stringify({ requestIds: [id], shown: { text: '17.99' }, lang: 'en' }) })).json();
     assert.deepEqual([card.read?.cell.table, card.read?.stored, card.now?.stored ?? null], ['products', '17.99', now], JSON.stringify(card));
     assert.deepEqual(card.diagnoses, []);
-    assert.ok(!/stale|changed to|was deleted/.test(card.prompt), card.prompt);
+    assert.ok(!/stale|changed to|was deleted|I did not see this change/.test(card.prompt), card.prompt);
   });
 }

@@ -1,6 +1,6 @@
 import { covers } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Seen, TableWrite } from '../shared/protocol.js';
-import { holds, isSameMoment } from './diagnose.js';
+import { holds, isSameMoment, wasNeverSaved } from './diagnose.js';
 import type { History, Now } from './store.js';
 
 /**
@@ -90,7 +90,11 @@ export class Timeline {
   /** The current value. The database was asked between `from` and `at`, after `read`. */
   ofNow(now: Exclude<Now, { error: string }>, read: CellRead, from: number, at: number): Past {
     const held: Held = { requestId: null, since: from, from, at, stored: 'gone' in now ? null : now.stored, isGone: 'gone' in now };
-    return this.past(held, [...this.looks.filter((look) => look.isSure && look.read !== read), this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
+    const others = this.looks.filter((look) => look.isSure && look.read !== read);
+    if (!wasNeverSaved(this.store, read, this.writes, now)) return this.past(held, [...others, this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
+    // The record never held the shown value, so that it holds another one is no change. If nobody has seen what it did hold, nobody knows of one.
+    const past = this.past(held, others);
+    return past.unseen === 'yes' && !others.length && !this.writes.length ? { ...past, unseen: 'no' } : past;
   }
 
   /** `stock = stock - 1` does not tell what it left. If that can be worked out, and somebody has seen it, it stands in the write. */

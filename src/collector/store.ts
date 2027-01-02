@@ -181,8 +181,8 @@ interface Transaction { steps: Step[]; cells: number }
  */
 interface View { from: number; began: number; firstAt: number; readAt: number; undoneAt: number; hasWritten: boolean; isOver: boolean; own: OwnWrites }
 interface Timed { at: number; ranAt?: number }
-interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[];
-  decimals?: CellRead[] }                                   // those of a decimal column, by value, once somebody asks for a rounded one                    // owners: also later requests that stand in for these
+interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[];                    // owners: also later requests that stand in for these
+  decimals?: CellRead[] }                                    // those of a decimal column, by value, once somebody asks for a rounded one
 
 const decimalsOf = (owners: Owner[]): CellRead[] => owners.flatMap(({ decimals }) => [...decimals].map(({ read }) => read)).sort((a, b) => (a.value as number) - (b.value as number));
 /** Those of reads in the order of their values that lie in this range. */
@@ -1400,7 +1400,6 @@ const hasRead = ({ queries, incomplete, children }: Owner): boolean => queries.l
 const isAfter = (a: Timed, b: Timed): number => a.at - b.at || (a.ranAt ?? a.at) - (b.ranAt ?? b.at);
 const inOrder = <T extends Timed>(all: T[]): T[] => all.sort(isAfter);
 const cellsIn = (step: Step): number => 'owner' in step ? step.writes.length + step.tableWrites.length + step.wipes.length : 0;
-/** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
 /** Whether the rows leave something out of a secret column that only the catalog of Postgres knows as one: `select recovery_codes as list`. */
 function renamesSecret({ fields, rows }: SqlEvent, { columns }: Catalog): boolean {
   return fields.some(({ name, codeName, tableId, columnId }, i) => {
@@ -1597,6 +1596,7 @@ function leavesOutSecret(value: DocValue | null, path = ''): boolean {
   return 'doc' in value && Object.entries(value.doc).some(([name, one]) => leavesOutSecret(one, name.startsWith('$') ? path : path ? `${path}.${name}` : name));
 }
 
+/** A relational query of Drizzle comes as SQL and then as objects, which also hold the rows inside of a row. */
 const isSecondHalf = (event: Query): boolean => event.t === 'objects' && event.via === 'drizzle';
 
 /** Those that came again later under the same name, the most often repeated first. `all`: the oldest first. */

@@ -21,6 +21,7 @@ const plain = {
   vip: (vip) => client.prepare('update users set vip = ? where id = ?').run(Number(vip), 'u1'), // plain vip
   joined: () => client.prepare('update users set joined = ? where id = ?').run(1_798_448_400, 'u1'), // plain joined
   back: () => client.transaction(() => { plain.set(1); throw new Error('no money'); })(), // plain back
+  trial: () => { let seen; try { client.transaction(() => { plain.set(20); seen = plain.me(); throw new Error('only a trial'); })(); } catch {} return seen; },
 };
 const withDrizzle = {
   me: async () => (await db.select().from(users).where(eq(users.id, 'u1')))[0], // drizzle me
@@ -32,6 +33,7 @@ const withDrizzle = {
   vip: (vip) => db.update(users).set({ vip }).where(eq(users.id, 'u1')).run(), // drizzle vip
   joined: () => db.update(users).set({ joined: new Date(1_798_448_400_000) }).where(eq(users.id, 'u1')).run(), // drizzle joined
   back: () => db.transaction((tx) => { tx.update(users).set({ coins: 1 }).where(eq(users.id, 'u1')).run(); throw new Error('no money'); }), // drizzle back
+  trial: () => { let seen; try { db.transaction((tx) => { tx.update(users).set({ coins: 20 }).where(eq(users.id, 'u1')).run(); seen = tx.select().from(users).where(eq(users.id, 'u1')).get(); throw new Error('only a trial'); }); } catch {} return seen; },
 };
 const use = LIBRARY === 'drizzle' ? withDrizzle : plain;
 
@@ -50,6 +52,7 @@ const routes = {
   'POST /nobody': () => use.setNobody(),
   'POST /email': () => use.email(),
   'POST /back': () => { try { use.back(); } catch {} },
+  'POST /trial': () => use.trial(),
   'POST /vip': () => use.vip(true),
   'POST /joined': () => use.joined(),
   // Another program, or somebody at a console: the tool sees nothing of it.

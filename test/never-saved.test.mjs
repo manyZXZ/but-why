@@ -211,6 +211,40 @@ test('what was never saved is nothing that the record held before, also if anoth
   }
 });
 
+const NOT_SEEN = /I did not see this change/, INSERT_BACK = INSERT + ' returning id, coins';
+
+for (const [name, steps, now] of [
+  ['a forgotten commit', open, 50],
+  ['a rollback', () => open().end('rollback'), 50],
+  ['a later request on a connection that stayed open', () => saved().request('post', 'POST').write('post', 20, 'tx1').request('page').read('page', 20, 'tx1'), 50],
+  ['a forgotten commit, and nobody has seen the record before', () => fresh().write('page', 20, 'tx1').read('page', 20, 'tx1'), 50],
+  ['a rollback, and nobody has seen the record before', () => fresh().write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback'), 50],
+  ['a rollback, and the transaction had read the record before it wrote', () => fresh().read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback'), 50],
+  ['a new row', () => fresh().returning('page', INSERT_BACK, [20], 20), 'gone'],
+  ['an end that is not known, and the database holds what it held before', unknown, 50],
+]) {
+  test(`${name}: the database holds what it has held all the time, so the card tells of no change that it did not see`, async () => {
+    const { card } = await ask(steps(), 20, now);
+    assert.equal(card.unseen, 'no');
+    assert.doesNotMatch(card.prompt, NOT_SEEN);
+  });
+}
+
+for (const [name, steps] of [
+  ['after a forgotten commit', open],
+  ['after a rollback', () => open().end('rollback')],
+  ['after a rollback, and another request had read the record before', () => app().request('first').read('first', 50).request('page', 'POST').write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback')],
+  ['after a rollback, and another request saved the same value', () => open().end('rollback').request('other', 'POST').write('other', 20)],
+  ['after a commit', () => open().end('commit')],
+  ['after an end that is not known', unknown],
+]) {
+  test(`a change that nobody told of is still one: ${name}`, async () => {
+    const { card } = await ask(steps(), 20, 99);
+    assert.equal(card.unseen, 'yes');
+    assert.match(card.prompt, NOT_SEEN);
+  });
+}
+
 test('a lost update is built on what the request has read, not on what it had written itself and lost', async () => {
   const lost = async (steps) => (await ask(steps.end('rollback').request('other', 'POST').write('other', 35).write('page', 20), 20, 20)).card.diagnoses.map(({ kind, readBefore }) => [kind, readBefore?.value]);
   assert.deepEqual(await lost(posted().write('page', 20, 'tx1').read('page', 20, 'tx1')), []);
