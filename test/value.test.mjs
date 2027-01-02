@@ -36,6 +36,10 @@ test('names of columns and whether their value is hidden, in snake_case and came
   const wrong = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/)
     .flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())]).filter((name) => isSecret(name) !== hidden));
   assert.deepEqual(wrong, []);
+  // The same inside of JSON, where the name before it can only add to it.
+  const inside = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/).flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())])
+    .flatMap((name) => [`config.${name}`, `config.list[#].${name}`]).filter((path) => isSecretPath(path) !== hidden));
+  assert.deepEqual(inside, []);
 });
 
 test('names written together in small letters, as Postgres makes them of passHash without quotes, and more words for the same', () => {

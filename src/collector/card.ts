@@ -70,14 +70,14 @@ const groupOf = (table: TableName & { column?: string }): string => tableOf(tabl
 const SETTING = /^(?:(?:setting|config|option|ayar)_?)?(?:key|anahtar)$/i;
 const NAMES = new Set(['key', 'name', 'anahtar', 'ad', 'isim']), VALUES = new Set(['value', 'val', 'content', 'data', 'setting', 'deger', 'değer']);
 const lastWord = (column: string): string => lastName(column).replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').toLowerCase().split('_').at(-1)!;
-const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
+export const isValueColumn = (column: string): boolean => VALUES.has(lastWord(column));
 const isWords = (name: Scalar): boolean => typeof name === 'string' && name.length <= 80 && /^\p{L}+\d?(?:[\s_.:/-]\p{L}+\d?)*$/u.test(name);      // sk_live_51Hq8ZbXyz is no name
 /** In a table with a name like this a column called `key` holds keys, whatever they look like. */
-const OF_KEYS = /invit(?:e|ation)|licen[cs]e|coupon|voucher|credential|session|token|secret|webhook|share|link|gift|meeting|join|room|davet|lisans|kupon/i;
+export const OF_KEYS = /invit(?:e|ation)|licen[cs]e|coupon|voucher|credential|session|token|secret|webhook|share|link|gift|meeting|join|room|davet|lisans|kupon/i;
 /** Up to three ordinary words, like "checkout" or "orders:read". A key can be made of letters alone, but then it is longer. */
 const PLAIN = /^\p{Ll}{1,15}(?:[_.:/-]\p{Ll}{1,15}){0,2}$/u;
 /** Whether a value in columns that are called like a secret only names something: the setting whose value stands beside it, or else a feature, a page or a right. */
-const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string'
+export const isName = (columns: string[], value: Scalar, besideValue: boolean): boolean => typeof value === 'string'
   && (besideValue ? columns.every((column) => SETTING.test(lastName(column))) && isWords(value) : columns.every((column) => /^(?:key|anahtar)$/i.test(lastName(column))) && PLAIN.test(value) && !isSecret(value));
 /** `session_id: 12` and `key: 3` are the number of a row, which stands in many texts by chance. A PIN is in a column of another name. */
 const isRowNumber = (column: string, value: Scalar): boolean => /(?:key|id|anahtar)$/i.test(column) && /^\d{1,3}$/.test(String(value));
@@ -148,7 +148,8 @@ class Form {
     const inGroups = this.hasDigit && this.letters.length >= LONG && /^[\p{L}\p{N}\s-]+$/u.test(this.core);
     const pattern = (text: string): string => text.split(/\s+/).map(literally).join('\\s+');
     const [before = '', after = ''] = this.core.length < SHORT ? [] : this.text.split(this.core).map((marks) => (marks ? `(?:${pattern(marks)})?` : ''));
-    const found = inGroups ? [...this.core.replace(/[\s-]/g, '')].join('[\\s-]?') : before + pattern(this.core.length < SHORT ? this.text : this.core) + after;
+    const sign = this.text.startsWith('\\') ? before : '';                       // of `\u015e`, which begins a secret in JSON
+    const found = inGroups ? sign + [...this.core.replace(/[\s-]/g, '')].join('[\\s-]?') : before + pattern(this.core.length < SHORT ? this.text : this.core) + after;
     return new RegExp(alone ? `(?<!${WORD})${found}(?!${WORD})` : `(?<!${WORD})${WORD}*${found}${WORD}*`, this.hasDigit ? 'giu' : 'gu');
   }
 
@@ -167,9 +168,29 @@ class Form {
   }
 }
 
-/** A secret, also as JSON and as an address write it. */
+const hex = (code: number, digits: number): string => code.toString(16).padStart(digits, '0');
+/** As `repr` of Python writes a text or the bytes in it, without the quotes around it. */
+function reprOf(text: string, unseen: RegExp): string {
+  const isBoth = text.includes("'") && text.includes('"');
+  return text.replace(unseen, (sign) => {
+    const code = sign.codePointAt(0)!, known = { '\\': '\\\\', "'": isBoth ? "\\'" : "'", '\n': '\\n', '\r': '\\r', '\t': '\\t' }[sign];
+    return known ?? (code < 0x100 ? `\\x${hex(code, 2)}` : code < 0x10000 ? `\\u${hex(code, 4)}` : `\\U${hex(code, 8)}`);
+  });
+}
+
+/** A secret, also as JSON and as an address write it, and as Python does. */
 function formsOf(secret: string): Form[] {
-  const all = [secret, JSON.stringify(secret).slice(1, -1)];
+  const json = JSON.stringify(secret).slice(1, -1), all = [secret, json];
+  // Most are made of letters and digits, and look the same there.
+  if (/[^ -~]|["'\\]/.test(secret)) {
+    for (const capital of [false, true]) all.push(json.replace(/[^ -~]/g, (sign) => `\\u${capital ? hex(sign.charCodeAt(0), 4).toUpperCase() : hex(sign.charCodeAt(0), 4)}`));
+    all.push(reprOf(secret, /[\\']|(?! )[\p{C}\p{Z}]/gu), reprOf(Buffer.from(secret).toString('latin1'), /[\\']|[^ -~]/g));
+  }
+  // Bytes have come as their digits. A text in them is known too.
+  if (/^(?:[\da-f]{2}){3,}$/.test(secret)) {
+    const bytes = reprOf(Buffer.from(secret, 'hex').toString('latin1'), /[\\']|[^ -~]/g);
+    if (bytes.includes('\\x')) all.push(bytes);
+  }
   try {
     all.push(encodeURIComponent(secret));
   } catch {}                                                 // half of a letter

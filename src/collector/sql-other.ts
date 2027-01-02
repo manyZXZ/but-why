@@ -1,7 +1,8 @@
-import type { SqlDialect, Scalar, Stored } from '../shared/protocol.js';
+import type { SqlDialect, SqlEvent, Scalar, Stored } from '../shared/protocol.js';
 import { fail, tokenize, understood } from './sql-tokens.js';
+import { asksSecret, isPath, namesOnPath } from './sql-secrets.js';
 import type { Token } from './sql-tokens.js';
-import type { Asked, Assignment, Equality, Given, Named, Query, Source, Statement, TableRef, Term, Write } from './sql.js';
+import type { Asked, Assignment, Equality, Given, ListItem, Named, Query, Source, Statement, TableRef, Term, Write } from './sql.js';
 import { amountOf, IS_DATE } from './stored.js';
 
 /** The same as `readSql` for a database that is not Postgres. Never throws. */
@@ -9,9 +10,27 @@ export function readOther(text: string, params: Stored[], dialect: SqlDialect, n
   return understood(() => ({ statements: new Reader(tokenize(text, dialect, params, names), params, dialect, !/^(?:utf|cesu)/.test(charset)).statements(), inWith: [] }));
 }
 
+/**
+ * What a result column may be called that gives a secret one: `password note`, also in a query inside of the text, in any half of a UNION and behind a name of WITH. In small letters.
+ * '*': every name. '?': every name with a parameter in it, which SQLite makes of the text. Null: the text could not be read.
+ */
+export function secretNames({ text, params, dialect, names }: SqlEvent & { dialect: SqlDialect }, isSecret: (name: string) => boolean): Set<string> | null {
+  return understood(() => {
+    const reader = new Reader(tokenize(text, dialect, params, names), params, dialect, false, isSecret);
+    reader.statements();
+    return reader.secrets;
+  });
+}
+
+/** A result's name as Python shows it when it takes the type off: `stock as "stock [int]"`. */
+export const withoutType = (name: string): string => name.replace(/ ?\[[^]*$/, '');
+
 type Range = readonly [from: number, to: number];            // of tokens, without the last one
 type Ctes = (name: string) => (() => Source[]) | undefined;  // the tables behind a name of WITH
-interface From { tables: Map<string, TableRef>; only: TableRef | null; sources: Source[] }
+interface From { tables: Map<string, TableRef>; only: TableRef | null; sources: Source[]; hides?: Set<string>; merges?: true }
+/** A column of a result: what it is called there, and whether it may hold a secret. */
+interface Shown { name: string; isSecret: boolean }
+const STAR: Shown[] = [{ name: '*', isSecret: false }];
 /** Where a value goes. fresh: how the text calls the new row that met another one. */
 interface Goal { column: string; table: string; fresh: Fresh | null }
 interface Fresh { name: string | null; columns: Map<string, string> | null }                    // columns: names of their own, and those in the list
@@ -23,10 +42,15 @@ const SETS = new Set(['UNION', 'INTERSECT', 'EXCEPT']);
 const JOINS = new Set(['NATURAL', 'LEFT', 'RIGHT', 'FULL', 'INNER', 'CROSS', 'OUTER']);
 /** Words behind a table that are not another name for it. */
 const NO_ALIAS = new Set([...JOINS, 'JOIN', 'STRAIGHT_JOIN', 'ON', 'USING', 'USE', 'IGNORE', 'FORCE', 'INDEXED', 'NOT', 'PARTITION', 'FOR', 'SET', 'VALUES', 'SELECT', 'WHERE', 'TABLESAMPLE']);
+/** Words between SELECT and its list. */
+const BEFORE_LIST = ['DISTINCT', 'ALL'];
+const BEFORE_LIST_OF_MYSQL = [...BEFORE_LIST, 'DISTINCTROW', 'HIGH_PRIORITY', 'STRAIGHT_JOIN', 'SQL_SMALL_RESULT', 'SQL_BIG_RESULT', 'SQL_BUFFER_RESULT', 'SQL_CACHE', 'SQL_NO_CACHE', 'SQL_CALC_FOUND_ROWS'];
 const SELECT = new Set(['FROM', 'WHERE', 'GROUP', 'HAVING', 'WINDOW', 'ORDER', 'LIMIT', 'INTO', 'FOR', 'LOCK']);
 const CHANGE = new Set(['WHERE', 'ORDER', 'LIMIT', 'RETURNING']), CHANGE_FROM = new Set([...CHANGE, 'FROM']);
 /** Words that are a value of their own. */
 const NO_COLUMN = new Set(['NULL', 'TRUE', 'FALSE', 'DEFAULT', 'CURRENT_TIMESTAMP', 'CURRENT_DATE', 'CURRENT_TIME', 'LOCALTIME', 'LOCALTIMESTAMP']);
+/** The others of MySQL. In SQLite a column can have these names. */
+const VALUES_OF_MYSQL = ['CURRENT_USER', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP'];
 /** Signs aside: words between two values, or between a value and what belongs to it. */
 const BETWEEN = new Set(['AND', 'OR', 'XOR', 'IS', 'NOT', 'LIKE', 'IN', 'BETWEEN', 'REGEXP', 'RLIKE', 'GLOB', 'MATCH', 'ESCAPE', 'DIV', 'MOD', 'COLLATE', 'SOUNDS', 'MEMBER', 'FROM', 'OVER', 'FILTER', 'AGAINST']);
 const BEFORE = new Set(['EXISTS', 'BINARY', 'INTERVAL', 'DISTINCT', 'ROW', 'ANY', 'ALL', 'SOME']);
@@ -41,17 +65,28 @@ const low = (name: string) => name.toLowerCase();
 class Reader {
   private readonly isMysql: boolean;
   private depth = 0;
+  readonly secrets = new Set<string>();                      // see `secretNames`
+  private readonly shown = new WeakMap<Statement, Shown[]>();
+  private readonly answers = new Map<Token, boolean>();        // a list is read again with each one around it
+  private readonly hasCase: boolean;
 
-  constructor(private readonly tokens: Token[], private readonly params: Stored[], dialect: SqlDialect, private readonly lacksLetters: boolean) {
+  constructor(private readonly tokens: Token[], private readonly params: Stored[], dialect: SqlDialect, private readonly lacksLetters: boolean,
+    private readonly isSecret?: (name: string) => boolean) {
     this.isMysql = dialect === 'mysql';
+    this.hasCase = isSecret !== undefined && tokens.some(({ is }) => is === 'CASE');
   }
 
   statements(): Statement[] {
     const found: Statement[] = [];
+    let count = 0;
     for (let from = 0, to; from < this.tokens.length; from = to + 1) {
       to = this.endOf(from);
-      if (to > from) found.push(...this.statement(from, to, NO_CTES));
+      if (to === from) continue;
+      found.push(...this.statement(from, to, NO_CTES));
+      count++;
     }
+    // Nobody knows which of several gave the rows.
+    if (count > 1) for (const statement of found) statement.list = null;
     return found;
   }
 
@@ -146,7 +181,7 @@ class Reader {
   }
 
   private anyQuery(from: number, to: number, outer: Ctes): Statement {
-    const nothing: Statement = { verb: 'select', tables: new Map(), only: null, sources: [], equalities: [] };
+    const nothing: Statement = { verb: 'select', tables: new Map(), only: null, sources: [], equalities: [], list: null };
     if (this.is(from, 'WITH')) {
       const [ctes, next] = this.with(from, to, outer);
       return this.query(next, to, ctes);
@@ -154,19 +189,151 @@ class Reader {
     const halves = this.split(from, to, ...SETS);
     if (halves.length > 1) {
       // Which half a row comes from is not known, also when the driver names the columns of one of them.
-      const sources = halves.flatMap(([start, end]) => this.query(this.is(start, 'ALL', 'DISTINCT') ? start + 1 : start, end, outer).sources);
-      return { ...nothing, sources: fewer(sources.map((source) => ({ ...source, mixed: true }))) };
+      const queries = halves.map(([start, end]) => this.query(this.is(start, 'ALL', 'DISTINCT') ? start + 1 : start, end, outer));
+      const sources = queries.flatMap((query) => query.sources), isComputed = queries.every(({ list }) => list?.every((item) => 'computed' in item));
+      const all: Statement = { ...nothing, sources: fewer(sources.map((source) => ({ ...source, mixed: true }))), list: isComputed ? queries[0]!.list : null };
+      if (this.isSecret) this.shown.set(all, this.together(queries.map((query) => this.shown.get(query) ?? STAR)));
+      return all;
     }
     if (this.is(from, '(')) {
       const end = this.tokens[from]!.close;
       return end + 1 === to || this.is(end + 1, 'ORDER', 'LIMIT', 'INTO', 'FOR', 'LOCK') ? this.query(from + 1, end, outer) : fail();
     }
-    if (this.is(from, 'VALUES')) return nothing;
+    if (this.is(from, 'VALUES')) {
+      const row = from + (this.is(from + 1, 'ROW') ? 2 : 1), found: Statement = { ...nothing, list: this.is(row, '(') ? this.list(row).map(() => ({ computed: true })) : null };
+      if (this.isSecret) {
+        // The database counts these columns: `column2`. What is only a text or a parameter was given by the app.
+        const rows = this.split(from + 1, to, ',').map(([start]) => (this.is(start, 'ROW') ? start + 1 : start)).filter((start) => this.is(start, '('));
+        const values = rows.flatMap((start) => this.list(start)).filter(([start, end]) => end - start > 1);
+        this.shown.set(found, this.kept([{ name: '*', isSecret: this.shownBy(values).some(({ isSecret }) => isSecret) }]));
+      }
+      return found;
+    }
     const isTable = this.isMysql && this.is(from, 'TABLE');
     if (!isTable && !this.is(from, 'SELECT')) fail();
     const clauses = this.clauses(from + 1, to, SELECT), [start, end] = isTable ? clauses.get('')! : clauses.get('FROM') ?? [to, to];
     const inFrom = start < end ? this.from(start, end, outer) : nothing;
-    return { verb: 'select', ...inFrom, sources: fewer([...inFrom.sources, ...isTable ? [] : this.inItems(clauses.get(''), outer)]), equalities: this.equalities(clauses.get('WHERE')) };
+    const query: Statement = { verb: 'select', ...inFrom, sources: fewer([...inFrom.sources, ...isTable ? [] : this.inItems(clauses.get(''), outer)]),
+      equalities: this.equalities(clauses.get('WHERE')), list: isTable ? [{ star: null }] : this.items(clauses.get('')) };
+    if (this.isSecret) this.shown.set(query, isTable ? STAR : this.shownBy(this.parts(clauses.get('')!)));
+    return query;
+  }
+
+  /** Keeps the names that may hold a secret. One without a name counts for a star behind it. */
+  private kept(columns: Shown[]): Shown[] {
+    for (const { name, isSecret } of columns) if (isSecret) for (const one of [name, ...this.isMysql ? [] : [withoutType(name)]]) this.secrets.add(low(one));
+    return columns;
+  }
+
+  /**
+   * What a list shows. The queries inside of it were read before, so their names that may hold a secret are known.
+   * name: '' is one that the database makes of the text, '?' one where a parameter stands for the secret word.
+   */
+  private shownBy(parts: Range[]): Shown[] {
+    return this.kept(parts.map(([from, to]) => {
+      if (this.is(to - 1, '*')) return STAR[0]!;
+      const last = to > from ? this.tokens[to - 1] : undefined, before = to - from > 1 ? this.tokens[to - 2] : undefined, tokens = this.givers(from, to);
+      const isName = last?.kind === 'word' || last?.kind === 'name' || last?.kind === 'text' && before !== undefined;
+      const hasName = isName && (before?.kind !== 'sign' || before.is === ')' || before.is === '.');
+      const isOnlyAsked = !this.isQuery(from) && tokens.some(({ is }) => ['COUNT', 'LENGTH', 'EXISTS', 'IS'].includes(is));
+      // In front of a dot stands a table: `api_keys.id` is no secret. And a text can be the name.
+      const isStep = !isOnlyAsked && tokens.some((_, i) => this.stepsToSecret(tokens, i));
+      const isSecret = isStep || (!isOnlyAsked && tokens.some((token, i) => tokens[i + 1]?.is !== '.' && !(token === last && hasName && token.kind === 'text') && this.namesSecret(token)));
+      const isAsked = !hasName && isSecret && tokens.length > 1 && tokens.some((token) => token.kind === 'param' && (isStep || this.namesSecret(token)));
+      return { name: hasName ? last!.text : isAsked ? '?' : '', isSecret };
+    }));
+  }
+
+  /** What a value can come from. Of a CASE these are its results, not what it asks. Django asks for JSON so. A result that is only a text or a parameter was given by the app. */
+  private givers(from: number, to: number, found: Token[] = []): Token[] {
+    if (!this.hasCase) return this.tokens.slice(from, to);
+    for (let at = from; at < to; at++) {
+      if (this.tokens[at]!.is !== 'CASE') {
+        found.push(this.tokens[at]!);
+        continue;
+      }
+      const end = this.tokens[at]!.close;
+      for (let start = at + 1, isResult = false; start <= end;) {
+        const next = this.find(start, end, 'WHEN', 'THEN', 'ELSE'), stop = next < 0 ? end : next, { kind } = this.tokens[start]!;
+        if (isResult && !(stop - start === 1 && (kind === 'text' || kind === 'param'))) this.givers(start, stop, found);
+        isResult = !this.is(stop, 'WHEN');
+        start = stop + 1;
+      }
+      at = end;
+    }
+    return found;
+  }
+
+  /** Whether the token here is a step into JSON that gives a secret, by its name or together with the step before: `config -> 'security' ->> 'answer'`. */
+  private stepsToSecret(tokens: Token[], at: number): boolean {
+    const isStep = (i: number): boolean => i > 0 && (tokens[i - 1]!.is === '->' || tokens[i - 1]!.is === '->>');
+    const text = isStep(at) ? this.textOf(tokens[at]!) : null, before = text !== null && isStep(at - 2) ? this.textOf(tokens[at - 2]!) : null;
+    return typeof text === 'string' && asksSecret([...typeof before === 'string' ? namesOnPath(before) : [], ...namesOnPath(text)], this.isSecret!);
+  }
+
+  /** The text that stands there, or that the app gives for it. */
+  private textOf({ kind, param, text }: Token): unknown {
+    return kind === 'param' ? this.params[param] : kind === 'text' ? text : null;
+  }
+
+  /** A column by its name, or a field in JSON by its path, which can be a parameter: `config ->> '$.password'`. */
+  private namesSecret(token: Token): boolean {
+    const { kind } = token, isName = kind === 'word' || kind === 'name';
+    if (!isName && kind !== 'text' && kind !== 'param') return false;
+    if (isName && this.secrets.size && this.secrets.has(low(token.text))) return true;
+    let is = this.answers.get(token);
+    if (is === undefined) {
+      const text = kind === 'param' ? this.params[token.param] : token.text;
+      is = typeof text === 'string' && ((isName ? [text] : text.match(/[\p{L}_][\p{L}\p{N}_$-]*/gu) ?? []).some((name) => this.isSecret!(name))
+        || (!isName && isPath(text) && asksSecret(namesOnPath(text), this.isSecret!)));
+      this.answers.set(token, is);
+    }
+    return is;
+  }
+
+  /** Several lists, of which the first one gives the names. Behind a star nobody can count them, nor see whether one of the secrets before it is among them. */
+  private together(lists: Shown[][]): Shown[] {
+    const first = lists[0]!, isCounted = lists.every((list) => list.length === first.length && list.every(({ name }) => name !== '*'));
+    const isAny = lists.some((list) => list.some(({ name, isSecret }) => isSecret || (name === '*' && this.secrets.size > 0)));
+    return this.kept(first.map(({ name }, i) => ({ name: name || '*', isSecret: isCounted ? lists.some((list) => list[i]!.isSecret) : isAny })));
+  }
+
+  /** The names that stand in brackets for the columns of a query. */
+  private renamed(query: Statement, names: Range | null): void {
+    const shown = this.shown.get(query);
+    if (names && shown) this.together([this.split(...names, ',').map(([at]) => ({ name: this.name(at), isSecret: false })), shown]);
+  }
+
+  /** The columns that SELECT or RETURNING lists. */
+  private items(range: Range | undefined): ListItem[] | null {
+    if (!range) return null;
+    const parts = this.parts(range);
+    if (this.isSecret) this.shownBy(parts);
+    return parts.map((part) => this.item(...part));
+  }
+
+  private parts([from, to]: Range): Range[] {
+    while (from + 1 < to && this.is(from, ...this.isMysql ? BEFORE_LIST_OF_MYSQL : BEFORE_LIST) && !this.is(from + 1, ',', '.', 'AS')) from++;
+    return this.split(from, to, ',');
+  }
+
+  private item(from: number, to: number): ListItem {
+    if (this.is(to - 1, '*') && (to - from === 1 || this.is(to - 2, '.'))) return { star: to - from === 1 ? null : low(this.tokens[to - 3]!.text) };
+    let first = from;
+    while (this.is(first, '(')) first++;
+    if (this.isMysql && this.is(first, ...VALUES_OF_MYSQL)) return { computed: true };
+    const plain = this.named(from, to);
+    if (plain) return { column: plain.column, table: plain.name, schema: plain.schema, name: plain.column };
+    const hasAs = this.is(to - 2, 'AS'), called = this.named(from, to - (hasAs ? 2 : 1)), last = this.tokens[to - 1];
+    if (!called || last?.kind !== 'word' && last?.kind !== 'name' && last?.kind !== 'text' || !hasAs && this.isOneValue(from, to - 1)) return { computed: true };
+    return { column: called.column, table: called.name, schema: called.schema, name: last.text };
+  }
+
+  /** Whether the word at `from` and what stands at `last` are a value together, and not a column and its other name: `BINARY name`, `DATE '2026-01-01'`, `stock ISNULL`. */
+  private isOneValue(from: number, last: number): boolean {
+    const { kind, is } = this.tokens[from]!;
+    if (is === 'NOT' || this.isMysql && BEFORE.has(is)) return true;                  // SQLite knows no `BINARY`, `INTERVAL`, `ROW`, `ANY` and `SOME`
+    return this.isMysql ? kind === 'word' && /^(?:DATE|TIME|TIMESTAMP|_\w+)$/.test(is) && this.tokens[last]!.kind === 'text' : this.is(last, 'ISNULL', 'NOTNULL');
   }
 
   /** The tables of `(SELECT …)` in the place of a result column. SQLite names their columns, although the values come from other rows. */
@@ -181,29 +348,39 @@ class Reader {
 
   /** Reads WITH. The result knows its names, and where the statement goes on. */
   private with(from: number, to: number, outer: Ctes): [Ctes, number] {
-    const own = new Map<string, () => Source[]>(), ctes: Ctes = (name) => own.get(name) ?? outer(name), bodies: { name: string; body: Range }[] = [];
+    const own = new Map<string, () => Source[]>(), ctes: Ctes = (name) => own.get(name) ?? outer(name), bodies: { name: string; body: Range; names: Range | null }[] = [];
     const isRecursive = this.is(from + 1, 'RECURSIVE');
     let at = from + (isRecursive ? 1 : 0);
     do {
       const name = low(this.name(at + 1));
       at += 2;
-      if (this.is(at, '(')) at = this.after(at);
+      const names = this.inBrackets(at);
+      if (names) at = this.after(at);
       if (!this.is(at++, 'AS')) fail();
       if (this.is(at, 'NOT')) at++;
       if (this.is(at, 'MATERIALIZED')) at++;
       if (!this.is(at, '(')) fail();
-      bodies.push({ name, body: [at + 1, this.tokens[at]!.close] });
+      bodies.push({ name, body: [at + 1, this.tokens[at]!.close], names });
       at = this.after(at);
     } while (this.is(at, ','));
+    const read = (body: Range, names: Range | null): Source[] => {
+      const query = this.query(...body, ctes);
+      this.renamed(query, names);
+      return query.sources;
+    };
     // In SQLite a body can use itself and those behind it, also without RECURSIVE.
-    if (!this.isMysql) for (const { name, body } of bodies) own.set(name, once(() => this.query(...body, ctes).sources));
-    for (const { name, body } of bodies) {
+    if (!this.isMysql) for (const { name, body, names } of bodies) own.set(name, once(() => read(body, names)));
+    for (const { name, body, names } of bodies) {
       if (!this.isMysql) { own.get(name)!(); continue; }
       if (isRecursive) own.set(name, () => []);
-      const { sources } = this.query(...body, ctes);
+      const sources = read(body, names);
       own.set(name, () => sources);
     }
     return at < to ? [ctes, at] : fail();
+  }
+
+  private inBrackets(at: number): Range | null {
+    return this.is(at, '(') ? [at + 1, this.tokens[at]!.close] : null;
   }
 
   /** The clauses of a statement on its own level, by the word they begin with. '': what stands before the first one. */
@@ -235,13 +412,17 @@ class Reader {
 
   private from(from: number, to: number, ctes: Ctes): From {
     const tables = new Map<string, TableRef>(), sources: Source[] = [];
-    let isHidden = false;                                    // a table stands here whose columns have no table in front of them
-    const hide = (behind: Source[]) => { isHidden = true; sources.push(...behind); };
-    const alias = (at: number): { name: string | null; next: number } => {
+    const marks: Pick<From, 'hides' | 'merges'> = {};
+    const hide = (behind: Source[], name: string | null) => {
+      marks.hides ??= new Set();
+      if (name !== null) marks.hides.add(low(name));
+      sources.push(...behind);
+    };
+    const alias = (at: number): { name: string | null; next: number; names: Range | null } => {
       const hasAs = this.is(at, 'AS'), token = this.tokens[hasAs ? at + 1 : at];
-      if (at >= to || !hasAs && (token?.kind !== 'name' && (token?.kind !== 'word' || NO_ALIAS.has(token.is)))) return { name: null, next: at };
+      if (at >= to || !hasAs && (token?.kind !== 'name' && (token?.kind !== 'word' || NO_ALIAS.has(token.is)))) return { name: null, next: at, names: null };
       const name = token?.kind === 'text' ? token.text : this.name(hasAs ? at + 1 : at), next = at + (hasAs ? 2 : 1);
-      return { name, next: this.is(next, '(') ? this.after(next) : next };
+      return { name, next: this.is(next, '(') ? this.after(next) : next, names: this.inBrackets(next) };
     };
     const hints = (at: number): number => {
       for (;;) {
@@ -263,17 +444,20 @@ class Reader {
           list(at + 1, end);
           return end + 1;
         }
-        hide(this.query(at + 1, end, ctes).sources);
-        return alias(end + 1).next;
+        const query = this.query(at + 1, end, ctes), { name, next, names } = alias(end + 1);
+        hide(query.sources, name);
+        this.renamed(query, names);
+        return next;
       }
       if (this.isMysql && this.is(at, 'DUAL')) return at + 1;
       const { ref, next } = this.table(at);
       if (this.is(next, '(')) {                              // a function that gives rows
-        hide([]);
-        return alias(this.after(next)).next;
+        const called = alias(this.after(next));
+        hide([], called.name ?? ref.table);
+        return called.next;
       }
       const called = alias(this.is(next, 'PARTITION') ? this.after(next + 1) : next), behind = ref.schema === null ? ctes(low(ref.table)) : undefined;
-      if (behind) hide(behind());
+      if (behind) hide(behind(), called.name ?? ref.table);
       else {
         const name = low(called.name ?? ref.table);
         tables.set(name, tables.has(name) ? NOWHERE : ref);
@@ -284,7 +468,7 @@ class Reader {
     /** Behind the words of a join. 0: there is none. */
     const join = (at: number): number => {
       if (this.is(at, 'STRAIGHT_JOIN')) return at + 1;
-      while (at < to && JOINS.has(this.tokens[at]!.is)) at++;
+      for (; at < to && JOINS.has(this.tokens[at]!.is); at++) if (this.is(at, 'NATURAL')) marks.merges = true;
       return this.is(at, 'JOIN') ? at + 1 : 0;
     };
     const list = (start: number, end: number): void => {
@@ -292,15 +476,17 @@ class Reader {
       while (at < end) {
         const next = this.is(at, ',') ? at + 1 : join(at);
         if (next) at = one(next);
-        else if (this.is(at, 'USING') && this.is(at + 1, '(')) at = alias(this.after(at + 1)).next;
-        else if (this.is(at, 'ON')) do at = this.after(at); while (at < end && !this.is(at, ',', 'ON') && !(this.is(at, 'USING') && this.is(at + 1, '(')) && !join(at));
+        else if (this.is(at, 'USING') && this.is(at + 1, '(')) {
+          marks.merges = true;
+          at = alias(this.after(at + 1)).next;
+        } else if (this.is(at, 'ON')) do at = this.after(at); while (at < end && !this.is(at, ',', 'ON') && !(this.is(at, 'USING') && this.is(at + 1, '(')) && !join(at));
         else fail();
       }
       if (at > end) fail();
     };
     list(from, to);
     if (sources.length > MOST_SOURCES) fail();
-    return { tables, sources: fewer(sources), only: !isHidden && sources.length === 1 ? sources[0]! : null };
+    return { tables, sources: fewer(sources), only: !marks.hides && sources.length === 1 ? sources[0]! : null, ...marks };
   }
 
   private update(from: number, to: number, outer: Ctes): Write[] {
@@ -321,10 +507,11 @@ class Reader {
     // SET names a column of one of several tables, and only the catalog could say of which.
     if (owners.has(null)) return [this.unknown(null)];
     const tables = joined(others?.tables, own.tables), sources = [...own.sources, ...others?.sources ?? [], ...this.inItems(clauses.get('RETURNING'), outer)], where = clauses.get('WHERE');
+    const list = this.items(clauses.get('RETURNING'));
     return ([...owners] as string[]).map((name) => {
       const target = tables.get(name) === NOWHERE && others ? own.tables.get(name)! : tables.get(name)!;
-      if (!isSure || target === NOWHERE) return this.unknown(target === NOWHERE ? null : target);
-      return { ...this.write('update', target, { tables, only: others ? null : own.only, sources }), equalities: this.equalities(where),
+      if (!isSure || target === NOWHERE) return { ...this.unknown(target === NOWHERE ? null : target), list };
+      return { ...this.write('update', target, { tables, only: others ? null : own.only, sources }), list, equalities: this.equalities(where),
         sets: this.sets(assigned.filter(({ to: one }) => one.name === null || one.name === name), name, null), asked: this.asked(where).filter((one) => one.name === null || one.name === name) };
     });
   }
@@ -342,7 +529,7 @@ class Reader {
     if (!several && !own.only) fail();
     const sources = [...own.sources, ...this.inItems(clauses.get('RETURNING'), outer)];
     const targets = several?.map(([start, stop]) => own.tables.get(low(this.named(start, this.is(stop - 1, '*') ? stop - 2 : stop)?.column ?? fail())) ?? fail()) ?? [own.only!];
-    return targets.map((target) => target === NOWHERE ? this.unknown(null) : { ...this.write('delete', target, { ...own, sources }), equalities: this.equalities(where) });
+    return targets.map((target) => target === NOWHERE ? this.unknown(null) : { ...this.write('delete', target, { ...own, sources }), equalities: this.equalities(where), list: this.items(clauses.get('RETURNING')) });
   }
 
   private insert(from: number, to: number): Write {
@@ -382,7 +569,8 @@ class Reader {
       const conditions = where < 0 ? [] : this.conditions(where + 1, Math.min(...[this.find(where, stop, 'GROUP', 'ORDER', 'LIMIT')].map((one) => one < 0 ? stop : one)));
       ifMissing = conditions.some(([one, last]) => this.is(one, 'NOT') && this.is(this.bare(one + 1, last)[0], 'EXISTS'));
     }
-    return this.withConflict({ ...write, columns, lists, ifMissing, ...(this.hasOwnNumber(from, to) && { hasOwnNumber: true }) }, tail, { replaces, isIgnored, table, fresh });
+    return { ...this.withConflict({ ...write, columns, lists, ifMissing, ...(this.hasOwnNumber(from, to) && { hasOwnNumber: true }) }, tail, { replaces, isIgnored, table, fresh }),
+      list: this.items(returning && [returning.at + 1, returning.end]) };
   }
 
   /** What stands behind the rows of an INSERT. */

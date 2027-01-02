@@ -1,42 +1,80 @@
 import { isDeepStrictEqual } from 'node:util';
 import { covers, isPlaced, lastName, type DocsEvent, type DocValue } from '../shared/docs.js';
-import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Rule, Scalar, Seen, Site, SqlEvent, TableName, TableWrite } from '../shared/protocol.js';
+import type { AppEvent, Catalog, Cell, CellRead, CellWrite, Failure, LeftOut, Models, ObjectsEvent, RowKey, Rule, Scalar, Seen, Site, SqlEvent, Stored, TableName, TableWrite } from '../shared/protocol.js';
 import { markOf, onlyReads } from '../shared/rules.js';
 import { HIDDEN } from '../shared/sentences.js';
-import { isSecretPath, namesOfParams, Secrets, ValueIndex } from '../shared/value.js';
+import { isSecretPath, namesOfParams, Secrets, sentByPython, UNKNOWN, ValueIndex, wasIn } from '../shared/value.js';
 import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
+import { isName, isValueColumn, OF_KEYS } from './card.js';
 import { rememberSecrets, safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
 import { isObjectWrite, objectCells, objectsAreKnown } from './objects.js';
 import { SLOW, type Look } from './past.js';
+import { withSources } from './select-list.js';
+import { secretNames } from './sql-other.js';
+import { asksSecret, isPath, namesOnPath, secretNamesOfPostgres } from './sql-secrets.js';
+import { keepQuery, readSql } from './sql.js';
 
 /** Where a database quotes a piece of the statement. */
 const NEAR = new Map([['ER_PARSE_ERROR', /( near ')([^]*)('(?: at line \d+)?)$/], ['SQLITE_ERROR', /^(near "|unrecognized token: ")([^]*)(": syntax error|")$/], ['42601', /^([^"]* at or near ")([^]*)(")$/]]);
-/** Where it quotes a value: this part of the message, and what is left of it. */
+/** Where it quotes a value: this part of the message, and what is left of it. In brackets the name of a column, for which a driver of Python can have put a value into the text. */
 const VALUE = new Map<string, [RegExp, string]>([
   ['22P02', [/: "[^]*/, `: "${HIDDEN}"`]],
-  ['42703', [/^column "[^]*" does not exist$/, `column "${HIDDEN}" does not exist`]],
-  ['ER_BAD_FIELD_ERROR', [/^Unknown column '[^]*' in '/, `Unknown column '${HIDDEN}' in '`]],
-  ['SQLITE_ERROR', [/^no such column: [^]*/, `no such column: ${HIDDEN}`]],
+  ['42703', [/^column "([^]*)" does not exist$/, `column "${HIDDEN}" does not exist`]],
+  ['ER_BAD_FIELD_ERROR', [/^Unknown column '([^]*)' in '/, `Unknown column '${HIDDEN}' in '`]],
+  ['SQLITE_ERROR', [/^no such column: ([^]*?)(?: - should this be a string literal in single-quotes\?)?$/, `no such column: ${HIDDEN}`]],
   ...['ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 'ER_TRUNCATED_WRONG_VALUE', 'ER_WRONG_VALUE_FOR_TYPE'].map((code): [string, [RegExp, string]] => [code, [/value: '[^]*'(?= for (?:column '|function ))/, `value: '${HIDDEN}'`]]),
 ]);
 /** Errors that quote nothing but the names of tables, columns and rules, in every language. */
 const NAMES_ONLY = new Set(['23001', '23502', '23503', '23505', '23514', '23P01', '42501', '42701', '42702', '42803', '42804', '428C9', '42P01', '42P07', 'ER_BAD_NULL_ERROR', 'ER_CHECK_CONSTRAINT_VIOLATED', 'ER_DATA_TOO_LONG',
   'ER_FIELD_SPECIFIED_TWICE', 'ER_NON_UNIQ_ERROR', 'ER_NO_DEFAULT_FOR_FIELD', 'ER_NO_REFERENCED_ROW', 'ER_NO_REFERENCED_ROW_2', 'ER_NO_SUCH_TABLE', 'ER_ROW_IS_REFERENCED', 'ER_ROW_IS_REFERENCED_2', 'ER_TABLE_EXISTS_ERROR',
   'ER_WARN_DATA_OUT_OF_RANGE', 'WARN_DATA_TRUNCATED', 'SQLITE_CONSTRAINT_CHECK', 'SQLITE_CONSTRAINT_FOREIGNKEY', 'SQLITE_CONSTRAINT_NOTNULL', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE']);
+/** A list called `tokens` has tokens in it. */
+const mayNameSecret = (name: string): boolean => isSecretWord(name) || /^(?:tokens|webhooks|jeton(?:lar)?)$/i.test(name);
+
+/** Whether a word in this text is the name of a secret, `api-key` too, or a path in JSON that it holds asks for one. */
+const saysSecret = (text: string, isSecret: (name: string) => boolean): boolean =>
+  [/[\p{L}\p{N}_]+/gu, /[\p{L}\p{N}_-]+/gu].some((words) => text.match(words)?.some((word) => isSecret(word)))
+  || (isPath(text) ? [namesOnPath(text)] : pathsIn(text)).some((names) => asksSecret(names, isSecret));
+
+/** The texts in a parameter. A path in JSON can be a list of them. One that the process could not tell may be the path of a secret, if `text` takes paths at all: a `timedelta` is none. */
+function textsIn(param: Stored, text: string): string[] {
+  const value = wasIn(param);
+  return value === UNKNOWN ? (/->|#>|json|\[/i.test(text) ? ['secret'] : []) : (Array.isArray(value) ? value.flat(Infinity) : [value]).filter((one) => typeof one === 'string');
+}
+
+/** The beginning of `piece` that stands in the statement too, outside of its texts. The rest can be a value, which some drivers of Python write into it. So can all of a long one: no name is. */
+function ownPart(piece: string, text: string, isMysql: boolean): string {
+  if (piece.length > 1_000) return HIDDEN;
+  const tokens = /[\p{L}\p{N}_$]+|[^\s"`[\]]/gu, texts = isMysql ? /'(?:[^'\\]|\\[^]|'')*'?|"(?:[^"\\]|\\[^]|"")*"?/g : /'(?:[^']|'')*'/g;
+  const own = ` ${text.replace(texts, ' ').toLowerCase().match(tokens)?.join(' ') ?? ''} `;
+  let known = ' ', at = 0;
+  for (const { 0: token, index } of piece.matchAll(tokens)) {
+    known += `${token.toLowerCase()} `;
+    at = own.indexOf(known, at);
+    if (at < 0) return piece.slice(0, index) + HIDDEN;
+  }
+  return piece;
+}
+
 /** From the first quote to the last one, because a value can have quotes too. One that is never closed goes on to the end. The one in "can't" is none. */
 const QUOTED = /(?<!\p{L})(['"«»„“‘])(?:[^]*(['"«»„“”‘’])|[^]*$)/u;
 
 /**
  * A database can quote the value, even part of the statement, before any row has been read. Quotes can be in the value too.
  * `params`: a rule in the database can write a message of its own, with a value in it and no quotes. `hasMore`: the statement holds secrets that are not here.
+ * `asked`: the texts in the parameters, where one can be the path of a secret: `(config ->> $1)::int`.
  */
-function sqlMessage({ code, message }: Failure, text: string, params: unknown[] = [], hasMore = false): string {
-  const namesSecret = text.match(/[\p{L}\p{N}_]+/gu)?.some((name) => isSecretWord(name) || /^(?:tokens|webhooks|jeton(?:lar)?)$/i.test(name)) ?? false;
-  const near = NEAR.get(code ?? '');
+function sqlMessage({ code, message }: Failure, text: string, params: unknown[] = [], hasMore = false, asked: string[] = []): string {
+  const isNamed = text.match(/[\p{L}\p{N}_]+/gu)?.some(mayNameSecret) || pathsIn(text).some((names) => asksSecret(names, mayNameSecret));
+  const namesSecret = isNamed || asked.some((one) => saysSecret(one, mayNameSecret));
+  const near = NEAR.get(code ?? ''), isMysql = code?.startsWith('ER_') ?? false;
   // A piece of the statement without the texts in it. It can also begin inside of one, and then only the names in the statement tell that.
-  if (near?.test(message)) return message.replace(near, (_all, before: string, quoted: string, after: string) => before + (quoted && namesSecret ? HIDDEN : quoted.replace(/(?:['"]|\$\w*\$)[^]*/, HIDDEN)) + after);
+  if (near?.test(message)) return message.replace(near, (_all, before: string, quoted: string, after: string) => {
+    const piece = quoted.replace(/(?:['"]|\$\w*\$)[^]*/, HIDDEN);
+    return before + (quoted && isNamed ? HIDDEN : namesSecret ? ownPart(piece, text, isMysql) : piece) + after;
+  });
   if (code === 'ER_DUP_ENTRY') {
     const key = / for key '([^']+)'$/.exec(message)?.[1]?.replace(/_key$/i, '') ?? '';                       // Prisma names the index of `email` so
     if (!isSecretWord(key) && !namesSecret) return message;
@@ -44,7 +82,9 @@ function sqlMessage({ code, message }: Failure, text: string, params: unknown[] 
   }
   if ((!namesSecret && !hasMore) || NAMES_ONLY.has(code ?? '') || (code === '42703' && /^column "[^"]*" of relation "[^"]*" does not exist$/.test(message))) return message;
   const [value, without] = VALUE.get(code ?? '') ?? [];
-  if (value?.test(message)) return message.replace(value, without!);
+  const quotes = value?.exec(message);
+  // A parameter alone hides no name that the developer wrote.
+  if (quotes) return quotes[1] && !isNamed && !hasMore && ownPart(quotes[1], text, isMysql) === quotes[1] ? message : message.replace(value!, without!);
   if (hasMore) return HIDDEN;
   const given = [...params, ...[...text.matchAll(/'((?:[^']|'')+)'/g)].map(([, literal]) => literal!.replaceAll("''", "'"))].filter((one) => typeof one === 'string' || typeof one === 'number').map(String)
     .filter(({ length }) => length > 2).sort((a, b) => b.length - a.length);
@@ -431,6 +471,7 @@ export class HistoryStore implements History {
   // ---- What comes in
 
   private async take(event: AppEvent, run: string, from: string): Promise<void> {
+    const sent = event.t === 'sql' ? sentByPython(event) : undefined;
     if (event.t === 'sql' || event.t === 'objects' || event.t === 'docs') event = await this.lines.place(event);
     this.changed();
     switch (event.t) {
@@ -498,10 +539,10 @@ export class HistoryStore implements History {
           owner.moreSecrets ||= [...event.docs, ...event.writes.map(({ change }) => change)].some((doc) => leavesOutSecret(doc));
         } else {
           this.keepSecrets(owner, event);
-          if (event.t === 'sql') for (const secrets of [takenOut(event), sentIn(event)]) this.keepSecrets(owner, secrets);
+          if (event.t === 'sql') for (const secrets of [await takenOut(event, sent), sentIn(event)]) this.keepSecrets(owner, secrets);
         }
         if (error) {
-          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params, event.moreSecrets) : sqlMessage(error, JSON.stringify(event.args) ?? '', [], event.moreSecrets);
+          const message = event.t === 'docs' ? safeMessage(error.message, event.writes) : event.t === 'sql' ? sqlMessage(error, event.text, event.params, event.moreSecrets, sent?.params.flatMap((param) => textsIn(param, event.text))) : sqlMessage(error, JSON.stringify(event.args) ?? '', [], event.moreSecrets);
           const write = event.t === 'sql' ? await isSqlWrite(event, owner.secrets) : event.t === 'docs' ? isDocWrite(event) : isObjectWrite(event);
           owner.errors.push({ ...error, message, site, at, write });
         }
@@ -601,17 +642,25 @@ export class HistoryStore implements History {
       this.change(item.event);
       return true;
     }
-    const { event, database, owner } = item, { catalog, models } = database;
+    const { database, owner } = item, { catalog, models } = database;
+    let { event } = item;
     if (!catalog && database.isReplaced) {
       this.giveUp(item);
       return true;
     }
     if (!catalog || (item.asked && database.answer) || (event.t === 'objects' && event.model !== null && !models)) return false;
     try {
-      if (!item.asked && event.t !== 'docs' && !(event.t === 'sql' ? await sqlIsKnown(event, catalog) : objectsAreKnown(event, models ?? {}, catalog))) {
-        item.asked = true;
-        if (this.refresh(database)) return false;
+      let isStale = false;
+      if (event.t === 'sql' && event.unread) {
+        const query = await readSql(event);
+        ({ event, isStale } = withSources(event, query, catalog));
+        keepQuery(event, query);
       }
+      if (!item.asked && event.t !== 'docs' && (isStale || !(event.t === 'sql' ? await sqlIsKnown(event, catalog) : objectsAreKnown(event, models ?? {}, catalog)))) {
+        item.asked = true;
+        if (this.refresh(database)) return false;            // then the event that came is read anew
+      }
+      if (event.t === 'sql' && event.unread && event.blind && event.rows.length) owner.blind = true;
       await this.read(event, catalog, database, owner);
     } catch (error) {                                        // one query must not cost us the ones after it
       owner.incomplete = true;
@@ -1078,36 +1127,157 @@ function sentIn(event: SqlEvent): LeftOut {
   return { secrets: sent.told().secrets };                   // an import sends many, and no page shows them
 }
 
+/** Every CASE without a name, up to its own `end`. Postgres calls them all `case`. Where quotes that belong to no text hide them, all of it. */
+function casesIn(text: string): string {
+  const found: string[] = [];
+  let depth = 0, start = 0;
+  for (const { 0: token, index } of text.matchAll(/'(?:[^']|'')*'|"[^"]*"|[\p{L}_][\p{L}\p{N}_$]*/gu)) {
+    const word = token.toLowerCase(), end = index + token.length;
+    if (word === 'case' && depth++ === 0) start = index;
+    else if (word === 'end' && depth > 0 && --depth === 0 && !/^\s+as\s/i.test(text.slice(end, end + 100))) found.push(text.slice(start, end));
+  }
+  return found.length ? found.join(' , ') : /\bcase\b[^]*\bend\b/i.exec(text)?.[0] ?? '';
+}
+
 /** What stands before the name of a result, or in the function that gave it its name. */
 function expressionOf(text: string, name: string): string {
   const named = name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
   const at = text.search(new RegExp(`\\sas\\s+["\`]?${named}(?![\\p{L}\\p{N}_])`, 'iu'));
+  if (at < 0 && name === 'case') return casesIn(text);
   if (at < 0) return name === '?column?' ? text : new RegExp(`(?<![\\p{L}\\p{N}_])${named}\\s*\\((?:[^()]|\\([^()]*\\))*\\)`, 'iu').exec(text)?.[0] ?? '';
   let start = at, depth = 0;
   for (; start > 0; start--) {
     const sign = text[start - 1];
-    if (sign === ')') depth++;
-    else if ((sign === '(' && depth-- === 0) || (sign === ',' && depth === 0)) break;
+    if (sign === "'" || sign === '"') start = Math.max(1, text.lastIndexOf(sign, start - 2) + 1);                         // a comma in a text divides nothing
+    else if (sign === ')' || sign === ']') depth++;
+    else if (((sign === '(' || sign === '[') && depth-- === 0) || (sign === ',' && depth === 0)) break;
   }
   return text.slice(start, at);
 }
 
-/** Secrets that the query takes out of their column under another name: `unnest(recovery_codes) as code`, `config->>'password' as p`. */
-function takenOut({ text, fields, rows, truncated }: SqlEvent): LeftOut {
-  const secrets = new Secrets();
+/** A text behind an arrow, a bracket or a comma, and what can stand between it and the next step: `)`, `]`, `::jsonb`, `-> 0`. */
+const STEP_INTO_JSON = /(->>?|#>>?|_extract_path(?:_text)?\s*\([^'"(),]*,|[[,(])\s*(?:array\s*\[\s*)?(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)")(?:[\s\])]|::\w+|->>?\s*-?\d+(?!\w))*/gi;
+
+/** The paths in JSON that an expression takes, by their names: `config -> 'security' ->> 'answer'`, `json_extract(config, '$.security.answer')`, `config #>> '{security,answer}'`. */
+function pathsIn(expression: string): string[][] {
+  const paths: string[][] = [];
+  let path: string[] | null = null, isList = false, end = -1;
+  for (const { 0: all, 1: sign = '', 2: single, 3: double, index } of expression.matchAll(STEP_INTO_JSON)) {
+    const text = single?.replaceAll("''", "'") ?? double!.replaceAll('""', '"'), isNext = index === end;
+    if (!isNext) path = null;
+    if (sign === ',' && isList && isNext && path) path.push(...namesOnPath(text));           // one of several in a function or in a list
+    else {
+      isList = sign.length > 3 || /^#>>?\s*array/i.test(all);
+      const isStep = isList || /^[-#[]/.test(sign);
+      if (!isStep && !isPath(text)) path = null;
+      else if (isStep && path) path.push(...namesOnPath(text));
+      else paths.push(path = namesOnPath(text));
+    }
+    end = index + all.length;
+  }
+  return paths;
+}
+
+/** Of every CASE only its results, without those that the app has written there itself: `case when password is null then 'none' else name end`. */
+function withoutAsked(expression: string): string {
+  if (!/\bcase\b/i.test(expression)) return expression;
+  const open: { results: string[]; isResult: boolean }[] = [{ results: [''], isResult: true }];
+  for (const [token] of expression.matchAll(/'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[\p{L}_][\p{L}\p{N}_$]*|[^]/gu)) {
+    const word = token.toLowerCase(), inner = open.at(-1)!;
+    if (word === 'case') open.push({ results: [], isResult: false });
+    else if (open.length > 1 && (word === 'then' || word === 'else')) inner.isResult = inner.results.push('') > 0;
+    else if (open.length > 1 && word === 'when') inner.isResult = false;
+    else if (open.length > 1 && word === 'end') {
+      open.pop();
+      const outer = open.at(-1)!;
+      if (outer.isResult) outer.results.push(`${outer.results.pop()}(${inner.results.filter((one) => !/^\s*'(?:[^']|'')*'\s*$/.test(one)).join(' , ')})`);
+    } else if (inner.isResult) inner.results.push(inner.results.pop() + token);
+  }
+  return open.flatMap(({ results }) => results).join(' ');
+}
+
+/** Whether an expression counts or asks something, outside of its texts. */
+const counts = (expression: string): boolean => /\b(?:count|length|exists|is)\b/i.test(expression.replace(/'[^']*'|"[^"]*"/g, ' '));
+/** Without the parts of a list that only count: `array[length(name), password]` has a secret in it. */
+const withoutCounted = (expression: string): string => (counts(expression)
+  ? expression.replace(/\[(?:'[^']*'|[^[\]']|\[[^[\]]*\])*\]/g, (list) => list.match(/(?:'[^']*'|[^,])+/g)!.filter((part) => !counts(part)).join(',')) : expression);
+
+/** What a result with this name is made of. isTaken: of something that is called like a secret. */
+interface Made { expression: string; paths: string[][]; isTaken: boolean }
+function madeOf(text: string, name: string): Made {
+  const expression = withoutAsked(expressionOf(text, name)), given = withoutCounted(expression), words = given.match(/[\p{L}_][\p{L}\p{N}_$]*/gu) ?? [];
+  return { expression, paths: pathsIn(expression), isTaken: !counts(given) && (words.some(isSecretWord) || pathsIn(given).some((path) => asksSecret(path, isSecretWord))) };
+}
+
+/**
+ * Whether a result column with this name may give a secret one, by a rule for names. Before any catalog has come, and where nobody can say which column it is, the names in the text
+ * have to tell. `params`: the texts in each of them.
+ */
+async function renamedIn(event: SqlEvent, params: string[][]): Promise<(isSecret: (name: string) => boolean) => (name: string) => boolean> {
+  const { text, dialect } = event, words = (text: string): string[] => text.match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const asked = { ...event, params: event.params.map((param, i) => params[i]![0] ?? param) };
+  const namesBy = dialect ? (isSecret: (name: string) => boolean) => secretNames({ ...asked, dialect }, isSecret) : await secretNamesOfPostgres(text, params);
+  return (isSecret) => {
+    const names = namesBy(isSecret);
+    // In a text that cannot be read, nobody knows what a parameter is for.
+    const isAny = names ? names.has('*') : [text, ...params.flat()].some((one) => saysSecret(one, isSecret));
+    // Python's sqlite3 can take off what stands behind a bracket, and a parameter with it.
+    const hasParam = (name: string): boolean => /\?|[:@$][\p{L}\p{N}_]/u.test(name) || text.includes(`${name}[`) || text.includes(`${name} [`);
+    // The database may make a name of the text, and count one that is there twice: `lower(note)`, `note:1`.
+    return (name) => isAny || names !== null && names.size > 0 && ([name, name.replace(/:\d+$/, ''), ...words(name)].some((one) => names.has(one.toLowerCase())) || names.has('?') && hasParam(name));
+  };
+}
+
+/** A text out of JSON can come with its quotes, and the app takes them off: `JSON_EXTRACT` of MySQL, and SQLAlchemy. */
+function withoutQuotes(text: string): string {
+  if (!/^"[^]*"$/.test(text)) return text;
+  try {
+    return String(JSON.parse(text));
+  } catch {
+    return text;
+  }
+}
+
+/** Secrets that the query takes out of their column under another name: `unnest(recovery_codes) as code`, `config->>'password' as p`. `sent`: what a process of Python had sent. */
+async function takenOut(event: SqlEvent, sent: SqlEvent | undefined): Promise<LeftOut> {
+  const { text, fields, truncated, unread, dialect } = event, { rows, params } = sent ?? event, secrets = new Secrets();
+  const isComputed = ({ tableId, from }: SqlEvent['fields'][number], i: number): boolean =>
+    !tableId && !from && rows.some((row) => typeof row[i] === 'string' || (typeof row[i] === 'object' && row[i] !== null));
+  const own = (sent || (unread && dialect)) && fields.some(isComputed) ? await renamedIn(event, params.map((param) => textsIn(param, text))) : null, isRenamed = own?.(mayNameSecret);
+  const made = new Map<string, Made>(), besideValue = fields.some(({ name }) => isValueColumn(name));
+  let isNoCount: ((name: string) => boolean) | null = null;
   let hasMore = false;
-  for (const [i, { name, codeName, tableId, from }] of fields.entries()) {
-    if (tableId || from || !rows.some((row) => typeof row[i] === 'string' || (typeof row[i] === 'object' && row[i] !== null))) continue;
-    const expression = expressionOf(text, name), isNamed = isSecretPath(name) || isSecretPath(codeName ?? '');
-    if (!isNamed && (/\b(?:case|count|length|exists|is)\b/i.test(expression) || !expression.match(/[\p{L}_][\p{L}\p{N}_$]*/gu)?.some(isSecretWord))) continue;
+  for (const [i, one] of fields.entries()) {
+    if (!isComputed(one, i)) continue;
+    const { name, codeName } = one;
+    const isNamed = isSecretPath(name) || isSecretPath(codeName ?? ''), { expression, paths, isTaken } = made.get(name) ?? madeOf(text, name);
+    made.set(name, { expression, paths, isTaken });
+    if (!isNamed && !isTaken && !isRenamed?.(name)) {
+      // JSON says itself what is in it: `config -> '$.auth' as a`. Under `key` it says nothing.
+      const from = paths.filter((path) => !/^(?:key|anahtar)s?$/i.test(path.at(-1) ?? 'key')).slice(0, 20).map((path) => path.join('.'));
+      for (const path of from.length ? from : [codeName ?? name]) for (const row of rows) {
+        const value = sent ? wasIn(row[i]!) : row[i];
+        if (typeof value === 'object' ? sent && from.length : typeof value === 'string' && /^\s*[[{]/.test(value)) secrets.add([path], value);
+      }
+      continue;
+    }
+    // Before anybody knows the table, the text has to tell whether `key` names a setting here, or is one: `config ->> ? as key` with 'password'.
+    const isSetting = own !== null && !isTaken && /(?:key|anahtar)$/i.test(name) && !isRenamed!(name) && !holdsKeys(text);
+    // Where only a list could be meant, as in `sum(tokens)`, a number is a count.
+    const kind = !own || isNamed || isTaken || (isNoCount ??= own(isSecretWord))(name) ? 'secret' : 'tokens';
     for (const row of rows) {
-      const value = row[i];
-      if (typeof value === 'string') secrets.add(['secret'], value);
+      const value = own && typeof row[i] === 'string' ? withoutQuotes(row[i]) : row[i];
+      if (typeof value === 'string' && isSetting && isName([name, codeName ?? name], value, besideValue)) continue;
+      if (typeof value === 'string') secrets.add([kind], value);
+      else if (sent && !isNamed && isRenamed?.(name)) secrets.add([kind], wasIn(value!));
       else hasMore ||= typeof value === 'object' && value !== null && !isNamed && !/\bjson/i.test(expression);      // the app has looked into JSON
     }
   }
   return { ...secrets.told(truncated), ...(hasMore && { moreSecrets: true }) };
 }
+
+/** Whether a statement names something that has keys in it, and no settings. */
+const holdsKeys = (text: string): boolean => text.replace(/'(?:[^']|'')*'|\bjoin\b/gi, ' ').match(/[\p{L}_][\p{L}\p{N}_$]*/gu)?.some((word) => isSecretWord(word) || OF_KEYS.test(word)) ?? false;
 
 /** Whether a document has bytes, or a text that is too long, under the name of a secret. */
 function leavesOutSecret(value: DocValue | null, path = ''): boolean {

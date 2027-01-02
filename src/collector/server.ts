@@ -163,7 +163,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
   const take = async (text: string, run: string, rootHeader: string, from: string, mark: string): Promise<void> => {
     const events = JSON.parse(text) as AppEvent[], root = decodeURIComponent(rootHeader);
     if (!Array.isArray(events)) throw new SyntaxError('Not a list of events');
-    // In place, so that nothing holds on to the raw values.
+    // In place, so that nothing holds on to the raw values. What `unpacked` remembers of them, the history forgets when it takes the event.
     for (const [i, event] of events.entries()) if (event?.t === 'sql' && event.packed) events[i] = unpacked(event);
     if (root) roots.set(run, root);
     for (const event of events) {

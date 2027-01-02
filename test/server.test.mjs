@@ -191,6 +191,19 @@ test('a process that cannot judge what it leaves out sends it raw: the collector
   assert.deepEqual([kept.includes(secret), kept.includes('theme')], [false, false]);
 });
 
+test('a Python process: a secret that a parameter asks for stays hidden on the card, and nothing holds on to it', async (t) => {
+  const collector = await start(t), secret = 'hunter two', field = (name, columnId) => ({ name, codeName: null, tableId: columnId ? 20_000 : 0, columnId });
+  const ask = async (id, event) => {
+    await collector.call('/events', { body: [catalog, { t: 'request', id, method: 'GET', path: '/', at: 1 }, { ...write(0), text: 'SELECT "users"."id" AS "id", ("users"."config" -> $1) AS "x" FROM "users"', params: ['password'],
+      fields: [field('id', 1), field('x', 0)], rows: [['u1', { omitted: true, was: [secret] }]], packed: true, requestId: id, ...event }, { t: 'response', id, status: 200, at: 3 }] });
+    return (await collector.call('/api/card', { body: { requestIds: [id], shown: { text: secret }, lang: 'en' } })).text();
+  };
+  assert.ok(!(await ask('r1')).includes(secret));
+  assert.ok(!(await ask('r2', { text: 'SELECT id, config #>> $1 AS x FROM users', params: [{ omitted: true, was: ['smtp', 'password'] }] })).includes(secret));
+  assert.deepEqual(collector.store.secrets(['r1']), [secret]);
+  assert.ok((await ask('r3', { params: ['theme'] })).includes(secret), 'another field is no secret');
+});
+
 test('a body that cannot be read is refused, and the next one is taken', async (t) => {
   const collector = await start(t);
   const { authorization } = { authorization: `Bearer ${collector.token}` };

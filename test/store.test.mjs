@@ -1,9 +1,12 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 import { answerPage } from '../dist/collector/api.js';
 import { pageOf } from '../dist/collector/diagnose.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { cardPrompt, cardView } from '../dist/shared/sentences.js';
+import { sentByPython, unpacked } from '../dist/shared/value.js';
+import { allowed } from './support/speed.mjs';
 
 const NAMES = ['id', 'coins', 'name', 'seen_at', 'level'];
 const TYPES = { id: 'text', coins: 'int4', name: 'text', seen_at: 'timestamptz', level: 'int4' };
@@ -841,4 +844,380 @@ test('a key that ignores case names the row that was met before in these letters
   const inside = { tx: 'tx1' };
   assert.deepEqual(await told(met, sql('delete from users', [], { at: 20, rowCount: 3, ...inside }), again(inside), later(inside), tx('commit', 40)), [], 'in a transaction that is still open');
   assert.deepEqual(await told(sql("insert into users (id, coins) values ('u1', 1)", [], { at: 5, ...inside }), select([{ id: 'u1', coins: 1 }], { at: 6, ...inside }), tx('rollback', 8), again(), later()), [], 'it was never saved');
+});
+
+/** A query of SQLite whose driver only gives the names of the columns. */
+const unread = (text, rows, more) => sql(text, [], { dialect: 'sqlite', unread: true, fields: Object.keys(rows[0]).map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows: rows.map((row) => Object.values(row)), ...more });
+const sqlite = (more) => {
+  const catalog = catalogOf(more);
+  return { ...catalog, dialect: 'sqlite', searchPath: ['temp', 'main'], columns: catalog.columns.map((column) => ({ ...column, schema: 'main', modifier: -1, generated: null, view: false, triggered: 0 })) };
+};
+const inMain = (reads) => reads.map(({ cell, codeName, value }) => `${cell.schema}.${cell.table}.${cell.key?.id}.${cell.column}=${value}${codeName === cell.column ? '' : ` as ${codeName}`}`).sort();
+
+test('a driver that names no column: a count beside them is no reason to doubt what was found, a column that nobody knows is', async () => {
+  const shown = { text: '716', locales: ['en'], evidence: [], rowHints: ['u1'], rival: false, literal: false, cut: false, origin: null };
+  const cardFor = async (...events) => {
+    store = new HistoryStore();
+    await store.add([sqlite(), request('r1'), ...events, response('r1')], 'run1');
+    const card = await answerPage({ store, readNow: async () => ({ stored: '716' }), root: () => null }, 'card', { requestIds: ['r1'], shown, label: 'Coins', page: '/', lang: 'en' });
+    return [card.source.kind, store.request('r1').blind];
+  };
+  const coins = unread('select id, coins as c from users', [{ id: 'u1', c: 716 }]);
+  assert.deepEqual(await cardFor(coins), ['weak', undefined]);
+  assert.deepEqual(inMain(store.reads(['r1'])), ['main.users.u1.coins=716 as c', 'main.users.u1.id=u1']);
+  assert.deepEqual(await cardFor(coins, unread('select count(*) as n from orders', [{ n: 716 }])), ['weak', undefined]);
+  assert.deepEqual(await cardFor(coins, unread('select n from (select coins as n from orders)', [{ n: 716 }])), ['missing', true]);
+  assert.deepEqual(await cardFor(coins, { ...unread('select n from (select coins as n from orders)', [{ n: 716 }]), rows: [] }), ['weak', undefined], 'no row, so no value');
+});
+
+test('a driver that names no column: the query waits once for a newer catalog and is then read anew, and before that nobody calls it blind', async () => {
+  const asked = [];
+  store = new HistoryStore();
+  store.askCatalog = (_run, db) => { asked.push(db); return new Promise(() => {}); };
+  await store.add([sqlite(), request('r1'), unread('select * from users', [{ id: 'u1', coins: 5, name: 'Ada', seen_at: null, level: 7 }])], 'run1');
+  assert.deepEqual([asked, store.reads(['r1']), store.request('r1').blind], [['local'], [], undefined]);
+  await store.add([sqlite({ columns: 5 })], 'run1');
+  assert.deepEqual([inMain(store.reads(['r1'])), store.request('r1').blind], [['main.users.u1.coins=5', 'main.users.u1.id=u1', 'main.users.u1.level=7', 'main.users.u1.name=Ada', 'main.users.u1.seen_at=null'], undefined]);
+
+  await store.add([request('r2'), unread('select id, colour from users', [{ id: 'u2', colour: 'red' }], { requestId: 'r2' })], 'run1');
+  assert.deepEqual([asked.length, inMain(store.reads(['r2'])), store.request('r2').blind], [1, ['main.users.u2.id=u2'], true], 'it was asked a moment ago');
+});
+
+test('a driver that names no column: what it leaves out of a secret column under another name is a secret', async () => {
+  const codes = async (more) => {
+    store = new HistoryStore();
+    const catalog = sqlite();
+    for (const column of catalog.columns) if (column.column === 'name') column.column = 'recovery_codes';
+    await store.add([catalog, request('r1'), unread('select u.recovery_codes list from users u', [{ list: { omitted: true } }], more)], 'run1');
+    return store.hasMoreSecrets(['r1']);
+  };
+  assert.equal(await codes({ text: 'select * from users', fields: ['id', 'coins', 'recovery_codes', 'seen_at'].map((name) => ({ name, codeName: 'x', tableId: 0, columnId: 0 })), rows: [['u1', 1, 'a', null]] }), false);
+  assert.equal(await codes(), true);
+  const from = { schema: 'main', table: 'users', column: 'recovery_codes' };
+  assert.equal(await codes({ unread: undefined, fields: [{ name: 'list', codeName: null, tableId: 0, columnId: 0, from }] }), false, 'who names the column has told its secrets');
+});
+
+/** The secrets that the store knows after one row with an id and this value, and whether there are more. */
+async function hidden(text, { name = 'note', value = 'hunter two', catalog = { columns: 5 }, ...more } = {}) {
+  store = new HistoryStore();
+  const known = sqlite(catalog);
+  for (const column of known.columns) if (column.column === 'level') column.column = 'password';
+  await store.add([known, request('r1'), unread(text, [{ id: 'u1', [name]: value }], more)], 'run1');
+  return [store.secrets(['r1']), store.hasMoreSecrets(['r1'])];
+}
+
+test('a driver that names no column: a secret out of JSON is a secret under any name', async () => {
+  const both = ["json_extract(config, '$.smtp.password')", "config->>'$.password'", "config -> '$.clientSecret'", "upper(json_extract(config, '$.api_token'))"];
+  const forms = { sqlite: [...both, "config ->> 'password'"], mysql: [...both, 'config->>"$.password"', "json_unquote(json_extract(config, '$.password'))", "json_value(config, '$.client_secret')"] };
+  for (const [dialect, all] of Object.entries(forms)) for (const form of all) for (const text of [`select id, ${form} as note from users`, `select id, ${form} note from users`, `select id, t.note from (select id, ${form} as note from users) t`,
+    `select id, t.note from (select id, ${form} note from users) t`]) assert.deepEqual(await hidden(text, { dialect }), [['hunter two'], false], `${dialect}: ${text}`);
+  // A text is no secret by what the query calls it, nor is another field of the same JSON.
+  for (const text of ["select id, json_extract(config, '$.theme') as note from users", "select id, config->>'$.theme' note from users where config->>'$.password' = 'a'", "select id, name 'note' from users"])
+    for (const dialect of ['sqlite', 'mysql']) assert.deepEqual(await hidden(text, { dialect }), [[], false], `${dialect}: ${text}`);
+  assert.deepEqual(await hidden("select id, json_extract(config, '$.passwords') as note from users", { value: { omitted: true } }), [[], false], 'the app has looked into the JSON');
+  assert.deepEqual(await hidden('select api_keys.id, api_keys.value as note from api_keys'), [['hunter two'], false], 'the table says it');
+});
+
+test('a driver that names no column: a secret out of JSON that a parameter asks for', async () => {
+  // As they came from Django 6.1 and 5.2 with `.values('config__password')` and `.annotate(x=KT('config__smtp__password'))`, and from SQLAlchemy 2.1 with `users.c.config['password']`.
+  const django = (as, around = (value) => value) => `SELECT "users"."id" AS "id", ${around(`(CASE WHEN JSON_TYPE("users"."config", ?) IN ('null','false','true') THEN JSON_TYPE("users"."config", ?) ELSE JSON_EXTRACT("users"."config", ?) END)`)} AS "${as}" FROM "users"`;
+  const thrice = (path) => [path, path, path], password = '$."password"', quoted = '"hunter two"', mysql = 'mysql';
+  const came = [
+    [django('config__password'), thrice(password), 'config__password'], [django('x'), thrice('$."smtp"."password"'), 'x'], [django('x', (value) => `UPPER(${value})`), thrice(password), 'x'],
+    ['SELECT users.id, JSON_QUOTE(JSON_EXTRACT(users.config, ?)) AS anon_1 \nFROM users', [password], 'anon_1', { value: quoted }],
+    ['SELECT users.id, CAST(JSON_EXTRACT(users.config, ?) AS VARCHAR) AS x \nFROM users', ['$."smtp"."password"'], 'x'],
+    ['SELECT anon_1.x \nFROM (SELECT users.id AS id, CAST(JSON_EXTRACT(users.config, ?) AS VARCHAR) AS x \nFROM users) AS anon_1', [password], 'x'],
+    ['SELECT `users`.`id` AS `id`, JSON_EXTRACT(`users`.`config`, ?) AS `config__password` FROM `users`', [password], 'config__password', { dialect: mysql, value: quoted }],
+    ['SELECT `users`.`id` AS `id`, (`users`.`config` ->> ?) AS `x` FROM `users`', ['$."smtp"."password"'], 'x', { dialect: mysql }],
+    ['SELECT JSON_EXTRACT(users.config, ?) AS anon_1 \nFROM users', [password], 'anon_1', { dialect: mysql, value: quoted }],
+    ["SELECT users.id, CASE JSON_EXTRACT(users.config, ?) WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(users.config, ?)) END AS x \nFROM users", [password, password], 'x', { dialect: mysql }],
+    // Written by hand.
+    ['select id, json_extract(config, ?) x from users', ['$.password'], 'x'], ['select id, config ->> :path as x from users where id = :id', ['u1', 'password'], 'x', { names: ['id', 'path'] }], ['select id, config ->> ?2 as x from users where id = ?1', ['u1', 'password'], 'x'],
+    ['select id, json_extract(config, ?) as x from users', ['$."api-key"'], 'x'], ['select id, case when id = ? then password end as x from users', ['u1'], 'x'], ['select id, json_extract(config, ?) as x from users where (', [password], 'x'],
+  ];
+  for (const [text, params, name, more] of came) assert.deepEqual(await hidden(text, { params, name, ...more }), [['hunter two'], false], text);
+  // What only WHERE, or the question of a CASE, asks for is not what the result shows.
+  const filter = ' WHERE JSON_EXTRACT("users"."config", ?) = JSON_EXTRACT(?, \'$\')', theme = '$."theme"';
+  for (const [text, params, more] of [[django('x') + filter, [...thrice(theme), password, quoted]], ['SELECT users.id, CAST(JSON_EXTRACT(users.config, ?) AS VARCHAR) AS x \nFROM users \nWHERE CAST(JSON_EXTRACT(users.config, ?) AS VARCHAR) = ?', [theme, password, 'hunter two']],
+    ['SELECT `users`.`id` AS `id`, (`users`.`config` ->> ?) AS `x` FROM `users` WHERE JSON_EXTRACT(`users`.`config`, ?) = JSON_EXTRACT(?, \'$\')', [theme, password, quoted], { dialect: mysql }],
+    ['select id, case when json_extract(config, ?) = 1 then name else ? end as x from users', [password, 'password is set']],
+    ["select id, case json_extract(config, ?) when 1 then 'no password' else 'a password' end x from users", [password]], ['select id, case when password is null then name end x from users', []]])
+    assert.deepEqual(await hidden(text, { params, name: 'x', value: 'dark', ...more }), [[], false], text);
+});
+
+const V = 'hunter two', JSON_OF_V = { omitted: true, was: [V] }, PASSWORD = '$."password"', PATH = { omitted: true, was: ['smtp', 'password'] };
+/** What the store knows after one row with an id and this value, in an event of a Python process as the collector takes it. */
+async function fromPython(text, params, { name = 'x', value = V, ...more } = {}) {
+  store = new HistoryStore();
+  const fields = ['id', name].map((one, i) => ({ name: one, codeName: null, tableId: i || more.dialect ? 0 : 20_000, columnId: i || more.dialect ? 0 : 1 }));
+  await store.add([catalogOf(), request('r1'), unpacked(sql(text, params, { fields, rows: [['u1', value]], packed: true, ...more }))], 'run1');
+  return [store.secrets(['r1']), store.hasMoreSecrets(['r1'])];
+}
+
+test('Python: a secret out of JSON that a parameter asks for, in every database', async () => {
+  const django = (operator, as = 'x') => `SELECT "users"."id" AS "id", ("users"."config" ${operator} $1) AS "${as}" FROM "users"`, mysql = { dialect: 'mysql' };
+  const came = [                                             // as they came from psycopg 3.3, psycopg2 2.9 and PyMySQL 1.2, under Django 5.2 and SQLAlchemy 2.1
+    [django('->', 'config__password'), ['password'], { name: 'config__password', value: JSON_OF_V }], [django('->>'), ['password']], [django('#>>'), [PATH]], [django('->'), ['password'], { value: JSON_OF_V }],
+    ['SELECT users.id, users.config[$1::TEXT] AS anon_1 \nFROM users', ['password'], { name: 'anon_1', value: JSON_OF_V }], ['SELECT users.id, users.config[$1] AS anon_1 \nFROM users', ['password'], { name: 'anon_1', value: JSON_OF_V }],
+    ['SELECT users.id, CAST(users.config ->> $1::TEXT AS VARCHAR) AS x \nFROM users', ['password']], ['SELECT users.id, CAST(users.config #>> $1 AS VARCHAR) AS x \nFROM users', ['{smtp, password}']],
+    ['SELECT `users`.`id` AS `id`, JSON_EXTRACT(`users`.`config`, ?) AS `x` FROM `users`', [PASSWORD], { ...mysql, value: JSON_OF_V }],
+    ["SELECT users.id, CASE JSON_EXTRACT(users.config, ?) WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(users.config, ?)) END AS x \nFROM users", [PASSWORD, PASSWORD], mysql],
+    ['SELECT `users`.`id` AS `id`, (`users`.`config` ->> ?) AS `x` FROM `users`', ['$."smtp"."password"'], mysql], ['select id, json_extract(config, ?) x from users', [PASSWORD], { dialect: 'sqlite', unread: true }],
+  ];
+  // The names that Postgres itself gives to what has none.
+  const named = { '?column?': ['config ->> $1', '(config ->> $1) collate "C"', '(select config ->> $1 from users limit 1)', "config #>> array['smtp', $1]"], jsonb_extract_path_text: ['jsonb_extract_path_text(config, $1)'], config: ['config[$1]'],
+    varchar: ['cast(config ->> $1 as varchar(50))'], text: ['(config ->> $1)::text', 'cast(case when id = 1 then config ->> $1 end as text)'], coalesce: ['coalesce(config ->> $1, name)'], case: ['case when id = 1 then config ->> $1 end'],
+    name: ['case when id = 1 then config ->> $1 else name end'], greatest: ['greatest(config ->> $1, name)'], least: ['least(config ->> $1, name)'], nullif: ['nullif(config ->> $1, name)'], upper: ['upper(config ->> $1)'], array: ['array[config ->> $1]', 'array(select config ->> $1 from users)'] };
+  for (const [name, all] of Object.entries(named)) for (const one of all) came.push([`select id, ${one} from users`, ['password'], { name }], [`select id, ${one} x from users`, ['password']], [`select * from (select id, ${one} from users) t`, ['password'], { name }]);
+  // psycopg2 can put the values into the text. And the other places where a name begins.
+  for (const text of ["select id, config ->> 'password' x from users", "select id, config['password'] x from users", "select id, config #>> '{smtp,api-key}' x from users", "select id, config #>> array['smtp','password'] x from users", "select id, jsonb_extract_path_text(config, 'password') x from users",
+    "select id, case when id = '1' then config ->> 'password' end x from users", 'select id, password x from users, (select 1) t']) came.push([text, []]);
+  for (const text of ['select t.id, t.x from (select id, config ->> $1 x from users) t', 'with w as (select id, config ->> $1 y from users) select id, y x from w', 'with w (id, x) as (select id, config ->> $1 from users) select * from w', 'select id, name x from orders union select id, config ->> $1 from users',
+    'select id, x from (select id, config ->> $1 from users) t (id, x)', 'update users set coins = 1 returning id, config ->> $1 x', 'insert into users (id) values (1) returning id, config ->> $1 x', 'with w as (delete from users returning id, config ->> $1 x) select * from w',
+    'select id, config ->> $1 x from users where (']) came.push([text, ['password']]);
+  // In a text that cannot be read, a name with a `-` counts too. And a path that the process could not tell may be one of a secret.
+  came.push(['select id, config #>> $1 x from users where (', [{ omitted: true, was: ['smtp', 'api-key'] }]], ['update users set coins = 1 returning id, config ->> $1 x', [{ omitted: true }]], ['select id, json_extract(config, ?) x from users', [{ omitted: true }], mysql]);
+  for (const [text, params, more] of came) assert.deepEqual(await fromPython(text, params, more), [[V], false], `${text} ${more?.name ?? ''}`);
+  assert.deepEqual(await fromPython('select id, config -> $1 as x from users', ['recovery_codes'], { value: { omitted: true, was: ['k-11111111', 'k-22222222'] } }), [['k-11111111', 'k-22222222'], false]);
+  assert.deepEqual(await fromPython('select id, config -> $1 as x from users', ['password'], { value: { omitted: true } }), [[], true], 'a value that the process could not tell');
+});
+
+test('Python: a secret that Postgres puts into a row, a list or JSON, or that comes out of a function or a UNION', async () => {
+  const was = (value) => ({ omitted: true, was: value }), inner = 'select id, config ->> $1 p from users';
+  for (const [text, params, value = V] of [
+    ['select id, x from users, jsonb_path_query(config, $1) x', ['$.password']], ['select id, value x from users, jsonb_array_elements_text(config -> $1)', ['recovery_codes']], ['select * from (values (1, (select config ->> $1 from users))) t (id, x)', ['password']],
+    ['select id, name x from orders union select * from (select id, config ->> $1 from users) t', ['password']], [`select * from orders union select * from (${inner}) t`, ['password']], [`select id, name x from orders union ${inner}`, ['password']],
+    [`select u.id, t.p x from users u left join (${inner}) t on t.id = u.id`, ['password']], [`select id, x from (${inner}) t (id, x)`, ['password']], [`with w (id, x) as (${inner}) select * from w`, ['password']],
+    ['with recursive w (id, x) as (select id, config ->> $1 from users union all select id, x from w) select id, x from w', ['password']], ['select u.id, (select t.y from (select u.config ->> $1 y) t) x from users u', ['password']],
+    ['merge into users u using (select config ->> $1 p from orders) o on true when matched then update set name = o.p returning u.id, o.p x', ['password']],
+    ['select id, jsonb_build_object($1::text, config ->> $2) x from users', ['p', 'password'], was({ p: V })], [`select 1 id, json_agg(t) x from (${inner}) t`, ['password'], was([{ id: 1, p: V }])], [`with t as (${inner}) select id, to_jsonb(t) x from t`, ['password'], was({ id: 1, p: V })],
+  ]) assert.deepEqual(await fromPython(text, params, { value }), [[V], false], text);
+  // What has the name of a secret in there is found by it, and what stands beside it stays visible.
+  const both = was({ password: V, theme: 'dark' });
+  for (const text of ['select id, jsonb_build_object($1::text, password, $2::text, theme) x from users', 'select id, to_jsonb(t) x from (select id, password, theme from users) t']) assert.deepEqual(await fromPython(text, ['password', 'theme'], { value: both }), [[V], false], text);
+  assert.deepEqual(await fromPython('select id, config -> $1 as x from users', ['tokens'], { value: was({ used: 48213 }) }), [[], false], 'a number of tokens');
+  for (const [text, params] of [['select id, coalesce(name, $1) x from users', ['no password']], ['select id, string_agg(name, $1 order by config ->> $2) x from users', [',', 'password']]]) assert.deepEqual(await fromPython(text, params, { value: 'Ada' }), [[], false], text);
+});
+
+test('Python: nothing holds on to what the process had sent once the history has it, also outside of a request', async () => {
+  for (const requestId of ['r1', null]) {
+    const event = unpacked(sql('select config -> $1 as x from users', ['password'], { fields: [{ name: 'x', codeName: null, tableId: 0, columnId: 0 }], rows: [[JSON_OF_V]], packed: true, requestId }));
+    await store.add([request('r1'), event], 'run1');
+    assert.equal(sentByPython(event), undefined);
+    assert.ok(!JSON.stringify(event).includes(V));
+  }
+});
+
+test('Python: long texts for Postgres are read fast, and one that is too deep hides what it may hold', async () => {
+  const many = (count, one) => Array.from({ length: count }, (_, i) => one(i)).join('');
+  for (const text of [`select id, ${many(4_000, (i) => `lower(c${i}) as n${i}, `)}config ->> $1 x from users`, `${'select * from ('.repeat(150)}select id, config ->> $1 x from users${') t'.repeat(150)}`,
+    `${'select id, name x from orders union all '.repeat(1_000)}select id, config ->> $1 from users`, `${`select id, name x${many(8, (i) => `, c${i}`)} from orders union all `.repeat(4_000)}select id, config ->> $1${', 1'.repeat(8)} from users`, ...[2_000, 3_500, 5_000, 6_500].map((count) => `select id, ${'name || '.repeat(count)}(config ->> $1) x from users`)]) {
+    const start = performance.now();
+    assert.deepEqual(await fromPython(text, ['password']), [[V], false], text.slice(0, 60));
+    assert.ok(performance.now() - start < allowed(1_000), `${text.slice(0, 60)}: ${performance.now() - start} ms`);
+  }
+});
+
+test('Python: SQLite names a column without AS by its text, where a path that is a parameter does not stand', async () => {
+  const db = new Database(':memory:');
+  db.exec('create table users (id text primary key, name text, theme text, config text); create table orders (id text, name text)');
+  /** What the store hides of a row that has the secret, or the text, in the column at this place, under the names that SQLite gives. */
+  const told = async (text, { params = ['$.password'], at = 1, value = V, cut = (name) => name } = {}) => {
+    const names = db.prepare(text).columns().map(({ name }) => cut(name));
+    store = new HistoryStore();
+    await store.add([request('r1'), unpacked(sql(text, params, { dialect: 'sqlite', unread: true, packed: true, ...(/[:$]path/.test(text) && { names: ['path'] }), fields: names.map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows: [names.map((_, i) => (i === at ? value : 7))] }))], 'run1');
+    return store.secrets(['r1']);
+  };
+  const forms = ['json_extract(config, ?)', 'config ->> ?', 'upper(config ->> ?1)', '(select json_extract(config, ?))', 'json_extract(config,\n  ?) collate nocase', 'json_extract(config, :path)', 'config ->> $path', "case when id = '1' then config ->> ? end", 'max(config ->> ?)'];
+  for (const form of forms) for (const text of [`select id, ${form} from users`, `select * from (select id, ${form} from users)`, `with w as (select id, ${form} from users) select * from w`, `select id, ${form} from users union select id, name from orders`,
+    ...form.startsWith('max') ? [] : [`update users set name = 'B' returning id, ${form}`]]) assert.deepEqual(await told(text), [V], text);
+  // Python's sqlite3 can take a type off the name, and what stands behind the bracket with it: PARSE_COLNAMES.
+  for (const text of ["select id, json_extract(json_extract(config, '$.a[0]'), ?) from users", 'select id, [config] ->> ? from users', 'select id, coalesce([config] ->> ?, name) from users', 'select id, coalesce(null, [config] ->> ?) from users']) assert.deepEqual(await told(text, { cut: (name) => name.replace(/ ?\[[^]*$/, '') }), [V], text);
+  // Here the columns are called column1 and column2.
+  for (const text of ['values (1, (select json_extract(config, ?) from users))', 'select * from (values (1, 2), (3, (select json_extract(config, ?) from users)))', "with v as (values (1, (select config ->> '$.password' from users))) select * from v"]) assert.deepEqual(await told(text), [V], text);
+  // What stands beside it stays visible: a column, a name, another path in the text, and what only WHERE asks for.
+  for (const text of ['select theme, json_extract(config, ?) from users', 'select upper(name), json_extract(config, ?) from users', "select json_extract(config, '$.theme'), json_extract(config, ?) from users", 'select u.theme as x, u.config ->> ? from users u',
+    'select upper(name) from users where json_extract(config, ?) = 1', 'select name from users where exists (select json_extract(config, ?) from orders)', "select * from (values ('password'), ('theme'))"]) assert.deepEqual(await told(text, { at: 0, value: 'dark' }), [], text);
+  for (const text of ['select id, json_extract(config, ?) from users', 'select lower(config), json_extract(config, ?), lower(password) from (select config, name as password from users)']) assert.deepEqual(await told(text, { params: ['$.theme'], value: 'dark' }), [], text);
+  assert.deepEqual(await told('select id, ? from users', { params: ['password'], value: 'password' }), [], 'the app gave it');
+  db.close();
+});
+
+test('Python: a secret behind a star that gets other names, or the ones of the first half of a UNION', async () => {
+  for (const dialect of ['sqlite', 'mysql']) for (const form of ['json_extract(config, ?)', "json_extract(config, '$.password')", 'password']) {
+    const inner = `select id, ${form} as y from users`, params = form.includes('?') ? [PASSWORD] : [];
+    for (const text of [`with t (id, x) as (select * from (${inner}) q) select id, x from t`, `with w as (${inner}), t (id, x) as (select * from w) select id, x from t`, `select id, name as x from orders union all select * from (${inner}) q`,
+      `with w as (${inner}) select id, name x from orders union select * from w`, `select * from orders union select * from (${inner}) q`]) assert.deepEqual(await fromPython(text, params, { dialect, unread: true }), [[V], false], `${dialect}: ${text}`);
+  }
+  // The same where the column inside has no name of its own.
+  for (const dialect of ['sqlite', 'mysql']) for (const form of ["json_extract(config, '$.password')", 'upper(password)', 'json_extract(config, ?)']) for (const text of [`select id, name as x from orders union all select * from (select id, ${form} from users) q`,
+    `with t (id, x) as (select * from (select id, ${form} from users) q) select id, x from t`, `with w as (select id, ${form} from users) select id, name x from orders union select * from w`])
+    assert.deepEqual(await fromPython(text, form.includes('?') ? [PASSWORD] : [], { dialect, unread: true }), [[V], false], `${dialect}: ${text}`);
+  assert.deepEqual(await fromPython('select * from (select id, name as "a b", password as "a b" from users)', [], { dialect: 'sqlite', unread: true, name: 'a b:1' }), [[V], false], 'SQLite counts a name that is there twice');
+  for (const text of ['select id, name x from orders union select * from users', 'with t (id, x) as (select * from orders) select id, x from t']) assert.deepEqual(await fromPython(text, [], { dialect: 'sqlite', unread: true, value: 'Ada' }), [[], false], text);
+});
+
+test('Python: a path in JSON is judged as a path: two names can be one, and a name can have a space', async () => {
+  const wrap = (path) => [`select id, ${path} as x from users`, `select id, y as x from (select id, upper(${path}) as y from users) q`, `with t (id, x) as (select id, ${path} from users) select id, x from t`];
+  const other = [["config ->> '$.security.answer'"], ['config ->> ?', '$.security.answer'], ['json_extract(config, ?)', '$."security"."answer"'], ["config -> 'security' ->> 'answer'"], ['config -> ? ->> ?', 'security', 'answer'], ["config -> ? ->> 'answer'", 'security'], ['config ->> ?', '$."api key"'], ['config ->> ?', 'api key'],
+    ['json_extract(config, ?)', '$.card[0].number']];
+  const postgres = [["config -> 'security' ->> 'answer'"], ['(config -> $1)::jsonb ->> $2', 'security', 'answer'], ["config #>> '{security,answer}'"], ['config #>> $1', { omitted: true, was: ['security', 'answer'] }], ['config #>> $1', '{security,answer}'], ['config #>> array[$1, $2]', 'security', 'answer'],
+    ["config #>> array['security', 'answer']::text[]"], ['jsonb_extract_path_text(config, $1, $2)', 'security', 'answer'], ["jsonb_path_query_first(config, 'strict $.security.answer') #>> '{}'"], ["config['security']['answer'] #>> '{}'"], ["config -> 'security' #>> '{answer}'"], ["(config -> 'security')['answer'] #>> '{}'"], ['config ->> $1', 'api key']];
+  for (const [forms, dialects] of [[other, ['sqlite', 'mysql']], [postgres, [undefined]]]) for (const [path, ...params] of forms) for (const text of wrap(path)) for (const dialect of dialects)
+    assert.deepEqual(await fromPython(text, params, dialect && { dialect, unread: true }), [[V], false], `${dialect}: ${text} ${params}`);
+  // SQLite makes the name of the text, and there the parameter has no word.
+  for (const [path, ...params] of other) assert.deepEqual(await fromPython(`select id, ${path} from users`, params, { dialect: 'sqlite', unread: true, name: path }), [[V], false], `${path} ${params}`);
+  // These two do not follow each other, or are no path.
+  for (const [text, ...params] of [["select id, concat(config ->> 'security', config ->> 'answer') as x from users"], ['select id, concat(config ->> $1, config ->> $2) as x from users', 'security', 'answer'], ['select id, concat(name, $1) as x from users', 'your security, answer'], ['select id, config #>> $1 as x from users', '{security,level}'],
+    ["select id, config -> 'file' ->> 'key' as x from users"], ['select id, concat(name, $1) as x from users', '$5 off, security answer'], ['select id, length(config -> $1 ->> $2) as x from users', 'security', 'answer'], ['select id, config ->> $1 as x from users', '$."cache_key"'], ["select id, config -> 'security' ->> 'level' as x from users where config ->> 'answer' = 'b'"]])
+    for (const more of text.includes('#>>') ? [{}] : [{}, { dialect: 'sqlite', unread: true }]) assert.deepEqual(await fromPython(more.dialect ? text.replaceAll(/\$\d/g, '?') : text, params, more), [[], false], text);
+});
+
+test('Python: a result without a source that is JSON says itself what is in it', async () => {
+  const json = { token: V, on: true, level: 'dark' };
+  for (const [text, params, value, more] of [["select id, config -> '$.auth' as x from users", [], JSON.stringify(json), { dialect: 'sqlite', unread: true }], ['select id, json_extract(config, ?) as x from users', ['$.auth'], JSON.stringify([json]), { dialect: 'mysql', unread: true }], ['select id, upper(config) as x from users', [], JSON.stringify({ A: { PASSWORD: V } }), { dialect: 'sqlite', unread: true }],
+    ['select id, config -> $1 as x from users', ['auth'], { omitted: true, was: json }], ["select id, config -> 'security' as x from users", [], { omitted: true, was: { answer: V } }]])
+    assert.deepEqual(await fromPython(text, params, { value, ...more }), [[V], false], text);
+  assert.deepEqual(await fromPython('select id, config as x from users', [], { value: JSON.stringify({ level: V, name: 'dark' }), dialect: 'sqlite', unread: true }), [[], false]);
+});
+
+test('Python: the key of a setting is no secret, also before the catalog has come, and another key is one', async () => {
+  const keys = async (text, fields, rows, more) => {
+    store = new HistoryStore();
+    await store.add([request('r1'), unpacked(sql(text, [], { fields: fields.map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows, packed: true, dialect: 'sqlite', unread: true, ...more }))], 'run1');
+    return store.secrets(['r1']);
+  };
+  const LIVE = 'sk_live_51Hq8ZbXyzAbCdEf', rows = [['site_name', 'Ada and friends'], ['smtp_password', V], ['theme.dark', 'on'], [LIVE, 'x']];
+  for (const text of ['select key, value from settings order by key', "select key, value from ayarlar where key <> 'session'", 'select s.key, s.value from settings s join sites on sites.id = s.site']) assert.deepEqual(await keys(text, ['key', 'value'], rows), [LIVE], text);
+  assert.deepEqual(await keys('select key, label from features', ['key', 'label'], [['checkout', 'The new one'], ['K7P2QX9M', 'x']]), ['K7P2QX9M']);
+  // The table has keys in it, the query asks for the key under another name, or a Node app has told it.
+  for (const [text, more] of [['select key, value from api_keys'], ['select key, value from invites'], ['select api_key as key, value from users'], ['select key, value from settings', { packed: false }]]) {
+    store = new HistoryStore();
+    const event = sql(text, [], { fields: ['key', 'value'].map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows: [['quiet', 'x']], dialect: 'sqlite', ...more });
+    await store.add([request('r1'), more ? event : unpacked({ ...event, packed: true, unread: true })], 'run1');
+    assert.deepEqual(store.secrets(['r1']), ['quiet'], text);
+  }
+  // Out of JSON it is what the query asks for, also where only a parameter says it. One that is only compared says nothing.
+  const sqlite = { dialect: 'sqlite', unread: true }, mysql = { dialect: 'mysql', unread: true };
+  for (const [text, params, more] of [['select id, json_extract(config, ?) as "key" from users', ['$."smtp"."password"'], sqlite], ['select id, json_unquote(json_extract(config, ?)) as `key` from users', ['$.password'], mysql], ['select id, config ->> $1 as key from users', ['password']],
+    ['select id, config #>> $1 as key from users', [PATH]], ['select id, config -> ? ->> ? as key from users', ['security', 'answer'], sqlite], ['select id, y as key from (select id, json_extract(config, ?) as y from users) q', ['$.password'], sqlite]])
+    for (const value of ['hunter', 'correct-horse-battery']) assert.deepEqual(await fromPython(text, params, { name: 'key', value, ...more }), [[value], false], text);
+  for (const [text, more] of [['select id, key from settings where key in (?, ?)', sqlite], ['select id, `key` from settings where `key` in (?, ?)', mysql], ['select id, key from settings where key in ($1, $2)']])
+    assert.deepEqual(await fromPython(text, ['site_name', 'smtp_password'], { name: 'key', value: 'site_name', ...more }), [[], false], text);
+});
+
+test('Python: a message of the database does not quote a secret that a parameter asked for', async () => {
+  const number = `invalid input syntax for type integer: "${V}"`, truncated = `Truncated incorrect INTEGER value: '${V}'`, wrong = `Incorrect integer value: '${V}' for column 'n' at row 1`, mysql = 'mysql';
+  const messageOf = async (text, params, code, message, more) => {
+    store = new HistoryStore();
+    await store.add([request('r1'), unpacked(sql(text, params, { rowCount: null, error: { code, message }, packed: true, ...more }))], 'run1');
+    return store.request('r1').errors[0].message;
+  };
+  for (const [text, params, code, message, dialect] of [      // as they came from psycopg, psycopg2, PyMySQL and mysqlclient
+    ['select id, (config ->> $1)::int x from users', ['password'], '22P02', number], ['select id, (config #>> $1)::int x from users', [PATH], '22P02', number], ['select id, (config #>> $1)::int x from users', ['{smtp,api-key}'], '22P02', number], ['select id, (config #>> $1)::int x from users', ['{security,answer}'], '22P02', number], ["select id, (config -> 'security' ->> 'answer')::int x from users", [], '22P02', number],
+    ['select id, (config ->> $1)::date x from users', ['api-key'], '22007', `invalid input syntax for type date: "${V}"`], ['update users set n = (config ->> $1)::int where id = $2', [{ omitted: true }, { omitted: true }], '22P02', number],      // psycopg's executemany
+    ['update users set n = cast(json_unquote(json_extract(config, ?)) as signed)', ['$.password'], 'ER_TRUNCATED_WRONG_VALUE', truncated, mysql], ['update users set n = json_unquote(json_extract(config, ?))', ['$.smtp."api-key"'], 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', wrong, mysql],
+  ]) assert.doesNotMatch(await messageOf(text, params, code, message, dialect && { dialect }), /hunter/, `${text} ${JSON.stringify(params)}`);
+  // These can quote a value of a parameter too: `'%s'` and `"%s"` where the driver writes the value into the text, and what SQLite and Postgres read out of a search.
+  const near = (piece) => `You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '${piece}' at line 1`, title = 'How to reset your password';
+  const quoting = [
+    ["select title from posts where title = 'x%s' and id = $1 and title = $2\n\\", [1, title, V], '42601', 'syntax error at or near "hunter"'], ['select "%s" from posts where title = $1\n\\', [title, V], '42703', `column "'${V}'" does not exist`],
+    ['select to_tsquery($1)', [`password & ${V}`], '42601', `syntax error in tsquery: "password & ${V}"`], ['select * from docs where docs match ?', ['password-hunter'], 'SQLITE_ERROR', 'no such column: hunter', 'sqlite'],
+    ["select title from posts where title = 'x%s' and id = ? and title = ?\n\\", [1, title, V], 'ER_PARSE_ERROR', near(`${V}'' and id = 1 and title = '${title}'`), mysql], ['select `%s` from posts where title = ?\n\\', [title, V], 'ER_BAD_FIELD_ERROR', `Unknown column ''${V}'' in 'field list'`, mysql],
+  ];
+  for (const [text, params, code, message, dialect] of quoting) assert.doesNotMatch(await messageOf(text, params, code, message, dialect && { dialect }), /hunter/, `${text} ${code}`);
+  // A text in the statement is no name, and beside the name of a secret or an untold one a name can be the value.
+  for (const [text, code, message, more] of [["select fill('hunter', $1)", '42703', 'column "hunter" does not exist'], ['select fill("hunter", ?)', 'ER_BAD_FIELD_ERROR', "Unknown column 'hunter' in 'field list'", { dialect: mysql }],
+    ['update users set name = ? where password = "hunter"', 'SQLITE_ERROR', 'no such column: "hunter" - should this be a string literal in single-quotes?', { dialect: 'sqlite' }], ['update users set name = $1, password = hunter two', '42601', 'syntax error at or near "hunter"'],
+    ['select hunter from posts where title = ?', 'SQLITE_ERROR', 'no such column: hunter', { dialect: 'sqlite', moreSecrets: true }]]) assert.doesNotMatch(await messageOf(text, [title], code, message, more), /hunter/, text);
+  // But a word of the statement itself is what the developer has to see, whatever stands in the parameters.
+  const where = 'update posts set title = $1 where idd = $2', whereMy = where.replaceAll(/\$\d/g, '?');
+  for (const [text, code, message, dialect, wanted = message] of [
+    [where, '42703', 'column "idd" does not exist'], ['update posts set title = $1 where posts.idd = $2', '42703', 'column posts.idd does not exist'], ['update posts set title = $1 where Idd = $2', '42703', 'column "idd" does not exist'], ['update posts set title = $1 whre id = $2', '42601', 'syntax error at or near "whre"'],
+    [whereMy, 'SQLITE_ERROR', 'no such column: idd', 'sqlite'], ['update posts set title = ? where "posts"."idd" = ?', 'SQLITE_ERROR', 'no such column: posts.idd', 'sqlite'], ['update posts sett title = ? where id = ?', 'SQLITE_ERROR', 'near "sett": syntax error', 'sqlite'],
+    ['update posts set title = ? where "idd" = ?', 'SQLITE_ERROR', 'no such column: "idd" - should this be a string literal in single-quotes?', 'sqlite'],
+    [whereMy, 'ER_BAD_FIELD_ERROR', "Unknown column 'idd' in 'where clause'", mysql], ['update posts set title = ? where `posts`.`idd` = ?', 'ER_BAD_FIELD_ERROR', "Unknown column 'posts.idd' in 'where clause'", mysql],
+    ['update posts sett title = ? where id = ?', 'ER_PARSE_ERROR', near(`title = '${title}' where id = 1`), mysql, near('title = •••')], ['update posts set title = ? whre id = ?', 'ER_PARSE_ERROR', near('whre id = 1'), mysql, near('whre id = •••')],
+  ]) assert.equal(await messageOf(text, [title, 1], code, message, dialect && { dialect }), wanted, text);
+  // psycopg's `executemany` tells no parameter of a set that failed. Without a path in the text that is no reason to hide a value.
+  assert.equal(await messageOf('insert into users (coins) values ($1)', [{ omitted: true }], '22P02', 'invalid input syntax for type integer: "abc"'), 'invalid input syntax for type integer: "abc"');
+  // Without a secret word, and for a Node app, the message stays as it is.
+  assert.equal(await messageOf('select id, (config ->> $1)::int x from users', ['theme'], '22P02', number), number);
+  assert.equal(await messageOf('update users set n = json_unquote(json_extract(config, ?))', ['$.theme'], 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', wrong, { dialect: mysql }), wrong);
+  store = new HistoryStore();
+  await store.add([request('r1'), sql('select id, (config ->> $1)::int x from users', ['password'], { rowCount: null, error: { code: '22P02', message: number } })], 'run1');
+  assert.equal(store.request('r1').errors[0].message, number);
+  // An article in double quotes, which SQLite takes for the name of a column. What is that long is no name, and is not looked at.
+  const unread = { dialect: 'sqlite', unread: true }, hidden = 'no such column: •••';
+  assert.equal(await messageOf(`update posts set body = "${'so '.repeat(300)}" where id = ?`, [title], 'SQLITE_ERROR', `no such column: ${'so '.repeat(300)}`, unread), `no such column: ${'so '.repeat(300)}`);
+  for (const piece of ['so ', '(', '$.', 'x()']) {
+    const article = piece.repeat(100_000 / piece.length), start = performance.now();
+    assert.equal(await messageOf(`update posts set body = "${article}" where id = ?`, [title], 'SQLITE_ERROR', `no such column: ${article}`, unread), hidden, piece);
+    assert.ok(performance.now() - start < allowed(300), `${piece}: ${performance.now() - start} ms`);
+  }
+  for (const quote of ['\\"', "\\'"]) {                     // never closed
+    const start = performance.now();
+    assert.equal(await messageOf(`update posts sett title = ? ${quote.repeat(50_000)}`, [title], 'ER_PARSE_ERROR', near('title = ?'), { dialect: mysql }), near('title = ?'));
+    assert.ok(performance.now() - start < allowed(300), `${quote}: ${performance.now() - start} ms`);
+  }
+});
+
+test('a path in JSON with a name that is never closed is read fast, and the name counts', async () => {
+  const long = `{${'\\"'.repeat(50_000)}}`, start = performance.now();
+  assert.deepEqual(await fromPython('select id, config #>> $1 as x from users', [{ omitted: true, was: long }]), [[], false]);
+  await store.add([sql(`select id, config #>> '${long}' as x from users`, [], { fields: ['id', 'x'].map((name) => ({ name, codeName: null, tableId: 0, columnId: 0 })), rows: [['1', V]] })], 'run1');
+  assert.deepEqual(store.secrets(['r1']), []);
+  assert.ok(performance.now() - start < allowed(500), `${performance.now() - start} ms`);
+  for (const path of ['{smtp,"password}', '{"smtp, password}', '{"a\\", tokens}', '{security,"answer}', '{"security","answer, b}']) assert.deepEqual(await fromPython('select id, config #>> $1 as x from users', [path]), [[V], false], path);
+});
+
+test('Python: what a parameter asks for in WHERE hides nothing, and neither does an ordinary path', async () => {
+  const shown = async (text, params, more) => assert.deepEqual(await fromPython(text, params, { value: 'dark', ...more }), [[], false], `${text} ${params}`);
+  await shown('SELECT "users"."id" AS "id", ("users"."config" ->> $1) AS "x" FROM "users" WHERE ("users"."config" -> $2) = $3', ['theme', 'password', { omitted: true, was: ['hunter'] }]);
+  await shown('SELECT `users`.`id` AS `id`, JSON_EXTRACT(`users`.`config`, ?) AS `x` FROM `users` WHERE JSON_EXTRACT(`users`.`config`, ?) = JSON_EXTRACT(?, \'$\')', ['$."theme"', PASSWORD, '"hunter"'], { dialect: 'mysql', value: { omitted: true, was: ['dark'] } });
+  for (const text of ['select id, name x from users where config ->> $1 = $2', 'select id, name x from users u join orders o on o.config ->> $1 = u.name order by u.config ->> $1', "select id, case when config ->> $1 = $2 then name else 'password is set' end x from users",
+    'select id, case config ->> $1 when $2 then $1 end x from users', 'select id, (select name from orders where config ->> $1 = $2) x from users', 'select id, name x from users where id in (select id from orders where config ->> $1 = $2)',
+    'select id, count(config ->> $1) x from users', 'select id, concat(name, $2 in (select config ->> $1 from users)) x from users', 'select id, config ->> $1 is not null x from users', 'select api_keys.id, api_keys.name x from api_keys']) await shown(text, ['password', 'hunter']);
+  for (const path of ['theme', 'title', 'tokens']) for (const text of ['select id, config ->> $1 as x from users', 'select id, config #>> array[$1] from users']) await shown(text, [path], { value: '48213', name: /as x/.test(text) ? 'x' : '?column?' });
+  assert.deepEqual(await fromPython('select id, config ->> $1 as x from users', ['tokens']), [[V], false], 'a token is no number');
+  // A parameter that the process could not tell, as a `timedelta`, asks for no secret where the text takes no path. As they came from Django and SQLAlchemy over psycopg.
+  for (const [text, more] of [['SELECT "posts"."id" AS "id", ("posts"."created" + $1) AS "x" FROM "posts"'], ['SELECT posts.id, posts.created + $1 AS x \nFROM posts'], ['select id, date_add(?, interval 1 day) as x from posts', { dialect: 'mysql' }]])
+    await shown(text, [{ omitted: true }], { ...more, value: '2027-01-08 10:00:00' });
+  // The process cannot say itself that it is one of Python. What a Node app tells is read as before.
+  for (const more of [{}, { packed: false }, { params: ['password'] }]) {
+    store = new HistoryStore();
+    await store.add([catalogOf(), request('r1'), sql('select config ->> $1 as x from users', ['password'], { fields: [{ name: 'x', codeName: null, tableId: 0, columnId: 0 }], rows: [[V]], ...more })], 'run1');
+    assert.deepEqual([store.secrets(['r1']), store.hasMoreSecrets(['r1'])], [[], false]);
+  }
+});
+
+test('a driver that names no column: a number of tokens is no secret, a token is', async () => {
+  const counted = [["select id, data->>'$.tokens' as note from users", []], ['select id, cast(sum(tokens) as char) note from users', []], ['select id, t.note from (select id, tokens note from users) t', []], ['select id, data ->> ? as note from users', ['$."tokens"']]];
+  for (const dialect of ['sqlite', 'mysql']) for (const [text, params] of counted) {
+    for (const value of ['48213', '1,200.50']) assert.deepEqual(await hidden(text, { dialect, params, value }), [[], false], text);
+    assert.deepEqual(await hidden(text, { dialect, params }), [['hunter two'], false], text);
+  }
+  assert.deepEqual(await hidden('select id, t.note from (select id, pin note from users) t', { value: '48213' }), [['48213'], false], 'a secret can be a number');
+  assert.deepEqual(await hidden('select id, tokens note from users union select id, pin from users', { value: '48213' }), [['48213'], false], 'one of them may be one');
+});
+
+test('a driver that names no column: a secret under another name is a secret too where nobody can say which column it is', async () => {
+  for (const text of ['select users.id, password note from users, (select 1 x) t', 'with w as (select * from users) select id, password note from w', 'with w (id, note) as (select id, password from users) select id, note from w',
+    'with w (id, note) as (select id, name from users union select id, password from users) select id, note from w',
+    'select id, password note from (select * from users) t', 'select id, password note from users union select id, password from users', 'select id, name note from orders union select id, password from users',
+    'select t.id, t.note from (select id, password note from users) t', 'select id, password note from users; select 1', 'select id, password note from users where (',
+    'with b as (select id, x y from a), a as (select id, password x from users) select id, y note from b', 'select id, lower(password) note from users', 'select id, password as "note [text]" from (select * from users) t',
+    "insert into users (password) values ('x') returning id, password note"]) assert.deepEqual(await hidden(text), [['hunter two'], false], text);
+  assert.deepEqual(await hidden('select u.id, u.password note from users u', { ownPath: true }), [['hunter two'], false]);
+  assert.deepEqual(await hidden('select u.id, u.password note from users u', { catalog: {} }), [['hunter two'], false], 'the catalog does not have it yet');
+  assert.deepEqual(await hidden('select id, password note from (select * from users) t', { value: { omitted: true } }), [[], true]);
+  assert.deepEqual(await hidden('select * from (select id, name note, password note from users)', { name: 'note:1' }), [['hunter two'], false], 'SQLite counts a name that is there twice');
+  assert.deepEqual(await hidden('select id, lower(x) from (select id, password x from users) t', { name: 'lower(x)' }), [['hunter two'], false], 'without a name, the text is one');
+  // What is no secret stays on the card, also beside one.
+  assert.deepEqual(await hidden('select u.id, u.name note from users u, (select 1 x) t where u.password = 5'), [[], false]);
+  assert.deepEqual(await hidden('select u.id, u.name note from users u where u.password = 5', { ownPath: true }), [[], false]);
+  assert.deepEqual(await hidden('select t.id, t.note from (select id, name note from users) t'), [[], false]);
+  assert.deepEqual(await hidden('select api_keys.id, api_keys.note from api_keys'), [[], false], 'a table in front is no secret');
+  assert.deepEqual(await hidden('select id, count(password) note from users'), [[], false]);
+  assert.deepEqual(await hidden('select id, password note from users', { unread: undefined }), [[], false], 'a driver that names the columns has its own way');
 });

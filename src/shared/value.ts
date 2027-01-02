@@ -58,10 +58,13 @@ const SECRET_WORDS = new RegExp([
   /(?:(?:access|refresh|session|auth|api|device|push|reset)_?tokens|token(?!s(?:_|$)))(?!_?(?:count|used|usage|limit|max|total|left|balance|price)(?:_|$))/,
 ].map(({ source }) => source).join('|'));
 
+/** `sortKey`, `sort-key` and `SORT_KEY` as `sort_key`. */
+const inSnakeCase = (name: string): string => name.normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
+  .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_');
+
 /** Whether this column holds something that must not be shown. */
 export function isSecret(column: string): boolean {
-  const name = column.normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1_$2').replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1_$2')
-    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_');
+  const name = inSnakeCase(column);
   if (HARMLESS.test(name)) return false;
   // `signature_date` is a date, `password_for_order` still a password: the word right before one of these does not count.
   const rest = name.replace(/(?:^|_)[^_]+_(?:date|count|type|order|status)$/, '');
@@ -72,7 +75,7 @@ export function isSecret(column: string): boolean {
 export function isSecretPath(path: string): boolean {
   // A number called `tokens` is a count, but a list of that name has tokens in it.
   const names = namesOn(path.replace(/(?:(token|webhook|otp|iban|jwt|hash|signature|nonce)e?s|jeton(?:lar[ıi]?)?)(?=\[)/gi, (_, one: string = 'token') => one));
-  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && !HARMLESS.test(name) && isSecret(`${names[i - 1]}_${name}`)));
+  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && isSecret(`${names[i - 1]}_${name}`) && !HARMLESS.test(inSnakeCase(name))));
 }
 
 /** The path of a field that holds this value, for `isSecretPath`. A text under `tokens` is one of them and no count, unless it is a number after all: drivers give those of eight bytes so. */
@@ -225,7 +228,7 @@ export function withSecrets<T extends SqlEvent | ObjectsEvent>(event: T): T {
 }
 
 /** Stands for a value that nobody can judge. To `Secrets` it is an object of a class: under the name of a secret there are then more of them. In a list, to take the name as one. */
-const UNKNOWN = [new (class Unknown {})()];
+export const UNKNOWN = [new (class Unknown {})()];
 
 /**
  * For the event of a process that does not know this rule: what it leaves out came as it was. Here it goes through `leftOut` and `withSecrets`
@@ -233,13 +236,28 @@ const UNKNOWN = [new (class Unknown {})()];
  */
 export function unpacked(event: SqlEvent): SqlEvent {
   const { packed: _, ...rest } = event;
-  const read = (value: Stored): Stored => {
-    if (typeof value !== 'object' || value === null) return value;
-    const { was, hex, cut } = value as Extract<Packed, object>;
-    if (!cut && typeof hex === 'string' && /^(?:[\da-f]{2})*$/i.test(hex)) return leftOut(Buffer.from(hex, 'hex'));
-    return leftOut(cut || was === undefined ? UNKNOWN : was);
-  };
-  return withSecrets({ ...rest, params: rest.params.map(read), rows: rest.rows.map((row) => row.map(read)) });
+  const read = (value: Stored): Stored => (typeof value !== 'object' || value === null ? value : leftOut(wasIn(value)));
+  const plain = withSecrets({ ...rest, params: rest.params.map(read), rows: rest.rows.map((row) => row.map(read)) });
+  fromPython.set(plain, event);
+  return plain;
+}
+
+/** What stands in a value of such an event. */
+export function wasIn(value: Stored): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  const { was, hex, cut } = value as Extract<Packed, object>;
+  if (!cut && typeof hex === 'string' && /^(?:[\da-f]{2})*$/i.test(hex)) return Buffer.from(hex, 'hex');
+  return cut || was === undefined ? UNKNOWN : was;
+}
+
+/** The events that `unpacked` made, and what a process of Python had sent. It is no field of the event, so no process can say this of itself. */
+const fromPython = new WeakMap<SqlEvent, SqlEvent>();
+
+/** What a process of Python had sent for this event, with all that it leaves out. Undefined: it came from Node. It is told once: after this nothing holds on to those values. */
+export function sentByPython(event: SqlEvent): SqlEvent | undefined {
+  const sent = fromPython.get(event);
+  fromPython.delete(event);
+  return sent;
 }
 
 const WORDS_OF_PRISMA = new Set(['set', 'push', 'equals', 'not', 'in', 'notIn', 'has', 'hasSome', 'hasEvery']);
