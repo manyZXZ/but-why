@@ -314,6 +314,12 @@ async function startWaiting(t, driver, to, { env = { DATABASE_URL: url }, by = 1
   } };
 }
 
+for (const [version, old, skip] of versions) test(`the quick look at a text misses nothing that moves the search path or changes a table, Python ${version}`, { skip }, async () => {
+  const { missed, other, moving, changing } = await runPython('python/postgres_texts.py', { set: 'postgres', old, env: { SIDE: pythonSide } });
+  assert.deepEqual([missed, other], [[], []]);
+  assert.ok(moving > 5_000 && changing > 3_000, `only ${moving} and ${changing} texts do`);
+});
+
 for (const driver of ['psycopg', 'psycopg2']) test(`Django has converters of its own for ${driver}, and what they give back is told`, { skip: noPython }, async () => {
   const events = [];
   await postgres.sql(TABLES);

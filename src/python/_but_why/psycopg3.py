@@ -29,7 +29,7 @@ from .context import tick
 from .guard import is_on, quietly
 from .link import announce
 from .site import place_now
-from .sqltext import UNKNOWN, changes_tables, for_collector
+from .sqltext import UNKNOWN, for_collector
 from .statement import MAX_ROWS, Sets, Session, Statement, begun, ended
 from .values import DEEPEST, MAX_TEXT, SAFE, packed
 
@@ -64,7 +64,10 @@ _BLOCK = re.compile(rf'{_START}(begin|start\s+transaction|commit|end|rollback|ab
 _CHAIN = re.compile(r'\band\s+chain\b', re.I)
 _EDGE = re.compile(r'\b(?:begin|start|commit|end|rollback|abort|prepare|savepoint|release)\b', re.I)
 _MAY_SAVE = re.compile(r'\b(?:commit|end|prepare)\b', re.I)
-_MOVES = re.compile(r'search_path|\bset_config\b|\bset\s+(?:local\s+|session\s+)?schema\b|\b(?:reset|discard)\s+all\b', re.I)
+_CHANGES = re.compile(rf'{_START}(?:create|alter|drop)\b', re.I)
+# What a text that changes the search path has in it, in small letters and with single spaces. No pattern: it would take ten times as long, and a text can be
+# large and never come again, if the driver has put a value into it.
+_MOVES = ('search_path', 'set_config', 'set schema', 'set local schema', 'set session schema', 'reset all', 'discard all')
 # What a `;` can be hidden in, and what hides one: parentheses, and the body of a function in SQL with `begin atomic`, `case` and `end`.
 _PIECE = re.compile(r"""(?<![\w$])e'(?:[^'\\]++|\\[\s\S]|'')*+'|'(?:[^']++|'')*+'|"(?:[^"]++|"")*+"|(?<![\w$])(\$(?:[^\W\d]\w*)?\$)[\s\S]*?\1|--[^\n]*|/\*"""
                     r"""|(?<![\w$])(?:begin|case|end)(?![\w$])|[;()]""", re.I)
@@ -143,10 +146,11 @@ def _split(text):
 
 
 def _read(text):
-    moves = _MOVES.search(text) is not None
-    statements = _split(text) if moves else statements_of(text)
+    statements = statements_of(text)
+    small = ' '.join(' '.join(statements).lower().split())
+    moves = any(words in small for words in _MOVES)
     hides = '%' in text and any(_PLACE.search(piece) for _, piece in _pieces(text, _QUOTED))
-    return _Text(statements, [_word_of(one) for one in statements], moves, changes_tables(text), hides)
+    return _Text(statements, [_word_of(one) for one in statements], moves, any(map(_CHANGES.match, statements)), hides)
 
 
 _remembered = lru_cache(500)(_read)
