@@ -210,6 +210,19 @@ if sys.version_info >= (3, 12):
         con.close()
         return got
 
+    @request
+    def saved_by_a_script():
+        con = sqlite3.connect(file, autocommit=False)
+        con.execute("insert into notes (id, name) values (960, 'open')")  # open before a script
+        failure(lambda: con.executescript("commit; insert into notes (id) values (961); insert or rollback into notes (id) values (961)"))  # script that saves it
+        con.execute('select 1')  # after such a script
+        con.close()
+        con = sqlite3.connect(file)
+        got = [con.execute('select count(*) from notes where id = ?', (id,)).fetchone()[0] for id in (960, 961)]
+        got.append(int(con.in_transaction))
+        con.close()
+        return got
+
 
 @request
 def errors():

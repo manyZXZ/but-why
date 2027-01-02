@@ -181,6 +181,19 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.deepEqual(events.filter((event) => event.t === 'tx' && event.tx === tx).map(({ state }) => state), ['rollback']);
   });
 
+  test('an error page shows no step of the tool around sqlite3', async () => {
+    const options = { set: old ? 'django-old' : 'django', old, env: { PYTHONUTF8: '1' } };
+    const plain = await runPython('python/sqlite_traces.py', options), watched = await runPython('python/sqlite_traces.py', { ...options, watch: true });
+    const isOurs = ([file]) => /[\\/<]_?but_why[\\/]/.test(file);
+    assert.deepEqual(Object.keys(watched), Object.keys(plain));
+    assert.equal(Object.keys(plain).length, old ? 28 : 29);
+    for (const [name, { page, python: all, error }] of Object.entries(watched)) {
+      assert.deepEqual([name, page, error], [name, plain[name].page, plain[name].error]);
+      assert.ok(all.some(isOurs), `${name}: the tool stands in between`);
+      assert.deepEqual(all.filter((step) => !isOurs(step)), plain[name].python, name);
+    }
+  });
+
   test('errors have the names of SQLite', () => {
     const failed = (mark) => all(mark).filter(({ error }) => error).map(({ error, rows }) => [error.code, error.message, rows.length]);
     assert.deepEqual(failed('same key'), [['SQLITE_CONSTRAINT_PRIMARYKEY', 'UNIQUE constraint failed: notes.id', 0]]);
@@ -299,6 +312,13 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.ok(!events.some(({ t, tx }) => t === 'tx' && tx === unknown[0].tx), 'how it ended nobody can tell');
     const saved = ['sets saved one by one', 'script saved in part', 'script saved and ended twice', 'script saved and begun again', 'script with nothing to end', 'sets saved on the way'];
     assert.deepEqual(saved.map((mark) => all(mark).map(({ tx }) => tx)), [[null, null], [null, null], [null, null], [null, null], [null], [null, null, null]]);
+  });
+
+  test('a script that saves what was open and then fails says nothing of how that transaction ended', { skip: old && 'Python 3.11 saves before every script' }, () => {
+    const { tx, requestId } = at('open before a script'), script = all('script that saves it');
+    assert.deepEqual([seen[requestId], tx !== null, script.length], [[1, 1, 0], true, 2]);
+    assert.ok(!events.some((event) => event.t === 'tx' && event.tx === tx), 'it is saved, and the tool has seen only an error');
+    assert.equal(at('after such a script').tx, null);
   });
 
   test('a cursor of the app is not asked for what belongs to the tool', () => {

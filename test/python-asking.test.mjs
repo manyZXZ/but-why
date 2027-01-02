@@ -498,7 +498,7 @@ def fork_with_three(stop):
     before = time.monotonic(); asking._end_idle(); say([time.monotonic() - before < (0.4 if stop else 1.2), threads() if stop else 0])
     for over in free: over.set()
     for asker in askers: asker.join()
-    until(lambda: not threads())
+    until(lambda: not threads()); asking._after_fork()
 fork_with_three(True); fork_with_three(False)`);
       assert.deepEqual(results, [[true, 0], [true, 0]]);
     });
@@ -646,9 +646,40 @@ for round in range(20):
     go[0] = False
     if round % 2: thread.join()
     asking._end_idle(); left += threads() > 0
-    thread.join()
+    thread.join(); asking._after_fork()
 say(left)`);
       assert.equal(left, 0);
+    });
+
+    test('before a fork a question that waits for its turn is given up too, and none begins until the fork is over', async (t) => {
+      const { file } = database(t);
+      const [before, during, alone, after] = await run(program, file, `
+over, opened, answers = {}, [], {}
+def prepare(name):
+    over[name] = threading.Event()
+    def connect():
+        opened.append(name)
+        return Conn()
+    def hang(*_):
+        over[name].wait()
+        raise asking.NoAnswer
+    shop(name, connect=connect, run=hang, stop=lambda _: over[name].set())
+for name in 'abcde': prepare(name)
+asking.opened('e', 1); asking.alone('e', 'a write')
+askers = [threading.Thread(target=lambda name=name: answers.update({name: ask('x', db=name)})) for name in 'abcde']
+for asker in askers: asker.start(); time.sleep(0.05)
+say([sorted(opened), sorted(answers)])
+began = time.monotonic(); asking._end_idle(); left = threads()
+for asker in askers: asker.join(2)
+late = ask('x', db='a')
+say([left, threads(), len(opened), [answers[name]['error']['message'] if name in answers else None for name in 'abcde'], late['error']['message'], time.monotonic() - began < 1])
+asking._after_fork()
+asker = threading.Thread(target=ask, args=('x',), kwargs={'db': 'e'}); asker.start(); time.sleep(0.05)
+asking._end_idle(); asker.join(1); say(asker.is_alive())
+asking._after_fork(); shop('a'); say(ask('${STOCK}', ['7'], db='a'))`);
+      assert.deepEqual(before, [['a', 'b', 'c'], []], 'd waits for a place, and e for the app');
+      assert.deepEqual(during, [0, 0, 3, Array(5).fill('timeout'), 'timeout', true]);
+      assert.deepEqual([alone, after], [false, { rows: [[142]] }], 'e was the only one that waited');
     });
 
     test('a row goes as JSON can take it: no text is cut, long numbers are texts, bytes are left out', async (t) => {

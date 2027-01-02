@@ -88,7 +88,8 @@ _lines: set = set()             # whose thread is there
 _users: dict[str, dict[int, bool]] = {}     # of each file that the app has open: its connections, and whether it is just closing that one
 _alone: dict[str, set] = {}     # of each file: the calls of the app that need it for themselves right now
 _forgotten: deque[tuple[str, int]] = deque()     # connections that the app has let go of without a close. Who holds `_room` next takes them out of `_users`
-_room = Condition()             # guards the other four, and what the threads of the lines share with those that ask
+_resting = False                # from the step before a fork of the app until the one after it nobody of ours begins
+_room = Condition()             # guards the other five, and what the threads of the lines share with those that ask
 
 
 class _Line:
@@ -473,7 +474,7 @@ def _ask(source, sql, params, keep, end):
         if line is None:
             line = _new_line(source, min(LIMIT, end - time.monotonic()))
         if line is None:
-            job.error, job.again = _late(), _closed_for(source) > 0     # nobody was asked, so it is no attempt
+            job.error, job.again = _late(), not _resting and _closed_for(source) > 0     # nobody was asked, so it is no attempt
             return job
         is_new = not line.jobs and not line.has_begun
         if source.is_left and not _users_of(source.event['db']):
@@ -512,8 +513,8 @@ def _give_up(line, job):
 def _new_line(source, limit):
     """Called with `_room` held. None: every place is taken by a connection that has not ended."""
     def is_free():
-        if source.line is not None:
-            return True                              # somebody else has opened it while we waited
+        if source.line is not None or _resting:
+            return True                              # somebody else has opened it while we waited, or nobody may now
         if _closed_for(source):
             return False
         for other in _lines:
@@ -528,7 +529,7 @@ def _new_line(source, limit):
         if left <= 0:
             return None
         _room.wait(min(left, _closed_for(source) or left))
-    if source.line is None:
+    if source.line is None and not _resting:
         source.line = _Line(source)                  # who asks has it begin
         _lines.add(source.line)
     return source.line
@@ -599,8 +600,11 @@ def _plain(value):
 def _end_idle():
     """Python warns of a fork with threads, and a child must not speak over a connection of its parent. Every open question is given up: who
     asked hears so at once, also while the connection is still being opened, which nobody can end. All of it takes `KEEP` at most."""
+    global _resting
     end = time.monotonic() + KEEP
     with _room:
+        _resting = True
+        _room.notify_all()                           # also those that only wait for their turn
         lines = list(_lines)
         busy = [line for line in lines if line.jobs]
         for line in lines:
@@ -615,9 +619,15 @@ def _end_idle():
     link.join_answers(max(0.0, end - time.monotonic()))     # the link ran its step first: its threads that answer can only end now
 
 
+def _after_fork():
+    global _resting
+    _resting = False
+
+
 def _in_child():
     global _room
     _room = Condition()
+    _after_fork()
     _lines.clear()
     _alone.clear()
     for source in _sources.values():
@@ -633,4 +643,4 @@ def _let_go(reason):
 
 when_off(_let_go)
 if hasattr(os, 'register_at_fork'):
-    os.register_at_fork(before=lambda: quietly(_end_idle), after_in_child=_in_child)
+    os.register_at_fork(before=lambda: quietly(_end_idle), after_in_parent=_after_fork, after_in_child=_in_child)

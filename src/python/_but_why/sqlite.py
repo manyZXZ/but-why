@@ -332,6 +332,7 @@ _notes = _Notes()
 def _noted(own):
     @wraps(own)
     def noted(value, /):
+        __traceback_hide__ = True                            # each step that an error can pass has it: the error pages of Werkzeug and Django leave it out
         made = own(value)
         now = _notes.now
         if now is not None:
@@ -346,6 +347,7 @@ def _stand_in(name):
 
     @wraps(own)
     def register(*args, **kwargs):
+        __traceback_hide__ = True
         if len(args) == 2 and callable(args[1]):
             args = args[0], _noted(args[1])
         return own(*args, **kwargs)
@@ -452,6 +454,7 @@ def _session_of(connection):
 
 def _call(own, args, kwargs, tell, notes=None, alone=None):
     """The one call of the library. `tell(result, error, notes)` is the tool's step after it. `alone`: the name of the file, if the call needs that for itself."""
+    __traceback_hide__ = True
     notes = [] if notes is None else notes
     outer, _notes.now = _notes.now, notes                    # a function of the app that SQL calls may run a query of its own
     try:
@@ -555,6 +558,7 @@ def _report(session, text, params, place=None):
 
 
 def _execute(cursor, own, args, kwargs):
+    __traceback_hide__ = True
     connection = _connection(cursor)
     session = _session_of(connection)
     if session is None:
@@ -596,6 +600,7 @@ def _execute(cursor, own, args, kwargs):
 
 
 def _execute_many(cursor, own, args, kwargs):
+    __traceback_hide__ = True
     connection = _connection(cursor)
     session = _session_of(connection)
     if session is None or len(args) != 2:
@@ -620,6 +625,7 @@ def _execute_many(cursor, own, args, kwargs):
 
 
 def _execute_script(cursor, own, args, kwargs):
+    __traceback_hide__ = True
     connection = _connection(cursor)
     session = _session_of(connection)
     if session is None:
@@ -644,7 +650,7 @@ def _execute_script(cursor, own, args, kwargs):
         words = [] if failure or not statements else [_word_of(one) for one in statements]
         is_over = failure and statements and not _is_open(connection)
         is_taken_back = is_over and _is_all_inside(statements, was_open and _autocommit_of(connection) != -1)
-        is_unknown = is_over and not is_taken_back and any(_word_of(one) == ('rollback', None) for one in statements)
+        is_unknown = is_over and not is_taken_back and (bool(session.tx) or any(_word_of(one) == ('rollback', None) for one in statements))
         if _is_open(connection) or is_taken_back or is_unknown or any(word and word[0] in ('begin', 'savepoint') for word in words):
             begun(session)
         if failure or statements is None or not all(words):
@@ -669,6 +675,7 @@ def _execute_script(cursor, own, args, kwargs):
 
 def _end(connection, own, args, kwargs, state, begins_next=True):
     """For a call that can end the transaction."""
+    __traceback_hide__ = True
     session = _session_of(connection)
     if session is None:
         return own(*args, **kwargs)
@@ -680,6 +687,7 @@ def _end(connection, own, args, kwargs, state, begins_next=True):
 
 
 def _close(cursor, own, args, kwargs):
+    __traceback_hide__ = True
     last = _held(_result_at, cursor)
     if last is None:
         return own(*args, **kwargs)
@@ -738,6 +746,7 @@ def _begins_late(cursor, result):
 
 def _fetch(cursor, own, args, kwargs, rows_of, is_last):
     """`rows_of`: the rows in what the app gets. `is_last`: whether that says that there are no more."""
+    __traceback_hide__ = True
     result = _held(_result_at, cursor) if is_on() else None
     if result is None or result.is_read:                     # the second: a `row_factory` of the app reads on, and `take` below sees those rows too
         return own(*args, **kwargs)
@@ -746,6 +755,7 @@ def _fetch(cursor, own, args, kwargs, rows_of, is_last):
     factory, take, taken, left = _factory_of(cursor), None, [], MAX_ROWS + 1 - result.count
     if factory is not None or result.session.converts:       # what the app gets does not tell what was there
         def take(at, row):
+            __traceback_hide__ = True
             if len(taken) < left:
                 now = _notes.now
                 taken.append((row, now[:] if now else ()))
@@ -807,37 +817,49 @@ class Cursor(plain.Cursor):
     __slots__ = ('_but_why',)                                # the `_Result` that the app may still read
 
     def execute(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _execute(self, super().execute, args, kwargs)
 
     def executemany(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _execute_many(self, super().executemany, args, kwargs)
 
     def executescript(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _execute_script(self, super().executescript, args, kwargs)
 
     def fetchone(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _fetch(self, super().fetchone, args, kwargs, lambda row: () if row is None else (row,), lambda row: row is None)
 
     def fetchmany(self, *args, **kwargs):
+        __traceback_hide__ = True
         size = args[0] if args else kwargs.get('size', _size_of(self))
         return _fetch(self, super().fetchmany, args, kwargs, lambda rows: rows, lambda rows: type(size) is int and len(rows) < size)
 
     def fetchall(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _fetch(self, super().fetchall, args, kwargs, lambda rows: rows, lambda _: True)
 
     def __next__(self):
+        __traceback_hide__ = True
         if not is_on() or _held(_result_at, self) is None:
             return super().__next__()
         return _fetch(self, super().__next__, (), {}, lambda row: (row,), lambda _: False)
 
     def close(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _close(self, super().close, args, kwargs)
 
 
 def _setting(name):
     """An attribute of a connection that ends the open transaction when it is set to some values."""
     own = getattr(plain.Connection, name)
-    return property(own.__get__, lambda self, value: _end(self, own.__set__, (self, value), {}, 'commit', begins_next=False), own.__delete__, own.__doc__)
+
+    def change(self, value):
+        __traceback_hide__ = True
+        _end(self, own.__set__, (self, value), {}, 'commit', begins_next=False)
+    return property(own.__get__, change, own.__delete__, own.__doc__)
 
 
 class Connection(plain.Connection):
@@ -846,32 +868,41 @@ class Connection(plain.Connection):
     __slots__ = ('_but_why',)                                # its `_File`, or None
 
     def __init__(self, *args, **kwargs):
+        __traceback_hide__ = True
         super().__init__(*args, **kwargs)
         quietly(_opened, self, args, kwargs)
 
     def cursor(self, *args, **kwargs):
+        __traceback_hide__ = True
         return super().cursor(*args, **kwargs) if args or kwargs else super().cursor(Cursor)
 
     # The library makes a cursor for these three without asking a `cursor` of the app's class.
     def execute(self, *args, **kwargs):
+        __traceback_hide__ = True
         return plain.Connection.cursor(self, Cursor).execute(*args, **kwargs)
 
     def executemany(self, *args, **kwargs):
+        __traceback_hide__ = True
         return plain.Connection.cursor(self, Cursor).executemany(*args, **kwargs)
 
     def executescript(self, *args, **kwargs):
+        __traceback_hide__ = True
         return plain.Connection.cursor(self, Cursor).executescript(*args, **kwargs)
 
     def commit(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _end(self, super().commit, args, kwargs, 'commit')
 
     def rollback(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _end(self, super().rollback, args, kwargs, 'rollback')
 
     def __exit__(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _end(self, super().__exit__, args, kwargs, 'commit' if args and args[0] is None else 'rollback')
 
     def close(self, *args, **kwargs):
+        __traceback_hide__ = True
         session = _held(_session_at, self)
         if session is None:
             return super().close(*args, **kwargs)
@@ -886,6 +917,7 @@ class Connection(plain.Connection):
         return result
 
     def deserialize(self, *args, **kwargs):
+        __traceback_hide__ = True
         result = super().deserialize(*args, **kwargs)
         _session_at.__set__(self, None)                      # from now on it is a database in memory
         return result
@@ -900,6 +932,7 @@ _result_at, _session_at = vars(Cursor)['_but_why'], vars(Connection)['_but_why']
 
 @wraps(plain.connect)
 def connect(*args, **kwargs):
+    __traceback_hide__ = True
     if len(args) < 6:                                        # the sixth would be the app's own factory
         kwargs.setdefault('factory', Connection)
     return plain.connect(*args, **kwargs)
