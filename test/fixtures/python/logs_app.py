@@ -1,9 +1,10 @@
 """The same app on the server of each framework, for the lines that the server writes. SERVER: which one. WAY: how the app sets up its log."""
+import asyncio
 import logging
 import logging.config
 import os
 import sys
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SERVER, WAY, PORT = os.environ['SERVER'], os.environ.get('WAY', ''), int(os.environ['PORT'])
 OWN_FORM = '%(levelname)s|%(name)s|%(filename)s:%(lineno)d|%(funcName)s|%(message)s'
@@ -48,6 +49,22 @@ async def asgi(scope, receive, send):
     await send({'type': 'http.response.body', 'body': b'{}'})
 
 
+async def twice(uvicorn, config):
+    """One server after the other with the same settings, which say what makes the connections."""
+    made = []
+    for is_last in (False, True):
+        config.port = PORT if is_last else 0                 # the test asks the second one
+        server = uvicorn.Server(config)
+        serving = asyncio.ensure_future(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.01)
+        made.append(config.http_protocol_class)
+        server.should_exit = not is_last
+        if is_last:
+            print('made by', made[0].__module__, made[0].__qualname__, 'both times' if made[0] is made[1] else 'once', flush=True)
+        await serving
+
+
 def on_uvicorn():
     import uvicorn
 
@@ -63,6 +80,8 @@ def on_uvicorn():
     if WAY == 'late':
         return Late(uvicorn.Config(asgi, port=PORT, log_config=None)).run()
     set_up()
+    if WAY == 'again':
+        return asyncio.run(twice(uvicorn, uvicorn.Config(asgi, port=PORT, log_config=None)))
     uvicorn.run(asgi, port=PORT, log_config=None, root_path='/shop' if WAY == 'below' else '')
 
 
@@ -103,6 +122,19 @@ def on_werkzeug():
             self.send_response_only(code, message)
             self.send_header('Date', self.date_time_string())
 
+    class Borrowed(BaseHTTPRequestHandler):
+        """Of a server without Werkzeug: it has only taken two methods from there."""
+        parse_request, handle_one_request = WSGIRequestHandler.parse_request, WSGIRequestHandler.handle_one_request
+
+        def do_GET(self):
+            self.send_response(status_of(self.path))
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+        do_POST = do_GET
+
+    if WAY == 'borrowed':
+        return ThreadingHTTPServer(('127.0.0.1', PORT), Borrowed).serve_forever()
     if WAY == 'format':
         logging.basicConfig(format=OWN_FORM, level='INFO')
         logging.getLogger('werkzeug').addFilter(Seen())

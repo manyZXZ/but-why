@@ -70,7 +70,7 @@ const WAYS = [
   ['werkzeug', '', 'as `app.run` starts it'], ['werkzeug', 'debug', 'with its debugger, started again by its reloader'], ['werkzeug', 'format', 'in a form of the app, with a filter of the app'],
   ['werkzeug', 'own', 'with a handler of the app that writes its own lines'], ['werkzeug', 'around', 'with a handler of the app around the one of Werkzeug'],
   ['werkzeug', 'named', 'with a handler of the app that answers in steps of its own'],
-  ['uvicorn', 'late', 'before an app that switches off every logger there is'],
+  ['uvicorn', 'late', 'before an app that switches off every logger there is'], ['uvicorn', 'again', 'started twice with the same settings'],
   ['uvicorn', '', 'after an app that has switched off every logger there was'], ['uvicorn', 'below', 'below a path'], ['uvicorn', 'command', 'from its command', uvicorn()],
   ['uvicorn', 'config', 'with --log-config', uvicorn('--log-config', config)], ['uvicorn', 'reload', 'with --reload', uvicorn('--reload', '--reload-dir', 'test/fixtures/python')],
   ['django', '', 'with staticfiles'], ['django', 'nostatic', 'with --nostatic'], ['django', 'bare', 'without staticfiles'], ['django', 'format', 'in a form of the app, with a filter of the app'],
@@ -122,6 +122,13 @@ for (const [old, name, skip] of [[false, 'the newest Python', noPython], [true, 
     const { requests } = await linesOf(app);
     assert.deepEqual(requests.filter((line) => !/ \/__but-why\//.test(line)), [...ITS, ['GET', '/last']].map(([method, address]) =>
       `own line: ${method} ${address} HTTP/1.1 ${{ '/missing': 404, '/last': 404, '/fails': 500 }[address] ?? 200}`));
+  });
+
+  test('a server that has only borrowed a method of Werkzeug is none of the tool: each request has its answer and its line', async (t) => {
+    const [watched, plain] = await Promise.all([true, false].map((watch) => start('werkzeug', 'borrowed', { old, watch })));
+    t.after(() => Promise.all([watched.stop(), plain.stop()]));
+    for (const app of [watched, plain]) await ask(app, between);
+    assert.deepEqual(await linesOf(watched), await linesOf(plain));
   });
 
   test('once the tool is off, the app answers all requests, and each has its line', async (t) => {

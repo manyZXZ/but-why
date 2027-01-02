@@ -27,7 +27,12 @@ def uvicorn(module: ModuleType) -> None:
 
 
 def _filtered(make):
+    """What makes the protocol of a connection. An app can read its name in the settings, and start many servers with the same ones."""
+    if hasattr(make, 'puts_filter'):
+        return make
+
     @passed_over
+    @wraps(make, updated=())
     def made(*args, **more):
         protocol = make(*args, **more)
         with suppress(Exception):
@@ -35,6 +40,7 @@ def _filtered(make):
             if _is_of_app not in filters:
                 filters.insert(0, _is_of_app)                # a filter of the app must not see the line either
         return protocol
+    made.puts_filter = True
     return made
 
 
@@ -59,7 +65,7 @@ def handler(module: ModuleType) -> None:
         _speak(self)                                         # the connection goes on with another request
         is_good = parse(self)
         with suppress(Exception):
-            if is_good and is_own(self.path) and is_on() and 'log_request' not in vars(self):
+            if is_good and isinstance(self, kind) and is_own(self.path) and is_on() and 'log_request' not in vars(self):
                 self.log_request = _nothing
         return is_good
 
@@ -74,8 +80,11 @@ def handler(module: ModuleType) -> None:
 
 
 def _method(kind: type, name: str):
-    """The one that `kind` has itself, or else whichever comes next for the object: an app's class can have another one beside `kind`."""
-    return vars(kind).get(name) or passed_over(lambda self: getattr(super(kind, self), name)())
+    """The one that `kind` has itself, or else whichever comes next for the object: an app's class can have another one beside `kind`, or be of another
+    kind and have borrowed no more than this method."""
+    def following(self):
+        return getattr(super(kind, self), name)() if isinstance(self, kind) else getattr(super(kind, kind), name)(self)
+    return vars(kind).get(name) or passed_over(following)
 
 
 def _speak(connection) -> None:
