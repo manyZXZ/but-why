@@ -1,5 +1,6 @@
 """Watches an app that speaks WSGI (PEP 3333). What the server and the app say to each other stays as it is, but for the head and the script."""
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable
 from contextlib import suppress
@@ -54,7 +55,8 @@ def watch_wsgi(call: Callable) -> Callable:
             raise
         finally:
             leave(token)
-        if isinstance(file_wrapper, type) and isinstance(content, file_wrapper) and answer.status is not None and visit.tag is None:
+        is_file = isinstance(file_wrapper, type) and isinstance(content, file_wrapper)
+        if is_file and answer.status is not None and visit.tag is None and not answer.rest:
             return answer.file(content)
         return (_Counted if hasattr(content, '__len__') else _Content)(answer, content)
     return watched
@@ -117,6 +119,8 @@ class _Answer:
         self._start_response = start_response
         self._write: Callable | None = None
         self._has_begun = False                              # the app has given a part of its content: then a server takes no other head
+        self._added = 0                                      # bytes: so much longer is the answer by its head than the app has said, for the script
+        self.rest = b''                                      # what a page without the script gets at its end for that
 
     def start(self, status, headers, exc_info=None):
         """The `start_response` of the app. One that the server refuses is refused with the same error."""
@@ -126,15 +130,26 @@ class _Answer:
             self.let_go()                                    # so that it has the head, as without the tool
             return self._start_response(status, headers, *more)
         code = _code_of(status, headers)
-        before, visit.tag = visit.tag, None
-        changed = quietly(visit.head, code, headers) if code else None
+        before, visit.tag, self._added = (visit.tag, self._added), None, 0
+        changed = quietly(self._look_at_head, code, headers) if code else None
         try:
             self._write = self._start_response(status, headers if changed is None else changed, *more)
         except BaseException:
-            visit.tag = before
+            visit.tag, self._added = before
             raise
         self.status, self._line = code, status
         return self.write
+
+    def _look_at_head(self, status, headers):
+        """Says how long the page is with the script, if the app says how long it is without: some servers keep a connection only then, and for
+        each new one Django also connects to the database again."""
+        changed, tag = self.visit.head(status, headers), self.visit.tag
+        lengths = [value for name, value in headers if tag and name.lower() == 'content-length']
+        if len(lengths) == 1 and re.fullmatch(r'\d{1,18}', lengths[0], re.A):
+            length = int(lengths[0])
+            self._added = len(tag) if length else 0          # an empty page gets no script
+            changed.append(('content-length', str(length + self._added)))
+        return changed
 
     def write(self, chunk):
         __traceback_hide__ = True
@@ -155,17 +170,25 @@ class _Answer:
         self._has_begun = self._has_begun or chunk != b''
         piece = self.visit.body(chunk, last)
         if self.visit.instead is not None:
-            self._take_back(self.visit.instead)
+            if not self._take_back(self.visit.instead):
+                self.rest = _nothing(self._added, piece)
             self.visit.instead = None
+        if last and self.rest:
+            piece, self.rest = piece + self.rest, b''
         return piece
 
-    def _take_back(self, headers):
-        """The page takes no script: it gets the headers of the app. A server takes another head only with an error, as long as the first has not gone out."""
+    def _take_back(self, headers) -> bool:
+        """The page takes no script: it gets the headers of the app. A server takes another head only with an error, as long as the first has not gone out.
+
+        False: the first one stays. The server has sent it, or something in between takes no other. Uvicorn does not even say so, but it gives no `write`."""
+        if self._write is None:
+            return False
         error = ValueError('no script goes into this page')
         try:
             self._write = self._start_response(self._line, headers, (ValueError, error, None))
         except Exception:
-            pass                                             # something in between that takes no other: then the first one stays, which only lacks the length
+            return False
+        return True
 
     def file(self, content):
         """Without the script in it a file goes to the server as it is: it may have a faster way for one."""
@@ -186,6 +209,12 @@ class _Answer:
         except Exception:
             self.visit.closed(self.status)                   # it takes no other `close`, so nobody hears of the end
         return content
+
+
+def _nothing(length: int, page: bytes) -> bytes:
+    """So many bytes for the end of a page that show nothing: a comment that nobody ends. Its mark is in the encoding of the page."""
+    encoding = {b'\xff\xfe': 'utf-16-le', b'\xfe\xff': 'utf-16-be'}.get(page[:2], 'ascii')
+    return '<!--'.encode(encoding).ljust(length) if length else b''
 
 
 def _code_of(status, headers) -> int | None:

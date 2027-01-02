@@ -45,3 +45,7 @@ def fails(request):
 
 def log(request):
     return JsonResponse(noted.queries, safe=False)
+
+
+def connections(request):
+    return JsonResponse(len(noted.made), safe=False)

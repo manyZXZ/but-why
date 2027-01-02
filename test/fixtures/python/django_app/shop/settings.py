@@ -8,7 +8,7 @@ INSTALLED_APPS = ['django.contrib.staticfiles', 'noted', 'shop']
 STATIC_URL = 'static/'
 MIDDLEWARE = ['django.middleware.common.CommonMiddleware', 'noted.counts', 'django.middleware.http.ConditionalGetMiddleware']
 TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'APP_DIRS': True}]
-DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': os.environ['DATABASE']}}
+DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': os.environ['DATABASE'], 'CONN_MAX_AGE': int(os.environ.get('CONN_MAX_AGE', '0'))}}
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 USE_TZ = os.environ.get('USE_TZ', '1') == '1'
 TIME_ZONE = os.environ.get('ZONE', 'America/Chicago')        # the one of Django itself

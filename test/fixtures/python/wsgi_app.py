@@ -93,11 +93,25 @@ def wide(environ, start_response):
     page, sizes = PAGE.decode().encode('utf-16'), [int(size) for size in asked(environ, 'size')]
     write = start_response('200 OK', [HTML, ('Content-Length', str(len(page))), ('ETag', '"w1"')])
     pieces = [page[sum(sizes[:n]):sum(sizes[:n + 1])] for n in range(len(sizes))] + [page[sum(sizes):]]
+    if asked(environ, 'file'):
+        write(pieces[0])
+        return wrap_file(environ, io.BytesIO(b''.join(pieces[1:])))
     if asked(environ, 'write'):
         for piece in pieces:
             write(piece)
         return []
     return pieces if asked(environ, 'list') else iter(pieces)
+
+
+def said(environ, start_response):
+    """Says every `length` that is asked for, right or wrong. `how`: its pieces come as a `list`, or through `write`."""
+    how, pieces = asked(environ, 'how'), [part.encode() for part in asked(environ, 'part')]
+    write = start_response('200 OK', [HTML, *(('Content-Length', length) for length in asked(environ, 'length'))])
+    if 'write' in how:
+        for piece in pieces:
+            write(piece)
+        return []
+    return pieces if 'list' in how else iter(pieces)
 
 
 def a_file(*headers):
@@ -315,7 +329,7 @@ routes = {
     '/html-file': a_file(HTML, LENGTH), '/etag': etag, '/gzip': gzipped, '/policy': policy, '/headers': headers, '/raises': raises, '/raises-later': raises_later,
     '/raises-written': raises_written,
     '/not-a-list': not_a_list, '/not-text': not_text, '/no-bytes': no_bytes, '/nothing': nothing, '/told': Told, '/waits': waits, '/thread': in_thread,
-    '/slow': slow, '/generated': generated, '/unread': unread, '/warns': warns, '/wide': wide, '/closed': show_closed, '/inner': inner,
+    '/slow': slow, '/generated': generated, '/unread': unread, '/warns': warns, '/wide': wide, '/said': said, '/closed': show_closed, '/inner': inner,
 }
 
 app, other = Flask(__name__), Flask('other')
@@ -393,11 +407,13 @@ def fixed(server, how):
 def outside(server):
     """In front of the app, what the test says about the other side takes the place of what the server has found out."""
     def call(environ, start_response):
-        told = {name: environ.pop(f'HTTP_X_TEST_{name}', None) for name in ('CLIENT', 'PORT', 'SCHEME', 'SCRIPT', 'FIX', 'BROKEN', 'WARNS')}
+        told = {name: environ.pop(f'HTTP_X_TEST_{name}', None) for name in ('CLIENT', 'PORT', 'SCHEME', 'SCRIPT', 'FIX', 'BROKEN', 'WARNS', 'ONCE')}
         for name, key in (('CLIENT', 'REMOTE_ADDR'), ('PORT', 'SERVER_PORT'), ('SCHEME', 'wsgi.url_scheme'), ('SCRIPT', 'SCRIPT_NAME')):
             if told[name] is not None:
                 environ[key] = told[name]
         behind = fixed(server, told['FIX'])
+        if told['ONCE']:                                     # a middleware that knows nothing of the third argument, as many do
+            return behind(environ, lambda status, headers, exc_info=None: start_response(status, headers))
         if told['WARNS']:
             return behind(environ, warning(start_response))
         return broken(behind, environ, start_response) if told['BROKEN'] else behind(environ, start_response)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -685,7 +686,7 @@ for (const [old, name, skip] of versions) describe(`Django on ${name}`, { skip }
   test('a page gets its script, and its request is heard of once, although the development server has two processes', () => each(async (app, server) => {
     const page = await app.send('/page', { headers: PAGE }), bare = await plain[server].send('/page');
     assert.equal(page.html, bare.text.replace('<head>', '<head>[script]'), `${server} ${app.output.join('')}`);
-    assert.deepEqual([page.all('cache-control'), page.all('content-length'), page.all('etag')], [['no-store'], [], []]);
+    assert.deepEqual([page.all('cache-control'), page.all('content-length'), page.all('etag')], [['no-store'], server === 'runserver' ? [`${page.body.length}`] : [], []]);
     assert.equal((await event('response', page.id)).status, 200);
     assert.equal(events('request').filter(({ id }) => id === page.id).length, 1);
     assert.equal((await app.send('/__but-why/overlay.js')).status, 200);
@@ -719,6 +720,32 @@ for (const [old, name, skip] of versions) describe(`Django on ${name}`, { skip }
     for (const { text } of [wrong, bare]) assert.ok(text.includes('ZeroDivisionError') && !text.includes('asgi.py", line') && !text.includes('wsgi.py", line'), server);
     assert.ok(!wrong.text.replace(/<[^>]*>/g, '').includes('in watched'), server);
   }));
+
+  test('ten pages come over one connection, and need as many connections to the database as without the tool', async () => {
+    const ten = async (server, more) => {
+      const app = await begin(server, more), agent = new http.Agent({ keepAlive: true, maxSockets: 1 }), ports = new Set();
+      try {
+        for (let n = 0; n < 10; n++) {
+          const text = await new Promise((resolve, reject) => {
+            http.get(`${app.url}/page`, { agent, headers: { 'sec-fetch-dest': 'document' } }, (response) => {
+              ports.add(response.socket.localPort);
+              response.toArray().then((parts) => resolve(Buffer.concat(parts).toString()), reject);
+            }).on('error', reject);
+          });
+          assert.match(text.replace(TAG, '[script]'), more.watch === false ? /<head><title>.*<\/html>\s*$/ : /<head>\[script\]<title>.*<\/html>\s*$/, server);
+        }
+        return { connections: ports.size, database: JSON.parse((await app.send('/connections')).text) };
+      } finally {
+        agent.destroy();
+        await app.stop();
+      }
+    };
+    for (const server of servers) {
+      const CONN_MAX_AGE = '600', bare = await ten(server, { watch: false, env: { CONN_MAX_AGE } });
+      assert.equal(bare.connections, 1, server);
+      assert.deepEqual(await ten(server, { env: { ...recorder.env, CONN_MAX_AGE } }), bare, server);
+    }
+  });
 
   const isReason = ({ t, name: said, known }) => t === 'watching' && said === 'Django DEBUG' && !known;
 
