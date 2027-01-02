@@ -1571,6 +1571,31 @@ test('a run keeps the newest four zones', () => {
   });
 });
 
+test('two projects of Django in one run on MySQL: a length of time and a moment in either zone are found, and after a change the old one is stale until the page has the new one', async () => {
+  const history = new HistoryStore(), more = { db: 'shop', dialect: 'mysql' };
+  const columns = [['id', 'int4'], ['opens', 'time'], ['seen', 'timestamp']].map(([column, type], i) => ({ tableId: 1, schema: 'shop', table: 'shops', columnId: i + 1, column, type, modifier: -1, primaryKey: column === 'id' }));
+  const fields = columns.map(({ column, columnId }) => ({ name: column, codeName: column, tableId: 1, columnId }));
+  await history.add([{ t: 'catalog', db: 'shop', dialect: 'mysql', identity: 'shop:1', name: 'shop', searchPath: ['shop'], timeZone: 'UTC', columns }, request('r1', { at: 10 }),
+    sql('select id, opens, seen from shops', [], { ...more, at: 20, fields, rows: [[1, '08:30:00', '2027-07-15T03:00:00+00:00']] }), request('save', { at: 30, method: 'POST' }),
+    sql('update shops set opens = ?, seen = ? where id = ?', ['09:15:00', '2027-07-15 14:00:00', 1], { ...more, requestId: 'save', at: 40 })], 'run1');
+  for (const zone of ['Asia/Kolkata', 'America/New_York']) history.reported('run1', zone);
+  const stored = { opens: ['08:30:00', '09:15:00'], seen: ['2027-07-15 03:00:00.000', '2027-07-15 14:00:00.000'] };
+  const causes = async (text, column, held, isChanged = true) => {
+    const shown = { ...asShown(text), origin: 'server', single: false, held }, readNow = async () => ({ stored: stored[column][Number(isChanged)] });
+    const { source, diagnoses } = await answerPage({ store: history, readNow, root: () => null }, 'card', { requestIds: ['r1'], shown, label: null, page: '/', lang: 'en' });
+    assert.equal(source.read?.cell.column, column, text);
+    return diagnoses.map(({ kind, writer }) => `${kind} ${writer?.requestId}`);
+  };
+  // 03:00 UTC is 8:30 in Kolkata, and 11 in the evening before in New York. 14:00 UTC is 19:30 and 10:00.
+  const inKolkata = 'July 15, 2027, 8:30 a.m.', inNewYork = 'July 14, 2027, 11 p.m.', newInKolkata = 'July 15, 2027, 7:30 p.m.', newInNewYork = 'July 15, 2027, 10 a.m.';
+  for (const [text, column, fresh] of [['8:30:00', 'opens', ['9:15:00', '09:15:00']], [inKolkata, 'seen', [newInKolkata, newInNewYork]], [inNewYork, 'seen', [newInKolkata, newInNewYork]]]) {
+    assert.deepEqual(await causes(text, column, []), ['stale save'], text);
+    assert.deepEqual(await causes(text, column, [], false), [], `${text}, not changed`);
+    for (const held of fresh) assert.deepEqual(await causes(text, column, [held]), [], `${text}, the page holds ${held}`);
+    assert.deepEqual(await causes(text, column, ['10:45:00', 'July 15, 2027, 9:15 a.m.']), ['stale save'], `${text}, the page holds something else`);
+  }
+});
+
 test('a database that got another one under its name: who waited for the first catalog of the old one waits no more', async () => {
   const own = new HistoryStore();
   await own.add([write('1')], 'run1', 'process1');
