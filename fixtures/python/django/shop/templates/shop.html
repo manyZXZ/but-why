@@ -1,0 +1,25 @@
+{% extends "layout.html" %}{% block title %}Shop{% endblock %}{% block body %}
+  <h1>Shop</h1>
+  <button id="sort">Cheapest first</button>
+  <table><thead><tr><th>Product</th><th>Price</th><th>Stock</th><th></th></tr></thead><tbody id="products"></tbody></table>
+  {% csrf_token %}
+  <script>
+    const row = ({ id, name, price, stock }) => `<tr data-product="${id}"><td>${name}</td><td class="price">${price}</td><td class="stock">${stock}</td>
+  <td><button data-post="take">Take one</button> <button data-post="failing">Reserve</button></td></tr>`, body = document.getElementById('products');
+    let products = [];
+    const draw = () => { body.innerHTML = products.map(row).join(''); };
+    async function load() {
+      products = await (await fetch('/api/products')).json();
+      draw();
+    }
+    document.getElementById('sort').addEventListener('click', () => {
+      products.sort((a, b) => a.price - b.price);
+      draw();
+    });
+    body.addEventListener('click', async ({ target }) => {
+      if (!target.dataset.post) return;
+      await fetch('/api/' + target.dataset.post + '?id=' + target.closest('tr').dataset.product, { method: 'POST', headers: { 'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value } });
+      await load();
+    });
+    load();
+  </script>{% endblock %}
