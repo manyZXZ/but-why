@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { access, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
-import { mayAsk } from '../dist/shared/policy.js';
+import { hostAt, LOCAL } from '../dist/shared/page.js';
+import { mayAsk, mayReach, nonceFor } from '../dist/shared/policy.js';
+import { hasPageKey, tokenOf } from '../dist/shared/proof.js';
+import { texts } from '../dist/shared/text.js';
 import { startApp, stopTree, until, watchedEnv } from './support/app.mjs';
 import { cert, key } from './support/certificate.mjs';
 import { freePort } from './support/postgres.mjs';
@@ -890,4 +894,168 @@ test('the first error of the tool takes the script out of the page, and nobody h
   assert.deepEqual(result, { heard: ['click', 'gone'], native: [true, true, true], changed: true, text: { id: 'u1', coins: 20 }, after: null, requests: 1 });
   assert.deepEqual(said, []);
   await close();
+});
+
+// The examples that the Python code is held against too, see test/python-policy.test.mjs.
+const cases = JSON.parse(readFileSync(path.join(root, 'test/fixtures/page-cases.json'), 'utf8'));
+const pairsOf = (lines) => lines.map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]);
+
+const HTML = ['Content-Type', 'text/html'];
+// Takes what Node says about a connection from the request, and answers what the request tells it to.
+const MIRROR = `
+  const http = require('node:http');
+  const server = http.createServer((request, response) => {
+    const { head = [], parts = [] } = JSON.parse(Buffer.from(request.headers['x-test-answer'], 'base64'));
+    response.writeHead(200, head).flushHeaders();
+    const written = parts.slice(0, -1).map((part) => {
+      const { bytesWritten } = request.socket;
+      response.write(Buffer.from(part, 'latin1'));
+      return request.socket.bytesWritten > bytesWritten;
+    });
+    response.end(Buffer.from((parts.at(-1) ?? '').replace('WRITTEN', written), 'latin1'));
+  });
+  const { emit } = server;
+  server.emit = function (event, request, ...more) {
+    if (event === 'request') {
+      const { headers, socket } = request, client = headers['x-test-client'];
+      Object.defineProperty(socket, 'remoteAddress', { value: client || undefined });
+      if ('x-test-port' in headers) Object.defineProperty(socket, 'localPort', { value: Number(headers['x-test-port']) });
+      if (headers['x-test-scheme'] === 'https') Object.defineProperty(socket, 'encrypted', { value: true });
+    }
+    return emit.call(this, event, request, ...more);
+  };
+  server.listen(Number(process.env.PORT));`;
+
+/** An app under the tool. `send` writes a request byte by byte as it is given: with two headers of one name, or without `Host`, which only HTTP/1.0 may leave out. */
+async function startMirror(t) {
+  const mirror = await startApp([process.execPath, '-e', MIRROR], { env: { LC_ALL: 'en_US.UTF-8' } });
+  t.after(mirror.stop);
+  const send = ({ method = 'GET', path = '/', headers = [], client = '127.0.0.1', port, scheme = 'http' }, { head = HTML, parts: body = ['<head>'] } = {}) => new Promise((resolve, reject) => {
+    const answer = Buffer.from(JSON.stringify({ head, parts: body })).toString('base64');
+    const lines = [`${method} ${path} HTTP/1.0`, ...headers, `X-Test-Client: ${client}`, `X-Test-Scheme: ${scheme}`, `X-Test-Answer: ${answer}`, ...(port ? [`X-Test-Port: ${port}`] : [])];
+    const parts = [], socket = net.connect(Number(new URL(mirror.url).port), 'localhost', () => socket.write(Buffer.from(`${lines.join('\r\n')}\r\n\r\n`, 'latin1')));
+    socket.setTimeout(allowed(15_000), () => socket.destroy(new Error(`no answer: ${method} ${path} ${headers}`)));
+    socket.on('data', (part) => parts.push(part)).on('error', reject).on('end', () => {
+      const text = Buffer.concat(parts).toString('latin1'), end = text.indexOf('\r\n\r\n'), [first, ...rest] = text.slice(0, end).split('\r\n');
+      const given = Object.fromEntries(pairsOf(rest).map(([name, value]) => [name.toLowerCase(), value]));
+      const status = Number(first.split(' ')[1]);
+      // Without an id the tool has switched itself off, or Node has refused the request: both would pass for a no.
+      const id = given['x-but-why-request'];
+      if (status === 400 || (!id && !path.startsWith('/__but-why/'))) return reject(new Error(`${first}: ${method} ${path} ${headers}\n${mirror.output.join('')}`));
+      resolve({ status, headers: given, id, body: text.slice(end + 4) });
+    });
+  });
+  return { ...mirror, send };
+}
+
+/** Holds every example of a rule against what `says` finds out, and names all that differ. */
+async function hold(rule, says, list = cases[rule]) {
+  const wrong = [];
+  for (const one of list) {
+    const said = await says(one);
+    if (JSON.stringify(said) !== JSON.stringify(one.is)) wrong.push(`${rule} ${JSON.stringify(one)}: ${JSON.stringify(said)}`);
+  }
+  assert.deepEqual(wrong, []);
+}
+// The app never sets it: the tool does, for a page that gets the script.
+const hasScript = ({ headers }) => headers['cache-control'] === 'no-store';
+const saysTarget = ({ headers }) => headers.some((line) => line.startsWith('Sec-Fetch-Dest'));
+
+test('the examples of the rules: each rule has one for yes and one for no, and where Python differs it is stricter', () => {
+  const { about, hostAt, originOf, tokenOf, ...rules } = cases;    // these three say a name
+  for (const [rule, list] of Object.entries(rules)) {
+    const isNo = ({ is }) => is === false || is === null;
+    assert.deepEqual([list.some(isNo), list.every(isNo)], [true, false], rule);
+    // The other two are about the place of the script, and about a line in the terminal.
+    for (const one of list) if ('python' in one && !['placeIn', 'isOfOtherPage'].includes(rule)) assert.deepEqual([rule, one.is, one.python], ['isForeign', false, true]);
+  }
+});
+
+test('the examples of the rules that can be asked: names, policies and the key', async () => {
+  // As Node joins them.
+  const joined = (lines, name) => pairsOf(lines).flatMap(([one, value]) => (one.toLowerCase() === name ? [value] : [])).join(name === 'cookie' ? '; ' : ', ') || undefined;
+  const request = (lines) => ({ headers: { 'x-but-why-key': joined(lines, 'x-but-why-key'), cookie: joined(lines, 'cookie') } });
+  await hold('hostAt', ({ protocol, host }) => hostAt(protocol, host));
+  await hold('isLocalName', ({ name }) => LOCAL.test(name));
+  await hold('nonceFor', ({ policies, origin }) => nonceFor(policies, origin));
+  await hold('mayAsk', ({ policies, origin }) => mayAsk(policies, origin));
+  await hold('mayReach', ({ policies, address }) => mayReach(policies, address));
+  await hold('tokenOf', ({ key }) => tokenOf(key));
+  await hold('hasPageKey', ({ key, token = tokenOf(key), headers }) => hasPageKey(token, request(headers)));
+});
+
+test('the examples of the rules for a request, each sent to an app', async (t) => {
+  const { send, events } = await startMirror(t);
+  const script = (one) => send({ ...one, path: '/__but-why/overlay.js' });
+  await hold('isLocal', async (one) => (await script(one)).status === 200);
+  // Only the page of another website is told that it may read the id.
+  const isToldOfId = async (one) => 'access-control-expose-headers' in (await send(one)).headers;
+  await hold('isForeign', isToldOfId);
+  await hold('isOwnForm', async (one) => !(await isToldOfId(one)));
+  await hold('opensPage', async (one) => hasScript(await send({ ...one, headers: ['Host: localhost', ...one.headers] })), cases.opensPage.filter(saysTarget));
+  await hold('getsScript', async (one) => hasScript(await send(one)));
+  await hold('isOwn', async (one) => !(await send({ ...one, headers: ['Host: localhost'] })).id);
+  await hold('isApi', async (one) => (await send({ ...one, headers: ['Host: localhost'] })).body.includes('"No key"'));
+  await hold('mayEnter', async (one) => (await send(one)).status !== 403);
+  await hold('isAsset', async (one) => {
+    const { id } = await send(one);
+    return (await until(() => events.find((event) => event.t === 'request' && event.id === id), 'the request')).asset === true;
+  });
+  // The whole origin is in a policy. One of `http:` would let HTTPS through too.
+  await hold('originOf', async (one) => {
+    const opened = { ...one, headers: [...one.headers, 'Sec-Fetch-Dest: document'] };
+    const under = async (policy) => hasScript(await send(opened, { head: [...HTML, 'Content-Security-Policy', policy] }));
+    return await under(`default-src ${one.is}`) && await under('default-src https:') === one.is.startsWith('https:') ? one.is : 'another';
+  });
+});
+
+test('the examples of the rules for an answer, each given by an app', async (t) => {
+  const { send } = await startMirror(t);
+  const page = { headers: ['Host: localhost', 'Sec-Fetch-Dest: document'] };
+  await hold('isPage', async ({ headers }) => hasScript(await send(page, { head: pairsOf(headers).flat() })));
+  const placed = ({ body }) => [body.search(/<script src="\/__but-why/), body.replace(/<script src="\/__but-why.*?<\/script>/, '')];
+  await hold('placeIn', async ({ start, complete, rest = '' }) => {
+    if (complete) {
+      const [at, body] = placed(await send(page, { parts: [start] }));
+      return body === start ? at : body;
+    }
+    // The start goes on to the browser as soon as the place is clear.
+    const [at, body] = placed(await send(page, { parts: [start, `${rest}<!--WRITTEN-->`] }));
+    return body === `${start}${rest}<!--true-->` ? at : body === `${start}${rest}<!--false-->` ? null : body;
+  });
+  await hold('placeIn', async ({ start, rest }) => placed(await send(page, { parts: [start + rest] }))[0],
+    cases.placeIn.filter(({ then }) => then).map((one) => ({ ...one, is: one.then })));
+});
+
+test('the examples of the rules that only the terminal and the command hear of', async (t) => {
+  const mirror = await startMirror(t), lines = () => mirror.output.join('').split('\n').filter(Boolean);
+  const noFirst = (list) => [...list].sort((a, b) => Number(Boolean(a.is)) - Number(Boolean(b.is)));
+  const opened = (one) => mirror.send({ ...one, headers: [...one.headers, 'Accept: text/html'] });
+  for (const one of noFirst(cases.lineFor)) await opened(one);
+  const { otherName, otherAddress } = texts.en.tool, said = cases.lineFor.flatMap(({ is }) => (is ? [is] : []));
+  await until(() => lines().length >= said.length, 'the lines');
+  assert.deepEqual(lines(), said.map(({ other, name, own }) => `but-why: ${other ? otherName(name, own) : otherAddress(name)}`));
+
+  // Without `Sec-Fetch-Dest` no page gets the script. That one was opened is heard in the terminal, at a name that is not local.
+  const other = await startMirror(t), unsaid = noFirst(cases.opensPage.filter((one) => !saysTarget(one)));
+  for (const [i, one] of unsaid.entries()) await other.send({ ...one, headers: [`Host: shop-${i}.test`, ...one.headers] });
+  const named = () => [...other.output.join('').matchAll(/shop-\d+\.test/g)].map(([name]) => name), yes = unsaid.flatMap(({ is }, i) => (is ? [`shop-${i}.test`] : []));
+  await until(() => named().length >= yes.length, 'the lines');
+  assert.deepEqual(named(), yes);
+
+  // A process says it once.
+  const calls = ({ events }) => events.filter((event) => event.t === 'watching' && event.name === 'call').length;
+  const settled = async ({ send, events }) => {
+    const { id } = await send({});
+    await until(() => events.some((event) => event.t === 'response' && event.id === id), 'the last event');
+  };
+  for (const one of cases.isOfOtherPage.filter(({ is }) => !is)) await mirror.send(one);
+  await settled(mirror);
+  assert.equal(calls(mirror), 0);
+  for (const one of cases.isOfOtherPage.filter(({ is }) => is)) {
+    const own = await startMirror(t);
+    await own.send(one);
+    await settled(own);
+    assert.equal(calls(own), 1, JSON.stringify(one));
+  }
 });
