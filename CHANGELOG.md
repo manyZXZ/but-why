@@ -11,6 +11,7 @@ New: Python. An app with Django, Flask or FastAPI gets the same card as one on N
 - In Django the tool switches off with `DEBUG = False`. Flask and FastAPI have no such sign: never put the command in front of a production server.
 - [What does not work with Python](docs/limits.md#python), and what has not been tried, stands in the limits.
 - For apps on Node too: in a table whose key ignores upper and lower case, as is usual in MySQL, the card now names the write also when your app reads and writes the row in transactions. Before, it only said that the table had changed.
+- Also on Node, more secrets are hidden: in JSON that a query puts together or takes apart, in a `CASE`, and where JSON writes a letter as `\u015e`.
 
 ## 0.1.5 (2026-12-30)
 
