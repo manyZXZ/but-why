@@ -477,3 +477,23 @@ test('an attribute behind a brace is no text between two tags', async () => {
   assert.equal(await find({ 'orders.html': row }, '24', { label: 'Order' }), null);
   assert.equal((await find({ 'orders.html': '<p>{{ name }} has 24 items</p>\n' }, '24', { tag: 'p', text: 'Ann has 24 items' })).how, 'hand');
 });
+
+test('Python: what a secret name is given by `+=`, is compared with, or is set to by `setattr`', async () => {
+  const leaked = [];
+  for (const code of [`password += 'hunter2'`, `if password == "hunter2": pass`, `ok = os.environ['API_KEY'] != 'hunter2'`, `setattr(a, 'password', 'hunter2')`, `setattr(settings.mail, "api_key", b'hunter2')`, `if pin == 907352: pass`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    if (/hunter2|907352/.test(written)) leaked.push(written);
+  }
+  assert.deepEqual(leaked, []);
+  for (const code of [`if kind == 'password': pass`, `total += 'shown'`, `if token == '(': pass`, `if password == other: name = 'Ali'`, `setattr(a, 'name', 'shown')`, `if pin == 4: pass`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    assert.equal(written, `${code}; PRICE = "1499"`);
+  }
+});
+
+test('Python: a comparison of a dictionary key or of a word of a parser keeps its text', async () => {
+  for (const code of [`if key == "commonName": pass`, `if token == "with": pass`, `if self.key_derivation == "none": pass`, `if checker.hash_name == 'md5': pass`, `userpass += f":{password}"`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    assert.equal(written, `${code}; PRICE = "1499"`);
+  }
+});

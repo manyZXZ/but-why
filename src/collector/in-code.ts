@@ -120,6 +120,16 @@ const KEYWORD = /(\w+)[ \t]*=[ \t]*[rRbBuUfF]{0,2}$/, VALUE_KEYWORD = /^(?:\w*de
 const NUMBER_ARGUMENT = /[ \t\r\n]*,[ \t\r\n]*(?:(?:default|value|fallback)[ \t]*=[ \t]*)?(\d[\w.]{3,})/y;
 /** Behind a call: `or` and, right there, the text or number that stands in for a missing value. */
 const OR = /[ \t)]*\bor\b[ \t(]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{4}))/y;
+/** A name whose last word is the secret one: not `key_derivation` or `hash_name`, and a `key` only of a kind that is a secret. */
+function endsInSecret(name: string): boolean {
+  const words = name.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase(), last = words.slice(words.lastIndexOf('_') + 1);
+  return !EVERYDAY.test(words) && isSecretPath(words) && isSecretPath(last) && (!/^keys?$/.test(last) || SECRET_KEY_NAME.test(words));
+}
+/** A secret name that is given more by `+=`, compared, or set by `setattr`: the text or number right behind, of three letters or digits or more. */
+const GIVEN = [
+  /(?<![\p{L}\p{N}_])([\p{L}\p{N}_]{1,80})["']?\]?[ \t]*(?:\+=|==|!=)[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
+  /\bsetattr\([^()\n]{0,80},[ \t]*["']([\p{L}\p{N}_]{1,80})["'][ \t]*,[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
+];
 /** A key of one of these kinds is a secret; of others, as `cache_key` and `sort_key`, the word `key` says nothing. */
 const SECRET_KEY_NAME = /(?:^|_)(?:api|secret|private|access|encryption|signing|master|license|ssh|client|auth|session|service|stripe|aws|jwt|hmac|rsa|aes|fernet|webhook|decryption)_?keys?$/;
 const TAKES_A_SECRET = /^(?:set|check|make|generate|hash|verify|reset|change|update)(?:_|(?=[A-Z]))(.+)$/, WRAPS_A_SECRET = /^(?:Fernet|SecretStr|SecretBytes)$/;
@@ -235,6 +245,13 @@ function secretValues(code: string, secrets: [number, number][]): void {
     const number = secrets.length === before && NUMBER.exec(code);
     if (number) secrets.push([NUMBER.lastIndex - number[1]!.length, number[1]!.length]);
   };
+  /** The text or the number that begins here, and nothing of what follows it. */
+  const rightHere = (from: number, least = 0): void => {
+    NUMBER.lastIndex = A_TEXT_HERE.lastIndex = from;
+    const text = A_TEXT_HERE.exec(code), number = !text && NUMBER.exec(code);
+    const [at, length] = text ? insideOf(text[1]!, A_TEXT_HERE.lastIndex) : number ? [NUMBER.lastIndex - number[1]!.length, number[1]!.length] : [from, 0];
+    if (length >= least && (!least || !isFilledIn(code.slice(at, at + length)))) secrets.push([at, length]);
+  };
   // `AUTH = ('admin', …)` and `TOKENS = [...]`: only a list or a tuple of these names holds secrets, and only their texts.
   const isList = (name: string): boolean => /(?:^|_)auth$/i.test(name) || isSecretPath(pathWith(name, 'x'));
   const opensTexts = (from: number): boolean => { TEXTS.lastIndex = from; return TEXTS.test(code); };
@@ -273,19 +290,18 @@ function secretValues(code: string, secrets: [number, number][]): void {
     if (!reads) continue;
     all = keywords;
     OR.lastIndex = end ?? code.length;
-    if (!OR.test(code)) continue;
-    NUMBER.lastIndex = A_TEXT_HERE.lastIndex = OR.lastIndex;
-    const text = A_TEXT_HERE.exec(code), other = !text && NUMBER.exec(code);
-    if (text) secrets.push(insideOf(text[1]!, A_TEXT_HERE.lastIndex));
-    else if (other) secrets.push([NUMBER.lastIndex - other[1]!.length, other[1]!.length]);
+    if (OR.test(code)) rightHere(OR.lastIndex);
+  }
+  for (const pattern of GIVEN) {
+    // A bare `token` is mostly the word that a parser has read.
+    for (const { index, 0: all, 1: name } of code.matchAll(pattern)) if (name !== 'token' && endsInSecret(name!)) rightHere(index + all.length, 3);
   }
   for (const { index, 0: found, 1: name } of code.matchAll(CALL)) {
     if (!WRAPS_A_SECRET.test(name!)) {
       // `set_password` and `generate_password_hash`, not `set_password_error`: the secret word ends the name.
       const rest = TAKES_A_SECRET.exec(name!)?.[1]!.replace(/_?[hH]ash$/, '');
       // Both the whole of it and its last word have to be secret: `cache_key` is not, `password_error` does not end in one.
-      const words = rest?.replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase(), last = words?.slice(words.lastIndexOf('_') + 1);
-      if (!words || EVERYDAY.test(words) || !isSecretPath(words) || !isSecretPath(last!) || (/^keys?$/.test(last!) && !SECRET_KEY_NAME.test(words))) continue;
+      if (!rest || !endsInSecret(rest)) continue;
     }
     const from = index + found.length;
     NUMBER.lastIndex = from;
