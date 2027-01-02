@@ -1039,6 +1039,7 @@ class _Recorder:
         self.at, self.further = -1, 0
 
     def __call__(self, values):
+        __traceback_hide__ = True                            # as in wsgi.py: each step that an error can pass has it, and the error pages of Werkzeug and Django leave it out
         reading = self.reading
         if reading is not None and self.is_active:
             try:                                             # as `quietly`, which is too slow for every row
@@ -1092,6 +1093,7 @@ def _close_cursor(own):
 def _scroll(own):
     @wraps(own)
     def _scroll(self, *args, **kwargs):
+        __traceback_hide__ = True
         last = getattr(self, '_make_row', None)
         if type(last) is _Recorder:
             last.at = -1                                     # the next row is the first of a new call, also at the same place
@@ -1102,6 +1104,7 @@ def _scroll(own):
 def _make_row_maker(own):
     @wraps(own)
     def _make_row_maker(self):
+        __traceback_hide__ = True
         make = own(self)
         last = getattr(self, '_make_row', None)
         return quietly(last.again, make, self, default=make) if type(last) is _Recorder else make
@@ -1110,6 +1113,7 @@ def _make_row_maker(own):
 
 def _row_factory(own):
     def choose(self, row_factory):
+        __traceback_hide__ = True
         last = getattr(self, '_make_row', None)
         own.fset(self, row_factory)
         if type(last) is _Recorder and self._make_row is not last:
@@ -1153,6 +1157,7 @@ def _tags_of(results):
 def _execute(own):
     @wraps(own)
     def _execute_gen(self, query, params=None, **options):
+        __traceback_hide__ = True
         if not is_on() or self._conn._pipeline is not None:  # in a pipeline the answer comes at any later time
             return (yield from own(self, query, params, **options))
         quietly(_leave, self)
@@ -1185,6 +1190,7 @@ class _ManySets(Sets):
         call.opens = _psycopg.Pipeline.is_supported()        # then all sets go as one
 
     def __iter__(self):
+        __traceback_hide__ = True
         quietly(lambda: self._call.begin(len(self._call.line.owed)))                         # the `begin` of psycopg itself
         return super().__iter__()
 
@@ -1228,6 +1234,7 @@ def _begin_many(cursor, query, given):
 def _execute_many(own):
     @wraps(own)
     def executemany(self, query, params_seq, *, returning=False):
+        __traceback_hide__ = True
         many = quietly(_begin_many, self, query, params_seq)
         try:
             result = own(self, query, many.sets if many else params_seq, returning=returning)
@@ -1244,6 +1251,7 @@ def _execute_many(own):
 def _execute_many_async(own):
     @wraps(own)
     async def executemany(self, query, params_seq, *, returning=False):
+        __traceback_hide__ = True
         many = quietly(_begin_many, self, query, params_seq)
         try:
             result = await own(self, query, many.sets if many else params_seq, returning=returning)
@@ -1288,6 +1296,7 @@ def _is_edge(command):
 def _command(own):
     @wraps(own)
     def _exec_command(self, command, *args, **kwargs):
+        __traceback_hide__ = True
         if not is_on():
             return (yield from own(self, command, *args, **kwargs))
         if self._pipeline is not None:
@@ -1333,6 +1342,7 @@ def _came(pipeline, queued, results):
 def _process(own):
     @wraps(own)
     def _process_results(self, queued, results):
+        __traceback_hide__ = True
         command, call = quietly(_came, self, queued, results) or (None, None)
         try:
             result = own(self, queued, results)
@@ -1366,6 +1376,7 @@ def _forget(own, is_over=sys.is_finalizing):
 def _close(own):
     @wraps(own)
     def close(self):
+        __traceback_hide__ = True
         call = quietly(_call_of, self, True)
         try:
             return own(self)
@@ -1378,6 +1389,7 @@ def _close(own):
 def _close_async(own):
     @wraps(own)
     async def close(self):
+        __traceback_hide__ = True
         call = quietly(_call_of, self, True)
         try:
             return await own(self)

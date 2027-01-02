@@ -129,6 +129,7 @@ def _as_before(error, one, step, *args):
 
 
 def _missing(self, name):
+    __traceback_hide__ = True                                # as in wsgi.py: each step that an error can pass has it, and the error pages of Werkzeug and Django leave it out
     try:
         return object.__getattribute__(self, name)
     except AttributeError as error:
@@ -137,6 +138,7 @@ def _missing(self, name):
 
 
 def _set(self, name, value):
+    __traceback_hide__ = True
     try:
         object.__setattr__(self, name, value)
     except AttributeError as error:
@@ -168,6 +170,7 @@ def _with_our_connection(args, kwargs):
 def _connect(own):
     @wraps(own)
     def connect(*args, **kwargs):
+        __traceback_hide__ = True
         if is_on():
             args, kwargs = quietly(_with_our_connection, args, kwargs, default=(args, kwargs))
         return own(*args, **kwargs)
@@ -192,20 +195,25 @@ class _Connection(ext.connection):
             quietly(_dropped, self)
 
     def cursor(self, *args, **kwargs):
+        __traceback_hide__ = True
         if is_on():
             args, kwargs = quietly(_with_our_cursor, self, args, kwargs, default=(args, kwargs))
         return super().cursor(*args, **kwargs)
 
     def commit(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _end(self, super().commit, args, kwargs, 'commit')
 
     def rollback(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _end(self, super().rollback, args, kwargs, 'rollback')
 
     def reset(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _end(self, super().reset, args, kwargs, 'reset')
 
     def close(self, *args, **kwargs):
+        __traceback_hide__ = True
         call = quietly(_call_of, self, True)
         try:
             return super().close(*args, **kwargs)
@@ -218,27 +226,35 @@ class _Cursor(ext.cursor):
     __slots__ = ()                                           # the class derived from it has `_but_why`: what the app may still read
 
     def execute(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _execute(self, super().execute, args, kwargs, _Asked)
 
     def callproc(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _execute(self, super().callproc, args, kwargs, _Called)
 
     def executemany(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _execute(self, super().executemany, args, kwargs, _Many)
 
     def fetchone(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _fetch(self, super().fetchone, args, kwargs, lambda row: () if row is None else (row,))
 
     def fetchmany(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _fetch(self, super().fetchmany, args, kwargs, lambda rows: rows)
 
     def fetchall(self, *args, **kwargs):
+        __traceback_hide__ = True
         return _fetch(self, super().fetchall, args, kwargs, lambda rows: rows)
 
     def __next__(self):
+        __traceback_hide__ = True
         return _fetch(self, super().__next__, (), {}, lambda row: (row,))
 
     def close(self, *args, **kwargs):
+        __traceback_hide__ = True
         quietly(_leave, self)
         return super().close(*args, **kwargs)
 
@@ -246,6 +262,7 @@ class _Cursor(ext.cursor):
 def _unseen(name):
     """A method of the connection that ends its transaction, perhaps, in a way that nobody follows."""
     def method(self, *args, **kwargs):
+        __traceback_hide__ = True
         call = quietly(_call_of, self, True)
         try:
             return getattr(super(_Connection, self), name)(*args, **kwargs)
@@ -421,6 +438,7 @@ def _answered(asked, error):
 
 
 def _execute(cursor, own, args, kwargs, kind):
+    __traceback_hide__ = True
     if not is_on() or _connection_of(cursor) is None:        # a class of the app has not called the `__init__` of the library
         return own(*args, **kwargs)
     quietly(_leave, cursor)
@@ -528,6 +546,7 @@ def _took(cursor, last, rows):
 
 
 def _fetch(cursor, own, args, kwargs, rows_of):
+    __traceback_hide__ = True
     got = own(*args, **kwargs)
     last = _held(cursor)
     if last is not None:
@@ -538,6 +557,7 @@ def _fetch(cursor, own, args, kwargs, rows_of):
 # ---- The end of a transaction
 
 def _end(connection, own, args, kwargs, how):
+    __traceback_hide__ = True
     if how in ('commit', 'rollback') and _autocommit_of(connection) and _ready_of(connection) != ext.STATUS_BEGIN:
         return own(*args, **kwargs)                          # nothing is sent, so it ends nothing of another thread either
     call = quietly(_call_of, connection, True) if is_on() else None

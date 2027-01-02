@@ -320,6 +320,21 @@ for (const [version, old, skip] of versions) test(`the quick look at a text miss
   assert.ok(moving > 5_000 && changing > 3_000, `only ${moving} and ${changing} texts do`);
 });
 
+for (const driver of ['psycopg', 'psycopg2']) for (const [version, old, skip] of versions) test(`an error page shows no step of the tool around ${driver}, Python ${version}`, { skip }, async () => {
+  sets['postgres-django'] = { ...sets.postgres, django: '6.1.4' };                       // it needs Python 3.12
+  const options = { set: old ? 'postgres' : 'postgres-django', old, env: { DATABASE_URL: url, DRIVER: driver, PYTHONUTF8: '1' } };
+  const bare = await runPython('python/postgres_traces.py', options), watched = await runPython('python/postgres_traces.py', { ...options, watch: true });
+  const isOurs = ([file]) => /[\\/]_but_why[\\/]/.test(file);
+  const isOfSets = ([file]) => /[\\/]_but_why[\\/]statement\.py$/.test(file);         // shared with SQLite: its two steps, `__iter__` and `_each`, still show
+  assert.deepEqual(Object.keys(watched), Object.keys(bare));
+  assert.equal(Object.keys(bare).length, driver === 'psycopg' ? 12 : 19);
+  for (const [name, { page, python: all, error }] of Object.entries(watched)) {
+    assert.deepEqual([name, page.filter((step) => !isOfSets(step)), error], [name, bare[name].page, bare[name].error]);
+    assert.ok(all.some(isOurs), `${name}: the tool stands in between`);
+    assert.deepEqual(all.filter((step) => !isOurs(step)), bare[name].python, name);
+  }
+});
+
 for (const driver of ['psycopg', 'psycopg2']) test(`Django has converters of its own for ${driver}, and what they give back is told`, { skip: noPython }, async () => {
   const events = [];
   await postgres.sql(TABLES);
