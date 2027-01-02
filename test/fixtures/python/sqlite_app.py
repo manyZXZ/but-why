@@ -280,7 +280,6 @@ def scripts():
     con.executescript("begin; insert into notes (id) values (999); rollback")  # script that is for nothing
     con.executescript("create trigger another after delete on notes begin select 1; select 2; end; insert into notes (id) values (1000)")  # good script with a trigger
     failure(lambda: con.executescript("begin; insert into notes (id) values (1001); insert or rollback into notes (id) values (990); commit; insert into notes (id) values (1002)"))  # script that SQLite takes back
-    con.execute('drop trigger another')
     got = [id for id, in con.execute('select id from notes where id between 990 and 1009 order by id')]
     con.close()
     return got
