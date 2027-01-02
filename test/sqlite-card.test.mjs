@@ -110,6 +110,20 @@ for (const library of ['plain', 'drizzle']) describe(library, { concurrency: tru
   });
 });
 
+for (const [address, coins, causes] of [['/saw', 171, []], ['/tried', 51, [['lost-update', 50]]]]) {
+  test(`what a request reads in a transaction that it takes back is known to it: ${address}`, async (t) => {
+    const { send, click, card } = await start(t, 'plain'), slow = click(`POST ${address}`);
+    await send('GET /has-read');
+    await click('POST /other');
+    await new Promise((resolve) => setTimeout(resolve, 600));                // two writes at about the same time have no order for the tool
+    await send('POST /paid');
+    await slow;
+    const me = await send('GET /me'), { diagnoses, prompt } = await card(me, 'coins', [me.requestId]);
+    assert.equal(me.body.coins, coins);
+    assert.deepEqual(diagnoses.map(({ kind, readBefore }) => [kind, readBefore?.value]), causes, prompt);
+  });
+}
+
 test('Drizzle: a boolean and a date stand on the card as the page shows them', async (t) => {
   const { send, click, card, at } = await start(t, 'drizzle'), me = await send('GET /me');
   assert.deepEqual([me.body.vip, me.body.joined], [false, '2026-12-27T09:00:00.000Z']);

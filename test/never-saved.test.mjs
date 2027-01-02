@@ -263,3 +263,42 @@ test('a lost update is built on what the request has read, not on what it had wr
   assert.deepEqual(await lost(posted().write('page', 20, 'tx1').read('page', 20, 'tx1')), []);
   assert.deepEqual(await lost(posted().read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1')), [['lost-update', 50]]);
 });
+
+// A write that does not say which rows it took only may have changed the one that is read after it.
+const OTHERS = [['an insert whose key is not known', (steps) => steps.sql('page', INSERT, [7], { tx: 'tx1' })],
+  ['an update of other rows', (steps) => steps.sql('page', 'update users set coins = $1 where coins > $2', [0, 1000], { tx: 'tx1' })]];
+const ENDS = [['rolled back', (steps) => steps.end('rollback')], ['never told to end', (steps) => steps], ['rolled back to a savepoint', (steps) => steps.end('rollback-to', 'tx1', 'a').end('commit')]];
+const other = (steps, coins) => steps.request('other', 'POST').write('other', coins);
+
+for (const [what, write] of OTHERS) for (const [how, end] of ENDS) {
+  const lostOf = async (steps, coins) => (await ask(steps, coins, coins)).card.diagnoses.map(({ kind, readBefore }) => [kind, readBefore?.value]);
+
+  test(`what a request reads after ${what}, ${how}, tells it the value of another one: no lost update`, async () => {
+    const steps = write(other(posted().read('page', 50), 70).end('savepoint', 'tx1', 'a')).read('page', 70, 'tx1');
+    assert.deepEqual(await lostOf(end(steps).write('page', 71), 71), []);
+  });
+
+  test(`what a request reads after ${what}, ${how}, and then another one changes, is a lost update`, async () => {
+    const steps = end(write(posted().end('savepoint', 'tx1', 'a')).read('page', 50, 'tx1'));
+    assert.deepEqual(await lostOf(other(steps, 70).write('page', 51), 51), [['lost-update', 50]]);
+  });
+}
+
+test('a look that may show what was never saved names no value from before, neither its own nor an older one', async () => {
+  for (const [what, write] of OTHERS) {
+    const seen = () => write(saved().request('page', 'POST')).request('list').read('list', 60, 'tx1');
+    const beforeOf = async (steps) => (await ask(other(steps, 70).request('see').read('see', 70), 70, 70, 'see')).card.before?.value ?? null;
+    assert.equal(await beforeOf(seen()), null, what);
+    assert.equal(await beforeOf(seen().end('rollback')), null, what);
+    assert.equal(await beforeOf(seen().end('commit')), what.startsWith('an insert') ? 60 : null, `${what}, saved: now the update itself may have changed the record after the look`);
+    assert.equal(await beforeOf(seen().end('commit').request('later').read('later', 60)), 60, `${what}, and seen by another one`);
+  }
+});
+
+test('a new row that was never saved, read by two requests on its connection: that it is not there is no change', async () => {
+  const steps = app().request('post', 'POST').sql('post', INSERT, [20], { tx: 'tx1' }).request('list').read('list', 20, 'tx1').request('page').read('page', 20, 'tx1');
+  for (const state of [null, 'rollback']) {
+    const { card } = await ask(state ? steps.end(state) : steps, 20, 'gone');
+    assert.deepEqual([card.unseen, nowLines(card)], ['no', inBoth((t) => t.gone)], card.prompt);
+  }
+});

@@ -5,9 +5,10 @@ import type { History, Now } from './store.js';
 
 /**
  * A read of a cell that held this value at some moment between `since` and `read.at`, and after `from` unless its query took very long.
- * `isSure` false: or its own transaction had changed it, and nobody knows whether that stayed.
+ * `isSure` false: or its own transaction had changed it, and nobody knows whether that stayed. `mayBeOwn`: a write of that transaction that was not saved
+ * may have been about this row, or about others.
  */
-export interface Look { read: CellRead; since: number; from: number; isSure: boolean }
+export interface Look { read: CellRead; since: number; from: number; isSure: boolean; mayBeOwn?: boolean }
 /** `plus`: what was added to it since then, by writes that did not tell what came out. */
 interface Value { stored: string | null; value?: Scalar | undefined; plus?: number }
 /** What somebody saw in the cell. `isGone`: no row. */
@@ -94,8 +95,8 @@ export class Timeline {
     const others = this.looks.filter((look) => look.isSure && look.read !== read);
     if (!wasNeverSaved(this.store, read, this.writes, now)) return this.past(held, [...others, this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
     // The record never held the shown value, so that it holds another one is no change. If nobody has seen what it did hold, nobody knows of one.
-    const past = this.past(held, others), [last] = this.writes, left = last && isLater(last, read) ? valueOf(last) : undefined;
-    return { ...past, unseen: past.unseen === 'yes' && !others.length && !this.writes.length ? 'no' : past.unseen, neverSaved: !isSame(read, held) && !(left && isSame(left, held)) };
+    const known = others.filter(({ mayBeOwn }) => !mayBeOwn), past = this.past(held, known), [last] = this.writes, left = last && isLater(last, read) ? valueOf(last) : undefined;
+    return { ...past, unseen: past.unseen === 'yes' && !known.length && !this.writes.length ? 'no' : past.unseen, neverSaved: !isSame(read, held) && !(left && isSame(left, held)) };
   }
 
   /** `stock = stock - 1` does not tell what it left. If that can be worked out, and somebody has seen it, it stands in the write. */
@@ -307,7 +308,9 @@ export class Timeline {
     // It left something else than this value. So something is missing, and nobody knows whether that came before it or after it.
     if (!look && !writer && known?.stored === undefined && known?.how === 'computed') return null;
     if (known && (!look || (value && isSame(value, look.read)))) return known;
-    return !look || this.store.forgotWrites || this.store.unreadFor?.(look.read.cell.db) || isSame(look.read, shown) ? null : look.read;
+    // One that may show what was never saved names no value, unless somebody else has seen the same. An older one is none either: this may have come after it.
+    const sure = look?.mayBeOwn ? lastOf(looks, (one) => !one.mayBeOwn && isSame(one.read, look.read)) : look;
+    return !sure || this.store.forgotWrites || this.store.unreadFor?.(sure.read.cell.db) || isSame(sure.read, shown) ? null : sure.read;
   }
 
   /** `last`: the newest write that is known from before the value. `other`: the last look at another value. */

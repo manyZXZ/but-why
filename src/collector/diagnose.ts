@@ -137,8 +137,10 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: 
     || (!confirmed && (origin === null || isDigit || isEmpty || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
 }
 
-/** Whether the database has held what this read shows: its transaction had not written or inserted that itself, or it was saved. */
+/** Whether the database has surely held what this read shows: nothing that its transaction had done before, and that was not saved, can have made it. */
 export const hasStayed = (store: History, read: CellRead): boolean => (store.writtenBefore?.(read) ?? store.insertedBefore?.(read) ?? 'saved') === 'saved';
+/** Whether it surely shows what its own transaction had written and not saved. Between the two: an `update ... where` or an insert may have been about other rows. */
+export const isOwnUnsaved = (store: History, read: CellRead): boolean => (store.namedBefore?.(read) ?? 'saved') !== 'saved';
 
 /**
  * The transaction that read the value had written the cell itself, and that was not saved: then nothing has happened to the record since.
@@ -240,18 +242,18 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
   if (!overwritten || (isOutside && (!read.cell.dialect || isSeenOutside)) || holds(overwritten.stored, read.stored)) return null;
   if (own.some(({ how }) => how === 'computed')) return null;                        // built on the other value by the database itself
 
-  // What the winner's request got to know about the cell. A value that it chose itself tells it nothing, also where it has read that again and it was never saved.
-  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads(store.together(id)))(read.cell).filter((one) => hasStayed(store, one)));
+  // What the winner's request got to know about the cell. A value that it chose itself tells it nothing.
+  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads(store.together(id)))(read.cell));
   const chosen = new Set(writes.filter((write) => isWinners(write) && write.how === 'literal').map(({ ranAt }) => ranAt));
   const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
-  const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
+  const wasThere = (one: CellRead): boolean => !isOwnUnsaved(store, one), readBefore = newestOf(known.filter((one) => !one.fromWrite && wasThere(one)));
   if (!readBefore || known.some(({ at, stored }) => at >= overwritten.at || holds(overwritten.stored, stored))) return null;
 
   if (overwritten.stored === undefined) {
     if (overwritten.how !== 'computed') return null;
     // Close to each other their order says little: a locked read waits for the other COMMIT, but its answer may be recorded first. The value tells whether it saw the other write.
     const others = known.filter(({ stored }) => stored !== readBefore.stored);
-    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one) && hasStayed(store, one)), ...others, ...readsOf(overwritten.requestId)]);
+    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one)), ...others, ...readsOf(overwritten.requestId)].filter(wasThere));
     if (overwritten.ranAt < readBefore.at + LATE && (before === undefined ? overwritten.ranAt <= readBefore.at : before !== readBefore.stored)) return null;
   }
   const wroteItBack = holds(winner.stored, readBefore.stored);

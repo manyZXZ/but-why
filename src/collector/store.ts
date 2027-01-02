@@ -6,7 +6,7 @@ import { HIDDEN } from '../shared/sentences.js';
 import { isSecretPath, isZone, namesOfParams, roundedFrom, Secrets, sentByPython, UNKNOWN, ValueIndex, wasIn } from '../shared/value.js';
 import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { isName, isValueColumn, OF_KEYS } from './card.js';
-import { hasStayed } from './diagnose.js';
+import { hasStayed, isOwnUnsaved } from './diagnose.js';
 import { rememberSecrets, safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
@@ -120,6 +120,7 @@ export interface History {
   looks(cell: Cell): Look[];                                 // every read of this cell that is kept, oldest first, without what writes gave back
   writtenBefore?(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined;      // what became of what its transaction had written to the cell before this read
   insertedBefore?(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined;     // the same of a row that it may have inserted, where nobody knows the key
+  namedBefore?(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined;        // as `writtenBefore`, only of writes that named the row: another one may have changed other rows
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
@@ -296,6 +297,7 @@ export class HistoryStore implements History {
   private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
   private readonly afterOwn = new WeakMap<CellRead, Own>();   // reads of a cell that their transaction had written before
+  private readonly afterNamed = new WeakMap<CellRead, Own>();   // of those the ones whose row such a write had named
   private readonly afterInsert = new WeakMap<CellRead, Own>();   // reads of a row that may be one that their transaction had inserted before
   private readonly late: { view: View; rows: number }[] = [];  // of ended transactions that still hold what they have written. rows: as many as were counted
   private lateRows = 0;
@@ -454,7 +456,8 @@ export class HistoryStore implements History {
         const isOld = owner.request !== null && view !== undefined && view.began < timeOf(owner), answer = answers.get(line) ?? -Infinity;
         const since = isOld ? view.began : owner.request ? Math.max(timeOf(owner), tx === null && answer <= read.at ? answer : -Infinity) : tx === null ? read.at - SLOW : -Infinity;
         answers.set(line, Math.max(answer, read.at));
-        looks.push({ read, since, from: owner.request && !isOld ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx) && hasStayed(this, read)) });
+        looks.push({ read, since, from: owner.request && !isOld ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx) && !isOwnUnsaved(this, read)),
+          mayBeOwn: !hasStayed(this, read) });
       }
     }
     return looks.sort((a, b) => a.read.at - b.read.at);
@@ -879,6 +882,11 @@ export class HistoryStore implements History {
     return own && (own.end ?? 'open');
   }
 
+  namedBefore(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined {
+    const own = this.afterNamed.get(read);
+    return own && (own.end ?? 'open');
+  }
+
   insertedBefore(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined {
     const own = this.afterInsert.get(read);
     return own && (own.end ?? 'open');
@@ -920,7 +928,8 @@ export class HistoryStore implements History {
     }
     const { id, added } = this.lastTable, ofRow = own.get(row), ofTable = own.get(id), ofAdded = own.get(added);
     if (!ofRow && !ofTable && !ofAdded) return;
-    const cell = newestSeen(newestSeen(newestSeen(newestSeen(undefined, ofRow?.get(column), ranAt), ofRow?.get('*'), ranAt), ofTable?.get(column), ranAt), ofTable?.get('*'), ranAt);
+    const named = newestSeen(newestSeen(undefined, ofRow?.get(column), ranAt), ofRow?.get('*'), ranAt), cell = newestSeen(newestSeen(named, ofTable?.get(column), ranAt), ofTable?.get('*'), ranAt);
+    if (named) this.afterNamed.set(read, named);
     if (cell) {
       this.afterOwn.set(read, cell);
       return;

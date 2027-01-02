@@ -37,16 +37,31 @@ const withDrizzle = {
 };
 const use = LIBRARY === 'drizzle' ? withDrizzle : plain;
 
+/** Tries a change of the others, takes it back, and gives what it has read of Ada meanwhile. */
+function tryOthers() {
+  client.exec('begin');
+  client.prepare('update users set coins = ? where vip = ?').run(0, 1);
+  const { coins } = plain.me();
+  client.exec('rollback');
+  return coins;
+}
+
 const read = Promise.withResolvers(), paid = Promise.withResolvers();
+/** What happens between reading and writing: the others get their turn. */
+const pause = () => { read.resolve(); return paid.promise; };
 const routes = {
   'GET /me': () => use.me(),
   'POST /daily': async () => { await use.add(100); },
   'POST /buy': async () => {
     const coins = await use.coins();
-    read.resolve();
-    await paid.promise;
+    await pause();
     await use.set(coins - 30);
   },
+  // It has seen what somebody else wrote, in a transaction that was taken back.
+  'POST /saw': async () => { plain.coins(); await pause(); plain.set(tryOthers() + 1); },
+  // It has read only in such a transaction, and what somebody else wrote then is lost.
+  'POST /tried': async () => { const coins = tryOthers(); await pause(); plain.set(coins + 1); },
+  'POST /other': () => plain.set(170),
   'GET /has-read': () => read.promise,
   'POST /paid': () => paid.resolve(),
   'POST /nobody': () => use.setNobody(),
