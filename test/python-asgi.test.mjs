@@ -757,12 +757,14 @@ for (const [old, name, skip] of versions) describe(`Django on ${name}`, { skip }
   test('whatever the settings are: the zone is the one that Django names, or none, and nothing changes for the app', async () => {
     writeFileSync(path.join(home, 'wrong_settings.py'), "DEBUG = USE_TZ = True\nTIME_ZONE = 'Europe/Istanbul'\nraise RuntimeError('a mistake in the settings')\n");
     writeFileSync(path.join(home, 'own_settings.py'), "from django.conf import settings\nsettings.LANGUAGE_CODE\nDEBUG = USE_TZ = True\nTIME_ZONE = 'Europe/Istanbul'\nMIDDLEWARE = []\n");
-    for (const [CASE, zone] of [['a zone', 'Europe/Istanbul'], ['another one later', 'Asia/Tokyo'], ['nothing said', 'America/Chicago'], ['without zones'], ['no such names'], ['no text'], ['None'],
+    for (const [CASE, zone] of [['a zone', 'Europe/Istanbul'], ['another one later', 'Asia/Tokyo'], ['one worked out late', 'Europe/Istanbul'], ['nothing said', 'America/Chicago'], ['without zones'], ['no such names'], ['no text'], ['None'],
       ['an empty text'], ['broken'], ['a wrong file'], ['a file that reads itself', 'Europe/Istanbul']]) {
       const events = [], IS_ON = path.join(home, `is-on-${old}`), env = { CASE, IS_ON, PYTHONPATH: home, NODE_ENV: '', PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' };
       const [out, bare] = await Promise.all([true, false].map((watch) => runPython('python/django_app/zones.py', { set: old ? 'django-old' : 'django', old, watch, env, events })));
       assert.deepEqual(out, bare, CASE);
-      if (zone) assert.equal(bare.zone, zone, 'Django itself');
+      // With a text that is worked out late Django makes its handler, but it cannot show a time.
+      if (CASE === 'one worked out late') assert.match(bare.error[1], /^expected str/);
+      else if (zone) assert.equal(bare.zone, zone, 'Django itself');
       assert.deepEqual(ofDjango(events), CASE === 'a wrong file' ? [] : [zone ? { ...DJANGO, zone } : DJANGO], CASE);
       assert.equal(readFileSync(IS_ON, 'utf8').trim(), 'on', CASE);
     }

@@ -6,6 +6,7 @@ from datetime import timedelta, timezone
 
 from django.conf import global_settings, settings
 from django.core.handlers.wsgi import WSGIHandler
+from django.utils.functional import SimpleLazyObject
 
 case, out = os.environ['CASE'], {}
 
@@ -26,6 +27,7 @@ class Broken(Others):
 SHAPES = {
     'a zone': {'USE_TZ': True, 'TIME_ZONE': 'Europe/Istanbul'},
     'another one later': {'USE_TZ': True, 'TIME_ZONE': 'Europe/Istanbul'},
+    'one worked out late': {'USE_TZ': True, 'TIME_ZONE': SimpleLazyObject(lambda: 'Europe/Istanbul')},
     'without zones': {'USE_TZ': False, 'TIME_ZONE': 'Europe/Istanbul'},
     'nothing said': {},
     'no text': {'USE_TZ': True, 'TIME_ZONE': timezone(timedelta(hours=3))},

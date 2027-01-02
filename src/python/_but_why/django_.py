@@ -83,7 +83,7 @@ def _zone_of(found) -> dict[str, str]:
     """In which zone Django shows times, if it does so at all. What is wrong with these two settings is between the app and Django."""
     with suppress(Exception):
         if found.USE_TZ and isinstance(zone := found.TIME_ZONE, str) and zone:
-            return {'zone': zone}
+            return {'zone': str(zone)}                       # a lazy one passes for a text, but it cannot be sent
     return {}
 
 
