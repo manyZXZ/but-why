@@ -42,7 +42,7 @@ export class RemoteDatabases {
   private readonly databases = new Map<string, Remote>();
 
   /**
-   * `isAwaited`: whether events wait for the catalog of this name.
+   * `isKept`: whether the history still has this name.
    * `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something, null if it has never opened its way for
    * questions. `wait`: ms after the first catalog that could not be read. `forget`: another database has this name from now on. `tell`: says to the command of a run why a catalog of it could not be read.
    */
@@ -50,17 +50,17 @@ export class RemoteDatabases {
     private readonly isThere: (process: string, late?: number) => boolean | null = () => true, private readonly wait = 5_000,
     private readonly forget: (run: string, db: string) => void = () => {},
     private readonly tell: (run: string, name: string) => void = () => {},
-    private readonly isAwaited: (run: string, db: string) => boolean = () => false) {}
+    private readonly isKept: (run: string, db: string) => boolean = () => false) {}
 
   /** Asks for the catalog, again after every change of the tables, and until it has one. Nobody waits for it here: the events that came with this one must go on. */
   told(event: DatabaseEvent, run: string, from: string): void {
     const id = idOf(run, event.db);
     let database = this.databases.get(id);
     if (!database) {
-      // As the store does it: of a name that only the store still has, nobody would notice that its file was replaced.
-      // What a command wrote before it ended still waits: its catalog may be read through a process that comes later.
+      // Not before the history does: of a name that only it still has, nobody would notice that its file was replaced. It keeps a name also
+      // while what a command wrote waits: the catalog may be read through a process that comes later.
       for (const [other, its] of this.databases) {
-        if (![...its.processes.keys()].some((process) => this.isThere(process) ?? true) && !this.isAwaited(its.run, its.event.db)) this.databases.delete(other);
+        if (![...its.processes.keys()].some((process) => this.isThere(process) ?? true) && !this.isKept(its.run, its.event.db)) this.databases.delete(other);
       }
       const send: Send = (sql, params, keep) => this.rows(database!, { do: 'ask', db: database!.event.db, sql, params, keep });
       this.databases.set(id, database = { run, event, from, file: null, processes: new Map(), send, questions: null, reading: null, next: null, wait: null, again: undefined });

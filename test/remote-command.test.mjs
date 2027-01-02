@@ -254,3 +254,31 @@ test('a process that is heard late is still asked, though nothing more is said',
   await app.listen();
   await until(async () => (await cardOf(collector)).read, 'the card to have its source');
 });
+
+test('the collector forgets a name only when the history does: a replaced file is noticed, and the old writes are not told for the new one', async (t) => {
+  const collector = await start(t), { file, own } = database(t), next = database(t), other = database(t), db = `python ${file}`, real = Date.now;
+  own.close();
+  next.own.close();
+  let skew = 0;
+  t.mock.method(Date, 'now', () => real() + skew);
+  const first = await server(t, collector, file);
+  await first.tell({ t: 'request', id: 'w', method: 'POST', path: '/buy', at: Date.now() }, query(db, 'update products set stock = ? where id = ?', [142, 7], 'w', 31),
+    { t: 'response', id: 'w', status: 200, at: Date.now() });
+  await until(async () => (await cardOf(collector)).read, 'the catalog of the server');
+  first.leave();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  skew = 20_000;                                             // longer than `LATE` in server.ts
+  const only = startRemote(t, collector, {}, { run: first.run });
+  await only.tell(told(other.file));                         // tells of a database and says nothing else: the history does not sweep for that
+  only.leave();
+  await rename(file, `${file}.old`);
+  await rename(next.file, file);
+  const second = startRemote(t, collector, { [db]: sqliteAt(file) }, { run: first.run });
+  await second.listen();
+  await second.tell(told(file), ...show(db, 'r2'));
+  const card = await until(async () => {
+    const it = await cardOf(collector, 'r2');
+    return it.read && it;
+  }, 'the source of the new page');
+  assert.deepEqual(written(card), []);
+});

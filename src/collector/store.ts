@@ -497,6 +497,11 @@ export class HistoryStore implements History {
     return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
   }
 
+  /** Whether this name of a database is still here. Who asks the processes may not forget it before. */
+  holds(run: string, db: string): boolean {
+    return this.databases.has(JSON.stringify([run, db]));
+  }
+
   /** Whether events wait for the catalog of this name, which the collector can still get through another process. */
   isAwaited(run: string, db: string): boolean {
     return this.isRemote(run, db) && this.waiting.some((item) => item.owner !== null && item.database.run === run && item.database.db === db);

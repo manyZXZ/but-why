@@ -66,7 +66,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
   };
   const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost),
     (process, late = LATE) => (opened.has(process) ? store.isThere(process, late) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost),
-    (run, name) => hear(run, name, false), (run, db) => store.isAwaited(run, db));
+    (run, name) => hear(run, name, false), (run, db) => store.holds(run, db));
   store.isRemote = (run, db) => remote.has(run, db);
   store.mayBe = (run, db, identity) => remote.mayBe(run, db, identity);
   store.askCatalog = (run, db) => (isInPage(db) ? null : remote.has(run, db) ? remote.catalog(run, db) : ask(run, { do: 'catalog', db }));
