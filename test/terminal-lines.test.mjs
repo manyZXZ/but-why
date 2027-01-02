@@ -333,3 +333,14 @@ test('the real collector tells the command of that run and no other, and knows i
   assert.deepEqual(heard.two.filter((name) => name.startsWith('noReader')), []);
   assert.equal(collector.isPython('C:/işler/shop app'), true);
 });
+
+test('a driver that is heard after the reason of a switch-off waits for a framework and is named with it', (t) => {
+  for (const why of ['Django DEBUG (no)', 'gevent (no)']) {
+    const off = pythonTerminal(t, {}, why, 'sqlite3 3.55.0', 'library', 5);
+    assert.deepEqual(off.filter((line) => line.startsWith('watching')), [], why);
+    // The collector passes each name on once per command.
+    for (const before of [[why, 'sqlite3 3.55.0'], ['sqlite3 3.55.0', why]]) {
+      assert.equal(pythonTerminal(t, {}, ...before, 2, 'Django 6.1.4', 2).at(-1), 'watching: Django 6.1.4, sqlite3 3.55.0', before.join());
+    }
+  }
+});

@@ -49,6 +49,7 @@ export class Lines {
   private fresh: Watching[] = [];                            // loaded a moment ago, the line about them is still to come
   private explained = false;                                 // a line has said why the tool may not see what the app reads
   private isPython = false;                                  // the project is one of Python
+  private held: Watching[] | null = null;                    // a process of Python has switched off: drivers of Python that wait for a framework
 
   private readonly tool: (typeof texts)['en']['tool'];      // in the language of `text`
 
@@ -131,11 +132,14 @@ export class Lines {
   }
 
   /**
-   * A process of Python watches nothing: what it had loaded before it knew, as `runserver` of Django opens the database first, is not said to be watched. A new start
-   * can say it after all, and what a process of Node beside it has loaded stays.
+   * A process of Python watches nothing: what it had loaded before it knew, as `runserver` of Django opens the database first, is not said to be watched, and neither
+   * is a driver that is heard after this line. The collector passes each name on once, so they are kept, and named with the framework of a process that does watch.
+   * What a process of Node beside it has loaded stays.
    */
   private switchedOff(line: string): void {
-    for (const { name } of this.fresh) if (OF_PYTHON.test(name)) this.named.delete(name);
+    const ofPython = this.fresh.filter(({ name }) => OF_PYTHON.test(name));
+    for (const { name } of ofPython) this.named.delete(name);
+    this.held = [...this.held ?? [], ...ofPython];
     this.fresh = this.fresh.filter(({ name }) => !OF_PYTHON.test(name));
     this.explain(line);
   }
@@ -149,6 +153,13 @@ export class Lines {
 
   private gather(loaded: Watching): void {
     if (this.named.has(loaded.name)) return;
+    if (this.held && OF_PYTHON.test(loaded.name)) {
+      if (!FRAMEWORKS.some((framework) => isOf(loaded.name, framework))) return void this.held.push(loaded);
+      const held = this.held;
+      this.held = null;
+      for (const one of [loaded, ...held]) this.gather(one);
+      return;
+    }
     this.named.add(loaded.name);
     if (this.fresh.push(loaded) > 1) return;
     this.later(() => {
