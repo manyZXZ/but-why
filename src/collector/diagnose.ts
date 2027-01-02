@@ -132,7 +132,7 @@ function ranAgain({ store, requests }: Page, { origin }: Shown, read: CellRead, 
 /** Whether it is open that the text shows this cell at all. Then nothing that happened to the cell is a cause: the text may stand in the code, or show something else with the same value. A strong match can only have one of the last doubts. */
 function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: Found): boolean {
   const { text, evidence, origin, literal, rival } = shown, isDigit = isNumber(read.value) && text.match(/\p{Nd}/gu)?.length === 1;
-  const isEmpty = text.trim() === '0:00:00' && read.value !== '0:00:00';             // every empty length of time in Python, and a TIME of midnight
+  const isEmpty = kind !== 'strong' && text.trim() === '0:00:00' && read.value !== '0:00:00';         // every empty length of time in Python, and a TIME of midnight
   return literal || rival || (!inRow && isNumber(read.value) && evidence.length > 0 && evidence.every(({ row }) => row === 'loose'))
     || (!confirmed && (origin === null || isDigit || isEmpty || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
 }
@@ -169,8 +169,8 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   // A text that shows the read value only rounded, as of a decimal column, shows a newer one rounded too.
   const zones = [undefined, ...(store.zonesOf?.(read.requestId!) ?? [])];               // undefined: the clock of this computer
   const isRounded = store.isOfPython?.(read.requestId!) === true && !sameValue(shown.text, read.value, shown.locales) && roundsTo(shown.text, read.value, shown.locales);
-  // So does one that shows a time as Python prints it.
-  const isLength = store.isOfPython?.(read.requestId!) === true && sameValue(shown.text, lengthText(read.value), shown.locales);
+  // So does one that shows a time as Python prints it, also if the app has written it as such a text. The database keeps it with the zero, and another text as it is.
+  const isLength = store.isOfPython?.(read.requestId!) === true && lengthText(read.stored) !== null && [read.value, lengthText(read.value)].some((value) => sameValue(shown.text, value, shown.locales));
   const shows = (text: string, stored: string | null): boolean => zones.some((zone) => sameValue(text, seen(stored), shown.locales, zone)) || (isLength && sameValue(text, lengthText(stored), shown.locales));
   const isShown = (stored: string | null): boolean => stored === read.stored || shows(shown.text, stored)
     || (isRounded && stored !== null && roundsTo(shown.text, Number(stored), shown.locales));

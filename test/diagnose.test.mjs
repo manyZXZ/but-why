@@ -189,11 +189,23 @@ test('a time that Python prints in its own way: an old one is stale, unless the 
   }
 });
 
-test('an empty length of time is printed like every time of midnight: without an object that confirms the row nothing that happened to it is a cause', () => {
+test('a time that the app has written as text, as Python prints it, is one too: the database keeps it with the zero', () => {
   const opens = cellOf('shops', { id: '1' }, 'opens');
-  for (const [value, text, confirmed, wanted] of [['00:00:00', '0:00:00', false, 'none'], ['00:00:00', '0:00:00', true, 'stale'], ['08:30:00', '8:30:00', false, 'stale'], ['0:00:00', '0:00:00', false, 'stale']]) {
+  for (const [value, stored, next, held, wanted] of [['6:30:00', '06:30:00', '07:30:00', ['7:30:00'], 'none'], ['6:30:00', '06:30:00', '07:30:00', [], 'stale'],
+    ['4:30:00.000400', '04:30:00', '07:30:00.000500', ['7:30:00.000500'], 'none'], ['4:30:00.000400', '04:30:00', '07:30:00.000500', ['7:30:00'], 'stale']]) {
+    const store = Object.assign(later(page(opens, value, { stored }), opens, next), { isOfPython: () => true });
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, held, now: next })), wanted, `${value} ${held}`);
+  }
+  const same = Object.assign(page(opens, '4:30:00.000400', { stored: '04:30:00' }), { isOfPython: () => true });
+  assert.equal(kinds(look(same, { by: 'open', cell: opens, now: '04:30:00.000400' })), 'none', 'the database still has it');
+});
+
+test('an empty length of time is printed like every time of midnight: where nothing says that it is this row, nothing that happened to it is a cause', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const [value, text, kind, confirmed, wanted] of [['00:00:00', '0:00:00', 'weak', false, 'none'], ['00:00:00', '0:00:00', 'weak', true, 'stale'], ['00:00:00', '0:00:00', 'strong', false, 'stale'],
+    ['08:30:00', '8:30:00', 'weak', false, 'stale'], ['0:00:00', '0:00:00', 'weak', false, 'stale']]) {
     const store = Object.assign(later(page(opens, value), opens, '09:15:00'), { isOfPython: () => true });
-    assert.equal(kinds(look(store, { by: 'open', cell: opens, text, kind: 'weak', confirmed, origin: 'server', now: '09:15:00' })), wanted, `${value} ${confirmed}`);
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, text, kind, confirmed, origin: 'server', now: '09:15:00' })), wanted, `${value} ${kind} ${confirmed}`);
   }
 });
 
