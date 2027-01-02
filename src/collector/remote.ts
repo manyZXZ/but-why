@@ -220,12 +220,14 @@ export class RemoteDatabases {
     return null;
   }
 
-  /** The answer of the process itself. If it takes a moment, as when the process has just ended, another one is asked too, and the first rows count. */
+  /**
+   * The answer of the process itself. If it takes a moment, as when the process has just ended, another one is asked too, and the first rows count. Also one
+   * that says only later that it has the database: a process that ended with a question open will never answer it.
+   */
   private async hedged(database: Remote, question: Question, own: Promise<Answer | null>): Promise<Answer | null> {
-    const soon = await Promise.race([own, sleep(HEDGE, undefined, { ref: false })]);
-    if (soon !== undefined) return soon;
-    const other = this.standIn(database, question);
-    if (!other) return own;
+    let soon = await Promise.race([own, sleep(HEDGE, undefined, { ref: false })]), other: Promise<Answer | null> | null = null;
+    while (soon === undefined && !(other = this.standIn(database, question))) soon = await Promise.race([own, sleep(AGAIN, undefined, { ref: false })]);
+    if (!other) return soon!;
     const rows = async (asked: Promise<Answer | null>): Promise<Answer> => {
       const answer = await asked;
       if (answer && 'rows' in answer) return answer;

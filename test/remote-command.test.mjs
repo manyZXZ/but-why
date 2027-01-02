@@ -8,6 +8,7 @@ import Database from 'better-sqlite3';
 import pg from 'pg';
 import { startCollector } from '../dist/collector/server.js';
 import { until } from './support/app.mjs';
+import { allowed } from './support/speed.mjs';
 import { startPostgres } from './support/postgres.mjs';
 import { postgresAt, sqliteAt, startRemote } from './support/remote.mjs';
 
@@ -299,3 +300,35 @@ test('a process lost its way for questions, the history has dropped its name, an
   await app.tell(...show(db, 'r2'));
   await until(async () => (await cardOf(collector, 'r2')).read, 'the source of the new page');
 });
+
+// A command that opens its way for questions in its last moment: it is asked and ends without an answer. Whenever the server tells of the database, the write is read at once.
+/** `ends`: whether the command is gone before the server says anything. `early`: the server's process is connected and has answered before. */
+async function askedAndGone(t, { ends, early }) {
+  const collector = await start(t), { file } = database(t), db = `python ${file}`;
+  const app = startRemote(t, collector, { [db]: sqliteAt(file) }), writes = async () => {
+    await app.tell(told(file), ...show(db, 'r2'));
+  };
+  if (early) {
+    await app.listen();
+    await app.tell(told(file), ...show(db));
+    await until(async () => (await cardOf(collector)).read, 'the catalog of the server');
+  }
+  const short = startRemote(t, collector, { [db]: () => new Promise(() => {}) });
+  await short.listen();
+  await short.tell(told(file), query(db, 'update products set stock = ? where id = ?', [142, 7], null, 31));
+  await until(() => short.asked.length, 'a question to the command');
+  if (ends) short.leave();
+  await new Promise((resolve) => setTimeout(resolve, 600));      // longer than `HEDGE` in remote.ts: the one look for another process is over
+  if (!early) await app.listen();
+  const began = performance.now();
+  await writes();
+  await until(async () => written(await cardOf(collector, 'r2')).some(([, line]) => line === 31), 'the write of the command on the card');
+  assert.ok(performance.now() - began < allowed(2_500), `at once, not after ${Math.round(performance.now() - began)} ms`);
+  if (!ends) short.leave();
+}
+
+for (const [what, order] of [['ends, and then the server says for the first time that it has the database', { ends: true, early: false }],
+  ['is still asked when the server says so, and ends after', { ends: false, early: false }],
+  ['ends, and the server had the database before it', { ends: true, early: true }]]) {
+  test(`a command that was asked and does not answer ${what}: its write is read at once`, (t) => askedAndGone(t, order));
+}
