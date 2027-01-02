@@ -26,7 +26,7 @@ export interface Card { source: Source; page: string; label: string | null; read
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
   rounded?: true;                                                                                              // the screen shows the value that was read only rounded
   neverSaved?: true;                                                                                           // the value on screen was never saved, and nothing but `now` tells what the cell holds, as in `Past`
-  noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
+  noQuery: boolean; onlyPython?: true; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
   inCode: InCode | null;                                                                                       // where the value stands in the code, when it did not come from the database
   text: string; writerSeen: boolean }                                                                          // text: the value on screen; writerSeen false: nobody saw who wrote it, `writes` holds only older ones
@@ -488,6 +488,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
     ...(('read' in source ? store.unreadFor?.(source.read.cell.db) : store.unreadWrites) && { unreadWrites: true as const }),
     older: source.kind === 'missing' && older, hasGaps: false,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
+    ...(requestIds.length > 0 && requestIds.every((id) => store.isOfPython?.(id)) && { onlyPython: true as const }),     // which libraries to name
     unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };
 
   if ('read' in source) {

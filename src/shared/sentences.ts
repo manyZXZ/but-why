@@ -228,7 +228,9 @@ const isSingle = (source: Card['source']): boolean => source.kind === 'candidate
 /** A key or a position that has the number, in a few words: "orders 1042". */
 const rowText = ({ cell: { key, ...table } }: CellRead): string => [tableText(table), Object.entries(key ?? {}).map(([column, value]) => onlyIds(value, column)).join(', ')].join(' ').trim();
 
-const sourceText = ({ source, older, noQuery, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? t.noQuery : isSingle(source) ? t.candidate : 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : t[source.kind]);
+/** A developer of Python is told of the libraries of Python. */
+const noQueryText = (onlyPython: true | undefined, t: Texts): string => (onlyPython ? t.noQueryPython : t.noQuery);
+const sourceText = ({ source, older, noQuery, onlyPython, unwatched }: Card, t: Texts): string => (older ? t.startedLater : unwatched ? `${t.unwatched} ${t.startToo}` : noQuery ? noQueryText(onlyPython, t) : isSingle(source) ? t.candidate : 'place' in source && source.place ? t.countOr(rowText(source.place), source.place.cell.column) : t[source.kind]);
 
 /** The newest line of code that queried the database in this request. */
 export const newestQuery = ({ id, at, queries }: RequestInfo): Seen => ({ requestId: id, site: queries.filter((site) => site !== null).at(-1) ?? null, at });
@@ -285,7 +287,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     if (inCode) {
       lines.push(...codeLines(inCode, t, false, source));
       hints.push(...codeHints(card, inCode, t));
-      if (card.noQuery && inCode.how === 'computed') notes.push(t.noQuery);
+      if (card.noQuery && inCode.how === 'computed') notes.push(noQueryText(card.onlyPython, t));
     } else line(t.source, sourceText(card, t));
     if (source.kind === 'computed' && isOpen(inCode)) {
       const request = card.requests[source.requestId];
@@ -350,7 +352,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
   } else {
     if (inCode) {
       lines.push(...codeLines(inCode, t, true, source).map(({ name, text }) => `${name}: ${text}`));
-      if (inCode.how === 'computed') lines.push(...(card.noQuery ? [t.noQuery] : []), t.lookFor(inCode.name));
+      if (inCode.how === 'computed') lines.push(...(card.noQuery ? [noQueryText(card.onlyPython, t)] : []), t.lookFor(inCode.name));
       else if (inCode.others.length) lines.push(`${(inCode.exact ? t.elsewhereToo : t.elsewhereOr)(inCode.isNumber)}: ${sitesText(inCode, t)}`);
     } else lines.push(`${t.source}: ${sourceText(card, t)}`);
     if (!isOpen(inCode)) return [...lines, inCode!.exact ? t.changeHere : t.confirmPlace].join('\n');

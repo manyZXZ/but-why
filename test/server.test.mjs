@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { startCollector } from '../dist/collector/server.js';
+import { cardPrompt, cardView } from '../dist/shared/sentences.js';
 import { DRIVERS } from '../dist/preload/transform.js';
 import { stopTree, until } from './support/app.mjs';
 import { allowed } from './support/speed.mjs';
@@ -717,4 +718,18 @@ test('a framework or a driver of Python tells the history that this run is one o
   await tell('django', watching('psycopg 3.3.11'));
   assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.isOfPython(id)), [true, false, true]);
   assert.deepEqual(['r1', 'r2', 'r3'].map((id) => collector.store.zonesOf(id)), [[], [], ['Asia/Kolkata']]);
+});
+
+test('an app on Python without a query is told the libraries of Python, not those of Node', async (t) => {
+  const collector = await start(t), tell = tellFrom(collector);
+  const told = async (id) => {
+    const card = await (await collector.call('/api/card', { body: { requestIds: [id], shown: { text: 'nowhere' } } })).json();
+    return JSON.stringify(cardView(card, 'en')) + cardPrompt(card, 'en');
+  };
+  await tell('py', 'shop', { t: 'watching', name: 'Flask 3.1.3', known: true }, opened('api'));
+  await tell('js', 'blog', opened('post'));
+  const python = await told('api');
+  assert.match(python, /sqlite3, psycopg, psycopg2, PyMySQL or mysqlclient/);
+  assert.doesNotMatch(python, /better-sqlite3|mysql2/);
+  assert.match(await told('post'), /better-sqlite3/);
 });
