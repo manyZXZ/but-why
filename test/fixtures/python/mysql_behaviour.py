@@ -351,12 +351,60 @@ def several():
     got.append(failure(cur.nextset))
     cur.execute('select @@time_zone')  # after one that never ran
     got.append(cur.fetchall())
+    cur.execute("set `time_zone` = '+03:00'")
+    cur.execute('select @@time_zone')  # zone in backticks
+    got.append(cur.fetchall())
+    cur.execute('set global sort_buffer_size = @@global.sort_buffer_size, time_zone = @@global.time_zone')
+    cur.execute('select @@time_zone')  # zone of all others
+    got.append(cur.fetchall())
     cur.execute("set @names = 'latin1'")
     for text in ('character_set_results = latin1', '`character_set_results` = latin1', "character_set_results = @names"):
         cur.execute('set names utf8mb4')
         cur.execute(f'set {text}')
         cur.execute("select '?'")  # results in latin1
         got.append(cur.fetchall())
+    con.close()
+    return got
+
+
+SETS = [
+    "@x = concat('a', @@time_zone = '+09:00', ', names latin1'), @`names` = 2",
+    'global sort_buffer_size = @@global.sort_buffer_size, character_set_results = @@global.character_set_results, time_zone = @@global.time_zone',
+    "@@global.time_zone = @@global.time_zone, time_zone = '+01:00'",
+    "global sort_buffer_size = @@global.sort_buffer_size, session time_zone := '+02:00', names latin1",
+    'global sort_buffer_size = @@global.sort_buffer_size, names utf8mb4, @@global.time_zone = @@global.time_zone',
+    "@@session.time_zone = '+03:00', @@character_set_results := latin1",
+    'character_set_results = default',
+    "names utf8mb4, time_zone = ('+04:00')",
+    "`time_zone` = '+05:00', character_set_connection = latin1, character_set_client = utf8",
+    'character_set_client = utf8mb4, collation_connection = utf8mb4_bin, time_zone = default',
+]
+
+
+@step
+def sets():
+    """What each of them sets, as the server has it."""
+    con = connect(autocommit=True, **({'client_flag': CLIENT.MULTI_STATEMENTS} if is_pure else {}), init_command="set time_zone = '+05:30'; set time_zone = '+06:30'")
+    cur, got = con.cursor(), []
+    ask = 'select @@character_set_client, @@character_set_connection, @@character_set_results, @@time_zone'
+    for text in (None, *SETS):
+        cur.execute(f'set {text}' if text else 'select 1')
+        cur.execute(ask)  # what it has set
+        got.append(cur.fetchall())
+    cur.execute("prepare x from 'set character_set_results = latin1, character_set_connection = latin1'")
+    for text in ('execute x', 'set character_set_client = utf8mb4'):
+        cur.execute(text)
+    cur.execute(ask)  # behind a prepared text
+    got.append(cur.fetchall())
+    cur.execute('create temporary table letters (name varchar(20)) character set utf8mb4')
+    cur.execute('set charset utf8mb4')
+    cur.executemany('insert into letters values (%s)', [('ş',), ('ğ',)])  # all letters arrive
+    cur.execute('set names utf8mb4, character_set_connection = latin1')
+    cur.executemany('insert into letters values (%s)', [('ş',), ('ğ',)])  # letters get lost
+    con.executemany_fallback = 'multi'
+    cur.executemany('update letters set name = %s where name = %s', [('ı', 'a'), ('ğ', 'b')])  # letters perhaps get lost
+    cur.execute('select name from letters')
+    got.append(cur.fetchall())
     con.close()
     return got
 

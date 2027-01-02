@@ -164,6 +164,8 @@ read_otherwise('read as the server has it', 'set names default')
 read_otherwise('read in latin1 from the start', init_command='set names latin1', charset='utf8mb4')
 read_otherwise('read in utf8', 'set names utf8')
 read_otherwise('read in utf8mb4 again', 'set names latin1', "set names 'utf8mb4' collate utf8mb4_bin, time_zone = '+03:00'")
+read_otherwise('read in latin1 by another word', 'set char set latin1')
+read_otherwise('read in utf8mb4, the last one of a text', 'set @names = 3, character_set_client = latin1, names utf8mb4')
 read_otherwise('only results in latin1', 'set character_set_results = latin1')
 
 

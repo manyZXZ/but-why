@@ -236,7 +236,7 @@ describe('PyMySQL and mysqlclient', { skip: noPython || noMysql }, () => {
         'savepoint behind it in one text', 'savepoint in quotes', 'savepoint with an accent', 'savepoint that another one has replaced', 'savepoint that another one may have replaced',
         // Nor how the server reads the name.
         'read in latin1', 'read in latin1, results in utf8mb4', 'read in latin1, in one text with the results', 'read in latin1, in one text with names', 'read as a variable says',
-        'read as a prepared text says', 'read as the server has it', isPure ? 'read in latin1 from the start' : 'read in hp8',
+        'read as a prepared text says', 'read as the server has it', 'read in latin1 by another word', isPure ? 'read in latin1 from the start' : 'read in hp8',
         'savepoint that fails in the app', 'way back that fails in the app', 'savepoint that an older library hides',
         'before the savepoint and the lock',
         // A setting of the server says whether the lock has ended the transaction, and then this write was alone.
@@ -324,6 +324,26 @@ print(1)`] }).finally(collector.stop);
       assert.deepEqual(events.filter(({ t }) => t === 'dropped'), Array(isPure ? 1 : 2).fill({ t: 'dropped', requestId: null }));
     });
 
+    test('a `set` counts for its own connection, as the server reads it', () => {
+      const told = all('what it has set').map(({ rows: [[client, connection, results, zone]], charset, db }) => [client, connection, results, zone, charset, db.split(' in ')[1]]);
+      assert.deepEqual(told, [
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+06:30', undefined, '+06:30'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+06:30', undefined, '+06:30'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+06:30', undefined, '+06:30'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+01:00', undefined, '+01:00'],
+        ['latin1', 'latin1', 'latin1', '+02:00', 'unknown', '+02:00'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+02:00', undefined, '+02:00'],
+        ['utf8mb4', 'utf8mb4', 'latin1', '+03:00', 'latin1', '+03:00'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+03:00', 'unknown', '+03:00'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', '+04:00', undefined, 'unknown'],
+        ['utf8mb3', 'latin1', 'utf8mb4', '+05:00', undefined, '+05:00'],
+        ['utf8mb4', 'utf8mb4', 'utf8mb4', 'SYSTEM', undefined, undefined],
+      ]);
+      assert.equal(at('behind a prepared text').charset, 'unknown');
+      // The server warns when one of the letters has no place in the character set of the connection, also for many sets in one text.
+      assert.deepEqual(['all letters arrive', 'letters get lost', 'letters perhaps get lost'].map((mark) => all(mark).map(({ charset }) => charset)), [undefined, 'unknown', 'unknown'].map((charset) => [charset, charset]));
+    });
+
     test('several statements in one text, and a procedure', () => {
       const { text, params, rowCount, rows, error } = at('several');
       assert.deepEqual([text, params, rowCount, rows, error], ["insert into notes (name) values ('several'); select ? as a; select 2 as b", ['one'], null, [], null]);
@@ -332,7 +352,8 @@ print(1)`] }).finally(collector.stop);
       assert.deepEqual([at('one with its end').rows, at('one with its end').rowCount], [[[3]], 1]);
       assert.deepEqual([at('after several').ownPath, fromOf(at('after several')), at('after several').db], [true, [null], `${place}/app in +05:00`], 'what a later statement has made and set');
       assert.deepEqual([at('after one that never ran').rows, at('after one that never ran').db], [[['+05:00']], `${place}/app in unknown`]);
-      assert.deepEqual(all('results in latin1').map(({ charset }) => charset), ['latin1', 'unknown', 'unknown'], 'a `?` can stand for another letter there');
+      assert.deepEqual(['zone in backticks', 'zone of all others'].map((mark) => [at(mark).rows[0][0], at(mark).db]), Array(2).fill(['+03:00', `${place}/app in +03:00`]));
+      assert.deepEqual(all('results in latin1').map(({ charset }) => charset), ['latin1', 'latin1', 'unknown'], 'a `?` can stand for another letter there');
     });
 
     test('the name of a database has the server, the user and what the app has set for its session', () => {
@@ -413,9 +434,15 @@ print(1)`] }).finally(collector.stop);
           told.push([name, await then('letters'), await then('plain')]);
         }
       } }));
+      const alike = ['the three steps of many apps', 'a mode and names from the start', 'all three in one text', 'a zone and names', 'the client alone', 'charset', 'a variable of the app', 'a variable that is kept', 'the last one counts',
+        'utf8, and a warning', 'a warning'];
+      const perhaps = ['as the server has it', 'latin1 in another word', 'a database in latin1', 'a connection in latin1', 'a collation of latin1', 'a sign that utf8 does not have',
+        'a sign, and both in utf8', 'an older server'];
       const otherwise = ['latin1, and results in utf8mb4', 'latin1 in backticks', 'a variable', 'a prepared text', 'utf8, and the library in latin1', 'a part that never ran', isPure ? 'from the start, in bytes' : 'another user'];
       assert.deepEqual(told.filter(([name, value]) => value !== undefined && value !== held[name]).map(([name, value]) => `${name}: ${value} for ${held[name]}`), []);
-      assert.deepEqual(told, [['as it comes', 'ş', 'new'], ['utf8', 'ş', 'new'], ...otherwise.map((name) => [name, undefined, 'new'])]);
+      assert.deepEqual(told, [['as it comes', 'ş', 'new'], ['utf8', 'ş', 'new'], ...otherwise.map((name) => [name, undefined, 'new']), ...alike.map((name) => [name, 'ş', 'new']), ...perhaps.map((name) => [name, undefined, 'new'])]);
+      // The server has read the letter as it was written, and then it had no place for it.
+      assert.deepEqual(perhaps.map((name) => held[name]), ['ş', 'ÅŸ', '?', '?', '?', '????', '????', '?']);
     });
 
     test('a question to a server that stays silent ends by itself, and at once when the tool gives it up', async (t) => {

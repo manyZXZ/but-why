@@ -32,6 +32,7 @@ def other_user(con):
     con.change_user(*USER.values())                          # the server is in utf8mb4 again, and the library goes on in latin1
 
 
+LATIN = {'database': 'cards_latin1'}                         # of its own, in latin1. The table is the same one
 WAYS = [
     ('as it comes', {}),
     ('utf8', {}, 'set names utf8'),
@@ -42,9 +43,31 @@ WAYS = [
     ('utf8, and the library in latin1', {'charset': 'latin1'}, 'set names utf8'),
     ('a part that never ran', SEVERAL, 'set names latin1; selec; set names utf8mb4'),
     ('from the start, in bytes', {'init_command': b'set names latin1'}) if is_pure else ('another user', {}),
+    ('the three steps of many apps', LATIN, 'SET NAMES utf8mb4', 'SET CHARACTER SET utf8mb4', 'SET character_set_connection=utf8mb4'),
+    ('a mode and names from the start', {'init_command': "SET sql_mode='STRICT_TRANS_TABLES', NAMES 'utf8mb4'"}),
+    ('all three in one text', {}, 'set character_set_client = utf8mb4, character_set_results = utf8mb4, character_set_connection = utf8mb4'),
+    ('a zone and names', {}, "set time_zone = '+03:00', names utf8mb4"),
+    ('the client alone', {}, 'set character_set_client = utf8mb4'),
+    ('charset', {}, 'set charset utf8mb4'),
+    ('a variable of the app', {}, 'set @names = 3'),
+    ('a variable that is kept', {}, 'SET @OLD=@@CHARACTER_SET_CLIENT'),
+    ('the last one counts', {}, 'set character_set_client = latin1, names utf8mb4'),
+    # A warning of another kind, as many an app gets it with each INSERT.
+    ('utf8, and a warning', {'charset': 'utf8'}),
+    ('a warning', {}, "set character_set_client = utf8mb4, collation_connection = 'utf8mb4_bin'"),
+    # Nobody knows: a setting of the server says what this is.
+    ('as the server has it', {}, 'set names default'),
+    ('latin1 in another word', {}, 'set char set latin1'),
+    # The server reads each letter as it was written, but then it puts a `?` in the place of one that latin1 does not have.
+    ('a database in latin1', LATIN, 'set character set utf8mb4'),
+    ('a connection in latin1', {}, 'set character_set_connection = latin1'),
+    ('a collation of latin1', {}, 'set collation_connection = latin1_swedish_ci'),
+    ('a sign that utf8 does not have', {}, "set sql_mode = '', names utf8"),
+    ('a sign, and both in utf8', {'charset': 'utf8'}, "set sql_mode = ''"),
+    ('an older server', LATIN, 'set character set utf8mb4'),
 ]
 look = connect(database='').cursor()
-for text in ('drop database if exists cards', 'create database cards', 'use cards', 'create table kept (id int primary key, v varchar(20), w varchar(20)) character set utf8mb4'):
+for text in ('drop database if exists cards', 'create database cards', 'drop database if exists cards_latin1', 'create database cards_latin1 character set latin1', 'use cards', 'create table kept (id int primary key, v varchar(20), w varchar(20)) character set utf8mb4'):
     look.execute(text)
 found = []
 for place, (name, more, *texts) in enumerate(WAYS, 1):
@@ -62,8 +85,15 @@ for place, (name, more, *texts) in enumerate(WAYS, 1):
         except driver.Error:
             pass
     con.commit()                                             # mysqlclient does not say whether one of these has begun a transaction
-    request(f'read {place}', 'select id, v, w from kept where id = %s', place)
-    request(f'write {place}', "update kept set v = %s, w = 'new' where id = %s", '\u00c5\u0178' if con.encoding == 'cp1252' else 'ş', place)
+    request(f'read {place}', 'select id, v, w from cards.kept where id = %s', place)
+    if name == 'an older server':
+        con.get_server_info = lambda: '5.7.44'               # it puts the same `?` there, and says nothing
+        con.cursor().execute('set max_error_count = 0')
+    letter = '\u00c5\u0178' if con.encoding == 'cp1252' else '\U0001f600' if 'sign' in name else 'ş'
+    if 'a warning' in name:
+        request(f'write {place}', "insert into cards.kept (id, v, w) values (%s, %s, 'new') on duplicate key update v = values(v), w = values(w)", place, letter)
+    else:
+        request(f'write {place}', "update cards.kept set v = %s, w = 'new' where id = %s", letter, place)
     con.close()
     look.execute('select v from kept where id = %s', (place,))
     found.append([name, look.fetchone()[0]])

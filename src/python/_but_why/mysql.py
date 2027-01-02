@@ -10,7 +10,7 @@ from decimal import Decimal
 from functools import lru_cache, partial, wraps
 from gc import get_referents
 from importlib import import_module
-from json import loads
+from json import dumps, loads
 from socket import AF_INET, SHUT_RDWR, SOCK_STREAM, fromfd, socket
 from string import ascii_lowercase, ascii_uppercase
 from sys import modules
@@ -25,7 +25,7 @@ from .link import announce, send
 from .site import place_now
 from .sqltext import UNKNOWN, changes_tables, for_driver
 from .statement import MAX_ROWS, MAX_SETS, Session, Statement, begun, ended
-from .values import LONGEST
+from .values import LONGEST, packed
 
 LIMIT = 1.8                                                  # s for one question. `asking` gives up after 2, and our connection must not hold anything then
 REMEMBERED = 20_000                                          # letters of a text whose reading is remembered
@@ -206,14 +206,55 @@ def _is_read_directly(text, schema, table, org_table, database):
 
 
 _USE = re.compile(r'\s*use\s+(?:`((?:[^`]|``)+)`|([^\s;`]+))', re.I)
-_ZONE = re.compile(r'''(?:\b(global|persist|persist_only)\s+|@@(?:(global|persist|persist_only)\.|(?:session|local)\.)?)?\btime_zone\s*:?=\s*(?:'([^']*)'|"([^"]*)"|([^\s,;]+))''', re.I)
-_CHARSET = re.compile(r'''\b(?:names|character\s+set|charset|character_set_(?:client|results)\s*:?=)\s*['"]?(\w+)''', re.I)
-_SET_NAMES = re.compile(r'''\s*set\s+names\s+['"]?(?!default\b)(\w+)''', re.I)
-_LETTERS = frozenset(('names', 'charset', 'character', 'character_set_client', 'character_set_results'))        # one of them stands in each `set` of a character set
+_PLAIN = re.compile(r'''(['"])([^'"\\]*)\1(?!['"])''')
+_IN_FOUR_BYTES = re.compile(r'\\ud[89ab]')                   # as `json` writes such a sign
+_ALL_OTHERS = frozenset(('global', 'persist', 'persist_only'))
+_LETTERS = frozenset(('names', 'character set', 'character_set_client', 'character_set_results', 'character_set_connection', 'collation_connection'))
 
 
-def _letters_in(text):
-    return [value.lower() for _, value, _ in _tokens(text) if value.lower() in _LETTERS]
+@_remembered
+def _set_in(text):
+    """What a `set` sets for its own connection, in that order: each name, and the word or the text that it gets. '': the text does not say what that is."""
+    parts, depth, found, is_ours = [[]], 0, [], True
+    for kind, value, at in [*_tokens(text)][1:]:
+        sign = value if kind == 'sign' else ''
+        if sign == ';':
+            break
+        depth += (sign == '(') - (sign == ')')
+        if sign == ',' and not depth:
+            parts.append([])
+        else:
+            parts[-1].append((kind, value, at))
+    for part in parts:
+        values, first = [value.lower() for _, value, _ in part] + [''] * 4, 0
+        if values[0] in _ALL_OTHERS or values[0] in ('session', 'local'):
+            is_ours, first = values[0] not in _ALL_OTHERS, 1                             # for what stands behind it in the text too
+        is_this = is_ours
+        if values[first:first + 2] == ['@', '@']:            # one `@`: a variable of the app
+            first += 2
+            is_this = values[first] not in _ALL_OTHERS
+            first += 2 if values[first + 1] == '.' else 0
+        name, rest = values[first], first + 1
+        is_two = name in ('character', 'char') and values[rest] == 'set'
+        if is_two or name in ('names', 'charset'):
+            name, rest, is_this = 'names' if name == 'names' else 'character set', rest + is_two, True                  # always for this connection
+            part = part[:-2] if values[len(part) - 2] == 'collate' else part
+        elif values[rest] in (':', '='):
+            rest += 1 + (values[rest] == ':')
+        else:
+            continue
+        kind, value, at = part[rest] if len(part) == rest + 1 else ('sign', '', 0)
+        if kind == 'text':
+            value = (_PLAIN.match(text, at) or ('', '', ''))[2]
+        if is_this:
+            found.append((name, kind, '' if kind == 'sign' else value))
+    return found
+
+
+def _says_losses(version):
+    """Whether the server warns when it puts a `?` in the place of a letter that the character set of the connection does not have."""
+    found = re.match(r'(\d+)\.(\d+)\.(\d+)', version)
+    return found is not None and 'mariadb' not in version.lower() and tuple(map(int, found.groups())) >= (8, 0, 17)
 
 
 def _is_plain_mode(words):
@@ -549,7 +590,7 @@ _Asked = namedtuple('_Asked', 'text params place many is_silent', defaults=(None
 
 class _Line(Session):
     """What the tool knows of a connection. `zone` None: as the server sets it. `own_mode`, `own_steps`, `charset`: see `Session` in src/preload/mysql.ts.
-    `written`, `read`: the character set in which the library writes, and the one in which the server reads it. '': nobody knows."""
+    `written`, `read`, `kept`: the character set in which the library writes, the one in which the server reads it, and the one into which it puts what it has read. '': nobody knows."""
 
     def __init__(self, library: _Library, connection, args: tuple, kwargs: dict):
         super().__init__('', 'mysql')
@@ -573,7 +614,8 @@ class _Line(Session):
         charset = self.library.charset_of(connection) if connection.open else None
         self.write_in(charset)
         if start := self.text_of(self.given.get('init_command')):
-            self.change(start)
+            for _, text in _statements(start):
+                self.change(text)
             if not self.library.is_pure:
                 self.write_in(charset)                       # it sets that once more behind the command of the app
         if connection.open:
@@ -659,7 +701,7 @@ class _Line(Session):
                     self.change(text)
             self.introduce()
         if any(words[:1] == ('execute',) for words, _ in statements):
-            self.read = ''                                   # of a text that was prepared: it can be a `set names`. What a procedure sets ends with it
+            self.lose_letters()                              # of a text that was prepared: it can be a `set names`. What a procedure sets ends with it
 
     def name_in(self, text):
         """After `set names latin1` the server takes each byte for a letter, and `ş` is `ay`. Of what stands in ASCII it reads the same."""
@@ -669,6 +711,13 @@ class _Line(Session):
     def is_alike(self):
         """Whether the server reads the letters that the library has written. A sign that only utf8mb4 has is an error in utf8mb3."""
         return self.read == self.written or {self.read, self.written} == {None, 'utf8mb3'}
+
+    def is_kept(self, text, params, warned):
+        """Whether the server has each letter that it has read. It warns when it puts a `?` in the place of one. `warned` None: nobody knows."""
+        if self.kept in (self.read, None):
+            return warned == 0 or self.read != 'utf8mb3' or _IN_FOUR_BYTES.search(dumps([text, packed(params)])) is None
+        connection = self.connection()
+        return warned == 0 and connection is not None and bool(connection.open) and _says_losses(connection.get_server_info())
 
     def follow_word(self, word, is_open, warned):
         if word.state == 'begin':
@@ -791,15 +840,15 @@ class _Line(Session):
             query.row(row)
         query.done(None if words == ('several',) else answer.affected)
 
-    def query_of(self, asked, params, warned=0):
+    def query_of(self, asked, params, warned=None):
         return self.statement_of(asked.text, self.sent(self.connection(), params), asked.place, warned)
 
-    def statement_of(self, text, params, place, warned=0):
+    def statement_of(self, text, params, place, warned=None):
         query = Statement(self, text, params, place)
         if warned:
             query.add(warned=True)
         # The collector believes every letter under a name that begins with `utf`, so the one in which the server reads would not do here.
-        if charset := self.charset if self.is_alike() else 'unknown':
+        if charset := self.charset if self.is_alike() and self.is_kept(text, params, warned) else 'unknown':
             query.add(charset=charset)
         return query
 
@@ -868,25 +917,38 @@ class _Line(Session):
                 if words[:1] == ('use',):
                     self.temporary.add('')                   # this is in every text until the next `use`
                 elif words[:1] == ('set',):
-                    self.zone = 'unknown' if _ZONE.search(text) else self.zone
-                    self.read = '' if _letters_in(text) else self.read
+                    names = {name for name, _, _ in _set_in(text)}
+                    self.zone = 'unknown' if 'time_zone' in names else self.zone
+                    if names & _LETTERS:
+                        self.lose_letters()
 
     def change(self, text):
         """What a `set` or a `use` means for all that comes after it on this connection."""
         if use := _USE.match(text):
             self.database = use[1].replace('``', '`') if use[1] else use[2]
             self.temporary.discard('')
-        for zone in _ZONE.finditer(text):
-            if not (zone[1] or zone[2]):
-                word = (zone[5] or '').lower()
-                self.zone = zone[3] or zone[4] or (None if word == 'default' else 'SYSTEM' if word == 'system' else 'unknown')
+        for name, kind, value in _set_in(text):
+            if name == 'time_zone':
+                word = value.lower() if kind == 'word' else ''
+                self.zone = None if word == 'default' else 'SYSTEM' if word == 'system' else value if kind == 'text' and value else 'unknown'
+            elif name in _LETTERS:
+                self.change_letters(name, '' if value.lower() == 'default' else value)                          # the server has a default of its own
         self.own_mode |= re.search(r'\bsql_mode\b', text, re.I) is not None and not _keeps_mode(text)
         self.own_steps |= re.search(r'\bauto_increment_increment\b', text, re.I) is not None
-        if letters := _letters_in(text):
-            found, names = _CHARSET.findall(text), _SET_NAMES.match(text)
-            self.charset = _charset_of(found[0]) if len(found) == len(letters) else 'unknown'               # the others are variables, or written in another way
-            if letters != ['character_set_results']:
-                self.read = _charset_of(names[1]) if names and len(letters) == 1 else ''
+
+    def change_letters(self, name, value):
+        if name == 'collation_connection':
+            value = value.split('_')[0]                      # it begins with the character set
+        charset = _charset_of(value) if value else ''
+        if name in ('names', 'character set', 'character_set_client'):
+            self.read = charset
+        if name in ('names', 'character set', 'character_set_results'):
+            self.charset = 'unknown' if charset == '' else charset
+        if name not in ('character_set_client', 'character_set_results'):
+            self.kept = '' if name == 'character set' else charset                       # that one takes the character set of the database
+
+    def lose_letters(self):
+        self.read, self.kept, self.charset = '', '', 'unknown'
 
     def settle(self, *_):
         """`autocommit` may have been turned on, which ends the open transaction."""
@@ -925,7 +987,7 @@ class _Line(Session):
         self.written = written                               # the server has its first character set again, and Python goes on as before
 
     def write_in(self, charset, *_, **__):
-        self.charset = self.read = self.written = _charset_of(charset)
+        self.charset = self.read = self.kept = self.written = _charset_of(charset)
 
 
 def _met(library, connection, args, kwargs):
@@ -1007,7 +1069,7 @@ class _Many:
         is_even = answer is not None and answer.affected == self.ran - start
         new_id = _counts(answer, self.text, words)[1] if is_even else None
         for params in sent:
-            query = self.query_of(params, answer and answer.warned)
+            query = self.query_of(params, answer.warned if answer else None)
             if is_even:
                 query.add(even=True)
             if code or message:
@@ -1016,7 +1078,7 @@ class _Many:
                 query.done(None, new_id)
             new_id = None
 
-    def query_of(self, params, warned=0):
+    def query_of(self, params, warned=None):
         return self.line.statement_of(self.text, params, self.place, warned)
 
     def end(self, is_broken):
