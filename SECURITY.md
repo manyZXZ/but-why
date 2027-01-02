@@ -12,7 +12,7 @@ Fixes go into the latest version.
 
 ## What the tool is for
 
-But Why is a development tool. Do not run it on a production system. When `NODE_ENV` is `production`, it watches nothing. In Django it also switches off with `DEBUG = False` [[CHECK: fix round 1 of is/asgi]]. Flask and FastAPI have no such sign, so never put the command in front of a production server.
+But Why is a development tool. Do not run it on a production system. When `NODE_ENV` is `production`, it watches nothing. In Django it also switches off with `DEBUG = False`. Flask and FastAPI have no such sign, so never put the command in front of a production server.
 
 It runs inside the Node and Python processes of your app and sees the queries, parameters and results that pass through them. It keeps them in memory on your computer and listens on `127.0.0.1` only. To let several terminals share one history, it writes a small file with the address and a token into your temporary folder, one for each version of But Why that is running. On Windows, if `TEMP` leads out of your own user folder, it uses the usual one in there. It also opens its own connection to your database, with your app's settings, and only reads.
 
