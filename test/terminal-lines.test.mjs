@@ -243,7 +243,7 @@ test('a process of Python that has switched itself off: the command says why, be
 });
 
 test('in a Python project no server is said without Node, and no library once something of Python was heard', (t) => {
-  const noServer = 'I have not seen a Python server yet. If your app runs already, start it with its dev command, with Python 3.11 or newer, outside of a container, and without -I, -E or -S';
+  const noServer = 'I have not seen a Python server yet. If your app runs already, start it with its dev command, with Python 3.11 or newer, outside of a container, and without -I, -E or -S; if a line above says that I have switched off, that is why';
   const noLibrary = 'I have not seen your app use a database library that I watch yet: sqlite3, psycopg, psycopg2, PyMySQL or mysqlclient';
   assert.deepEqual(pythonTerminal(t, { python: ['flask'] }, 31, 'http', 'Flask 3.1.3', 'response', 5), ['will watch: Flask', noServer, 'watching: Flask 3.1.3', noLibrary]);
   assert.deepEqual(pythonTerminal(t, { python: [] }, 31), [noServer], 'a Python project whose files name nothing known');
@@ -252,7 +252,7 @@ test('in a Python project no server is said without Node, and no library once so
   assert.deepEqual(pythonTerminal(t, {}, 'Flask 3.1.3', 'Drizzle on another driver (no)', 'pg 8.23.1', 'http', 'response', 5).includes(noLibrary), false, 'a library of Node was heard');
   assert.deepEqual(pythonTerminal(t, {}, 'Flask 3.1.3', 'http', 'response', 5), ['watching: Flask 3.1.3', noLibrary], 'no file names its packages');
   assert.deepEqual(pythonTerminal(t, { python: ['flask'], lang: 'tr' }, 31, 'http', 'Flask 3.1.3', 'response', 5).filter((line) => !line.startsWith('izlen')), [
-    'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat',
+    'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat; yukarıda kapandığını söyleyen bir satır varsa sebebi odur',
     'uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: sqlite3, psycopg, psycopg2, PyMySQL ya da mysqlclient']);
 });
 
