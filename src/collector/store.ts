@@ -323,6 +323,7 @@ export class HistoryStore implements History {
       this.databases.delete(id);
       for (const process of old.processes) this.databaseOf(run, db, process);
       Object.assign(old, { gone: true, isReplaced: true, answer: null });                 // there will be none
+      old.arrived();                                         // who waits for it waits no more
       await this.goOn();
     });
   }

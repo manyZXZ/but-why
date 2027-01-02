@@ -1541,3 +1541,13 @@ test('a run keeps the newest four zones', () => {
     assert.deepEqual(history.zonesOf('r1'), ['Asia/Tokyo', 'Europe/London', 'Asia/Kolkata', 'America/New_York']);
   });
 });
+
+test('a database that got another one under its name: who waited for the first catalog of the old one waits no more', async () => {
+  const own = new HistoryStore();
+  await own.add([write('1')], 'run1', 'process1');
+  const began = performance.now(), waited = own.settled();
+  await new Promise((resolve) => setImmediate(resolve));       // `settled` has begun to wait
+  await own.forgetCatalog('run1', 'local');
+  await waited;
+  assert.ok(performance.now() - began < allowed(2_000), 'and not the five seconds that a first catalog may take');
+});
