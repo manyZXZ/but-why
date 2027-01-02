@@ -189,6 +189,13 @@ test('a time that Python prints in its own way: an old one is stale, unless the 
   }
 });
 
+test('a number that the page shows rounded: an old one is stale, unless the page has taken over the new one, rounded so too', () => {
+  for (const [isPython, held, wanted] of [[true, [], 'stale'], [true, ['61.21'], 'none'], [true, [61.21], 'none'], [true, ['61.22'], 'stale'], [true, ['61'], 'stale'], [false, ['61.21'], 'stale']]) {
+    const store = Object.assign(later(page(price, 58.638), price, 61.214), { isOfPython: () => isPython });
+    for (const now of ['61.214', undefined]) assert.equal(kinds(look(store, { by: 'open', cell: price, text: '58.64', held, now })), wanted, `${isPython} ${held} ${now}`);
+  }
+});
+
 test('a time that the app has written as text, as Python prints it, is one too: the database keeps it with the zero', () => {
   const opens = cellOf('shops', { id: '1' }, 'opens');
   for (const [value, stored, next, held, wanted] of [['6:30:00', '06:30:00', '07:30:00', ['7:30:00'], 'none'], ['6:30:00', '06:30:00', '07:30:00', [], 'stale'],

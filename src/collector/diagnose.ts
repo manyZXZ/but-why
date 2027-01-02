@@ -173,9 +173,9 @@ function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[
   const isRounded = store.isOfPython?.(read.requestId!) === true && !sameValue(shown.text, read.value, shown.locales) && roundsTo(shown.text, read.value, shown.locales);
   // So does one that shows a time as Python prints it, also if the app has written it as such a text. The database keeps it with the zero, and another text as it is.
   const isLength = store.isOfPython?.(read.requestId!) === true && lengthText(read.stored) !== null && [read.value, lengthText(read.value)].some((value) => sameValue(shown.text, value, shown.locales));
-  const shows = (text: string, stored: string | null): boolean => zones.some((zone) => sameValue(text, seen(stored), shown.locales, zone)) || (isLength && sameValue(text, lengthText(stored), shown.locales));
-  const isShown = (stored: string | null): boolean => stored === read.stored || shows(shown.text, stored)
-    || (isRounded && stored !== null && roundsTo(shown.text, Number(stored), shown.locales));
+  const shows = (text: string, stored: string | null): boolean => zones.some((zone) => sameValue(text, seen(stored), shown.locales, zone))
+    || (isLength && sameValue(text, lengthText(stored), shown.locales)) || (isRounded && stored !== null && roundsTo(text, Number(stored), shown.locales));
+  const isShown = (stored: string | null): boolean => stored === read.stored || shows(shown.text, stored);
   const changes = ({ how, stored }: CellWrite): boolean => how === 'deleted' || !(holds(stored, read.stored) || isSameMoment(stored, read));
   // What a page does by itself is no surprise to it: the request that read the value changes it too, or an effect counts the visit.
   const quiet = new Set([store.outermost(read.requestId!), ...page.requests.filter(({ clickId }) => clickId === null).map(({ id }) => id)]);
