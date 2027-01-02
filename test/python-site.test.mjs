@@ -693,6 +693,9 @@ def view(*args, **more):
 async def endpoint(request=None):
     driver.execute('select 1 from parts')
     return PlainTextResponse('ok')
+def context():
+    driver.execute('select 5 from parts')
+    return {}
 def pooled(request=None):
     driver.execute('select 1 from parts')
     return PlainTextResponse('ok')
@@ -704,7 +707,7 @@ except ImportError:
 const sitesOf = (told) => told.map(({ site }) => site?.line ?? null);
 
 each('Flask: a line of the app that only hands the request on stands behind no query, one that asks itself does', async (program) => {
-  const code = `from flask import Flask, request
+  const code = `from flask import Flask, render_template_string, request
 import driver, served
 class Shop(Flask):
     def full_dispatch_request(self):
@@ -725,15 +728,20 @@ def own():
     return 'ok'
 @app.route('/fails')
 def fails(): raise KeyError('no part')
+@app.route('/drawn')
+def drawn():
+    return render_template_string('ok')  # drawn
+app.context_processor(served.context)
 @app.before_request
 def before():
     if request.path == '/before': driver.execute('select 4 from parts')  # before
 app.wsgi_app = Middle(app.wsgi_app)
 client = app.test_client()
-for address in '/library', '/own', '/mine', '/fails', '/before': client.get(address)
+for address in '/library', '/own', '/mine', '/fails', '/before', '/drawn': client.get(address)
 `;
   const told = await run(await environment('flask', program), { 'app.py': code, [`${PACKAGES}/served.py`]: SERVED });
-  assert.deepEqual(sitesOf(told), [null, lineOf(code, 'own'), lineOf(code, 'mine'), null, lineOf(code, 'before')]);
+  // The last one: a library can ask the database for what every page of the app shows. The app's own line drew the page.
+  assert.deepEqual(sitesOf(told), [null, lineOf(code, 'own'), lineOf(code, 'mine'), null, lineOf(code, 'before'), lineOf(code, 'drawn')]);
 });
 
 each('Starlette and FastAPI: a middleware or a route of the app that only hands the request on stands behind no query', async (program) => {

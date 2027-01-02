@@ -30,6 +30,10 @@ class Passes:
         return response
 
 
+class Inner(Passes):
+    pass
+
+
 class Views(MiddlewareMixin):
     def process_view(self, request, view, args, more):
         return None

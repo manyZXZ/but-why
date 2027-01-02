@@ -48,7 +48,9 @@ BEGINNINGS = {os.path.normcase(os.path.join(os.path.dirname(os.__file__), 'async
 # So does a framework where it takes a request in: each of these files stands between the view, or the next middleware, and whatever handed the
 # request on to it. A line of the app above it, as `response = get_response(request)` in a middleware, only handed the request on: it did not
 # read or write. What the framework calls from there, a view, a signal or a middleware that asks the database itself, is nearer to the query.
-TAKES_IN = re.compile(r'[\\/](?:django[\\/](?:core[\\/]handlers[\\/]exception|views[\\/]generic[\\/]base)|flask[\\/]app|(?:starlette|fastapi)[\\/]routing)\.py$', re.I)
+# asgiref runs the work of an async server in the thread where a middleware that is no `async def` waits, with no file of Django between.
+TAKES_IN = re.compile(r'[\\/](?:asgiref[\\/]current_thread_executor|django[\\/](?:core[\\/]handlers[\\/]exception|views[\\/]generic[\\/]base)|flask[\\/]app'
+                      r'|(?:starlette|fastapi)[\\/]routing)\.py$', re.I)
 # `passed_over` in wsgi.py gives the code of the tool such a name, for the sake of Python's warnings. In here it counts as the file that it comes from.
 RENAMED = re.compile(r'<but_why/(\w+\.py), passed over like importlib\._bootstrap>')
 
@@ -78,7 +80,10 @@ def _place(frame, query):
             if calls:
                 is_behind = True
         elif file is BEGINNING:
-            break
+            if code.co_name != 'update_template_context':    # Flask: `render_template` of the app called it, and a library fills in what every page shows
+                break
+            if calls:
+                is_behind = True
         elif file is not PASSED:
             text, key = file.look(), (id(code), frame.f_lasti)
             place = places.get(key)

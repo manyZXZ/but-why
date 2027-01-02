@@ -721,8 +721,8 @@ for (const [old, name, skip] of versions) describe(`Django on ${name}`, { skip }
   test('a line of the app that only hands the request on to Django stands behind no query, one that asks the database itself does', () => each(async (app, server) => {
     const middleware = 'test/fixtures/python/django_app/shop/middleware.py', mark = server === 'uvicorn' ? 'mine, async' : 'mine';
     const mine = { file: middleware, line: readFileSync(middleware, 'utf8').split('\n').findIndex((line) => line.endsWith(`# ${mark}`)) + 1 };
-    // A view of Django behind the app's middlewares, the same behind a decorator of the app, and a query of a middleware itself before a view of the app.
-    for (const [address, sites] of [['/detail/1', [null]], ['/wrapped/1', [null]], ['/items?mine', [mine, lineOf('lists')]]]) {
+    // A view of Django behind the app's middlewares, the same behind a decorator of the app, and rows that Django reads while it draws the page, an async view, and a query of a middleware itself before a view of the app.
+    for (const [address, sites] of [['/detail/1', [null]], ['/wrapped/1', [null]], ['/lazy', [null]], ['/one', [lineOf('reads')]], ['/items?mine', [mine, lineOf('lists')]]]) {
       const answer = await app.send(address), queries = await queriesOf(app, answer.id);
       assert.equal(answer.status, 200, `${server} ${address}`);
       assert.deepEqual(queries.map(({ site }) => site), sites, `${server} ${address}`);

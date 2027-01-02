@@ -4,6 +4,7 @@ import functools
 import noted
 from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
+from django.template.response import TemplateResponse
 
 from shop.models import Item
 
@@ -46,6 +47,11 @@ def streamed(request):
         yield 'Stock: '
         yield str(Item.objects.get(name='pear').stock)  # streams
     return StreamingHttpResponse(lines(), content_type='text/plain')
+
+
+def lazy(request):
+    """Django reads the rows when it draws the page, after this view and on the way back through the middlewares."""
+    return TemplateResponse(request, 'shop.html', {'items': Item.objects.order_by('name')})
 
 
 def fails(request):
