@@ -1408,14 +1408,15 @@ test('a driver that names no column: a secret under another name is a secret too
 
 // ---- A column that is declared decimal: SQLite keeps a float there, and the app rounds it
 
-/** A history in which one request has read these prices. `python`: a process of Python has reported. */
-async function priced(prices, declared = { type: 'any', decimal: true }, { python = true, before = [], limits = undefined } = {}) {
+/** A history in which one request has read these prices. `python`: a process of Python has reported. `dialect`: null for Postgres. `isLate`: the catalog comes last. */
+async function priced(prices, declared = { type: 'any', decimal: true }, { python = true, before = [], limits = undefined, dialect = 'sqlite', isLate = false } = {}) {
   const history = new HistoryStore(limits);
   const columns = ['id', 'price'].map((column, i) => ({ tableId: 1, schema: 'main', table: 'beans', columnId: i + 1, column, type: 'any', modifier: -1, primaryKey: column === 'id', ...(column === 'price' && declared) }));
-  const read = (requestId, rows) => sql('select id, price from beans', [], { requestId, db: 'shop', dialect: 'sqlite', rows, rowCount: rows.length,
+  const read = (requestId, rows) => sql('select id, price from beans', [], { requestId, db: 'shop', ...(dialect && { dialect }), rows, rowCount: rows.length,
     fields: columns.map(({ column, columnId }) => ({ name: column, codeName: column, tableId: 1, columnId })) });
-  await history.add([{ t: 'catalog', db: 'shop', identity: 'shop:file', name: 'shop', searchPath: ['main'], dialect: 'sqlite', timeZone: null, columns },
-    request('r0'), read('r0', before.map((price, i) => [100 + i, price])), request('r1'), read('r1', prices.map((price, i) => [i + 1, price]))], 'run1');
+  const catalog = { t: 'catalog', db: 'shop', identity: 'shop:file', name: 'shop', searchPath: ['main'], ...(dialect && { dialect }), timeZone: null, columns };
+  const events = [request('r0'), read('r0', before.map((price, i) => [100 + i, price])), request('r1'), read('r1', prices.map((price, i) => [i + 1, price]))];
+  await history.add(isLate ? [...events, catalog] : [catalog, ...events], 'run1');
   if (python) history.reported('run1');
   const found = (text) => history.find(text, ['en'], ['r1']).fed.map(({ cell }) => `${cell.key.id}.${cell.column}`);
   return Object.assign(found, { history, read });
@@ -1503,20 +1504,27 @@ test('the zone that Django shows times in is kept for its run, and what is no zo
 
 // ---- A TIME of MySQL: Python reads it as a length of time, which prints itself in its own way
 
+const MYSQL = { dialect: 'mysql' };
 const LENGTHS = [['08:30:00', '8:30:00'], ['08:00:00.5', '8:00:00.500000'], ['23:59:59.000', '23:59:59'], ['00:00:00', '0:00:00'], ['10:00:00', '10:00:00']];
 
 test('a time is found as Python prints it, and as it stands', async () => {
-  const found = await priced(LENGTHS.map(([time]) => time), { type: 'time' });
-  for (const [i, [time, text]] of LENGTHS.entries()) assert.deepEqual([found(text), found(time)], [[`${i + 1}.price`], [`${i + 1}.price`]], text);
+  for (const isLate of [false, true]) {
+    const found = await priced(LENGTHS.map(([time]) => time), { type: 'time' }, { ...MYSQL, isLate });
+    for (const [i, [time, text]] of LENGTHS.entries()) assert.deepEqual([found(text), found(time)], [[`${i + 1}.price`], [`${i + 1}.price`]], text);
+  }
+  const found = await priced(LENGTHS.map(([time]) => time), { type: 'time' }, MYSQL);
   for (const text of ['8:30', '8:30:01', '08:00:00.500000', '30:00', ':30:00']) assert.deepEqual(found(text), [], text);
 });
 
-test('only a time is looked for so, and only in an app of Python', async () => {
-  for (const [declared, options] of [[{ type: 'varchar' }], [{ type: 'any' }], [{ type: 'time' }, { python: false }]]) assert.deepEqual((await priced(['08:30:00'], declared, options))('8:30:00'), [], JSON.stringify(declared));
+test('only a time of MySQL is looked for so, and only in an app of Python: of Postgres Python gets one that it prints with the zero', async () => {
+  for (const [type, options] of [['varchar', MYSQL], ['time', { ...MYSQL, python: false }], ['time', { dialect: null }], ['time', { dialect: 'sqlite' }]]) {
+    const found = await priced(['08:30:00', '00:00:00'], { type }, options);
+    assert.deepEqual([found('8:30:00'), found('0:00:00'), found('08:30:00')], [[], [], ['1.price']], `${type} ${JSON.stringify(options)}`);
+  }
 });
 
 test('a time that the history has forgotten is not found as Python prints it either', async () => {
-  const { history, read } = await priced(['08:30:00'], { type: 'time' }, { limits: { requests: 4, cells: 100 } }), older = (text) => history.find(text, ['en'], ['r2']).older.length;
+  const { history, read } = await priced(['08:30:00'], { type: 'time' }, { ...MYSQL, limits: { requests: 4, cells: 100 } }), older = (text) => history.find(text, ['en'], ['r2']).older.length;
   await history.add([request('r2'), read('r2', [[2, '09:15:00']])], 'run1');
   assert.deepEqual([older('08:30:00'), older('8:30:00')], [1, 1]);
   await history.add(Array.from({ length: 9 }, (_, i) => [request(`x${i}`), read(`x${i}`, [[3 + i, '10:00:00']])]).flat(), 'run1');

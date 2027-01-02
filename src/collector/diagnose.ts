@@ -132,8 +132,9 @@ function ranAgain({ store, requests }: Page, { origin }: Shown, read: CellRead, 
 /** Whether it is open that the text shows this cell at all. Then nothing that happened to the cell is a cause: the text may stand in the code, or show something else with the same value. A strong match can only have one of the last doubts. */
 function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: Found): boolean {
   const { text, evidence, origin, literal, rival } = shown, isDigit = isNumber(read.value) && text.match(/\p{Nd}/gu)?.length === 1;
+  const isEmpty = text.trim() === '0:00:00' && read.value !== '0:00:00';             // every empty length of time in Python, and a TIME of midnight
   return literal || rival || (!inRow && isNumber(read.value) && evidence.length > 0 && evidence.every(({ row }) => row === 'loose'))
-    || (!confirmed && (origin === null || isDigit || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
+    || (!confirmed && (origin === null || isDigit || isEmpty || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
 }
 
 /**

@@ -1103,7 +1103,7 @@ export class HistoryStore implements History {
     const tables = database.catalog && tablesOf(database.catalog), column = tables?.column(tables.find(read.cell), read.cell.column);
     if ((column?.decimal || column?.type === 'numeric') && typeof read.value === 'number') owner.decimals.add(kept);
     this.index.add(read.value, kept);
-    const length = column?.type === 'time' ? lengthText(read.value) : null;
+    const length = column?.type === 'time' && database.catalog?.dialect === 'mysql' ? lengthText(read.value) : null;      // Postgres gives Python a time of the day
     if (length !== read.value) this.lengths.add(length, kept);
     owner.reads.add(kept);
     (owner.saved ? this.writers : this.readers).add(owner);

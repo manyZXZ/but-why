@@ -183,7 +183,7 @@ function clockTime(text: string, modifier: number): string | undefined {
 
 /** A TIME of MySQL as Python prints it, which takes it for a length of time: `8:30:00`. Null: it is no time of a day. Any other one has no cell, see `clockTime`. */
 export function lengthText(value: Scalar): string | null {
-  const [, clock, fraction = ''] = /^0?(\d{1,2}:\d\d:\d\d)(?:\.(\d{1,6}))?$/.exec(String(value)) ?? [];
+  const [, clock, fraction = ''] = /^(?=\d\d:)0?(\d{1,2}:\d\d:\d\d)(?:\.(\d{1,6}))?$/.exec(String(value)) ?? [];
   return clock === undefined ? null : Number(fraction) ? `${clock}.${fraction.padEnd(6, '0')}` : clock;
 }
 

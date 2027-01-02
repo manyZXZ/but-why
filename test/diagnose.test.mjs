@@ -189,6 +189,22 @@ test('a time that Python prints in its own way: an old one is stale, unless the 
   }
 });
 
+test('an empty length of time is printed like every time of midnight: without an object that confirms the row nothing that happened to it is a cause', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const [value, text, confirmed, wanted] of [['00:00:00', '0:00:00', false, 'none'], ['00:00:00', '0:00:00', true, 'stale'], ['08:30:00', '8:30:00', false, 'stale'], ['0:00:00', '0:00:00', false, 'stale']]) {
+    const store = Object.assign(later(page(opens, value), opens, '09:15:00'), { isOfPython: () => true });
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, text, kind: 'weak', confirmed, origin: 'server', now: '09:15:00' })), wanted, `${value} ${confirmed}`);
+  }
+});
+
+test('a text that looks like a time but has no zero in front is none: written with one it is another text', () => {
+  const opens = cellOf('shops', { id: '1' }, 'opens');
+  for (const held of [[], ['8:30:00'], ['9:00:00']]) {
+    const store = Object.assign(later(page(opens, '8:30:00'), opens, held[0] === '9:00:00' ? '09:00:00' : '08:30:00'), { isOfPython: () => true });
+    assert.equal(kinds(look(store, { by: 'open', cell: opens, held, now: held[0] === '9:00:00' ? '09:00:00' : '08:30:00' })), 'stale', `${held}`);
+  }
+});
+
 test('a number that the column rounds is no change', () => {
   const store = page(price, '26.99').send('sale', 'POST /api/sale').write('sale', price, 26.991);
   assert.equal(kinds(look(store, { by: 'open', cell: price, now: '26.99' })), 'none');
