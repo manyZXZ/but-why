@@ -179,6 +179,13 @@ if asking is not None:
         heard['error'] = str(error)
     heard['answered'] = question.end()
     db.close()
+    file, closing, closes = new('closes', 'wal'), asking.closing, []
+    asking.closing = lambda db, user, *may_wait: closes.append(all(may_wait)) or closing(db, user, *may_wait)
+    for step in (LOOK, 'begin immediate'):
+        db = sqlite3.connect(file, isolation_level=None)
+        db.execute(step).fetchall()
+        db.close()
+    turns['closes'] = closes
 
 shutil.rmtree(folder, ignore_errors=True)
 json.dump({'seen': seen, 'heard': heard, 'held': held, 'turns': turns, 'left': os.path.exists(folder)}, sys.stdout)
