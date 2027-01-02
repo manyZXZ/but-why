@@ -41,10 +41,10 @@ const pathOf = (...parts) => parts.filter((part) => part !== null).join(path.del
 const OLD = 'but-why: Python {} is too old';
 
 /** What the script writes. With the tool by default, whose collector is not there. `program`: another interpreter than the one of an empty environment. */
-async function run(script, { old = false, program, tool = pythonSide, paths = [], options = ['-W', 'error'], args = [], env = {} } = {}) {
+async function run(script, { old = false, program, tool = pythonSide, paths = [], options = ['-W', 'error'], args = [], env = {}, timeout } = {}) {
   const PYTHONPATH = pathOf(tool, ...paths), watched = tool ? { BUT_WHY_URL: 'http://127.0.0.1:9', BUT_WHY_TOKEN: 'secret', BUT_WHY_RUN: 'c0ffee00-1111-4222-8333-444455556666', BUT_WHY_OLD_PYTHON: OLD } : {};
   const { stdout, stderr } = await promisify(execFile)(program ?? await python('none', { old }), [...options, script, ...args],
-    { env: { ...process.env, NODE_ENV: '', ...watched, ...(PYTHONPATH && { PYTHONPATH }), ...env }, maxBuffer: 1 << 26 });
+    { env: { ...process.env, NODE_ENV: '', ...watched, ...(PYTHONPATH && { PYTHONPATH }), ...env }, maxBuffer: 1 << 26, timeout });
   return { out: stdout.replaceAll('\r\n', '\n'), err: stderr.replaceAll('\r\n', '\n') };
 }
 const json = async (...args) => {
@@ -489,6 +489,25 @@ print(json.dumps({ 'different': len(set(ticks)), 'near': abs(ticks[-1] - time.ti
     assert.deepEqual([different, near], [20_000, true]);
     for (const id of [...ids, next]) assert.match(id, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
     assert.deepEqual([ids.every((id) => id.startsWith('c0ffee00-')), ids[0] === ids[1], mark === 'c0ffee00', next.startsWith(`${mark}-`)], [true, false, false, true]);
+  });
+
+  // Python changes threads in the middle of `tick` only when somebody traces it, as a debugger or a tool for coverage does. Such a thread then stops there for good.
+  test('the time also goes on at the very end of Python, where a thread can have been stopped as it asked for it', async () => {
+    const script = path.join(folder({ 'worker.py': `import threading
+from _but_why import context
+def traced(frame, event, arg): return traced
+def work(tick=context.tick):
+    while True: tick()
+threading.settrace(traced)
+for _ in range(3): threading.Thread(target=work, daemon=True).start()`, 'app.py': `import json, os, sys, time
+from _but_why import context
+class Last:
+    def __del__(self, tick=context.tick, write=os.write, text=json.dumps, is_ending=sys.is_finalizing):
+        write(1, text([is_ending(), tick() < tick() < tick()]).encode())
+last = Last()
+import worker
+time.sleep(0.05)` }), 'app.py');
+    for (let round = 0; round < 4; round++) assert.deepEqual(await json(script, { old, timeout: 10_000 }), [true, true]);
   });
 
   test('the first error of the tool turns it off, once, and no error of the app is taken for one', async () => {

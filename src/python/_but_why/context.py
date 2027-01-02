@@ -2,6 +2,7 @@ import os
 import time
 from _thread import RLock
 from contextvars import ContextVar, Token
+from sys import is_finalizing
 
 # The framework's own threads and every asyncio task get a copy of both, a thread that the app starts by itself does not.
 _request: ContextVar[str | None] = ContextVar('but_why_request', default=None)
@@ -34,6 +35,9 @@ def tick() -> float:
     """The time in milliseconds. Every answer in this process is greater than the one before."""
     global _last
     now = time.time() * 1000
+    if is_finalizing():                                      # only this thread goes on, and one that was stopped may have the lock for ever
+        _last = now if now > _last else _last + 0.001
+        return _last
     with _lock:
         _last = now if now > _last else _last + 0.001
         return _last
