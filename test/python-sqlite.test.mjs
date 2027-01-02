@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { promisify } from 'node:util';
+import { startCollector } from '../dist/collector/server.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { unpacked } from '../dist/shared/value.js';
-import { noOldPython, noPython, runPython } from './support/python.mjs';
+import { startReceiver, watchedEnv } from './support/app.mjs';
+import { noOldPython, noPython, python, pythonSide, runPython } from './support/python.mjs';
 import { otherCatalog } from './support/truth.mjs';
 
 const fixture = 'test/fixtures/python/sqlite_app.py', withDjango = 'test/fixtures/python/sqlite_django.py';
@@ -333,6 +337,49 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.deepEqual(seen.another_thread, [null, null]);
     const told = events.filter(({ db, tx, t }) => db === 'threads' || t === 'tx' && tx === events.find((event) => event.db === 'threads').tx);
     assert.deepEqual(told.map(({ text, state }) => state ?? text.slice(-15)), ['= 0 returning 0', '= 0 returning 1', '= 1 returning 0', '= 1 returning 1', 'commit']);
+  });
+
+  test('what an app does with its file right after it has closed it works as without the tool, also while a long question runs there', async () => {
+    const heard = [], [watched, plain] = [await runPython('python/sqlite_closes.py', { old, watch: true, events: heard }), await runPython('python/sqlite_closes.py', { old })];
+    assert.deepEqual(watched.seen, plain.seen);
+    assert.deepEqual([watched.left, plain.left], [false, false]);
+    assert.ok(Object.values(watched.waited).every((ms) => ms < 1000), JSON.stringify(watched.waited));
+    for (const mode of ['delete', 'wal']) {
+      assert.equal(watched.heard[`closed-${mode}`].error.code, 'SQLITE_CANTOPEN', 'it was asked once more, and then the file was gone');
+      assert.deepEqual(watched.heard[`asked later-${mode} short`], { rows: [['kept']] });
+    }
+    assert.deepEqual(watched.heard['wrong thread-delete short'], { rows: [['kept']] }, 'the app still has it open');
+    assert.equal(watched.heard['written meanwhile'], 'SQLITE_BUSY', 'so the collector asks again');
+    assert.deepEqual(heard.filter(({ t, known }) => t === 'watching' && !known), [], 'the tool was on to the end');
+  });
+
+  test('an app can delete its file at any time after the close, while the real collector asks for the tables', async (t) => {
+    const collector = await startCollector(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-'));
+    t.after(async () => { await collector.close(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });
+    const env = { ...process.env, ...watchedEnv(collector, process.cwd()), PYTHONPATH: pythonSide, FOLDER: place };
+    const { stdout, stderr } = await promisify(execFile)(await python('none', { old }), [path.resolve('test/fixtures/python/sqlite_deletes.py')], { env });
+    const { asked, ...came } = JSON.parse(stdout);
+    assert.deepEqual([came, stderr], [{ errors: [], left: [] }, '']);
+    assert.ok(asked > 20, `${asked} questions`);
+  });
+
+  test('the tool hears of deleted files and yet keeps no module alive: Python ends as without it', { skip: old && 'Python 3.11 ends in another order with any module of the tool' }, async (t) => {
+    const receiver = await startReceiver(), place = await mkdtemp(path.join(os.tmpdir(), 'but-why-python-sqlite-'));
+    t.after(async () => { await receiver.stop(); await rm(place, { recursive: true, force: true, maxRetries: 5 }); });
+    const code = `
+import os, sqlite3, sys
+class Last:
+    def __del__(self, os=os, file=sys.argv[1] + ' too'):
+        os.remove(file)
+open(sys.argv[1] + ' too', 'w').close()
+os.last = Last()
+sqlite3.connect(sys.argv[1]).close()`;
+    const said = [];
+    for (const env of [{}, { ...watchedEnv(receiver, process.cwd()), PYTHONPATH: pythonSide }]) {
+      const { stderr } = await promisify(execFile)(await python('none', { old }), ['-W', 'always', '-c', code, path.join(place, `${said.length}.db`)], { env: { ...process.env, ...env } });
+      said.push(stderr.replace(/0x[0-9A-F]+/gi, '0x'));
+    }
+    assert.equal(said[1], said[0]);
   });
 
   test('a connection whose file was replaced is not watched any more', { skip: windows && 'Windows does not replace an open file' }, () => {

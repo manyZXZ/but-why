@@ -4,6 +4,7 @@ and with the arguments of the app. Everything the tool does around such a call s
 """
 import os
 import re
+import sys
 import _sqlite3 as plain
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -12,6 +13,7 @@ from hashlib import sha256
 from threading import local
 from time import monotonic
 from types import CodeType, FunctionType, ModuleType
+from weakref import ref
 
 from . import asking
 from .context import tick
@@ -41,6 +43,7 @@ def watch(sqlite3: ModuleType) -> None:
 # ---- The connection to a file
 
 _told: set[str] = set()                                      # the databases that the collector knows of from this process
+_logged: set[str] = set()                                    # those that had a write-ahead log when the app closed them last
 if hasattr(os, 'register_at_fork'):
     os.register_at_fork(after_in_child=_told.clear)
 
@@ -59,6 +62,7 @@ class _File(Session):
         self.ends = 0                                        # how often a transaction was over
         self.converts = False                                # `detect_types` was given: only then a converter is called
         self.process = os.getpid()
+        self.is_open = True
 
     def is_there(self) -> bool:
         """On Linux and on a Mac another file can take the place of an open one. What the app does here would then count for that one."""
@@ -73,31 +77,89 @@ class _File(Session):
     def tell(self, again: bool = False) -> None:
         if again or self.db not in _told or not asking.knows(self.db):
             _told.add(self.db)
-            asking.offer(self.db, {'dialect': 'sqlite', 'file': self.path}, partial(_open_to_ask, self.path), _ask)
+            asking.offer(self.db, {'dialect': 'sqlite', 'file': self.path}, partial(_Own, self.db, self.path), _ask, _Own.stop)
+
+    def leaves(self) -> None:
+        (_logged.add if os.path.exists(f'{self.path}-wal') else _logged.discard)(self.db)
+        asking.closing(self.db, id(self))
+
+    def left(self) -> None:
+        self.is_open = False
+        asking.closed(self.db, id(self))
 
     def __del__(self):
+        if getattr(self, 'is_open', False):                      # a forgotten connection is closed right after this
+            quietly(self.leaves)
+            quietly(self.left)
         if getattr(self, 'tx', None) and self.process == os.getpid():
             quietly(ended, self, 'rollback')                 # SQLite takes back what a forgotten connection has not saved
 
 
-def _open_to_ask(path):
+_hears = False                                               # of the files that the app deletes and moves
+
+
+def _hear():
+    """Only Windows refuses to delete or to move a file that we have open. Python calls an audit hook before it does so, and nobody can take a hook back."""
+    global _hears
+    if os.name != 'nt' or _hears:
+        return
+    _hears, moves, problem = True, ref(_moves), Exception
+
+    def before(event, args):
+        if event == 'os.remove' or event == 'os.rename':
+            step = moves()
+            if step is not None:
+                try:
+                    step(args)
+                except problem:                              # the modules are being taken apart
+                    pass
+    # It stays until the very end of Python. With this module behind it `os` would stay as well, and what the app has put there.
+    sys.addaudithook(FunctionType(before.__code__, {}, None, None, before.__closure__))
+
+
+def _moves(args):
+    quietly(asking.moves, [name for name in args[:2] if type(name) in (str, bytes)])
+
+
+class _Own(plain.Connection):
     """A connection of the tool's own, that cannot write and waits for nobody."""
-    from urllib.parse import quote
-    name = path.replace(os.sep, '/')
-    own = plain.connect(f"file://{'' if name.startswith('/') else '/'}{quote(os.fsencode(name), safe='/:')}?mode=ro", uri=True, timeout=0, cached_statements=0)
-    own.text_factory = lambda text: text.decode('utf-8', 'replace')
-    return own
+
+    def __init__(self, db: str, path: str):
+        from urllib.parse import quote
+        self.path, self.still, self.is_over = path, _still(path) if db in _logged else None, False
+        name = path.replace(os.sep, '/')
+        address = f"file://{'' if name.startswith('/') else '/'}{quote(os.fsencode(name), safe='/:')}?mode=ro{'&immutable=1' if self.still else ''}"
+        super().__init__(address, uri=True, timeout=0, cached_statements=0)
+        self.text_factory = lambda text: text.decode('utf-8', 'replace')
+
+    def stop(self) -> None:
+        self.is_over = True                                  # SQLite forgets an interrupt that comes before the question has begun
+        self.interrupt()
+
+
+def _still(path):
+    """Of a file with a write-ahead log that is gone since the app has closed it: what changes when somebody writes. None: the log is there. Who only reads
+    makes a log too and cannot take it away again. While there is none, all that was saved is in the file, and SQLite may read it as if nobody could write.
+    The file itself is never opened here: on Linux and on a Mac its close would end every lock that the app has on it."""
+    try:
+        state = None if os.path.exists(f'{path}-wal') else os.stat(path)
+    except OSError:
+        return None                                          # SQLite says what is wrong
+    return state and (state.st_mtime_ns, state.st_size)
 
 
 def _ask(own, sql, params):
     end = monotonic() + LIMIT
-    own.set_progress_handler(lambda: monotonic() > end, 1000)
+    own.set_progress_handler(lambda: own.is_over or monotonic() > end, 1000)
     try:
         return own.execute(sql, params).fetchall()
     except plain.OperationalError as error:
         if _failure_of(error)[0] == 'SQLITE_INTERRUPT':
             raise asking.NoAnswer from None
         raise
+    finally:
+        if own.still and _still(own.path) != own.still:
+            raise asking.Failed('SQLITE_BUSY', 'database is locked') from None      # somebody has written meanwhile. The collector asks again
 
 
 def _opened(connection, args, kwargs):
@@ -118,7 +180,10 @@ def _opened(connection, args, kwargs):
         return                                               # it has the file from somewhere else
     session.converts = bool(args[2] if len(args) > 2 else kwargs.get('detect_types'))
     _session_at.__set__(connection, session)
+    _logged.discard(session.db)
+    asking.opened(session.db, id(session))
     asking.try_again(session.db)
+    _hear()
     announce(f'sqlite3 {_library.sqlite_version}')
 
 
@@ -702,7 +767,16 @@ class Connection(plain.Connection):
         return _end(self, super().__exit__, args, kwargs, 'commit' if args and args[0] is None else 'rollback')
 
     def close(self, *args, **kwargs):
-        result = _end(self, super().close, args, kwargs, 'rollback', begins_next=False)
+        session = _held(_session_at, self)
+        if session is None:
+            return super().close(*args, **kwargs)
+        quietly(session.leaves)
+        try:
+            result = _end(self, super().close, args, kwargs, 'rollback', begins_next=False)
+        except BaseException:
+            quietly(asking.opened, session.db, id(session))      # it still is
+            raise
+        quietly(session.left)
         _session_at.__set__(self, None)
         return result
 
