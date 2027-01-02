@@ -503,7 +503,7 @@ for (const [old, name, skip] of versions) describe(`FastAPI and Starlette on ${n
     recorder.answer = ({ url, body }) => ({ url, line: `heard ${body}` });
     const from = ['Host: localhost', 'Origin: http://localhost', 'Sec-Fetch-Site: same-origin'], content = '[{"label":"Kaydet, ş"}]';
     const ask = (address, options) => app.send(address, { method: 'POST', headers: [...from, key()], content, ...options });
-    for (const root of [[], ['X-Test-Root: /shop']]) {
+    for (const root of [[], ['X-Test-Root: /shop'], ['X-Test-Root: /my app'], ['X-Test-Root: /my%20app']]) {
       const answer = await ask('/__but-why/api/page', { headers: [...from, key(), ...root] });
       assert.deepEqual([answer.status, answer.text.startsWith(MARK), answer.all('content-type'), answer.all('cache-control'), answer.id], [200, true, ['application/json'], ['no-store'], undefined], kind);
       assert.deepEqual(JSON.parse(answer.text), { url: '/api/page', line: `heard ${content}` });

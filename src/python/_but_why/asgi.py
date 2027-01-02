@@ -140,7 +140,8 @@ def _path_of(scope: dict) -> str:
     """As the browser wrote it, without the query. A server may put the place where the app stands before it: that is not in the address of the tool."""
     raw = scope.get('raw_path')
     path = raw.decode('latin-1').partition('?')[0] if raw else quote(scope['path'], safe=AS_IT_IS, errors='replace')
-    inside = path.removeprefix(quote(scope.get('root_path') or '', safe=AS_IT_IS, errors='replace'))
+    root = scope.get('root_path') or ''                      # uvicorn puts it before the path as it is, also with a blank in it
+    inside = path.removeprefix(root if path.startswith(root) else quote(root, safe=AS_IT_IS, errors='replace'))
     return inside if is_own(inside) else path or '/'
 
 
