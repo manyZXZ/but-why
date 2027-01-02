@@ -1,0 +1,14 @@
+import os
+
+DEBUG = os.environ.get('DEBUG', '1') == '1'
+SECRET_KEY = 'only for the tests'
+ALLOWED_HOSTS = ['*']
+ROOT_URLCONF = 'shop.urls'
+INSTALLED_APPS = ['django.contrib.staticfiles', 'noted', 'shop']
+STATIC_URL = 'static/'
+MIDDLEWARE = ['django.middleware.common.CommonMiddleware', 'noted.counts', 'django.middleware.http.ConditionalGetMiddleware']
+TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'APP_DIRS': True}]
+DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': os.environ['DATABASE']}}
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+USE_TZ = os.environ.get('USE_TZ', '1') == '1'
+TIME_ZONE = os.environ.get('ZONE', 'America/Chicago')        # the one of Django itself
