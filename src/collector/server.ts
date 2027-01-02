@@ -65,8 +65,10 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
     });
   };
   const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost),
-    (process) => (opened.has(process) ? store.isThere(process, LATE) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost),
-    (run, name) => hear(run, name, false));
+    (process, late = LATE) => (opened.has(process) ? store.isThere(process, late) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost),
+    (run, name) => hear(run, name, false), (run, db) => store.isAwaited(run, db));
+  store.isRemote = (run, db) => remote.has(run, db);
+  store.mayBe = (run, db, identity) => remote.mayBe(run, db, identity);
   store.askCatalog = (run, db) => (isInPage(db) ? null : remote.has(run, db) ? remote.catalog(run, db) : ask(run, { do: 'catalog', db }));
 
   const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
@@ -212,6 +214,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
         processes.set(response, its);
         opened.add(its.process);
         store.connected(its.process, true);
+        remote.heard(its.process);
         for (const { run, line } of questions.values()) if (run === its.run) response.write(line);        // it may be the one that an open question is for
         return;
       }

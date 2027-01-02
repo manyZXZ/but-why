@@ -125,6 +125,8 @@ export interface History {
   firstSeen(cell: Cell): Pick<Seen, 'requestId' | 'at'> | null;                // the first read or write of any cell in this row; at: when that query ran
   action(tab: string): RequestInfo[];                        // the last action of that tab
   readonly forgotWrites: boolean;                            // a write was dropped because of the limit
+  readonly unreadWrites?: boolean;                           // a write may still wait for a catalog that nobody could be asked for yet
+  unreadFor?(identity: string): boolean;                     // the same, of writes that may be about this database
   queried(requestIds: string[], root: (run: string) => string | null): boolean;         // whether the projects of these requests have used a database; any project, if none of them is known
 }
 
@@ -226,6 +228,7 @@ interface Gone { address: string; site: Site | null | undefined; hadRead: boolea
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
 const MOST_GONE = 10;                                        // times the limit: ids of forgotten requests. A page sends the one of its first load for as long as it is open
+const WRITES = /\b(?:insert|update|delete|merge|truncate)\b|\breplace\b(?!\s*\()|^\s*(?:copy|call|do)\b/i;   // `replace(` is a function
 const PART = 500;                                            // cells: a worker without requests is forgotten part by part
 const NEWEST = 0.25;                                         // of the limits: so many requests and reads stay, or a page after an import would be forgotten at once
 const REFRESH = 5_000;                                       // ms between two questions for a catalog
@@ -241,6 +244,8 @@ export class HistoryStore implements History {
   forgotWrites = false;
   /** Asks the app for the catalog of a database again. Resolves when the answer is there or will not come. Null: nobody can be asked. */
   askCatalog: (run: string, db: string) => Promise<unknown> | null = () => null;
+  /** Whether the collector reads the catalog of this database itself, through a process that only runs the questions. */
+  isRemote: (run: string, db: string) => boolean = () => false;
 
   private readonly databases = new Map<string, Database>();
   private readonly querying = new Set<string>();             // runs that used a database. An app tells its catalog and its models only then
@@ -479,6 +484,29 @@ export class HistoryStore implements History {
     return sent.filter((one) => one === last || (last && one.clickId !== null && one.clickId === last.clickId)).map(({ id }) => this.request(id)!);
   }
 
+  /** Whether events wait for the catalog of this name, which the collector can still get through another process. */
+  isAwaited(run: string, db: string): boolean {
+    return this.isRemote(run, db) && this.waiting.some((item) => item.owner !== null && item.database.run === run && item.database.db === db);
+  }
+
+  /** As `RemoteDatabases.mayBe`. */
+  mayBe: (run: string, db: string, identity: string) => boolean = () => true;
+
+  get unreadWrites(): boolean {
+    return this.unreadFor(null);
+  }
+
+  unreadFor(identity: string | null): boolean {
+    const answers = new Map<Database, boolean>();            // `mayBe` looks at the disk, and thousands of statements may wait under one name
+    const mayBe = (database: Database): boolean => {
+      let answer = answers.get(database);
+      if (answer === undefined) answers.set(database, answer = identity === null || this.mayBe(database.run, database.db, identity));
+      return answer;
+    };
+    return this.waiting.some((item) => item.owner !== null && !item.database.catalog && this.isRemote(item.database.run, item.database.db)
+      && item.event.t === 'sql' && WRITES.test(item.event.text) && mayBe(item.database));
+  }
+
   queried(requestIds: string[], root: (run: string) => string | null): boolean {
     const roots = new Set([...this.family(requestIds).runs].filter(Boolean).map(root));
     return [...this.querying].some((run) => !roots.size || roots.has(root(run)));
@@ -643,7 +671,7 @@ export class HistoryStore implements History {
     let database = this.databases.get(id);
     if (!database) {
       // An app with Prisma names its database anew at every start.
-      for (const [other, its] of this.databases) if (!this.isUsed(its, LATE)) this.databases.delete(other);
+      for (const [other, its] of this.databases) if (!this.isUsed(its, LATE) && !this.isAwaited(its.run, its.db)) this.databases.delete(other);
       let arrived = (): void => {};
       const answer = new Promise<void>((resolve) => {
         arrived = resolve;

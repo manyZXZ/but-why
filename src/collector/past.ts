@@ -302,7 +302,7 @@ export class Timeline {
     // It left something else than this value. So something is missing, and nobody knows whether that came before it or after it.
     if (!look && !writer && known?.stored === undefined && known?.how === 'computed') return null;
     if (known && (!look || (value && isSame(value, look.read)))) return known;
-    return !look || this.store.forgotWrites || isSame(look.read, shown) ? null : look.read;
+    return !look || this.store.forgotWrites || this.store.unreadFor?.(look.read.cell.db) || isSame(look.read, shown) ? null : look.read;
   }
 
   /** `last`: the newest write that is known from before the value. `other`: the last look at another value. */

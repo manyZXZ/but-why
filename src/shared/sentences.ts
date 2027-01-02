@@ -270,7 +270,7 @@ export function cardView(card: Card, lang: Lang, now = Date.now()): CardView {
     if (hasHistory(cell)) {
       const writer = card.writerSeen ? card.writes[0] : undefined, { before } = card;
       if (writer) line(t.written, agoText(writer.at, now, t), whoAndWhere(card, writer, t));
-      else line(t.written, card.forgotWrites ? t.forgotWrites : t.notSeen);
+      else line(t.written, missing(card, t) ?? t.notSeen);
       if (before) line(t.before, ...('how' in before ? [writeText(before, t, ON_CARD), whoAndWhere(card, before, t)] : beforeText(card, before, ON_CARD, t)));
       for (const write of card.later) line(t.then, writeText(write, t, ON_CARD), agoText(write.at, now, t), whoAndWhere(card, write, t));
     }
@@ -315,11 +315,14 @@ function historyText(card: Card, read: CellRead, t: Texts): string[] {
     const readAt = site && site.file === write.site?.file ? { ...lost.readBefore, site: { ...site, file: site.file.split('/').at(-1)! } } : lost.readBefore;
     return [writeText(write, t, 40), requestText(card, write.requestId, t), place, t.hadRead(valueText(value), placeText(readAt, card.changedFiles, t))];
   };
-  const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), card.forgotWrites ? t.forgotWrites : t.writerUnseen]]), ...writes.map(row)];
+  const rows = [...later.map(row), ...(writerSeen ? [] : [[valueText(read.value, 40), missing(card, t) ?? t.writerUnseen]]), ...writes.map(row)];
   if (before && !('how' in before)) rows.splice(later.length + 1, 0, beforeText(card, before, 40, t).map((part) => part ?? ''));
   const widths = [0, 1, 2].map((column) => Math.max(...rows.map((cells) => (cells.length > 2 || column === 0 ? cells[column]!.length : 0))));
   return rows.map((cells) => `  ${cells.map((cell, column) => cell.padEnd((widths[column] ?? 0) + 2)).join('')}`.trimEnd());
 }
+
+/** Why a write may be missing that the history should have. */
+const missing = (card: Card, t: Texts): string | undefined => (card.forgotWrites ? t.forgotWrites : card.unreadWrites ? t.unreadWrites : undefined);
 
 /** The text that is copied for an AI. */
 export function cardPrompt(card: Card, lang: Lang): string {
@@ -333,7 +336,7 @@ export function cardPrompt(card: Card, lang: Lang): string {
     if (card.read) lines.push(`${t.read}: ${readText(card, card.read, card.readAt, t)}`);
     if (hasHistory(cell)) {
       if (card.writes.length || card.later.length || card.before) lines.push(t.history, ...historyText(card, source.read, t));
-      else lines.push(card.forgotWrites ? t.forgotWrites : t.noHistory);
+      else lines.push(missing(card, t) ?? t.noHistory);
     }
     const unseen = unseenText(card, t);
     const said = diagnoses.some((diagnosis) => diagnosis.kind === 'stale' && diagnosis.writer === null);

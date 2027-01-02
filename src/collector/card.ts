@@ -20,6 +20,7 @@ export interface Card { source: Source; page: string; label: string | null; read
   requests: Record<string, RequestInfo>;                                                                       // with what the texts need: of the table writes only some with 0 rows, of the queries only the newest line
   readRows: CellRead[]; now: Now | null; unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;
   diagnoses: Diagnosis[]; forgotWrites: boolean; changedFiles: string[]; prompt: string;   // readRows: rows that were read, when no source could be picked; at most 20; changedFiles: as `fileOfRequest` names them
+  unreadWrites?: true;                                                                                         // as in `History`
   truncated: boolean; blind?: true; incomplete: boolean;                                                       // of the page's requests, as in `RequestInfo`, when no source could be picked
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
@@ -483,6 +484,7 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
   const facts = { source, read: null as CellRead | null, readAt: [] as Site[], writes: [] as CellWrite[], later: [] as CellWrite[], readRows: [] as CellRead[],
     now: null as Now | null, unseen: 'no' as Card['unseen'], suspect: null as TableWrite | null, diagnoses: [] as Diagnosis[], writerSeen: false, before: null as Card['before'],
     truncated: isOpen && (incomplete || requestIds.some((id) => store.request(id)?.truncated)), ...(requestIds.some((id) => store.request(id)?.blind) && { blind: true as const }), incomplete: isOpen && incomplete, forgotWrites: store.forgotWrites,
+    ...(('read' in source ? store.unreadFor?.(source.read.cell.db) : store.unreadWrites) && { unreadWrites: true as const }),
     older: source.kind === 'missing' && older, hasGaps: false,
     noQuery: source.kind === 'missing' && !store.queried(requestIds, sources.root),
     unwatched: source.kind === 'missing' && isFromUnwatched(requestIds.flatMap((id) => store.request(id) ?? []), shown.evidence) };

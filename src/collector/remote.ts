@@ -20,6 +20,8 @@ interface Remote { run: string; event: DatabaseEvent; from: string;             
   wait: number | null;                                       // ms before another attempt, if the next one fails. Null: nobody has told of anything that the last catalog lacks
   again: NodeJS.Timeout | undefined }                        // that other attempt. Never while a catalog is being read
 
+const HEDGE = 200;                                           // ms after which another process with the same database is asked too
+const OF_SQLITE = /:[0-9a-f]{16}$/;                          // how the identity of a file ends, see `fileOf`
 const ARRIVAL = 5_000;                                       // ms until a process that has told of a database must have opened its way for questions
 const AGAIN = 100;                                           // ms between two looks for it
 const LONGEST = 60_000;                                      // ms between two attempts to read a catalog
@@ -40,13 +42,15 @@ export class RemoteDatabases {
   private readonly databases = new Map<string, Remote>();
 
   /**
+   * `isAwaited`: whether events wait for the catalog of this name.
    * `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something, null if it has never opened its way for
    * questions. `wait`: ms after the first catalog that could not be read. `forget`: another database has this name from now on. `tell`: says to the command of a run why a catalog of it could not be read.
    */
   constructor(private readonly ask: (run: string, question: Question) => Promise<Answer | null> | null, private readonly add: (event: { t: 'catalog' } & Catalog, run: string, from: string) => void,
-    private readonly isThere: (process: string) => boolean | null = () => true, private readonly wait = 5_000,
+    private readonly isThere: (process: string, late?: number) => boolean | null = () => true, private readonly wait = 5_000,
     private readonly forget: (run: string, db: string) => void = () => {},
-    private readonly tell: (run: string, name: string) => void = () => {}) {}
+    private readonly tell: (run: string, name: string) => void = () => {},
+    private readonly isAwaited: (run: string, db: string) => boolean = () => false) {}
 
   /** Asks for the catalog, again after every change of the tables, and until it has one. Nobody waits for it here: the events that came with this one must go on. */
   told(event: DatabaseEvent, run: string, from: string): void {
@@ -54,8 +58,11 @@ export class RemoteDatabases {
     let database = this.databases.get(id);
     if (!database) {
       // As the store does it: of a name that only the store still has, nobody would notice that its file was replaced.
-      for (const [other, its] of this.databases) if (![...its.processes.keys()].some((process) => this.isThere(process) ?? true)) this.databases.delete(other);
-      const send: Send = (sql, params, keep) => this.rows(run, { do: 'ask', db: event.db, sql, params, keep });
+      // What a command wrote before it ended still waits: its catalog may be read through a process that comes later.
+      for (const [other, its] of this.databases) {
+        if (![...its.processes.keys()].some((process) => this.isThere(process) ?? true) && !this.isAwaited(its.run, its.event.db)) this.databases.delete(other);
+      }
+      const send: Send = (sql, params, keep) => this.rows(database!, { do: 'ask', db: database!.event.db, sql, params, keep });
       this.databases.set(id, database = { run, event, from, file: null, processes: new Map(), send, questions: null, reading: null, next: null, wait: null, again: undefined });
     }
     Object.assign(database, { event, from, wait: this.wait });
@@ -100,8 +107,9 @@ export class RemoteDatabases {
   }
 
   /** Whether another attempt makes sense. A process that has told of a database and cannot be asked some time later has probably ended before it could, and nobody will tell us. */
-  private mayAnswer({ processes }: Remote): boolean {
-    return [...processes].some(([process, told]) => this.isThere(process) ?? Date.now() - told < ARRIVAL);
+  private mayAnswer(database: Remote): boolean {
+    const { processes } = database;
+    return this.others(database).length > 0 || [...processes].some(([process, told]) => this.isThere(process) ?? Date.now() - told < ARRIVAL);
   }
 
   /** Binds the name to the file that is there now. True: that is another one than before, and the catalog of the old one is forgotten. While there is no file, nothing is. */
@@ -117,6 +125,15 @@ export class RemoteDatabases {
     const database = this.databases.get(idOf(run, db));
     if (!database) throw new Error('not connected');
     return database;
+  }
+
+  /** This process can be asked from now on. Where the attempts have ended because it could not, they begin anew. */
+  heard(process: string): void {
+    for (const database of this.databases.values()) {
+      if (database.questions || !database.processes.has(process)) continue;
+      database.wait = this.wait;
+      void Promise.resolve(database.reading).catch(() => {}).then(() => (database.questions ? undefined : this.renew(database))).catch(() => {});
+    }
   }
 
   /** One catalog after the other. Who wants one while another is being read gets the one after it: the tables may have changed since that one began. */
@@ -171,17 +188,62 @@ export class RemoteDatabases {
     const catalog = await questions.catalog(textsOnly(send), KEEP);
     database.questions = questions;                          // until now a card was answered by the last ones, which know the last catalog
     this.add({ t: 'catalog', db: event.db, ...catalog }, run, from);
+    // Who has no catalog of this database, as a command that has ended, can have one now.
+    for (const other of this.databases.values()) {
+      if (other.questions || other.reading || !isSame(database, other)) continue;
+      other.wait = this.wait;
+      this.renew(other).catch(() => {});
+    }
   }
 
-  /** A process tells of a database before its way for questions is open, so at first nobody may be there. */
-  private async rows(run: string, question: Question): Promise<Stored[][]> {
-    const end = Date.now() + ARRIVAL;
-    let asked = this.ask(run, question);
-    while (!asked && Date.now() < end) {
-      await sleep(AGAIN, null, { ref: false });
-      asked = this.ask(run, question);
+  /** The other entries of the same database with a process that is there now. One that has just ended would not answer, and its run may hold others that stay silent. */
+  private others(database: Remote): Remote[] {
+    return [...this.databases.values()].filter((other) => other !== database && isSame(database, other) && [...other.processes.keys()].some((process) => this.isThere(process, 0)));
+  }
+
+  /** Whether what waits under this name may be about the database with this identity. Of SQLite that is the file, which has to be there. */
+  mayBe(run: string, db: string, identity: string): boolean {
+    const its = this.databases.get(idOf(run, db));
+    if (!its) return true;
+    if (its.event.dialect !== 'sqlite') return !OF_SQLITE.test(identity);
+    return (its.file ?? fileOf(its.event.file ?? '')?.id) === identity;
+  }
+
+  /** Asks a process of another command, or one with another name for it, that has the same database. Null: there is none to ask. */
+  private standIn(database: Remote, question: Question): Promise<Answer | null> | null {
+    for (const other of this.others(database)) {
+      const asked = this.ask(other.run, { ...question, db: other.event.db });
+      if (asked) return asked;
     }
-    const answer = await asked;
+    return null;
+  }
+
+  /** The answer of the process itself. If it takes a moment, as when the process has just ended, another one is asked too, and the first rows count. */
+  private async hedged(database: Remote, question: Question, own: Promise<Answer | null>): Promise<Answer | null> {
+    const soon = await Promise.race([own, sleep(HEDGE, undefined, { ref: false })]);
+    if (soon !== undefined) return soon;
+    const other = this.standIn(database, question);
+    if (!other) return own;
+    const rows = async (asked: Promise<Answer | null>): Promise<Answer> => {
+      const answer = await asked;
+      if (answer && 'rows' in answer) return answer;
+      throw new Error('no rows');
+    };
+    return Promise.any([rows(own), rows(other)]).catch(() => own);
+  }
+
+  /**
+   * A process tells of a database before its way for questions is open, so at first nobody may be there. A short command has ended by then: its questions
+   * only read, so any process that has the same database can run them, and the catalog that it gets is read now, after all that the command did.
+   */
+  private async rows(database: Remote, question: Question): Promise<Stored[][]> {
+    const { run } = database, end = Date.now() + ARRIVAL;
+    let own = this.ask(run, question), other: Promise<Answer | null> | null = null;
+    while (!own && !(other = this.standIn(database, question)) && Date.now() < end) {
+      await sleep(AGAIN, null, { ref: false });
+      own = this.ask(run, question);
+    }
+    const answer = await (own ? this.hedged(database, question, own) : other);
     if (!answer) throw new Error('not connected');
     if ('rows' in answer) return answer.rows;
     throw 'error' in answer ? Object.assign(new Error(answer.error.message), { code: answer.error.code }) : new Error('not readable');
@@ -189,6 +251,10 @@ export class RemoteDatabases {
 }
 
 const idOf = (run: string, db: string): string => JSON.stringify([run, db]);
+
+/** Whether the two names are of one database. A file of SQLite by what it is: processes of two Python versions may name it differently. */
+const isSame = (one: Remote, two: Remote): boolean => one.event.dialect === two.event.dialect
+  && (one.event.dialect === 'sqlite' ? one.file !== null && one.file === two.file : one.event.db === two.event.db && one.event.database === two.event.database);
 
 const questionsFor = ({ dialect, file = '', database = null, zone = null, isMaria = false, ownMode = false, ownSteps = false }: DatabaseEvent, send: Send): Questions =>
   (dialect === 'sqlite' ? new Sqlite(file, send) : dialect === 'mysql' ? new Mysql(database, zone, isMaria, ownMode, ownSteps) : new Postgres());
