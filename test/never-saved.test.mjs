@@ -7,6 +7,8 @@ import { answerPage } from '../dist/collector/api.js';
 import { diagnoseValue, pageOf } from '../dist/collector/diagnose.js';
 import { findSource } from '../dist/collector/match.js';
 import { HistoryStore } from '../dist/collector/store.js';
+import { cardPrompt, cardView } from '../dist/shared/sentences.js';
+import { texts } from '../dist/shared/text.js';
 import { shownAs } from './support/history.mjs';
 import { allowed } from './support/speed.mjs';
 
@@ -211,6 +213,10 @@ test('what was never saved is nothing that the record held before, also if anoth
   }
 });
 
+/** What the card of the page and the text for an AI say of the current value, in both languages. */
+const nowLines = (card) => ['en', 'tr'].flatMap((lang) => [cardView(card, lang).notes, cardPrompt(card, lang).split('\n')].map((lines) => lines.filter((line) => /^(?:Current value|Şimdiki değer|This row|Bu satır)/.test(line))));
+const inBoth = (lineOf) => ['en', 'tr'].flatMap((lang) => [[lineOf(texts[lang].card)], [lineOf(texts[lang].card)]]);
+
 const NOT_SEEN = /I did not see this change/, INSERT_BACK = INSERT + ' returning id, coins';
 
 for (const [name, steps, now] of [
@@ -223,12 +229,19 @@ for (const [name, steps, now] of [
   ['a new row', () => fresh().returning('page', INSERT_BACK, [20], 20), 'gone'],
   ['an end that is not known, and the database holds what it held before', unknown, 50],
 ]) {
-  test(`${name}: the database holds what it has held all the time, so the card tells of no change that it did not see`, async () => {
+  test(`${name}: the database holds what it has held all the time, so the card says what that is, and tells of no change that it did not see`, async () => {
     const { card } = await ask(steps(), 20, now);
     assert.equal(card.unseen, 'no');
+    assert.deepEqual(nowLines(card), inBoth((t) => (now === 'gone' ? t.gone : t.current('50'))));
     assert.doesNotMatch(card.prompt, NOT_SEEN);
   });
 }
+
+test('of a value that was never saved the card says nothing twice: not what the database holds if that is on the screen, or at the top of the history', async () => {
+  assert.deepEqual(nowLines((await ask(fresh().write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback'), 20, 20)).card), [[], [], [], []]);
+  assert.deepEqual(nowLines((await ask(open().end('rollback').request('other', 'POST').write('other', 99), 20, 99)).card), [[], [], [], []]);
+  assert.deepEqual(nowLines((await ask(open().end('commit').request('other', 'POST').write('other', 99), 20, 99)).card), [[], [], [], []], 'a saved one');
+});
 
 for (const [name, steps] of [
   ['after a forgotten commit', open],

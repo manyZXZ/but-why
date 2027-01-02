@@ -36,5 +36,6 @@ for (const [name, set, file, address, now] of [['Flask with sqlite3 and no commi
     assert.deepEqual([card.read?.cell.table, card.read?.stored, card.now?.stored ?? null], ['products', '17.99', now], JSON.stringify(card));
     assert.deepEqual(card.diagnoses, []);
     assert.ok(!/stale|changed to|was deleted|I did not see this change/.test(card.prompt), card.prompt);
+    assert.ok(card.prompt.split('\n').includes(now === null ? 'This row no longer exists.' : 'Current value: 3.50.'), card.prompt);
   });
 }

@@ -25,6 +25,7 @@ export interface Card { source: Source; page: string; label: string | null; read
   older: boolean;                                                                                              // nothing was found, and the page was opened before the tool was started
   hasGaps: boolean;                                                                                            // no cause is named, because the history lacks something
   rounded?: true;                                                                                              // the screen shows the value that was read only rounded
+  neverSaved?: true;                                                                                           // the value on screen was never saved, and nothing but `now` tells what the cell holds, as in `Past`
   noQuery: boolean; unwatched: boolean;                                                                        // nothing was found, and: the app has not used a database yet; the data comes from a server that runs without the tool
   before: CellWrite | CellRead | null;                                                                         // what the cell held last before the value on screen, as in `Past`
   inCode: InCode | null;                                                                                       // where the value stands in the code, when it did not come from the database
@@ -500,8 +501,8 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       facts.now = now;
       Object.assign(facts, { writes, later, writerSeen: writer !== null, before });
       if (now && !('error' in now)) {
-        const { unseen, suspect } = timeline.ofNow(now, read, askedAt, Date.now());
-        Object.assign(facts, { unseen, suspect });
+        const { unseen, suspect, neverSaved } = timeline.ofNow(now, read, askedAt, Date.now());
+        Object.assign(facts, { unseen, suspect, ...(neverSaved && { neverSaved }) });
       }
       const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
       facts.diagnoses = diagnoseValue(...asked).map((diagnosis) => withValues(diagnosis, [...writes, ...later]));

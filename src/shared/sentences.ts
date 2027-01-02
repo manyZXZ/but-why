@@ -102,7 +102,7 @@ function unseenText(card: Card, t: Texts, longest?: number): string | null {
   if (now === null) return null;
   if ('error' in now) return t.cannotRead;
   const state = 'gone' in now ? t.gone : t.current(valueText(now.stored, longest));
-  if (unseen === 'no') return 'gone' in now ? state : null;
+  if (unseen === 'no') return 'gone' in now || card.neverSaved ? state : null;
   return `${state} ${unseen === 'yes' ? t.unseen : suspectText(card, t)}`;
 }
 

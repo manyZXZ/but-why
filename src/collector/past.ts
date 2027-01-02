@@ -1,6 +1,6 @@
 import { covers } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Seen, TableWrite } from '../shared/protocol.js';
-import { holds, isSameMoment, wasNeverSaved } from './diagnose.js';
+import { holds, isLater, isSameMoment, wasNeverSaved } from './diagnose.js';
 import type { History, Now } from './store.js';
 
 /**
@@ -18,7 +18,8 @@ type Change = CellWrite | TableWrite;
 export interface Past { writer: CellWrite | null;            // null: nobody can tell who wrote it
   writes: CellWrite[]; later: CellWrite[];                   // newest first. writes: the writer and older ones, or only older ones
   before: CellWrite | CellRead | null;                       // what the cell held last before this value. A read: who wrote that is not known. Null: neither is the value
-  unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null }                    // whether a change is missing in the history. Maybe: the suspect may be the one
+  unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;                     // whether a change is missing in the history. Maybe: the suspect may be the one
+  neverSaved?: boolean }                                     // only of the current value: the one on the screen was never saved, and no later write tells that the cell holds another one
 
 /** ms: so long a query may take whose start nobody knows. */
 export const SLOW = 1_000;
@@ -93,8 +94,8 @@ export class Timeline {
     const others = this.looks.filter((look) => look.isSure && look.read !== read);
     if (!wasNeverSaved(this.store, read, this.writes, now)) return this.past(held, [...others, this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
     // The record never held the shown value, so that it holds another one is no change. If nobody has seen what it did hold, nobody knows of one.
-    const past = this.past(held, others);
-    return past.unseen === 'yes' && !others.length && !this.writes.length ? { ...past, unseen: 'no' } : past;
+    const past = this.past(held, others), [last] = this.writes, left = last && isLater(last, read) ? valueOf(last) : undefined;
+    return { ...past, unseen: past.unseen === 'yes' && !others.length && !this.writes.length ? 'no' : past.unseen, neverSaved: !isSame(read, held) && !(left && isSame(left, held)) };
   }
 
   /** `stock = stock - 1` does not tell what it left. If that can be worked out, and somebody has seen it, it stands in the write. */
