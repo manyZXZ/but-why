@@ -1,5 +1,6 @@
 // Virtual environments for the tests and the example apps in Python. They lie beside the npm packages of scripts/fixture.mjs.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -29,11 +30,14 @@ const run = (program, args) => promisify(execFile)(program, args, { maxBuffer: 1
   throw new Error(`${program} ${args.join(' ')} failed:\n${error.stdout ?? ''}${error.stderr ?? error.message}`);
 });
 
+/** Each Python program has its own, also beside another one of the same version: a run with that one would build the folder again under this one. */
+export const folderOf = (set, version, program) => path.join(cache, `python-${version}-${createHash('sha256').update(realpathSync(program)).digest('hex').slice(0, 6)}-${set}`);
+
 /** The interpreter of a virtual environment with the packages of `set`, made by this Python program if it is not there yet. */
 export async function environment(set, program) {
   if (!sets[set]) throw new Error(`Unknown package set ${set}`);
   const version = (await run(program, ['-c', "import sys; print('%d.%d.%d' % sys.version_info[:3])"])).stdout.trim();
-  const folder = path.join(cache, `python-${version}-${set}`), done = path.join(folder, 'installed.json');
+  const folder = folderOf(set, version, program), done = path.join(folder, 'installed.json');
   const python = path.join(folder, ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
   const wanted = JSON.stringify({ program: realpathSync(program), packages: sets[set] });
   await mkdir(cache, { recursive: true });

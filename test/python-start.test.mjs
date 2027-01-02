@@ -5,11 +5,19 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { folderOf } from '../scripts/python.mjs';
 import { noOldPython, noPython, python, pythonSide } from './support/python.mjs';
 import { temporary } from './support/temporary.mjs';
 
 const home = mkdtempSync(path.join(temporary, 'bw-python-'));
 after(() => rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+
+test('two Pythons of one version do not build their environments in the same folder', () => {
+  const [one, other] = [process.execPath, import.meta.filename].map((program) => folderOf('flask', '3.15.3', program));         // two files that are there
+  assert.notEqual(one, other);
+  assert.equal(folderOf('flask', '3.15.3', process.execPath), one);
+  assert.match(path.basename(one), /^python-3\.15\.3-.+-flask$/);
+});
 
 /** Writes these files into a new folder and gives its path. */
 function folder(files) {
