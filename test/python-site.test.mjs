@@ -1095,6 +1095,23 @@ each('code that stands twice in a file has no line after an edit, because nobody
   }
 });
 
+each('a file that was saved less than a tick of the clock before the start is not taken for the text that the app loaded', async (program) => {
+  const one = "    'a': lambda query: send(query),\n", two = "    'b': lambda query: send(query),\n";
+  const shop = `from driver import execute\ndef send(query): execute(query)\nPAGES = {\n${one}${two}}\n`;
+  // The times of a file come from a coarser clock than the one of Python, which can be some milliseconds behind. Then a save right after the start
+  // looks like one before it: here, as if the app had started 10 ms after the save. In that text another lambda stands in the line of this one.
+  const app = `import os, pathlib
+import shop
+from _but_why import site
+a, file = shop.PAGES['a'], pathlib.Path('shop.py')
+file.write_text(${JSON.stringify(shop.replace(one, ''))}, 'utf-8')
+state = os.stat(file)
+site.STARTED = max(state.st_mtime_ns, state.st_ctime_ns) + 10_000_000
+a('select 1')
+`;
+  assert.deepEqual((await run(program, { 'shop.py': shop, 'app.py': app })).map(({ stack }) => stack[1]?.line ?? null), [null]);
+});
+
 each('code that was loaded again has the line and the name of the text that it is from', async (program) => {
   const shop = "from driver import execute\ndef one():\n    execute('select 1 from a')\ndef two():\n    execute('select 1 from a')\ndef page(): one(), two()\n";
   const app = editing(shop.replace('def one', 'def nil():\n    pass\ndef one'), shop).replace('    shop.page()', "    if 'nil' in text: importlib.reload(shop)\n    shop.page()");

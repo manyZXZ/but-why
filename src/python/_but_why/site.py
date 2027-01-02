@@ -15,7 +15,10 @@ from types import CodeType, SimpleNamespace
 
 from .context import carried                                 # what `place_now` gave where an async call began
 
-STARTED = time_ns()                                          # a file that was saved before this is the one that runs
+STARTED = time_ns()                                          # a file that was saved clearly before this is the one that runs
+# The times of a file come from a coarser clock than this one. It can be behind by one tick, 16 ms on Windows and less elsewhere, so a save right
+# after the start looks like one before it. Nobody saves a file and has the app running 20 ms later: a reloader takes longer to start it again.
+A_TICK = 20_000_000
 MOST_CALLS = 3                                               # a helper, one on top of it, and the line that called that
 MOST_SOURCE = 300_000                                        # bytes: reading this much can take a tenth of a second, and a person writes no more in one file
 MOST_TEXT = 10_000                                           # characters of a query. What comes later is a list of values
@@ -279,7 +282,7 @@ class File:
             text = next((text for text in texts if text.lines == lines), None)
             if text:
                 break
-            text = Text(source, lines, not texts and max(state[:2]) <= STARTED)
+            text = Text(source, lines, not texts and max(state[:2]) <= STARTED - A_TICK)
             more = [*texts[:1], *texts[1:][2 - MOST_SAVES:], text]
             if self.texts is texts:                          # otherwise another thread has read it at the same time
                 self.texts = more
