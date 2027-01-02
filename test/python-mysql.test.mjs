@@ -14,7 +14,7 @@ import { allowed } from './support/speed.mjs';
 
 // PyMySQL and mysqlclient over a real MySQL server, with the newest Python and the oldest one.
 
-const [fixture, outcomes, django, letters, traces] = ['behaviour', 'outcomes', 'django', 'letters', 'traces'].map((name) => `test/fixtures/python/mysql_${name}.py`);
+const [fixture, outcomes, django, letters, traces, cards] = ['behaviour', 'outcomes', 'django', 'letters', 'traces', 'cards'].map((name) => `test/fixtures/python/mysql_${name}.py`);
 const lines = (await readFile(fixture, 'utf8')).split('\n');
 const lineOf = (mark) => {
   const line = lines.findIndex((text) => text.trimEnd().endsWith(`# ${mark}`)) + 1;
@@ -47,7 +47,7 @@ describe('PyMySQL and mysqlclient', { skip: noPython || noMysql }, () => {
     try {
       if (use) {
         await until(() => child.exitCode !== null || said.stdout.includes('\n'), 'the end of the steps');
-        await use();
+        await use(said.stdout);
       }
       child.stdin.end();
       [code] = await gone;
@@ -331,6 +331,8 @@ print(1)`] }).finally(collector.stop);
       assert.deepEqual(all('second fails').map(({ error, rowCount }) => [error?.code ?? null, rowCount]), [[null, null], ['ER_PARSE_ERROR', null]]);
       assert.deepEqual([at('one with its end').rows, at('one with its end').rowCount], [[[3]], 1]);
       assert.deepEqual([at('after several').ownPath, fromOf(at('after several')), at('after several').db], [true, [null], `${place}/app in +05:00`], 'what a later statement has made and set');
+      assert.deepEqual([at('after one that never ran').rows, at('after one that never ran').db], [[['+05:00']], `${place}/app in unknown`]);
+      assert.deepEqual(all('results in latin1').map(({ charset }) => charset), ['latin1', 'unknown', 'unknown'], 'a `?` can stand for another letter there');
     });
 
     test('the name of a database has the server, the user and what the app has set for its session', () => {
@@ -398,6 +400,22 @@ print(1)`] }).finally(collector.stop);
         const { catalog } = await until(() => [...collector.store.databases.values()].find((one) => one.db === `${place}/app` && one.catalog), 'the catalog', allowed(60_000));     // three attempts in a row without a free port take longer than 20 s
         assert.deepEqual([catalog.name, catalog.columns.filter(({ schema, table }) => schema === 'app' && table === 'notes').map(({ column }) => column)], ['app', ['id', 'name', 'n']]);
       } });
+    });
+
+    test('the card tells no letters that the server has read otherwise', async (t) => {
+      const collector = await startRealCollector(), told = [];
+      t.after(() => collector.close());
+      const card = async (id, text) => (await fetch(`${collector.url}/api/card`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}` },
+        body: JSON.stringify({ requestIds: [id], shown: { text }, lang: 'en' }) })).json();
+      const held = Object.fromEntries(await run(driver, { old, collector, args: [cards], async use(said) {
+        for (const [i, [name]] of JSON.parse(said).entries()) {
+          const then = async (text) => (await until(async () => { const { later } = await card(`read ${i + 1}`, `${text} ${i + 1}`); return later?.length && later; }, `the write of ${name}`))[0].value;
+          told.push([name, await then('letters'), await then('plain')]);
+        }
+      } }));
+      const otherwise = ['latin1, and results in utf8mb4', 'latin1 in backticks', 'a variable', 'a prepared text', 'utf8, and the library in latin1', 'a part that never ran', isPure ? 'from the start, in bytes' : 'another user'];
+      assert.deepEqual(told.filter(([name, value]) => value !== undefined && value !== held[name]).map(([name, value]) => `${name}: ${value} for ${held[name]}`), []);
+      assert.deepEqual(told, [['as it comes', 'ş', 'new'], ['utf8', 'ş', 'new'], ...otherwise.map((name) => [name, undefined, 'new'])]);
     });
 
     test('a question to a server that stays silent ends by itself, and at once when the tool gives it up', async (t) => {

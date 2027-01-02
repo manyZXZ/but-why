@@ -347,6 +347,16 @@ def several():
         pass
     cur.execute('select id from kinds')  # after several
     got.append(cur.fetchall())
+    cur.execute("select 5; selec 6; set time_zone = '+03:00'")
+    got.append(failure(cur.nextset))
+    cur.execute('select @@time_zone')  # after one that never ran
+    got.append(cur.fetchall())
+    cur.execute("set @names = 'latin1'")
+    for text in ('character_set_results = latin1', '`character_set_results` = latin1', "character_set_results = @names"):
+        cur.execute('set names utf8mb4')
+        cur.execute(f'set {text}')
+        cur.execute("select '?'")  # results in latin1
+        got.append(cur.fetchall())
     con.close()
     return got
 

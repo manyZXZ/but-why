@@ -209,7 +209,11 @@ _USE = re.compile(r'\s*use\s+(?:`((?:[^`]|``)+)`|([^\s;`]+))', re.I)
 _ZONE = re.compile(r'''(?:\b(global|persist|persist_only)\s+|@@(?:(global|persist|persist_only)\.|(?:session|local)\.)?)?\btime_zone\s*:?=\s*(?:'([^']*)'|"([^"]*)"|([^\s,;]+))''', re.I)
 _CHARSET = re.compile(r'''\b(?:names|character\s+set|charset|character_set_(?:client|results)\s*:?=)\s*['"]?(\w+)''', re.I)
 _SET_NAMES = re.compile(r'''\s*set\s+names\s+['"]?(?!default\b)(\w+)''', re.I)
-_READS = frozenset(('names', 'charset', 'character', 'character_set_client'))           # what stands in a `set` that changes how the server reads
+_LETTERS = frozenset(('names', 'charset', 'character', 'character_set_client', 'character_set_results'))        # one of them stands in each `set` of a character set
+
+
+def _letters_in(text):
+    return [value.lower() for _, value, _ in _tokens(text) if value.lower() in _LETTERS]
 
 
 def _is_plain_mode(words):
@@ -568,7 +572,7 @@ class _Line(Session):
         self.own_mode, self.own_steps, self.auto = bool(mode) and not _is_plain_mode(str(mode)), False, False
         charset = self.library.charset_of(connection) if connection.open else None
         self.write_in(charset)
-        if type(start := self.given.get('init_command')) is str:
+        if start := self.text_of(self.given.get('init_command')):
             self.change(start)
             if not self.library.is_pure:
                 self.write_in(charset)                       # it sets that once more behind the command of the app
@@ -660,8 +664,11 @@ class _Line(Session):
     def name_in(self, text):
         """After `set names latin1` the server takes each byte for a letter, and `ş` is `ay`. Of what stands in ASCII it reads the same."""
         name = _last_name(text)
-        is_alike = self.read == self.written or {self.read, self.written} == {None, 'utf8mb3'}         # a sign that the smaller one lacks is an error there
-        return name if name.isascii() or is_alike else ''
+        return name if name.isascii() or self.is_alike() else ''
+
+    def is_alike(self):
+        """Whether the server reads the letters that the library has written. A sign that only utf8mb4 has is an error in utf8mb3."""
+        return self.read == self.written or {self.read, self.written} == {None, 'utf8mb3'}
 
     def follow_word(self, word, is_open, warned):
         if word.state == 'begin':
@@ -791,8 +798,9 @@ class _Line(Session):
         query = Statement(self, text, params, place)
         if warned:
             query.add(warned=True)
-        if self.charset:
-            query.add(charset=self.charset)
+        # The collector believes every letter under a name that begins with `utf`, so the one in which the server reads would not do here.
+        if charset := self.charset if self.is_alike() else 'unknown':
+            query.add(charset=charset)
         return query
 
     def sent(self, connection, params):
@@ -856,8 +864,12 @@ class _Line(Session):
         asked, self.last, self.has_failed = self.last, None, True
         if asked is not None:
             self.refused(asked, error, is_later=True)
-            if any(words[:1] == ('use',) for words, _ in _statements(asked.text)):
-                self.temporary.add('')                       # nobody knows whether it has run: this is in every text until the next one
+            for words, text in _statements(asked.text):      # nobody knows which of them have run
+                if words[:1] == ('use',):
+                    self.temporary.add('')                   # this is in every text until the next `use`
+                elif words[:1] == ('set',):
+                    self.zone = 'unknown' if _ZONE.search(text) else self.zone
+                    self.read = '' if _letters_in(text) else self.read
 
     def change(self, text):
         """What a `set` or a `use` means for all that comes after it on this connection."""
@@ -870,11 +882,11 @@ class _Line(Session):
                 self.zone = zone[3] or zone[4] or (None if word == 'default' else 'SYSTEM' if word == 'system' else 'unknown')
         self.own_mode |= re.search(r'\bsql_mode\b', text, re.I) is not None and not _keeps_mode(text)
         self.own_steps |= re.search(r'\bauto_increment_increment\b', text, re.I) is not None
-        if charset := _CHARSET.search(text):
-            self.charset = _charset_of(charset[1])
-        if reads := [value for _, value, _ in _tokens(text) if value.lower() in _READS]:
-            names = _SET_NAMES.match(text)
-            self.read = _charset_of(names[1]) if names and len(reads) == 1 else ''
+        if letters := _letters_in(text):
+            found, names = _CHARSET.findall(text), _SET_NAMES.match(text)
+            self.charset = _charset_of(found[0]) if len(found) == len(letters) else 'unknown'               # the others are variables, or written in another way
+            if letters != ['character_set_results']:
+                self.read = _charset_of(names[1]) if names and len(letters) == 1 else ''
 
     def settle(self, *_):
         """`autocommit` may have been turned on, which ends the open transaction."""
@@ -908,8 +920,9 @@ class _Line(Session):
         self.end('rollback')
         self.settings = self.settings and {**self.settings, 'user': user, 'password': password}
         self.place, self.database = f"{self.text_of(user)}@{self.place.rpartition('@')[2]}", self.text_of(database or '')
-        self.given = {}
+        self.given, written = {}, self.written
         self.begin_anew(self.connection())
+        self.written = written                               # the server has its first character set again, and Python goes on as before
 
     def write_in(self, charset, *_, **__):
         self.charset = self.read = self.written = _charset_of(charset)
