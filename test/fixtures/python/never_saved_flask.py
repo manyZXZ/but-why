@@ -22,4 +22,13 @@ def save():
     return render_template_string(PAGE, price=price)
 
 
+@app.get('/many')
+def many():
+    con = sqlite3.connect(FILE)
+    con.executemany('insert into products (price) values (?)', [('17.99',), ('18.99',)])
+    price = con.execute('select id, price from products order by id').fetchall()[1][1]
+    con.close()
+    return render_template_string(PAGE, price=price)
+
+
 app.run(port=int(os.environ['PORT']))

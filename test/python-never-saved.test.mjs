@@ -10,7 +10,8 @@ import { hasEnded, stopTree, until, watchedEnv } from './support/app.mjs';
 import { freePort } from './support/postgres.mjs';
 import { noPython, python, pythonSide } from './support/python.mjs';
 
-for (const [name, set, file] of [['Flask with sqlite3 and no commit()', 'flask', 'never_saved_flask.py'], ['Django with ATOMIC_REQUESTS and a rollback', 'django', 'never_saved_django.py']]) {
+for (const [name, set, file, address, now] of [['Flask with sqlite3 and no commit()', 'flask', 'never_saved_flask.py', '/save', '3.50'], ['Django with ATOMIC_REQUESTS and a rollback', 'django', 'never_saved_django.py', '/save', '3.50'],
+  ['Flask with an executemany() of inserts and no commit()', 'flask', 'never_saved_flask.py', '/many', null]]) {
   test(`${name}: the card does not say that the record has changed`, { skip: noPython }, async (t) => {
     const collector = await startCollector(), port = await freePort(), output = [], folder = await mkdtemp(path.join(os.tmpdir(), 'bw-unsaved-'));
     const app = spawn(await python(set), [path.resolve('test/fixtures/python', file)], { stdio: ['ignore', 'pipe', 'pipe'],
@@ -24,7 +25,7 @@ for (const [name, set, file] of [['Flask with sqlite3 and no commit()', 'flask',
     let body = '';
     await until(async () => {
       if (hasEnded(app)) throw new Error(output.join(''));
-      body = await fetch(`http://127.0.0.1:${port}/save`, { headers: { 'sec-fetch-dest': 'document' } }).then((response) => response.text(), () => '');
+      body = await fetch(`http://127.0.0.1:${port}${address}`, { headers: { 'sec-fetch-dest': 'document' } }).then((response) => response.text(), () => '');
       return body !== '';
     }, `the app: ${output.join('')}`);
     const [, id] = /data-request="([0-9a-f-]{36})"/.exec(body) ?? [];
@@ -32,8 +33,8 @@ for (const [name, set, file] of [['Flask with sqlite3 and no commit()', 'flask',
     await until(() => collector.store.request(id)?.status === 200, 'the end of the request');
     const card = await (await fetch(`${collector.url}/api/card`, { method: 'POST', headers: { authorization: `Bearer ${collector.token}` },
       body: JSON.stringify({ requestIds: [id], shown: { text: '17.99' }, lang: 'en' }) })).json();
-    assert.deepEqual([card.read?.cell.table, card.read?.stored, card.now?.stored], ['products', '17.99', '3.50'], JSON.stringify(card));
+    assert.deepEqual([card.read?.cell.table, card.read?.stored, card.now?.stored ?? null], ['products', '17.99', now], JSON.stringify(card));
     assert.deepEqual(card.diagnoses, []);
-    assert.ok(!/stale|changed to/.test(card.prompt), card.prompt);
+    assert.ok(!/stale|changed to|was deleted/.test(card.prompt), card.prompt);
   });
 }

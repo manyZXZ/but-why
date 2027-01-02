@@ -1,11 +1,14 @@
 // A value that a transaction of the app wrote itself and that was never saved: the record did not change after the page read it, so that is not said.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { answerPage } from '../dist/collector/api.js';
 import { diagnoseValue, pageOf } from '../dist/collector/diagnose.js';
 import { findSource } from '../dist/collector/match.js';
 import { HistoryStore } from '../dist/collector/store.js';
 import { shownAs } from './support/history.mjs';
+import { allowed } from './support/speed.mjs';
 
 const COLUMNS = ['id', 'coins'];
 const catalog = { t: 'catalog', db: 'local', identity: 'shop:5:1', name: 'shop', searchPath: ['public'], timeZone: null,
@@ -19,6 +22,7 @@ function app() {
   const sql = (requestId, text, params, more) => add({ t: 'sql', via: null, db: 'local', tx: null, text, params, fields: [], rows: [], truncated: false, rowCount: 1, error: null,
     requestId, site: { file: 'app.py', line: 3 }, at: at += 10, ...more });
   const steps = {
+    returning: (id, text, params, coins) => sql(id, text, params, { tx: 'tx1', fields: COLUMNS.map((name, i) => ({ name, codeName: null, tableId: 20_000, columnId: i + 1 })), rows: [['u1', coins]] }),
     request: (id, method = 'GET') => add({ t: 'request', id, method, path: '/coins', at: at += 10 }),
     write: (id, coins, tx = null) => sql(id, 'update users set coins = $1 where id = $2', [coins, 'u1'], { tx }),
     writeAll: (id, coins, tx = null) => sql(id, 'update users set coins = $1', [coins], { tx }),
@@ -27,7 +31,7 @@ function app() {
       rows: [['u1', coins]], ...(late !== undefined && { ranAt: late }) }),
     end: (state, tx = 'tx1', savepoint = null) => add({ t: 'tx', tx, state, savepoint, at: at += 10 }),
     now: () => at,
-    events,
+    events, sql, fields: COLUMNS.map((name, i) => ({ name, codeName: null, tableId: 20_000, columnId: i + 1 })),
   };
   return steps;
 }
@@ -36,7 +40,7 @@ function app() {
 async function ask(steps, shown, now, id = 'page') {
   const store = new HistoryStore();
   await store.add(steps.events, 'run1');
-  const sources = { store, root: () => null, readNow: async () => (now === null ? { error: 'timeout' } : { stored: String(now) }) };
+  const sources = { store, root: () => null, readNow: async () => (now === null ? { error: 'timeout' } : now === 'gone' ? { gone: true } : { stored: String(now) }) };
   const card = await answerPage(sources, 'card', { requestIds: [id], shown: shownAs(String(shown)), label: null, page: '/coins', lang: 'en' });
   const page = pageOf(store, [id]), { fed, older } = store.find(String(shown), ['en'], [id]);
   const source = findSource(shownAs(String(shown)), fed, older, [id], store, false);
@@ -91,4 +95,66 @@ test('an end that is not known is no rollback', async () => {
 
 test('an end that is not known, and the database holds what it held before: the value was never saved', async () => {
   assert.deepEqual((await ask(unknown(), 20, 50)).causes, []);
+});
+
+const UPDATE = 'update users set coins = $1 where id = $2 returning id, coins', INSERT = 'insert into users (coins) values ($1)';
+const posted = () => saved().request('page', 'POST'), fresh = () => app().request('page', 'POST');
+
+for (const [name, steps, now] of [
+  ['an update that gives back what it wrote', () => posted().returning('page', UPDATE, [20, 'u1'], 20).end('rollback'), 50],
+  ['an insert that gives back the row', () => fresh().returning('page', INSERT + ' returning id, coins', [20], 20), 'gone'],
+  ['an insert whose key is not known, then a list', () => fresh().sql('page', INSERT, [20], { tx: 'tx1' }).read('page', 20, 'tx1').end('rollback'), 'gone'],
+  ['several inserts of one text, then a list', () => fresh().sql('page', INSERT, [20], { tx: 'tx1', even: true, rowCount: null }).sql('page', INSERT, [30], { tx: 'tx1', even: true, rowCount: null }).read('page', 20, 'tx1'), 'gone'],
+  ['the record had this value long ago', () => app().request('a', 'POST').write('a', 20).request('b', 'POST').write('b', 50).request('page', 'POST').write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback'), 50],
+  ['a hundred and more writes after its own', () => {
+    const steps = posted().write('page', 20, 'tx1');
+    for (let i = 0; i < 150; i++) steps.sql('page', 'update users set coins = $1 where id = $2', [i, 'x' + i], { tx: 'tx1' });
+    return steps.read('page', 20, 'tx1');
+  }, 50],
+]) {
+  test(`${name}: nothing was saved, so nothing is said to have changed`, async () => {
+    const { card, causes, asked } = await ask(steps(), 20, now);
+    assert.equal(card.source.read?.value, 20);
+    assert.deepEqual([causes, asked], [[], []]);
+  });
+}
+
+for (const [name, steps, now] of [
+  ['a delete of other rows by a condition', () => app().request('page', 'POST').sql('page', 'delete from users where coins = $1', [7], { tx: 'tx1' }).read('page', 50, 'tx1').end('rollback').request('other', 'POST').write('other', 99), 99],
+  ['an end that is not known, then another request puts the old value back', () => unknown().request('other', 'POST').write('other', 50), 50],
+]) {
+  test(`a stale screen stays one: ${name}`, async () => {
+    assert.deepEqual((await ask(steps(), name.startsWith('a delete') ? 50 : 20, now)).causes, ['stale']);
+  });
+}
+
+const NAMES = ['id', 'coins', ...Array.from({ length: 10 }, (_, i) => 'c' + i)];
+const wide = { ...catalog, columns: NAMES.map((column, i) => ({ tableId: 20_000, schema: 'public', table: 'users', columnId: i + 1, column, type: 'text', primaryKey: !i })) };
+const rowsOf = (count, from = 0) => Array.from({ length: count }, (_, i) => NAMES.map((_, c) => (c ? `v${c}-${i + from}` : `u${i + from}`)));
+const insertOf = (rows, more) => ({ t: 'sql', via: null, db: 'local', tx: 'tx1', text: `insert into users (${NAMES.join()}) values ${rows.map((row, i) => `(${row.map((_, c) => `$${i * NAMES.length + c + 1}`).join()})`).join()}`,
+  params: rows.flat(), fields: [], rows: [], truncated: false, rowCount: rows.length, error: null, requestId: 'r', site: { file: 'a.py', line: 3 }, at: 1, ...more });
+const listOf = (count, more) => ({ ...insertOf([], more), text: 'select * from users', params: [], rows: rowsOf(count), rowCount: count, fields: NAMES.map((name, i) => ({ name, codeName: null, tableId: 20_000, columnId: i + 1 })), at: 2 });
+
+test('many writes of a transaction do not slow down what it reads afterwards', async () => {
+  const history = new HistoryStore();
+  await history.add([wide, { t: 'request', id: 'r', method: 'GET', path: '/', at: 0 }], 'run1');
+  const events = [...Array.from({ length: 20 }, (_, i) => insertOf(rowsOf(200, i * 200))), ...Array.from({ length: 10 }, () => listOf(200))];
+  const from = performance.now();
+  await history.add(events, 'run1');
+  assert.ok(performance.now() - from < allowed(3_000), `${performance.now() - from} ms`);
+});
+
+setFlagsFromString('--expose-gc');
+const collect = runInNewContext('gc');
+const heap = () => (collect(), collect(), process.memoryUsage().heapUsed / 1e6);
+
+test('transactions that were rolled back hold no memory once their requests are forgotten', async () => {
+  const history = new HistoryStore({ requests: 20, cells: 1_000 });
+  await history.add([wide], 'run1');
+  const transaction = (n) => history.add([{ t: 'request', id: 'r' + n, method: 'POST', path: '/p', at: n }, insertOf(rowsOf(100, n * 100), { requestId: 'r' + n, tx: 'tx' + n }), { t: 'tx', tx: 'tx' + n, state: 'rollback', savepoint: null, at: n },
+    { t: 'response', id: 'r' + n, status: 200, at: n }], 'run1');
+  for (let n = 0; n < 100; n++) await transaction(n);
+  const before = heap();
+  for (let n = 100; n < 1_100; n++) await transaction(n);
+  assert.ok(heap() - before < 40, `${heap() - before} MB`);
 });

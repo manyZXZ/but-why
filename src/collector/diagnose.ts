@@ -142,14 +142,20 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: 
  * only the current value can show it: it is what the cell held before.
  */
 function wasNeverSaved({ store }: Page, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
+  const others = (): CellRead[] => store.looks(read.cell).map((look) => look.read).filter((other) => other !== read);
+  // A row that is gone may be the one that the transaction inserted itself, if nobody else has ever seen it.
+  const inserted = store.insertedBefore?.(read);
+  if (inserted !== undefined) return inserted !== 'saved' && now !== null && 'gone' in now && !writes.length && others().every((other) => store.insertedBefore!(other) !== undefined);
   const end = store.writtenBefore?.(read);
   if (end === undefined || end === 'saved') return false;
-  // The database may have held the value all the same: a write has saved it, or it was read without being written first.
-  const outside = store.looks(read.cell).map((look) => look.read).filter((other) => (store.writtenBefore!(other) ?? 'saved') === 'saved');
-  if (writes.some(({ stored }) => holds(stored, read.stored)) || outside.some(({ stored }) => stored === read.stored)) return false;
+  // The database may have held the value all the same: just before it was read, or a write or a read that had not written it says so afterwards.
+  const outside = others().filter((other) => (store.writtenBefore!(other) ?? 'saved') === 'saved');
+  const before = heldBefore(read.at, writes, outside), isAfter = ({ at }: { at: number }): boolean => at > read.at;
+  if ((before !== undefined && holds(before, read.stored)) || writes.some((write) => isAfter(write) && holds(write.stored, read.stored))
+    || outside.some((other) => isAfter(other) && other.stored === read.stored)) return false;
   if (end !== 'lost') return true;
-  const before = heldBefore(read.at, writes, outside);
-  return before !== undefined && now !== null && 'stored' in now && now.stored === before;
+  // Another request that wrote later may have put the old value back.
+  return before !== undefined && now !== null && 'stored' in now && now.stored === before && !writes.some((write) => isAfter(write) && write.requestId !== read.requestId);
 }
 
 /** The screen shows a value that the cell no longer holds. */
