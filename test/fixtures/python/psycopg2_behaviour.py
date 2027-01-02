@@ -82,7 +82,9 @@ def text_of(step, *args):
         return [str(error), error.name]
 
 
-seen['no such attribute'] = [[text_of(setattr, one, 'mine', 1), text_of(getattr, one, 'mine')] for one in (connection, connection.cursor())]
+seen['no such attribute'] = [[text_of(setattr, one, 'mine', 1), text_of(getattr, one, 'mine'), text_of(delattr, one, 'mine'), text_of(getattr, one, '__dict__')] for one in (connection, connection.cursor())]
+seen['methods are read-only'] = [[text_of(setattr, one, name, print), text_of(delattr, one, name)] for one, name in (
+    (connection, 'commit'), (connection, 'cancel'), (connection.cursor(), 'execute'), (connection.cursor(), 'mogrify'))]
 
 # ---- One query
 cursor = connection.cursor()

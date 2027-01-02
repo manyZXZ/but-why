@@ -132,6 +132,7 @@ def on_psycopg2():
     tried('cursor', con.cursor, cursor_factory=Cursor)
     tried('no such attribute', getattr, con, 'nothing')
     tried('no such attribute of a cursor', setattr, cur, 'nothing', 1)
+    tried('no such attribute to delete', delattr, cur, 'nothing')
     tried('procedure', cur.callproc, 'nowhere')
     con.rollback()
     for name in ('fetchone', 'fetchmany', 'fetchall', '__next__'):

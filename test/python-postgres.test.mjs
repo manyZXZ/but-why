@@ -325,11 +325,10 @@ for (const driver of ['psycopg', 'psycopg2']) for (const [version, old, skip] of
   const options = { set: old ? 'postgres' : 'postgres-django', old, env: { DATABASE_URL: url, DRIVER: driver, PYTHONUTF8: '1' } };
   const bare = await runPython('python/postgres_traces.py', options), watched = await runPython('python/postgres_traces.py', { ...options, watch: true });
   const isOurs = ([file]) => /[\\/]_but_why[\\/]/.test(file);
-  const isOfSets = ([file]) => /[\\/]_but_why[\\/]statement\.py$/.test(file);         // shared with SQLite: its two steps, `__iter__` and `_each`, still show
   assert.deepEqual(Object.keys(watched), Object.keys(bare));
-  assert.equal(Object.keys(bare).length, driver === 'psycopg' ? 12 : 19);
+  assert.equal(Object.keys(bare).length, driver === 'psycopg' ? 12 : 20);
   for (const [name, { page, python: all, error }] of Object.entries(watched)) {
-    assert.deepEqual([name, page.filter((step) => !isOfSets(step)), error], [name, bare[name].page, bare[name].error]);
+    assert.deepEqual([name, page, error], [name, bare[name].page, bare[name].error]);
     assert.ok(all.some(isOurs), `${name}: the tool stands in between`);
     assert.deepEqual(all.filter((step) => !isOurs(step)), bare[name].python, name);
   }

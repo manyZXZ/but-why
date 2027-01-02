@@ -168,9 +168,11 @@ class Sets:
         self._kept, self._count, self._running = [], 0, _NOTHING
 
     def __iter__(self) -> Iterator:
+        __traceback_hide__ = True                            # as in wsgi.py: each step that an error can pass has it, and the error pages of Werkzeug and Django leave it out
         return self._each(iter(self._given))                 # what cannot be walked through fails here, as it does in the driver
 
     def _each(self, given):
+        __traceback_hide__ = True
         for one in given:
             self._count += 1
             self._running = one

@@ -108,7 +108,7 @@ def _derive(base, ours):
         return base
     about = {name: getattr(base, name) for name in ('__module__', '__qualname__', '__doc__')}
     if base is ours.__base__:
-        about.update(__getattr__=_missing, __setattr__=_set)
+        about.update(__getattr__=_missing, __setattr__=_set, __delattr__=_delete)
     try:
         return type(base.__name__, (ours,) if base is ours.__base__ else (base, ours), {**about, '__slots__': ('_but_why',)})
     except TypeError:
@@ -120,12 +120,15 @@ class _Bare:
 
 
 def _as_before(error, one, step, *args):
-    """The text of an error for an attribute that is not there. Python says the name of a class in C with its module, and the name of ours without it."""
-    if not hasattr(type(one), args[0]):
+    """The text of an error for an attribute that is not there, or that is read-only. Python says the name of a class in C with its module, and the name of ours without it."""
+    name = type(one).__name__
+    if _holder(type(one), args[0]):
+        error.args = str(error).replace(f"'{name}' object attribute ", f"'psycopg2.extensions.{name}' object attribute ", 1),
+    else:
         try:
             step(_Bare(), *args)
         except AttributeError as other:
-            error.args = str(other).replace(_Bare.__name__, f'psycopg2.extensions.{type(one).__name__}', 1),
+            error.args = str(other).replace(_Bare.__name__, f'psycopg2.extensions.{name}', 1),
 
 
 def _missing(self, name):
@@ -143,6 +146,15 @@ def _set(self, name, value):
         object.__setattr__(self, name, value)
     except AttributeError as error:
         _as_before(error, self, setattr, name, value)
+        raise
+
+
+def _delete(self, name):
+    __traceback_hide__ = True
+    try:
+        object.__delattr__(self, name)
+    except AttributeError as error:
+        _as_before(error, self, delattr, name)
         raise
 
 
