@@ -656,6 +656,7 @@ class Reader {
       if (is === ',' || is === ':' || is === '{') return false;
       if (kind === 'sign' && is !== '(' || BETWEEN.has(is)) isFull = false;
       else if (!isFull) isFull = !BEFORE.has(is);
+      else if (this.isMysql && (kind === 'param' || kind === 'bytes') && before?.kind === 'word' && before.is.startsWith('_')) continue;     // `_binary ?`. MySQL refuses it behind a word that names no character set
       else if (!(is === '(' && (before?.kind === 'word' || before?.kind === 'name') || BEHIND.test(is) || kind === 'text' && (before?.kind === 'text' || before?.kind === 'word'))) return false;
     }
     return isFull;

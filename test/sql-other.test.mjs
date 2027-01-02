@@ -120,6 +120,13 @@ check('mysql', 'its own statements', [
   ['insert into items set id = 1, name = ?', 'insert items (id,name) [1, "a"]', ['a']],
   ['insert ignore into items () values ()', 'insert items () [] conflict()'],
   ['update items set e = cast(? as char), f = cast(? as signed)', 'update items set e 5::text, f 6::int8', [5, 6]],
+  // The name of a character set before a value, as Django writes it for every BinaryField.
+  ['update items set a = _binary ?, n = ? where id = ?', 'update items set a …, n 5 where id = 7', ['x', 5, 7]],
+  ["update items set a = _binary X'00ff', b = _binary 0x00ff, c = _latin1 b'01', d = _utf8mb4 ?, n = 5 where id = 7", 'update items set a …, b …, c …, d …, n 5 where id = 7', ['x']],
+  ['update items set n = 5 where id = 7 and a = _binary ?', 'update items set n 5 where id = 7', ['x']],
+  ['delete from items where id = 7 and a = _binary ? limit 1', 'delete items where id = 7', ['x']],
+  ['insert into items (id, a) values (7, _binary ?) on duplicate key update a = _binary ?', 'insert items (id,a) [7, …] set a … conflict() update', ['x', 'x']],
+  ...['a = b ?', 'a = `_binary` ?', 'a = b._binary ?', 'a = _binary ? ?', 'a = _binary 5', 'a = _binary ? whre id = 7'].map((set) => [`update items set ${set}`, null, ['x', 'x']]),
   ['insert into items (id, n) values row(1, default), row(2, 3)', 'insert items (id,n) [1, default] [2, 3]'],
   ['insert into items (id, n) values (1, 2) on duplicate key update n = values(n), m = m + values(m), o = ifnull(values(o), o)', 'insert items (id,n) [1, 2] set n new.n, m …, o new.o? conflict() update'],
   ['insert into items (id, n) values (1, 2) as new on duplicate key update n = new.n, m = items.m + 1', 'insert items (id,n) [1, 2] set n new.n, m +1 conflict() update'],
@@ -169,7 +176,7 @@ check('sqlite', 'its own statements', [
   ['pragma table_info(items)', ''], ["attach 'x.db' as x", ''], ['vacuum', ''], ['explain query plan delete from items', ''], ['begin immediate', ''], ['end', ''], ['analyze', ''], ['reindex', ''],
   ['create trigger t after insert on items begin update users set n = 1; delete from logs; end; delete from items', 'delete items'],
   ['select * from json_each(?) j join items i on i.id = j.value where i.id = 5', 'select from items names items i where i.id = 5 only ?', ['[1]']],
-  ['with a as (insert into b values (1) returning *) select * from a', null],
+  ['with a as (insert into b values (1) returning *) select * from a', null], ['update items set a = _binary ?', null, ['x']],
 ]);
 
 test('MySQL and SQLite as Drizzle writes them', async () => {
