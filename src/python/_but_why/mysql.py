@@ -12,6 +12,7 @@ from gc import get_referents
 from importlib import import_module
 from json import loads
 from socket import AF_INET, SHUT_RDWR, SOCK_STREAM, fromfd, socket
+from string import ascii_lowercase, ascii_uppercase
 from sys import modules
 from time import monotonic
 from types import FunctionType, ModuleType
@@ -100,6 +101,26 @@ def _word_of(words):
         else 'release' if first == 'release' and second == 'savepoint' else None
     is_named = state in ('savepoint', 'release', 'rollback-to')
     return state and _Word(state, words[-1] if is_named else None, not is_named and 'and chain' in ' '.join(words))
+
+
+_SMALL = str.maketrans(ascii_uppercase, ascii_lowercase)
+
+
+def _last_name(text):
+    """The savepoint that the first statement names, in its own letters but for A to Z: for other letters Python and MySQL do not have the same small ones.
+    '': nobody can tell."""
+    name = ''
+    for kind, value, _ in _tokens(text):
+        if kind == 'sign' and value == ';':
+            break
+        name = value
+    return '' if '\ufffd' in name else name.translate(_SMALL)                          # a letter that could not be read
+
+
+def _can_be(one, other):
+    """Whether MySQL can take two names for the same. It compares one letter with one letter, and `ı` and `ş` are `i` and `s` for it. Which letters outside ASCII
+    are the same is not known here: any of them may be."""
+    return len(one) == len(other) and all(first == second or not (first + second).isascii() for first, second in zip(one, other))
 
 
 # What another statement than these words does to the open transaction. COMMITS: MySQL always commits it first. MAY_COMMIT: sometimes, and nobody says so.
@@ -537,7 +558,7 @@ class _Line(Session):
         """What the library and the server set at the start of a connection."""
         self.tx, self.temporary, self.zone, self.charset, self.is_known = None, set(), None, None, False
         self.warnings = 0                                    # with the last answer to a method of PyMySQL like `rollback`
-        self.marks = None, set()                             # a transaction, and the names of the savepoints that it has set. '': one whose name nobody can tell
+        self.marks = None, {}                                # a transaction, and the names of the savepoints that it has set, the newest last. An object: nobody can tell the name
         self.cut = []                                        # transactions that a lock has perhaps ended: only a rollback is then sure
         self.is_doubtful = False                             # whether `tx` is a transaction at all: nobody knows whether the server has one open
         mode = self.given.get('sql_mode')
@@ -610,7 +631,7 @@ class _Line(Session):
             text = self.text_of(sent)                        # with its values: one can be a part of the name, or end the comment that it stands in
             words = next(iter(_statements(text)), ((),))[0]
             if word := _word_of(words):
-                self.follow_word(word, is_open, answer.warned if answer else 0)
+                self.follow_word(word._replace(savepoint=word.savepoint and _last_name(text)), is_open, answer.warned if answer else 0)
             else:
                 self.follow(asked._replace(text=text, params=None), answer, words, is_open, was_auto)
         else:
@@ -698,16 +719,24 @@ class _Line(Session):
     def end(self, state, savepoint=None, warned=0):
         """`state` is what the server has done. It may have had nothing to take back: then each write was saved by itself. `warned`: of this. What was written into
         a table without transactions stays after a rollback, and the server only says that there is such a row."""
-        # MySQL takes letters with and without an accent for the same, and a name in double quotes is not read here.
-        mark = savepoint if savepoint and savepoint.isascii() else ''
         if self.marks[0] != self.tx:
-            self.marks = self.tx, set()
-        marks = self.marks[1]
+            self.marks = self.tx, {}
+        marks, found = self.marks[1], None
         if state == 'savepoint':
-            marks.add(mark)
-        if warned and state.startswith('rollback') or state == 'rollback-to' and (not mark or '' in marks):
+            marks.pop(savepoint, None)                       # this one takes the place of the other
+            marks[savepoint or object()] = None              # a name in double quotes is not read here
+        elif savepoint is not None:
+            # The newest one that it can be. If its name has other letters, nobody knows whether MySQL means this one or an older one.
+            found = next((one for one in reversed(marks) if one == savepoint or not savepoint or type(one) is object or _can_be(one, savepoint)), None)
+            if found != savepoint and found is not None:
+                return self.forget(True) if state == 'rollback-to' else None
+        if warned and state.startswith('rollback'):
             return self.forget(state == 'rollback-to')
-        if state == 'rollback-to' and mark not in marks:     # it is older than `tx`, which began in the middle of a transaction
+        while state in ('release', 'rollback-to') and marks and next(reversed(marks)) != found:
+            marks.popitem()                                  # MySQL lets go of those after it too
+        if state == 'release':
+            marks.pop(found, None)
+        if state == 'rollback-to' and found is None:         # it is older than `tx`, which began in the middle of a transaction
             ended(self, 'rollback')
             self.is_doubtful = False                         # only an open transaction has savepoints
             return begun(self)

@@ -136,6 +136,17 @@ case('savepoint in other letters', 'INSERT', 'savepoint `A`', 'rollback to a', e
 case('savepoint set again', 'savepoint a', 'INSERT', 'release savepoint a', 'savepoint a', 'rollback to a', end='commit')
 case('savepoint in quotes', "set sql_mode = 'ANSI_QUOTES'", 'INSERT', 'savepoint "a"', 'rollback to a', end='commit')
 case('savepoint with an accent', 'INSERT', 'savepoint \u00e9', 'rollback to e', end='commit')
+case('before a Turkish savepoint', 'INSERT', 'savepoint `adım`', 'insert into beside values (6)', 'rollback to savepoint `adım`', end='commit')
+case('after a Turkish savepoint', 'insert into beside values (7)', 'savepoint `adım`', 'INSERT', 'rollback to savepoint `adım`', end='commit')
+case('between two Turkish savepoints', 'savepoint `İş`', 'INSERT', 'savepoint `ödeme`', 'rollback to `İş`', end='commit')
+case('before two Turkish savepoints', 'INSERT', 'savepoint `İş`', 'savepoint `ödeme`', 'rollback to `İş`', end='commit')
+case('Turkish savepoint, twice', 'savepoint `Adım`', 'rollback to `adım`', 'INSERT', 'rollback to `ADıM`', end='commit')
+case('before a Turkish savepoint that is released', 'INSERT', 'savepoint a', 'savepoint `ı`', 'release savepoint `ı`', 'rollback to a', end='commit')
+case('Turkish savepoint that began before a procedure', 'savepoint `adım`', 'call idle()', 'INSERT', 'rollback to `adım`', end='commit')
+# MySQL takes these two for the same, so the second one takes the place of the first. The next two are not the same, but Python makes one of them with `lower`.
+case('savepoint that another one has replaced', 'savepoint `adım`', 'INSERT', 'savepoint adim', 'rollback to `adım`', end='commit')
+case('savepoint that another one may have replaced', 'savepoint `\u1e9e`', 'INSERT', 'savepoint `\u00df`', 'rollback to `\u1e9e`', end='commit')
+case('release of one or another', 'savepoint `adım`', 'INSERT', 'savepoint adim', 'release savepoint `adım`', 'insert into beside values (8)', end='commit')
 
 
 class Connection(driver.connections.Connection):

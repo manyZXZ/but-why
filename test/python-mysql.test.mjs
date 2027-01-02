@@ -220,7 +220,8 @@ describe('PyMySQL and mysqlclient', { skip: noPython || noMysql }, () => {
         // The server warns that it could not take back everything, and nobody says what.
         'temporary table', 'table without transactions', 'table without transactions, rollback as a text', 'table without transactions, back to a savepoint',
         // Nobody can tell which savepoint this was.
-        'savepoint behind it in one text', 'savepoint in quotes', 'savepoint with an accent', 'savepoint that fails in the app', 'way back that fails in the app', 'savepoint that an older library hides',
+        'savepoint behind it in one text', 'savepoint in quotes', 'savepoint with an accent', 'savepoint that another one has replaced', 'savepoint that another one may have replaced',
+        'savepoint that fails in the app', 'way back that fails in the app', 'savepoint that an older library hides',
         'before the savepoint and the lock',
         // A setting of the server says whether the lock has ended the transaction, and then this write was alone.
         'after the lock that does not come, begun', 'lock, then a commit without an answer', 'lock, then tables are flushed'];
