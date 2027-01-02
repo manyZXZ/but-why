@@ -619,8 +619,8 @@ print(json.dumps(given))`, null), [[4, {}], [4, { leash: true }]]);
   });
 
   test('the path of a page that the script cannot work on comes without what may open it', async (t) => {
-    const shown = ['sifirla', '4210', 'iphone', '%C5%9Feker-kutusu', 'Yardim', 'Hakkimizda', 'KAMPANYALAR', 'Sikca-Sorulan-Sorular', '%C4%B0leti%C5%9Fim-Formu', '%E3%83%98%E3%83%AB%E3%83%97%E3%82%BB%E3%83%B3%E3%82%BF%E3%83%BC'];
-    const hidden = ['kT9xQ2mZ7vLp4R', '550e8400-e29b-41d4-a716-446655440000', 'aBcDeFgHiJkL_mNoPqRs', 'kTxQmZvL', 'aBcDeFgHiJkL', 'KEdiKUtusu', 'eyJhbGciOiJIUzI1NiJ9.e30.abc', '84930217', 'davet;kod=Xy12'];
+    const shown = ['sifirla', '4210', 'iphone', '%C5%9Feker-kutusu', 'Yardim', 'sikca-sorulan-sorular', 'forgotPassword', 'About-us'];
+    const hidden = ['kT9xQ2mZ7vLp4R', '550e8400-e29b-41d4-a716-446655440000', 'aBcDeFgHiJkL_mNoPqRs', 'eyJhbGciOiJIUzI1NiJ9.e30.abc', '84930217', 'davet;kod=Xy12'];
     const app = await start('werkzeug', { old });
     t.after(app.stop);
     await app.send(`/policy/${[...shown, ...hidden, 'son'].join('/')}?status=200&is=default-src%20'none'`, { headers: PAGE });

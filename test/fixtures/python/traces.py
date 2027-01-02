@@ -21,7 +21,8 @@ def short(name):
 
 
 def page_of(error):
-    """The frames on the page, as the framework finds them. FastAPI has no page of its own for that: there the rule of the two others counts."""
+    """The frames on the page, as the framework finds them. The one of FastAPI and Starlette, with `debug=True`, shows every frame,
+    whatever they say: there the rule of the two others counts."""
     if KIND == 'flask':
         from werkzeug.debug.tbtools import DebugTraceback
         return [(one.filename, one.name) for one in DebugTraceback(error).all_frames]

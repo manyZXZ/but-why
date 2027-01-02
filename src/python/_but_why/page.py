@@ -169,8 +169,8 @@ def _without_tokens(path: str) -> str:
 
 
 def _may_be_token(part: str) -> bool:
-    """With a digit in it, or with large and small letters in a place where no word has them."""
-    return len(part) >= 8 and (any(one.isdigit() for one in part) or not (part == part.lower() or part == part.upper() or part.istitle()))
+    """One of letters alone is rare, and mostly has large and small ones."""
+    return (len(part) >= 8 and any(one.isdigit() for one in part)) or (len(part) >= 16 and part.lower() != part != part.upper())
 
 
 def _say(is_name: bool, name: str, own: str) -> None:

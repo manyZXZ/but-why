@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from datetime import timedelta, timezone
+from enum import Enum
 
 from django.conf import global_settings, settings
 from django.core.handlers.wsgi import WSGIHandler
@@ -14,6 +15,10 @@ case, out = os.environ['CASE'], {}
 class Others:
     """Settings of a project's own making, which lack some names."""
     DEBUG, MIDDLEWARE = True, []
+
+
+class Zone(str, Enum):
+    TR = 'Europe/Istanbul'
 
 
 class Broken(Others):
@@ -28,6 +33,7 @@ SHAPES = {
     'a zone': {'USE_TZ': True, 'TIME_ZONE': 'Europe/Istanbul'},
     'another one later': {'USE_TZ': True, 'TIME_ZONE': 'Europe/Istanbul'},
     'one worked out late': {'USE_TZ': True, 'TIME_ZONE': SimpleLazyObject(lambda: 'Europe/Istanbul')},
+    'a text with another name': {'USE_TZ': True, 'TIME_ZONE': Zone.TR},
     'without zones': {'USE_TZ': False, 'TIME_ZONE': 'Europe/Istanbul'},
     'nothing said': {},
     'no text': {'USE_TZ': True, 'TIME_ZONE': timezone(timedelta(hours=3))},
