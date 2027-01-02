@@ -15,12 +15,13 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - No script on a page that your app's service worker requests in its own way instead of with `fetch(event.request)`.
 - A service worker that answers pages from its cache first keeps them with the script of But Why. Without But Why, such a page asks for a script that is not there. Clear the site's data then.
 - If your app's service worker uses `fetch(event.request)` for frames too, a frame with `sandbox="allow-same-origin"` and without `allow-scripts` writes one error into the console: the browser blocks the script of But Why there.
+- A page in UTF-16 gets no script. But a server on Node adds one if the `Content-Type` does not name UTF-16, and then the browser shows the source of the page instead of the page. Save such a file as UTF-8.
 - With webpack, `next dev` may miss queries. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
 - Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS`, `BUT_WHY_*` and, for Python, `PYTHONPATH` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
 - Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers in other languages than Node and Python, production.
 - With your front end and your server in two terminals and But Why in front of the server only, the terminal does not say so when a Next.js server calls the API with its own `fetch`.
-- Commands in two terminals share the history of the one that was started first. When that one ends, the history is gone for the others too, and the pages of their apps need a reload.
+- Commands in two terminals share the history of the one that was started first. When that one ends, the history is gone for the others too, and the pages of their apps need a reload. Until then a card there can be wrong, for example when it says that But Why was started after the page was opened, or that it has not seen the app use a database library.
 - Next.js 16.5.3 is the version tested, with Turbopack. Mongoose is watched there as Next.js runs it by default, outside of its bundles, and in a development bundle of its own.
 
 ## Databases and libraries
@@ -157,6 +158,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - On Windows, `uvicorn --reload` ends its old server with a Ctrl+C that goes to its whole console, with and without But Why. If one command starts both Vite and uvicorn there, the first save of a Python file ends both. Start them in two terminals, each with the tool, or uvicorn without `--reload`. `flask --debug` and `runserver` do not do this.
 - "Will watch" names only the packages in a `requirements*.txt` or `pyproject.toml` of the folder you start in or one above it. Those of a folder below, such as `backend/`, are watched all the same.
 - If a file or a package beside the file you start, or in another folder that Python searches, is named like a module of Python that the tool needs, such as `calendar.py`, `csv.py` or `decimal.py`, the tool switches itself off and the terminal names the file. Your app runs as without it. Rename it to use But Why. A file inside a package of yours, such as `shop/email.py`, does no harm. With an installed command such as `flask run` or `uvicorn`, a file in the folder where you start it counts too.
+- If your app puts an import hook of its own in front of all others in `sys.meta_path`, and that hook loads the database library, the tool sees no query. The card then says that it has not seen a database library.
 
 ### What the card shows
 
@@ -224,6 +226,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Seen in Chrome, on Python 3.15.3 and MySQL 8.4.10: Flask with PyMySQL 1.2.4 and Django 6.1.4 with mysqlclient 2.3.2. Django over PyMySQL (`install_as_MySQLdb`) and SQLAlchemy have run on MySQL too, but not in a browser.
 - mysqlclient tells only the names of columns, as `sqlite3` does, with the same limits. A view counts there as the source itself, not the table behind it.
 - Rows read through `SSCursor`, or through `query()` of the connection itself, are not told. Writes sent through an `SSCursor` are.
+- If the connection uses an older character set, such as `latin1` or `latin5`, a text that your app writes with a letter outside ASCII, such as `ç`, is "value not seen" on the card.
 - `CALL`, and several statements in one text, are one entry. With mysqlclient and autocommit, a write after a `CALL` is not named until the next transaction begins or ends.
 - A table without transactions (MyISAM, MEMORY) keeps a write also when the connection closes without a commit. The card then says that it was rolled back, which is wrong.
 - mysqlclient gives a date of zeros as `None`. In a result with several rows, the card shows NULL for it if the column can be NULL.
@@ -349,7 +352,7 @@ The other way round, a harmless value can show dots:
 - A sum or a count that a query has worked out can be taken for an equal number in the code, as a possible match.
 - A number that is only a part of a longer text in the code, such as the middle of a phone number, is not found. The card then says that it is not in the code, which is wrong.
 - If the history may lack something, only a line that the framework named itself is shown.
-- A secret on the line that is shown is hidden if its name or its form says that it is one. In Python this does not hold for every way of writing it, see [Secrets from Python](#secrets-from-python).
+- A secret on the line that is shown is hidden if its name or its form says that it is one. This does not hold for every way of writing it, see [Secrets](#secrets) and, for Python, [Secrets from Python](#secrets-from-python).
 
 ## The causes
 
@@ -398,6 +401,7 @@ The other way round, a harmless value can show dots:
 - A secret that the app only wrote with an `INSERT` without `RETURNING` is not known if it stands in the text of the query instead of a parameter, or if the `INSERT` does not name its columns. Then it can show.
 - So can a password, or a code of letters only, that only your app's own code knows.
 - A click on digits inside a secret, such as `Kedi#9041` or a card number, shows these digits. A click on the value of a secret in your code shows it.
+- In a line of JavaScript or TypeScript that the card shows, `apiKey: '...'` and `apiKey = '...'` are hidden. The secret still shows with a type behind the name (`const apiKey: string = '...'`), behind `??` or `||` (`process.env.API_KEY ?? '...'`), in a call (`setPassword('...')`), and under a name in quotes right behind `= {` (`const config = { "password": '...' }`).
 - On Postgres, a secret inside a `CASE` without `AS` is not recognised.
 - On Postgres, a secret in a whole row that comes as one value is shown, as with `select u::text from users u`, `concat(u)`, `row(u.*)` or `returning u`. So is one in an error message of Postgres that quotes such a row.
 - A secret of one or two letters or digits that equals a value of the database stays readable there.
@@ -405,6 +409,7 @@ The other way round, a harmless value can show dots:
 - Such a cleaned message can lack a harmless word that the database had put in quotes.
 - In MongoDB, a secret that stands only inside `$expr`, or in a `$match` within `$lookup` or `$facet`, is not known. If no document with it came back, it can show in the address on the card.
 - Secrets inside lists, JSON and binary data are known by the name of the column or by their name in the JSON. Of a large JSON value under another name only the beginning is searched, and none of a JSON text over 100,000 characters.
+- On Node, a secret that a query takes out of JSON by a parameter, as in `config ->> $1` with `password`, is not recognised and shows.
 - With Prisma, a list or JSON in a field with a harmless name whose column has the name of a secret (`@map`) is known when it is read, not when it is written with `{ set: … }`.
 - Up to 500 such secrets of each query are known, each up to 4,000 characters long. If there are more or longer ones, every label and every value without a known source shows dots, except numbers of up to three digits. In MongoDB, binary data or a text over 2,000 characters under the name of a secret does the same.
 - On Postgres, a list of JSON with a word like `token` or `password` in one of its texts, such as `array[json_build_object('label', 'Token count')]`, makes every text without a known source on that page show dots.
