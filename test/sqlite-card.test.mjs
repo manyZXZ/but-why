@@ -124,6 +124,14 @@ for (const [address, coins, causes] of [['/saw', 171, []], ['/tried', 51, [['los
   });
 }
 
+test('a change from outside is told of, also if only the transaction that was taken back had read the record before', async (t) => {
+  const { send, card, change } = await start(t, 'plain'), edit = await send('POST /edit');
+  change("update users set coins = 7 where id = 'u1'");
+  const { read, prompt } = await card(edit, 'coins', [edit.requestId]);
+  assert.equal(read.stored, '20');
+  assert.ok(prompt.includes('Current value: 7. I did not see this change.'), prompt);
+});
+
 test('Drizzle: a boolean and a date stand on the card as the page shows them', async (t) => {
   const { send, click, card, at } = await start(t, 'drizzle'), me = await send('GET /me');
   assert.deepEqual([me.body.vip, me.body.joined], [false, '2026-12-27T09:00:00.000Z']);

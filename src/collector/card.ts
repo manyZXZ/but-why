@@ -10,7 +10,7 @@ import { isSecret, isSecretAt, isSecretPath, isShownRounded, pathWith, sameValue
 import { isSecretWord } from './cells.js';
 import { cellId, diagnoseAction, diagnoseValue, hasFailed, isHeldBack, mayHaveSaved, pageOf, type Diagnosis } from './diagnose.js';
 import type { Source } from './match.js';
-import { Timeline } from './past.js';
+import { isSame, Timeline } from './past.js';
 import type { Collector } from './server.js';
 import type { History, Now, RequestInfo } from './store.js';
 import { inForm } from './stored.js';
@@ -502,7 +502,9 @@ export async function cardFor(sources: Sources, source: Source, { requestIds, in
       Object.assign(facts, { writes, later, writerSeen: writer !== null, before });
       if (now && !('error' in now)) {
         const { unseen, suspect, neverSaved } = timeline.ofNow(now, read, askedAt, Date.now());
-        Object.assign(facts, { unseen, suspect, ...(neverSaved && { neverSaved }) });
+        // The newest line of the history may say it already.
+        const [last] = later, isSaid = 'stored' in now && last?.stored !== undefined && isSame({ stored: last.stored, value: last.value }, now);
+        Object.assign(facts, { unseen, suspect, ...(neverSaved && !isSaid && { neverSaved }) });
       }
       const asked = [pageOf(store, requestIds, late), shown, source, facts.now] as const;
       facts.diagnoses = diagnoseValue(...asked).map((diagnosis) => withValues(diagnosis, [...writes, ...later]));

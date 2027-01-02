@@ -61,6 +61,8 @@ const routes = {
   'POST /saw': async () => { plain.coins(); await pause(); plain.set(tryOthers() + 1); },
   // It has read only in such a transaction, and what somebody else wrote then is lost.
   'POST /tried': async () => { const coins = tryOthers(); await pause(); plain.set(coins + 1); },
+  /** Reads, changes and reads again, as a form that is saved, and takes it back. */
+  'POST /edit': () => { let seen; try { client.transaction(() => { plain.me(); plain.set(20); seen = plain.me(); throw new Error('no money'); })(); } catch {} return seen; },
   'POST /other': () => plain.set(170),
   'GET /has-read': () => read.promise,
   'POST /paid': () => paid.resolve(),

@@ -1,6 +1,6 @@
 import { covers } from '../shared/docs.js';
 import type { Cell, CellRead, CellWrite, Scalar, Seen, TableWrite } from '../shared/protocol.js';
-import { holds, isLater, isSameMoment, wasNeverSaved } from './diagnose.js';
+import { holds, isSameMoment, wasNeverSaved } from './diagnose.js';
 import type { History, Now } from './store.js';
 
 /**
@@ -20,7 +20,7 @@ export interface Past { writer: CellWrite | null;            // null: nobody can
   writes: CellWrite[]; later: CellWrite[];                   // newest first. writes: the writer and older ones, or only older ones
   before: CellWrite | CellRead | null;                       // what the cell held last before this value. A read: who wrote that is not known. Null: neither is the value
   unseen: 'no' | 'maybe' | 'yes'; suspect: TableWrite | null;                     // whether a change is missing in the history. Maybe: the suspect may be the one
-  neverSaved?: boolean }                                     // only of the current value: the one on the screen was never saved, and no later write tells that the cell holds another one
+  neverSaved?: boolean }                                     // only of the current value: the one on the screen was never saved, and the cell holds another one
 
 /** ms: so long a query may take whose start nobody knows. */
 export const SLOW = 1_000;
@@ -43,7 +43,7 @@ function isSum({ stored, plus = 0 }: Value, { stored: sum }: Value): boolean {
 }
 
 /** Also if one of them took a date without a zone for UTC. */
-function isSame(a: Value, b: Value): boolean {
+export function isSame(a: Value, b: Value): boolean {
   if (a.plus !== undefined || b.plus !== undefined) return a.plus === undefined ? isSum(b, a) : isSum(a, b);
   const isMoment = (one: Value, other: Value): boolean => other.value !== undefined && isSameMoment(one.stored, other as CellRead);
   return holds(a.stored, b.stored) || holds(b.stored, a.stored) || isMoment(a, b) || isMoment(b, a);
@@ -92,11 +92,12 @@ export class Timeline {
   /** The current value. The database was asked between `from` and `at`, after `read`. */
   ofNow(now: Exclude<Now, { error: string }>, read: CellRead, from: number, at: number): Past {
     const held: Held = { requestId: null, since: from, from, at, stored: 'gone' in now ? null : now.stored, isGone: 'gone' in now };
-    const others = this.looks.filter((look) => look.isSure && look.read !== read);
-    if (!wasNeverSaved(this.store, read, this.writes, now)) return this.past(held, [...others, this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
+    const others = this.looks.filter((look) => look.read !== read);
+    if (!wasNeverSaved(this.store, read, this.writes, now)) return this.past(held, [...others.filter(({ isSure }) => isSure), this.lookOf(read)].sort((a, b) => a.read.at - b.read.at));
     // The record never held the shown value, so that it holds another one is no change. If nobody has seen what it did hold, nobody knows of one.
-    const known = others.filter(({ mayBeOwn }) => !mayBeOwn), past = this.past(held, known), [last] = this.writes, left = last && isLater(last, read) ? valueOf(last) : undefined;
-    return { ...past, unseen: past.unseen === 'yes' && !known.length && !this.writes.length ? 'no' : past.unseen, neverSaved: !isSame(read, held) && !(left && isSame(left, held)) };
+    // What its own transaction had read before it wrote counts too: `isSure` takes every look of a request for unsure that has taken something back.
+    const known = others.filter(({ mayBeOwn }) => !mayBeOwn), past = this.past(held, known);
+    return { ...past, unseen: past.unseen === 'yes' && !known.length && !this.writes.length ? 'no' : past.unseen, neverSaved: !isSame(read, held) };
   }
 
   /** `stock = stock - 1` does not tell what it left. If that can be worked out, and somebody has seen it, it stands in the write. */
@@ -252,8 +253,8 @@ export class Timeline {
   private leftAfter(before: Value | undefined, write: CellWrite): Value | undefined {
     const left = valueOf(write);
     if (left || write.how === 'deleted') return left;
-    // The request itself may have looked at what it had done.
-    const own = write.requestId === null ? undefined : this.looks.find((look) => look.read.requestId === write.requestId && this.saw(heldBy(look), write));
+    // The request itself may have looked at what it had done, but not after it had written something else that was not saved.
+    const own = write.requestId === null ? undefined : this.looks.find((look) => look.read.requestId === write.requestId && !look.mayBeOwn && this.saw(heldBy(look), write));
     if (own && !this.mayBeOver(write, heldBy(own))) return own.read;
     return before && write.added !== undefined ? add(before, write.added, this.isDocument) : undefined;
   }

@@ -248,6 +248,8 @@ for (const [name, steps] of [
   ['after a rollback', () => open().end('rollback')],
   ['after a rollback, and another request had read the record before', () => app().request('first').read('first', 50).request('page', 'POST').write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback')],
   ['after a rollback, and another request saved the same value', () => open().end('rollback').request('other', 'POST').write('other', 20)],
+  ['after a rollback, and only its own transaction had read the record before it wrote', () => fresh().read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback')],
+  ['after a forgotten commit, and only its own transaction had read the record before it wrote', () => fresh().read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1')],
   ['after a commit', () => open().end('commit')],
   ['after an end that is not known', unknown],
 ]) {
@@ -262,6 +264,28 @@ test('a lost update is built on what the request has read, not on what it had wr
   const lost = async (steps) => (await ask(steps.end('rollback').request('other', 'POST').write('other', 35).write('page', 20), 20, 20)).card.diagnoses.map(({ kind, readBefore }) => [kind, readBefore?.value]);
   assert.deepEqual(await lost(posted().write('page', 20, 'tx1').read('page', 20, 'tx1')), []);
   assert.deepEqual(await lost(posted().read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1')), [['lost-update', 50]]);
+});
+
+test('a row that its own transaction had read before it wrote, and that is gone now, was deleted by somebody', async () => {
+  for (const value of [50, null]) assert.equal((await ask(fresh().read('page', value, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1').end('rollback'), 20, 'gone')).card.unseen, 'yes', `${value}`);
+});
+
+test('what the history has as written later is not said again as the current value, also if it was written while the request ran', async () => {
+  for (const isOpen of [false, true]) for (const [later, now] of [[99, 99], ['58.638', '58.64']]) {
+    const steps = saved().request('page', 'POST').request('other', 'POST').write('other', later).write('page', 20, 'tx1').read('page', 20, 'tx1');
+    steps.events[0] = { ...catalog, columns: catalog.columns.map((column) => (column.column === 'coins' ? { ...column, type: 'numeric' } : column)) };        // it keeps two decimals
+    const { card } = await ask(isOpen ? steps : steps.end('rollback'), 20, now);
+    assert.deepEqual([card.later.map(({ value }) => value), card.unseen, nowLines(card)], [[later], 'no', [[], [], [], []]], card.prompt);
+  }
+});
+
+test('what a request has written later and not saved is not the result of what it had saved before', async () => {
+  const steps = saved().request('page', 'POST').sql('page', 'update users set coins = coins + $1 where id = $2', [1000, 'u1']).write('page', 105, 'tx1').read('page', 105, 'tx1').end('rollback');
+  const { card } = await ask(steps, 105, 1050);
+  assert.deepEqual([card.before?.value ?? null, card.unseen], [null, 'no'], card.prompt);
+  assert.deepEqual(nowLines(card), inBoth((t) => t.current('1050')));
+  const later = (await ask(steps.request('see').read('see', 1050), 1050, 1050, 'see')).card;
+  assert.deepEqual([later.writes[0].stored, later.before?.value, later.unseen], ['1050', 50, 'no'], later.prompt);
 });
 
 // A write that does not say which rows it took only may have changed the one that is read after it.
@@ -300,5 +324,12 @@ test('a new row that was never saved, read by two requests on its connection: th
   for (const state of [null, 'rollback']) {
     const { card } = await ask(state ? steps.end(state) : steps, 20, 'gone');
     assert.deepEqual([card.unseen, nowLines(card)], ['no', inBoth((t) => t.gone)], card.prompt);
+  }
+});
+
+test('whether the database has held what was read after a write that may have been about it, nobody can tell: no change is told of', async () => {
+  for (const [what, write] of OTHERS) for (const end of ['rollback', null]) {
+    const steps = write(fresh()).read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1'), { card } = await ask(end ? steps.end(end) : steps, 20, 99);
+    assert.deepEqual([card.unseen, nowLines(card)], ['no', inBoth((t) => t.current('99'))], what);
   }
 });
