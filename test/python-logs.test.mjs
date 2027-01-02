@@ -23,21 +23,28 @@ after(() => rm(folder, { recursive: true, force: true, maxRetries: 5 }));
 async function start(server, way, { old, side = pythonSide, watch = true, command } = {}) {
   const port = await freePort();
   const program = await python(server === 'werkzeug' ? 'flask' : old ? 'django-old' : 'django', { old });
-  return startApp([program, ...(command?.(port) ?? [APP])], { port, env: { NODE_OPTIONS: '', NODE_ENV: '', PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1', WERKZEUG_DEBUG_PIN: 'off',
+  const app = await startApp([program, ...(command?.(port) ?? [APP])], { port, env: { NODE_OPTIONS: '', NODE_ENV: '', PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1', WERKZEUG_DEBUG_PIN: 'off',
     DJANGO_RUNSERVER_HIDE_WARNING: 'true', PYTHONPATH: watch ? side : '', SERVER: server, WAY: way } });
+  return { ...app, name: watch ? 'the app with the tool' : 'the app without the tool' };
 }
 
-/** One request after the other, on one connection where the server keeps it. */
+/** One request after the other, on one connection where the server keeps it. A request without an answer says all that is known of it, and is not sent again:
+ * the tool must not be the reason for it. */
 async function ask(app, requests) {
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   try {
     for (const [method, address] of requests) {
+      let came = 'nothing of an answer';
+      const request = http.request(`http://127.0.0.1:${new URL(app.url).port}${address}`, { method, agent, timeout: 10_000 });
       await new Promise((resolve, reject) => {
-        const none = () => new Error(`no answer to ${method} ${address}: ${app.output.join('')}`);
-        const request = http.request(`http://127.0.0.1:${new URL(app.url).port}${address}`, { method, agent, timeout: 10_000 }, (response) => {
-          response.resume().on('close', () => (response.complete ? resolve() : reject(none())));
+        request.on('response', (response) => {
+          came = `the head of an answer with ${response.statusCode}`;
+          response.resume().on('error', reject).on('close', () => (response.complete ? resolve() : reject(new Error('it broke off'))));
         });
-        request.on('timeout', () => request.destroy(none())).on('error', reject).end();
+        request.on('timeout', () => request.destroy(new Error('10 s without a word'))).on('error', reject).end();
+      }).catch(async (error) => {
+        const connection = request.reusedSocket ? 'a connection that had served before' : 'a new connection';
+        throw await app.noAnswer(`${app.name}: ${method} ${address}, on ${connection} on which ${came} had come,`, error);
       });
     }
   } finally {
