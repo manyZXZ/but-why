@@ -175,7 +175,7 @@ def _ask(own, sql, params):
         code = _failure_of(error)[0]
         if code == 'SQLITE_INTERRUPT':
             raise asking.NoAnswer from None
-        if code == 'SQLITE_BUSY_RECOVERY':                   # the app is just opening a file with a write-ahead log
+        if code in ('SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY'):  # the app is just saving, or opening a file with a write-ahead log
             raise asking.Meanwhile('SQLITE_BUSY', 'database is locked') from None
         raise
     finally:

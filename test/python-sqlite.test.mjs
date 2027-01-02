@@ -407,6 +407,7 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.ok(watched.heard['stopped too early'] < 1, `${watched.heard['stopped too early']} s`);
     assert.equal(watched.heard['written meanwhile'], 'SQLITE_BUSY', 'so the collector asks again');
     assert.equal(watched.heard['a log that is being opened'], 'SQLITE_BUSY', 'the same');
+    assert.deepEqual(watched.heard['locked meanwhile'], { rows: [[2]] }, 'it is asked again until the app has saved');
     const file = 'forgotten meanwhile';
     assert.deepEqual(plain.seen['forgotten-wal'].slice(0, 2), [['forgotten-wal'], [['kept']]]);
     assert.deepEqual(watched.heard[file], [[file, `${file}-shm`, `${file}-wal`], 'no such table: notes', [['kept']]], 'a question ran: what was saved last is in the log');

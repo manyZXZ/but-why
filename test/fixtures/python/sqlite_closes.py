@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     from _but_why import asking
@@ -275,6 +276,17 @@ if asking is not None:
         heard['a log that is being opened'] = error.code
     except sqlite3.Error as error:
         heard['a log that is being opened'] = str(error)
+    # A question that comes while the app has the file for itself, as at the end of each of its writes.
+    file, db = connect('locked meanwhile', 'delete')
+    db.execute('begin exclusive')
+    asked = {'id': '1', 'do': 'ask', 'db': next(name for name in asking._sources if ':locked meanwhile:' in name), 'sql': 'select count(*) from notes', 'params': [], 'keep': 0}
+    with ThreadPoolExecutor(1) as others:
+        came = others.submit(asking.answer, asked)
+        time.sleep(0.15)
+        db.execute("insert into notes (name) values ('new')")
+        db.commit()
+        heard['locked meanwhile'] = came.result()
+    db.close()
     file, db = connect('written meanwhile', 'wal')
     db.close()
     own, other = asking._sources[next(name for name in asking._sources if ':written meanwhile:' in name)].connect(), sqlite3.connect(file)
