@@ -14,6 +14,7 @@ import { commandLine } from '../dist/command/run.js';
 import { stopTree, until } from './support/app.mjs';
 import { pressCtrlC, startInTerminal } from './support/console.mjs';
 import { freePort, startPostgres } from './support/postgres.mjs';
+import { noPython, python } from './support/python.mjs';
 import { allowed } from './support/speed.mjs';
 import { temporary } from './support/temporary.mjs';
 
@@ -246,6 +247,40 @@ describe('but-why', { concurrency: 4 }, () => {
     // A command of another install around this one has put its tool there too. Both would report every query to this one's collector.
     const inside = app.run(['node', cli, ...command], { env: { NODE_OPTIONS }, command: await install(app.folder, '99.0.0') });
     assert.equal(await inside.said('options'), await terminal.said('options'));
+  });
+
+  test('PYTHONPATH of the user stays, and an empty part of it, which means the current folder, is neither added nor lost', async (t) => {
+    const app = await project(t, { 'mine/dist/python/own.py': '' }), command = await install(app.folder, '99.0.0');
+    const print = ['node', '-e', 'console.log("path " + JSON.stringify(process.env.PYTHONPATH))'];
+    const side = path.join(dist, 'python'), mine = path.join(app.folder, 'mine/dist/python'), { delimiter } = path;
+    for (const [PYTHONPATH, expected] of [[undefined, side], ['', side], [mine, side + delimiter + mine], [delimiter + mine, side + delimiter + delimiter + mine]]) {
+      assert.equal(JSON.parse(await app.run(print, { env: { PYTHONPATH } }).said('path')), expected);
+      // As with NODE_OPTIONS: a command of another install around this one.
+      assert.equal(JSON.parse(await app.run(['node', cli, ...print], { env: { PYTHONPATH }, command }).said('path')), expected);
+    }
+  });
+
+  test('a tool whose own folder has the sign in its name that parts PYTHONPATH: the variable stays as it is', async (t) => {
+    const app = await project(t, {}, `one${path.delimiter}two`), command = await install(app.folder);
+    const print = ['node', '-e', 'console.log("path " + process.env.PYTHONPATH + " " + !!process.env.BUT_WHY_URL)'];
+    for (const PYTHONPATH of [undefined, 'mine']) assert.equal(await app.run(print, { env: { PYTHONPATH }, command }).said('path'), `${PYTHONPATH} true`);
+  });
+
+  test('a Python app loads the tool, also from a folder with a space and Turkish letters', { skip: noPython }, async (t) => {
+    const app = await project(t, { 'görünüm.py': "import sys\nprint('loaded', '_but_why.start' in sys.modules, sys.argv[1:] == ['bir iki'])" }, 'Dükkân projem');
+    const program = await python('none'), command = await install(app.folder);
+    for (const how of [{}, { command }]) assert.equal(await app.run([program, 'görünüm.py', 'bir iki'], how).said('loaded'), 'True True');
+  });
+
+  test('a Python that is too old: one line in the language of the terminal', { skip: noPython }, async (t) => {
+    const pretends = "import os, sys\nsys.version_info = (3, 10, 4, 'final', 0)\nsys.path.remove(os.path.dirname(__file__))\ndel sys.modules['sitecustomize']\nimport sitecustomize";
+    const app = await project(t, { 'old/sitecustomize.py': pretends, 'start.cjs': `require('node:child_process').execFileSync(process.argv[2], ['-c', 'pass'], { stdio: 'inherit',
+      env: { ...process.env, PYTHONPATH: require('node:path').resolve('old') + require('node:path').delimiter + process.env.PYTHONPATH } });` });
+    for (const [LC_ALL, line] of [['en_US.UTF-8', 'Python 3.10.4 is not watched; I need 3.11 or newer'], ['tr_TR.UTF-8', 'Python 3.10.4 izlenmiyor; bana 3.11 ya da daha yenisi gerek']]) {
+      const terminal = app.run(['node', 'start.cjs', await python('none')], { env: { LC_ALL } });
+      assert.equal(await terminal.ended, 0, terminal.err);
+      assert.deepEqual(terminal.lines(), [line]);
+    }
   });
 
   test('every process gets the address of the collector, the root and an id of this run', async (t) => {

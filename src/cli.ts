@@ -12,6 +12,8 @@ import { isProduction } from './shared/rules.js';
 import { systemTexts } from './shared/text.js';
 
 const register = fileURLToPath(new URL('./preload/register.cjs', import.meta.url)).replaceAll('\\', '/');
+/** Python loads the `sitecustomize.py` in here at its start. */
+const pythonSide = fileURLToPath(new URL('./python', import.meta.url));
 
 /** Runs the command `argv` under the tool and gives its exit code. */
 export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
@@ -66,7 +68,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
       // Not --import: it sends the app's own entry file through another loader, and `ts-node` no longer starts.
       NODE_OPTIONS: [`--require="${register}"`, withoutTool(env.NODE_OPTIONS)].filter(Boolean).join(' '),
       BUT_WHY_URL: shared.url, BUT_WHY_TOKEN: shared.token, BUT_WHY_FILE: shared.file,
-      BUT_WHY_ROOT: folderWith(folder, '.git') ?? folder, BUT_WHY_RUN: run } : env);
+      BUT_WHY_ROOT: folderWith(folder, '.git') ?? folder, BUT_WHY_RUN: run,
+      // A process with a Python that is too old says this by itself, because nothing else of the tool runs there. It puts its version in.
+      PYTHONPATH: withPythonSide(env.PYTHONPATH), BUT_WHY_OLD_PYTHON: `but-why: ${text.oldPython('{}')}` } : env);
   } catch (error) {
     say(text.notStarted(argv[0], (error as Error).message));
     return 127;
@@ -80,6 +84,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
 /** Without what a command of the tool around this one has put there. It may be of another version, and both would report every query to one collector. */
 function withoutTool(options = ''): string {
   return options.replace(/--require="[^"]*\/dist\/preload\/register\.cjs" ?/g, '');
+}
+
+/** The Python side before the folders of the user, and without the one of a command around this one. An empty part is the user's: it means the current folder. */
+function withPythonSide(folders?: string): string | undefined {
+  if (pythonSide.includes(path.delimiter)) return folders;   // Python would take it for two folders, and look for the app's modules in them
+  const own = (folders ?? '').split(path.delimiter).filter((folder) => !folder || !existsSync(path.join(folder, '_but_why'))).join(path.delimiter);
+  return own ? pythonSide + path.delimiter + own : pythonSide;
 }
 
 /** The names of the packages that the nearest package.json asks for. */
