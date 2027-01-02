@@ -162,7 +162,7 @@ The figures for the example pages and the matching are from Next.js with Postgre
 - **Other databases.** Tested on MySQL 8.4.6 with `mysql2` 3.27.0, SQLite with `better-sqlite3` 13.2.0 and MongoDB 8.0.13 with `mongodb` 6.20.0 and 7.9.0 and Mongoose 8.24.15 and 9.13.7. A bot with a web panel (Fastify, Mongoose, Svelte) gave the same answers and the same output with the tool and without it. Each library was also run in the oldest version named above, and Drizzle back to 0.33. The Next.js example gave the right cell, lines and cause on postgres.js, MySQL, SQLite, MongoDB, Mongoose and Drizzle on MySQL. The SvelteKit, Nuxt, Astro and Express examples did so on `pg`, postgres.js, MySQL and SQLite.
 - **Supabase.** `@supabase/supabase-js` 2.121.0 with React in Vite and in Next.js 16, on Postgres behind PostgREST 16.8, the server that Supabase uses. A project at supabase.com has not been tried.
 - **Python.** Flask 3.1.3, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18, each with SQLite, Flask also with SQLAlchemy 2.1.10, on Windows in Chrome. On the example pages the card named the right row and the right lines, also for a write that was lost. Each of the three also behind React in Vite. On Postgres Flask with SQLAlchemy and `psycopg2` 2.9.13, FastAPI with SQLAlchemy and `psycopg` 3.3.11, and Django 6.1.4 with `psycopg`. On MySQL 8.4.10 Flask with PyMySQL 1.2.4 and Django 6.1.4 with mysqlclient 2.3.2.
-- **Package.** 530 KB packed, 110 files. [[CHECK: counted at the join fbdccf9, count again at the last one]]
+- **Package.** 536 KB packed, 110 files. [[CHECK: counted at the join f2fec27, count again at the last one]]
 
 ## Known limits
 
