@@ -231,7 +231,9 @@ class SqlCells {
     // Who asks for one row does not hear of more.
     const isSingle = verb === 'insert' ? lists?.length === 1 : table !== null && table.key.length > 0 && table.key.every((column) => this.equality(write, table, column));
     // Of sets that change one row at most, none can make up for another. In MySQL a row that was there counts twice, and the number 5 finds '5' and '05'.
-    const isEven = even === true && verb !== 'other' && (dialect !== 'mysql' || verb === 'insert' && !conflict?.update && !conflict?.replaces);
+    // In SQLite many rows can have NULL in their key, and IS finds all of them.
+    const isEven = even === true && verb !== 'other' && (dialect !== 'mysql' || verb === 'insert' && !conflict?.update && !conflict?.replaces)
+      && (verb === 'insert' || !table?.key.some((column) => this.equality(write, table, column)?.byIs));
     if (rowCount === null) return isSingle && (isEven || rows.length === 1) ? 1 : null;
     // SQLite does not count what a trigger does in the place of a write to a view, MySQL not what TRUNCATE and CALL do.
     if (!rowCount && (dialect === 'sqlite' && !table || dialect !== undefined && verb === 'other')) return null;

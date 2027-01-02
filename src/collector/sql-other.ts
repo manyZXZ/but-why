@@ -826,7 +826,7 @@ class Reader {
       // SQLite: a IS 5, a IS NOT DISTINCT FROM 5
       if (this.isMysql) return [];
       const start = this.is(at + 1, 'NOT') && this.is(at + 2, 'DISTINCT') ? at + 4 : at + 1;
-      return this.is(start, 'TRUE', 'FALSE', 'NULL') ? [] : this.pair(left, [start, to]);
+      return this.is(start, 'TRUE', 'FALSE', 'NULL') ? [] : this.pair(left, [start, to]).map((one): Equality => ({ ...one, byIs: true }));
     }) : [];
   }
 

@@ -149,6 +149,12 @@ check('sqlite', sqlite, [
   ['insert into codes select id, ? from items where n = ?', [1, 2], { count: null, even: true }, { tables: ['insert codes id,n ?'] }],
   ['insert into codes values (?, ?) on conflict (id) do update set n = excluded.n', ['a', 1], { count: null, even: true }, { writes: ['codes.a.n 1'], tables: ['change codes.a id ?'] }],
   ['update everything set id = 1 where id = ?', [2], { count: null, even: true }, { tables: ['change ? * ?'] }],
+  // A key of SQLite can be NULL in many rows, which only IS finds: a set with NULL can make up for one that finds nothing
+  ['update codes set n = ? where id is ?', [5, 'a'], { count: null, even: true }, { tables: ['change codes.a n ?'] }],
+  ['update codes set n = ? where id is not distinct from ?', [5, 'a'], { count: null, even: true }, { tables: ['change codes.a n ?'] }],
+  ['update codes set n = ? where id is ?', [5, 'a'], { count: 1 }, { writes: ['codes.a.n 5'] }],
+  ['delete from members where team_id = ? and user_id is ?', ['t1', 'u1'], { count: null, even: true, catalog: otherCatalog('sqlite', { members: 'team_id text*, user_id text*, role text' }) },
+    { tables: ['delete members.t1+u1 * ?'] }],
 ]);
 
 test('whether 0 rows are no surprise, with 1 and 0 for yes and no', async () => {
