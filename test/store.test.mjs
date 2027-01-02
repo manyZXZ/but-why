@@ -1284,6 +1284,8 @@ test('Python: the key of a setting is no secret, also before the catalog has com
   for (const [text, params, more] of [['select id, json_extract(config, ?) as "key" from users', ['$."smtp"."password"'], sqlite], ['select id, json_unquote(json_extract(config, ?)) as `key` from users', ['$.password'], mysql], ['select id, config ->> $1 as key from users', ['password']],
     ['select id, config #>> $1 as key from users', [PATH]], ['select id, config -> ? ->> ? as key from users', ['security', 'answer'], sqlite], ['select id, y as key from (select id, json_extract(config, ?) as y from users) q', ['$.password'], sqlite]])
     for (const value of ['hunter', 'correct-horse-battery']) assert.deepEqual(await fromPython(text, params, { name: 'key', value, ...more }), [[value], false], text);
+  for (const value of [{ omitted: true, was: ['hunter'] }, { omitted: true, was: { a: 'hunter' } }]) assert.deepEqual(await fromPython('select id, jsonb_path_query_array(config, $1) as key from users', ['$.smtp.password'], { name: 'key', value }), [['hunter'], false]);
+  assert.deepEqual(await fromPython('select array_agg(key) as key from settings where key <> $1', ['smtp_password'], { name: 'key', value: { omitted: true, was: ['site_name'] } }), [[], false]);
   for (const [text, more] of [['select id, key from settings where key in (?, ?)', sqlite], ['select id, `key` from settings where `key` in (?, ?)', mysql], ['select id, key from settings where key in ($1, $2)']])
     assert.deepEqual(await fromPython(text, ['site_name', 'smtp_password'], { name: 'key', value: 'site_name', ...more }), [[], false], text);
 });

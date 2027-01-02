@@ -38,8 +38,13 @@ test('names of columns and whether their value is hidden, in snake_case and came
   assert.deepEqual(wrong, []);
   // The same inside of JSON, where the name before it can only add to it.
   const inside = [[secret, true], [open, false]].flatMap(([names, hidden]) => names.split(/\s+/).flatMap((name) => [name, name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())])
-    .flatMap((name) => [`config.${name}`, `config.list[#].${name}`]).filter((path) => isSecretPath(path) !== hidden));
+    .flatMap((name) => [`config.${name}`, `config.list[#].${name}`]).filter((path) => isSecretPath(path) !== hidden && !/(?:s3|storage|file|translation|primary)Key$/.test(path)));
   assert.deepEqual(inside, []);
+  // But so Azure, DeepL, S3 and whoever encrypts each file call a real key. Only in small letters with a line these are the place of a file or the id of a row.
+  for (const name of ['storageKey', 'StorageKey', 'storageKeys', 'STORAGE_KEY', 'primaryKey', 'PrimaryKey', 'translationKey', 's3Key', 'fileKey']) assert.deepEqual([isSecretPath(`azure.${name}`), isSecret(name)], [true, false], name);
+  const found = new Secrets();
+  found.add(['settings'], JSON.stringify({ azure: { storageKey: 'plain words' }, deepl: [{ translationKey: 'more words' }], file: { storage_key: 'cat one', cacheKey: 'cat two', fileHash: 'cat three' } }));
+  assert.deepEqual(found.told().secrets, ['plain words', 'more words']);
 });
 
 test('names written together in small letters, as Postgres makes them of passHash without quotes, and more words for the same', () => {

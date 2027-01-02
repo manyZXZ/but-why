@@ -41,6 +41,8 @@ export interface Shown { text: string; locales: string[]; evidence: Evidence[]; 
 
 // A leak is worse than a needless mask: the rules are wide, and only these exact names are taken out of them.
 const HARMLESS = /^(?:(?:sort|s3|object|storage|file|image|cache|translation|foreign|primary)_keys?|(?:content|file|commit)_hash|pass_rate|boarding_pass|token_name|anahtar_kelime|salt_per_?100g)$/;
+/** In JSON some of them are a real key where they are written `storageKey`: of Azure, DeepL or S3, or the key that a file is encrypted with. `storage_key` is the place of a file. */
+const MAY_BE_KEY = /^(?:storage|primary|translation|s3|file)[^\p{L}]?keys?$/iu;
 // Anywhere in the name without its separators, which may be in the wrong place, APIkey, or not there at all: Postgres makes passhash of passHash.
 const SECRET = new RegExp([
   /password|passwd|pwd|(?:pass|pw|pin|otp|user)hash(?!tag)|hashedpw|passphrase|passcode|pincode|otpcode|sessionid(?!le)|(?<!dis)cardnum|secret(?!ary)|apikey|credential|bearer|[cx]srf|(?:seed|recovery)phrase|walletseed|mnemonic|magiclink|creditcard/,
@@ -77,7 +79,7 @@ export function isSecret(column: string): boolean {
 export function isSecretPath(path: string): boolean {
   // A number called `tokens` is a count, but a list of that name has tokens in it.
   const names = namesOn(path.replace(/(?:(token|webhook|otp|iban|jwt|hash|signature|nonce)e?s|jeton(?:lar[ıi]?)?)(?=\[)/gi, (_, one: string = 'token') => one));
-  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && isSecret(`${names[i - 1]}_${name}`) && !HARMLESS.test(inSnakeCase(name))));
+  return names.length < 2 ? isSecret(names[0] ?? path) : names.some((name, i) => isSecret(name) || (i > 0 && isSecret(`${names[i - 1]}_${name}`) && !HARMLESS.test(MAY_BE_KEY.test(name) ? name : inSnakeCase(name))));
 }
 
 /** The path of a field that holds this value, for `isSecretPath`. A text under `tokens` is one of them and no count, unless it is a number after all: drivers give those of eight bytes so. */

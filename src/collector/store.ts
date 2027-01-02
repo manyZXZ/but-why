@@ -1342,15 +1342,32 @@ function withoutAsked(expression: string): string {
 
 /** Whether an expression counts or asks something, outside of its texts. */
 const counts = (expression: string): boolean => /\b(?:count|length|exists|is)\b/i.test(expression.replace(/'[^']*'|"[^"]*"/g, ' '));
-/** Without the parts of a list that only count: `array[length(name), password]` has a secret in it. */
-const withoutCounted = (expression: string): string => (counts(expression)
-  ? expression.replace(/\[(?:'[^']*'|[^[\]']|\[[^[\]]*\])*\]/g, (list) => list.match(/(?:'[^']*'|[^,])+/g)!.filter((part) => !counts(part)).join(',')) : expression);
 
-/** What a result with this name is made of. isTaken: of something that is called like a secret. */
-interface Made { expression: string; paths: string[][]; isTaken: boolean }
+/**
+ * given: an expression without the parts of its lists that only count, because `array[length(name), password]` has a secret in it. One that joins something to
+ * a count loses only the words for that: `array[length(name) || password]`. outside: what stands in no list.
+ */
+function listsIn(expression: string): { given: string; outside: string } {
+  const given: string[] = [], open: { from: number; isCounted: boolean; isJoined: boolean }[] = [];           // the part of each list that is read now
+  let outside = '';
+  for (const [token] of expression.matchAll(/'[^']*'|"[^"]*"|[^'"[\],]+|[^]/g)) {
+    const part = open.at(-1);
+    if (!part) outside += token;
+    else if (token !== ',' && token !== ']') {
+      part.isCounted ||= counts(token);
+      part.isJoined ||= token.includes('||');
+    } else if (open.pop()!.isCounted && !part.isJoined) given.length = part.from;
+    given.push(part ? token.replace(/\b(?:count|length|exists|is)\b/gi, '') : token);
+    if (token === '[' || (part && token === ',')) open.push({ from: given.length, isCounted: false, isJoined: false });
+  }
+  return { given: given.join(''), outside };
+}
+
+/** What a result with this name is made of. isTaken: of something that is called like a secret. isJson: the query makes JSON of it, and the app looks into that. */
+interface Made { paths: string[][]; isTaken: boolean; isJson: boolean }
 function madeOf(text: string, name: string): Made {
-  const expression = withoutAsked(expressionOf(text, name)), given = withoutCounted(expression), words = given.match(/[\p{L}_][\p{L}\p{N}_$]*/gu) ?? [];
-  return { expression, paths: pathsIn(expression), isTaken: !counts(given) && (words.some(isSecretWord) || pathsIn(given).some((path) => asksSecret(path, isSecretWord))) };
+  const expression = withoutAsked(expressionOf(text, name)), { given, outside } = listsIn(expression), words = given.match(/[\p{L}_][\p{L}\p{N}_$]*/gu) ?? [];
+  return { paths: pathsIn(expression), isTaken: !counts(given) && (words.some(isSecretWord) || pathsIn(given).some((path) => asksSecret(path, isSecretWord))), isJson: /\bjson/i.test(outside) };
 }
 
 /**
@@ -1394,8 +1411,8 @@ async function takenOut(event: SqlEvent, sent: SqlEvent | undefined): Promise<Le
   for (const [i, one] of fields.entries()) {
     if (!isComputed(one, i)) continue;
     const { name, codeName } = one;
-    const isNamed = isSecretPath(name) || isSecretPath(codeName ?? ''), { expression, paths, isTaken } = made.get(name) ?? madeOf(text, name);
-    made.set(name, { expression, paths, isTaken });
+    const isNamed = isSecretPath(name) || isSecretPath(codeName ?? ''), { paths, isTaken, isJson } = made.get(name) ?? madeOf(text, name);
+    made.set(name, { paths, isTaken, isJson });
     if (!isNamed && !isTaken && !isRenamed?.(name)) {
       // JSON says itself what is in it: `config -> '$.auth' as a`. Under `key` it says nothing.
       const from = paths.filter((path) => !/^(?:key|anahtar)s?$/i.test(path.at(-1) ?? 'key')).slice(0, 20).map((path) => path.join('.'));
@@ -1413,8 +1430,8 @@ async function takenOut(event: SqlEvent, sent: SqlEvent | undefined): Promise<Le
       const value = own && typeof row[i] === 'string' ? withoutQuotes(row[i]) : row[i];
       if (typeof value === 'string' && isSetting && isName([name, codeName ?? name], value, besideValue)) continue;
       if (typeof value === 'string') secrets.add([kind], value);
-      else if (sent && !isNamed && isRenamed?.(name)) secrets.add([kind], wasIn(value!));
-      else hasMore ||= typeof value === 'object' && value !== null && !isNamed && !/\bjson/i.test(expression);      // the app has looked into JSON
+      else if (sent && isRenamed?.(name)) secrets.add([kind], wasIn(value!));
+      else hasMore ||= typeof value === 'object' && value !== null && !isNamed && !isJson;
     }
   }
   return { ...secrets.told(truncated), ...(hasMore && { moreSecrets: true }) };
