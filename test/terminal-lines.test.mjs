@@ -344,3 +344,12 @@ test('a driver that is heard after the reason of a switch-off waits for a framew
     }
   }
 });
+
+test('a project that is watched keeps its lines when another one of the command switches off', (t) => {
+  const early = pythonTerminal(t, {}, 'Django 6.1.4', 'sqlite3 3.55.0', 'Django DEBUG (no)', 2);
+  assert.ok(early.includes('watching: Django 6.1.4, sqlite3 3.55.0'), early.join(' | '));
+  for (const why of ['Django DEBUG (no)', 'gevent (no)']) {
+    const late = pythonTerminal(t, {}, 'Django 6.1.4', 'sqlite3 3.55.0', 2, why, 'psycopg 3.3.11', 2);
+    assert.equal(late.at(-1), 'watching: psycopg 3.3.11', why);
+  }
+});

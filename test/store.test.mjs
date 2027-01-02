@@ -1532,3 +1532,12 @@ test('a run keeps every zone that its projects of Django have told', async () =>
   assert.deepEqual(ids(), ['1', '2'], 'both fit: more than one cell');
   assert.deepEqual(history.zonesOf('r1'), ['Asia/Kolkata', 'America/New_York']);
 });
+
+test('a run keeps the newest four zones', () => {
+  const history = new HistoryStore();
+  history.add([request('r1')], 'run1');
+  return history.settled().then(() => {
+    for (const zone of ['Europe/Istanbul', 'Asia/Kolkata', 'Europe/Paris', 'Asia/Tokyo', 'Europe/London', 'Asia/Kolkata', 'America/New_York']) history.reported('run1', zone);
+    assert.deepEqual(history.zonesOf('r1'), ['Asia/Tokyo', 'Europe/London', 'Asia/Kolkata', 'America/New_York']);
+  });
+});

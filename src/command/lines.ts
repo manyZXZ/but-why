@@ -105,7 +105,8 @@ export class Lines {
     const { text, tool } = this, [kind, ...rest] = name.split(' '), word = rest.join(' ');
     const [, sqlite] = /^SQLite (\S+)$/.exec(name) ?? [];
     if (name === 'gevent') this.switchedOff(text.gevent);
-    else if (name === 'Django DEBUG') this.switchedOff(text.djangoDebug);
+    // Django is only named by a process that watches: then what waits is that one's, not of the process with DEBUG = False.
+    else if (name === 'Django DEBUG') this.switchedOff(text.djangoDebug, this.hasFramework());
     else if (name === 'sqlite3 :memory:') this.explain(text.memory);
     else if (sqlite) this.explain(text.oldSqlite(sqlite));
     else if (!word) return false;
@@ -136,12 +137,17 @@ export class Lines {
    * is a driver that is heard after this line. The collector passes each name on once, so they are kept, and named with the framework of a process that does watch.
    * What a process of Node beside it has loaded stays.
    */
-  private switchedOff(line: string): void {
-    const ofPython = this.fresh.filter(({ name }) => OF_PYTHON.test(name));
-    for (const { name } of ofPython) this.named.delete(name);
-    this.held = [...this.held ?? [], ...ofPython];
-    this.fresh = this.fresh.filter(({ name }) => !OF_PYTHON.test(name));
+  private switchedOff(line: string, isOthers = false): void {
+    const taken = isOthers ? [] : this.fresh.filter(({ name }) => OF_PYTHON.test(name));
+    for (const { name } of taken) this.named.delete(name);
+    this.held = [...this.held ?? [], ...taken];
+    this.fresh = this.fresh.filter((one) => !taken.includes(one));
     this.explain(line);
+  }
+
+  /** Whether a framework of Python has been named, or waits to be. */
+  private hasFramework(): boolean {
+    return [...this.named].some((name) => FRAMEWORKS.some((framework) => isOf(name, framework)));
   }
 
   private explain(line: string, library?: string): void {
@@ -153,7 +159,7 @@ export class Lines {
 
   private gather(loaded: Watching): void {
     if (this.named.has(loaded.name)) return;
-    if (this.held && OF_PYTHON.test(loaded.name)) {
+    if (this.held && OF_PYTHON.test(loaded.name) && !this.hasFramework()) {       // behind a framework there is none to wait for
       if (!FRAMEWORKS.some((framework) => isOf(loaded.name, framework))) return void this.held.push(loaded);
       const held = this.held;
       this.held = null;

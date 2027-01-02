@@ -127,7 +127,7 @@ function endsInSecret(name: string): boolean {
 }
 /** A secret name that is given more by `+=`, compared, or set by `setattr`: the text or number right behind, of three letters or digits or more. */
 const GIVEN = [
-  /(?<![\p{L}\p{N}_])([\p{L}\p{N}_]{1,80})["']?\]?[ \t]*(?:\+=|==|!=)[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
+  /(?<![\p{L}\p{N}_])([\p{L}\p{N}_]{1,80})(?:["'](?:[ \t]*,[^()\n]{0,40})?[\])]|["']?\]?)[ \t]*(?:\+=|==|!=)[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
   /\bsetattr\([^()\n]{0,80},[ \t]*["']([\p{L}\p{N}_]{1,80})["'][ \t]*,[ \t]*(?:[rRbBuUfF]{0,2}(?=["'])|(?=\d{3}))/gu,
 ];
 /** A key of one of these kinds is a secret; of others, as `cache_key` and `sort_key`, the word `key` says nothing. */
@@ -293,8 +293,8 @@ function secretValues(code: string, secrets: [number, number][]): void {
     if (OR.test(code)) rightHere(OR.lastIndex);
   }
   for (const pattern of GIVEN) {
-    // A bare `token` is mostly the word that a parser has read.
-    for (const { index, 0: all, 1: name } of code.matchAll(pattern)) if (name !== 'token' && endsInSecret(name!)) rightHere(index + all.length, 3);
+    // A bare `token` that is compared is mostly the word that a parser has read.
+    for (const { index, 0: all, 1: name } of code.matchAll(pattern)) if ((name !== 'token' || pattern !== GIVEN[0]) && endsInSecret(name!)) rightHere(index + all.length, 3);
   }
   for (const { index, 0: found, 1: name } of code.matchAll(CALL)) {
     if (!WRAPS_A_SECRET.test(name!)) {

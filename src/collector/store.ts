@@ -237,6 +237,7 @@ const NEWER = 2_000;                                         // ms for one that 
 export const LATE = 5_000;                                   // ms in which the last events of a process may still come after its end
 const MOST_SEEN = 100;                                       // requests that have seen the same elements in a list: one that is still at work is among the last
 const MOST_LEFT_OUT = 5_000_000;                             // letters of all secrets that are kept only to hide them
+const MOST_ZONES = 4;
 const MOMENT = 20;                                           // ms: closer to each other, the times of two writes do not tell their order
 
 /** What the app did, in memory. */
@@ -365,6 +366,8 @@ export class HistoryStore implements History {
     if (isZone(zone)) {
       zones.delete(zone);
       zones.add(zone);
+      // Each one more is one more comparison of every time: the newest few.
+      if (zones.size > MOST_ZONES) zones.delete(zones.values().next().value!);
     }
     this.changed();
   }

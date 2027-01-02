@@ -497,3 +497,16 @@ test('Python: a comparison of a dictionary key or of a word of a parser keeps it
     assert.equal(written, `${code}; PRICE = "1499"`);
   }
 });
+
+test('Python: a value read by `get` and compared, and a token set by `setattr`', async () => {
+  const leaked = [];
+  for (const code of [`if request.form.get('password') == 'hunter2': pass`, `ok = os.environ.get('API_KEY') != 'hunter2'`, `if d.get('password', '') == 'hunter2': pass`, `if os.getenv("API_KEY") == "hunter2": pass`, `setattr(user, 'token', 'hunter2')`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    if (written.includes('hunter2')) leaked.push(written);
+  }
+  assert.deepEqual(leaked, []);
+  for (const code of [`if request.form.get('kind') == 'shown': pass`, `if token == 'shown': pass`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    assert.equal(written, `${code}; PRICE = "1499"`);
+  }
+});
