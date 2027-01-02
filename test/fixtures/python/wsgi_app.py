@@ -374,7 +374,13 @@ OwnFix = copy_of_fix()
 
 
 def fixed(server, how):
-    """Believes what the request says about its sender. `how`: so many times, with an `own` copy, or with the notes of others `lost` behind it."""
+    """Believes what the request says about its sender. `how`: so many times, with an `own` copy, with the notes of others `lost` behind it, or twice
+    and with this app `second`: another one had the same request before."""
+    if how == 'second':
+        def after(environ, start):
+            getattr(other(environ, lambda *given: None), 'close', list)()
+            return server(environ, start)
+        return ProxyFix(ProxyFix(after, x_host=1), x_host=1)
     if how == 'own':
         return OwnFix(server, x_host=1)
     if how == 'lost':

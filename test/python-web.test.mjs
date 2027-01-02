@@ -266,6 +266,30 @@ print(json.dumps(wrong))`, all), []);
     assert.deepEqual([said.match(/in raises_later/g)?.length, said.match(/in __next__/g)?.length, said.match(/in _run/g)], [1, 1, null], said);
   });
 
+  test('a server that closes an answer before it has heard of the error in it: what the app had at hand is let go', async () => {
+    const code = `
+import gc, weakref
+from _but_why.wsgi import watch_wsgi
+gc.disable()
+held = []
+class Basket: pass
+class App:
+    @watch_wsgi
+    def __call__(self, environ, start_response):
+        basket = Basket()
+        held.append(weakref.ref(basket))
+        start_response('200 OK', [('Content-Type', 'text/html')])
+        yield b'<'
+        raise LookupError('no such shop')
+environ = {'REQUEST_METHOD': 'GET', 'PATH_INFO': '/', 'SERVER_PORT': '80', 'REMOTE_ADDR': '127.0.0.1', 'HTTP_HOST': 'localhost', 'HTTP_SEC_FETCH_DEST': 'document'}
+answer = App()(environ, lambda status, headers, error=None: None)
+part, before = next(answer), held[0]() is None
+answer.close()
+print(json.dumps([part.decode(), before, held[0]() is None]))`;
+    const [part, ...isGone] = await inside(code);
+    assert.deepEqual([part.replace(TAG, '[script]'), ...isGone], ['[script]<', false, true]);
+  });
+
   test('a warning points to the line of the app, also when the tool stands in between', () => each(async (app, server) => {
     const [watched, bare] = (await Promise.all([app, plain[server]].map((one) => one.send('/warns', { headers: ['Host: localhost', 'X-Test-Warns: 1'] })))).map(({ text }) => JSON.parse(text));
     assert.deepEqual(bare.map((one) => one.length), [1, 1, 1, 1], server);
@@ -378,7 +402,7 @@ print(json.dumps(wrong))`, all), []);
     for (const headers of [phone, [...phone, ...lies], [...phone, ...lies, 'X-Test-Fix: 1'], ['X-Test-Client: ', 'Host: localhost'],
       ['Host: localhost', 'X-Forwarded-For: 203.0.113.7'], ['Host: localhost', 'X-Forwarded-For: 203.0.113.7', 'X-Test-Fix: 1'], ['Host: shop.example', 'X-Forwarded-Host: localhost', 'X-Test-Fix: 1'],
       // The second `ProxyFix` finds what the first one has believed.
-      [...phone, ...lies, 'X-Test-Fix: 2'], [...phone, ...lies, 'X-Test-Fix: own'], [...phone, ...lies, 'X-Test-Fix: lost'], ['Host: shop.example', 'X-Forwarded-Host: localhost', 'X-Test-Fix: 2']]) {
+      [...phone, ...lies, 'X-Test-Fix: 2'], [...phone, ...lies, 'X-Test-Fix: own'], [...phone, ...lies, 'X-Test-Fix: lost'], [...phone, ...lies, 'X-Test-Fix: second'], ['Host: shop.example', 'X-Forwarded-Host: localhost', 'X-Test-Fix: 2']]) {
       assert.equal((await app.send('/one', { headers: [...headers, 'Sec-Fetch-Dest: document'] })).html, whole(), `${server} ${headers}`);
       for (const [method, address] of [['GET', '/__but-why/overlay.js'], ['GET', '/__but-why/none'], ['POST', '/__but-why/api/page']]) {
         const answer = await app.send(address, { method, headers: [...headers, `X-But-Why-Key: ${recorder.key['x-but-why-key']}`], content: '[]' });
