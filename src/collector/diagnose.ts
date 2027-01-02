@@ -136,9 +136,26 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: 
     || (!confirmed && (origin === null || isDigit || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
 }
 
+/**
+ * The transaction that read the value had written the cell itself, and that was not saved: then nothing has happened to the record since.
+ * Of an open one it is taken for granted, a forgotten `commit()` is far more common than one that is never told. Where the end is not known,
+ * only the current value can show it: it is what the cell held before.
+ */
+function wasNeverSaved({ store }: Page, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
+  const end = store.writtenBefore?.(read);
+  if (end === undefined || end === 'saved') return false;
+  // The database may have held the value all the same: a write has saved it, or it was read without being written first.
+  const outside = store.looks(read.cell).map((look) => look.read).filter((other) => (store.writtenBefore!(other) ?? 'saved') === 'saved');
+  if (writes.some(({ stored }) => holds(stored, read.stored)) || outside.some(({ stored }) => stored === read.stored)) return false;
+  if (end !== 'lost') return true;
+  const before = heldBefore(read.at, writes, outside);
+  return before !== undefined && now !== null && 'stored' in now && now.stored === before;
+}
+
 /** The screen shows a value that the cell no longer holds. */
 function staleScreen(page: Page, shown: Shown, source: Found, writes: CellWrite[], now: Now | null): Diagnosis | null {
   const { store } = page, { read } = source;
+  if (wasNeverSaved(page, read, writes, now)) return null;
   const seen = (stored: string | null): Scalar => inForm(stored, read.as) ?? stored;
   // A text that shows the read value only rounded, as of a decimal column, shows a newer one rounded too.
   const zones = store.zonesOf?.(read.requestId!) ?? [];

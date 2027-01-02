@@ -116,6 +116,7 @@ export interface History {
   rowsWithKey(keyValue: string): KnownRow[];                 // known rows with this value in their key
   writes(cell: Cell): CellWrite[];                           // confirmed, newest first
   looks(cell: Cell): Look[];                                 // every read of this cell that is kept, oldest first, without what writes gave back
+  writtenBefore?(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined;      // what became of what its transaction had written to the cell before this read
   tableWrites(table: TableName): TableWrite[];               // confirmed, rows not 0, newest first; also those whose table is not known
   request(id: string): RequestInfo | undefined;              // with the reads, writes and errors of its children
   forgot(requestIds: string[]): boolean;                     // whether one that had read something is forgotten, and none after it asked for the same
@@ -157,19 +158,23 @@ interface Place { no: number; row: Row; cell: Cell; column: Column; uses: number
   met: number }                                              // when a transaction began that has read it before it wrote anything
 /** What the cell held for a read that has seen every write until `saw`, and nothing that did not stay. */
 interface Sight { stored: string | null; saw: number }
+/** What one query of a transaction wrote, for what that transaction reads afterwards. Of a saved one nothing more is needed. */
+interface Own { ranAt: number; writes: CellWrite[]; tableWrites: TableWrite[];
+  end: 'saved' | 'undone' | 'lost' | null; endedAt: number }             // null: the transaction is open. lost: nobody knows whether it was saved
 /** `tx`: undefined if the query has also written something. */
 interface KeptRead { read: CellRead; owner: Owner; place: Place; tx: string | null | undefined; view: View | undefined }
 type KeptWrite = { write: CellWrite; place: Place } | { write: TableWrite; list: TableWrite[] };
 /** What one query wrote, before it counts. */
-interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[]; wipes: Wipe[]; lists: List[] }
+interface Unsaved { owner: Owner; database: Database; site: Site | null; at: number; writes: CellWrite[]; tableWrites: TableWrite[]; reads: CellRead[]; wipes: Wipe[]; lists: List[];
+  own?: Own }                                               // in a transaction
 type Step = Unsaved | { mark: string | null };
 interface Transaction { steps: Step[]; cells: number }
 /**
  * What a transaction can see. Its first query ran at `firstAt`, in a request that had started at `began`. `from`: the earliest start of all its
  * requests. `readAt`: of its last read that counts for `met`. `undoneAt`: when something that it had written was last taken back, or Infinity when
- * that was forgotten. `isOver`: it has ended or was forgotten, but a read of it may still come.
+ * that was forgotten. `isOver`: it has ended or was forgotten, but a read of it may still come. `own`: what it has written, the oldest first.
  */
-interface View { from: number; began: number; firstAt: number; readAt: number; undoneAt: number; hasWritten: boolean; isOver: boolean }
+interface View { from: number; began: number; firstAt: number; readAt: number; undoneAt: number; hasWritten: boolean; isOver: boolean; own: Own[] }
 interface Timed { at: number; ranAt?: number }
 interface Family { owners: Set<Owner>; runs: Set<string>; places: Set<Place>; reads: CellRead[];
   decimals?: CellRead[] }                                   // those of a decimal column, by value, once somebody asks for a rounded one                    // owners: also later requests that stand in for these
@@ -186,6 +191,23 @@ function between(sorted: CellRead[], [from, to]: [number, number]): CellRead[] {
   let end = low;
   while (end < sorted.length && (sorted[end]!.value as number) <= to) end++;
   return sorted.slice(low, end);
+}
+
+/** The newest write of the transaction that a query at `ranAt` can have seen in this cell. What was taken back before it ran, it did not see. */
+function ownWriteOf({ own }: View, cell: Cell, ranAt: number): Own | undefined {
+  const row = rowIdOf(cell), table = tableIdOf(cell);
+  const changes = (one: TableWrite): boolean => one.table !== null && tableIdOf(one.table) === table && one.how !== 'insert'
+    && (one.key === null || rowIdOf({ ...cell, key: one.key }) === row) && (one.columns === null || one.columns.includes(cell.column));
+  const isIt = (one: Own): boolean => one.ranAt <= ranAt && ranAt <= one.endedAt
+    && (one.writes.some((write) => write.cell.column === cell.column && rowIdOf(write.cell) === row) || one.tableWrites.some(changes));
+  for (let i = own.length - 1; i >= 0; i--) if (isIt(own[i]!)) return own[i];
+  return undefined;
+}
+
+function endOwn(step: Step, end: 'saved' | 'undone' | 'lost', at: number): void {
+  if (!('owner' in step) || !step.own) return;
+  Object.assign(step.own, { end, endedAt: at });
+  if (end === 'saved') Object.assign(step.own, { writes: [], tableWrites: [] });
 }
 
 /** A request, or a part of what a command does outside of requests. */
@@ -226,6 +248,7 @@ class Owner {
 interface Gone { address: string; site: Site | null | undefined; hadRead: boolean }
 
 const MOST_IDLE = 300;                                       // requests that do not matter: Vite asks for hundreds of files per page
+const MOST_OWN = 100;                                        // write queries of a transaction that its later reads are held against
 const MOST_OPEN = 1_000;                                     // transactions: a process that was stopped never ends its own
 const MOST_GONE = 10;                                        // times the limit: ids of forgotten requests. A page sends the one of its first load for as long as it is open
 const WRITES = /\b(?:insert|update|delete|merge|truncate)\b|\breplace\b(?!\s*\()|^\s*(?:copy|call|do)\b/i;   // `replace(` is a function
@@ -268,6 +291,7 @@ export class HistoryStore implements History {
   private readonly python = new Map<string, Set<string>>();       // runs in which a process of Python has reported, with the zones Django has told, the newest last
   private readonly lines = new Lines();
   private readonly open = new Map<string, Transaction>();
+  private readonly afterOwn = new WeakMap<CellRead, Own>();   // reads of a cell that their transaction had written before
   private readonly views = new Map<string, View>();          // by open transaction, the one that was used last at the end
   private readonly over = new Map<string, View>();           // the same of the others: they are many more, and must not push out an open one
   private waiting: Waiting[] = [];
@@ -789,7 +813,11 @@ export class HistoryStore implements History {
     const listed = new Set(isSecondHalf(event) ? [...owner.reads].filter(({ read }) => isSameLine(read.site, event.site)).map(({ read }) => readIdOf(read)) : []);
     for (const read of changes.reads) {
       const id = readIdOf(read);
-      if (!listed.has(id)) this.keepRead(read, owner, database, tx, view);
+      if (!listed.has(id)) {
+        this.keepRead(read, owner, database, tx, view);
+        const own = view && ownWriteOf(view, read.cell, ranAt);
+        if (own) this.afterOwn.set(read, own);
+      }
       listed.add(id);
     }
     if (owner.id !== null) owner.missed.push(...changes.tableWrites.filter(({ rows }) => rows === 0));            // there is nothing to undo in them
@@ -806,7 +834,12 @@ export class HistoryStore implements History {
       const unsaved: Unsaved = { owner, database, site: event.site, at: event.at, writes, tableWrites, reads: owner.id === null ? [] : ownValues(writes, back, database), wipes, lists };
       // SQLite saves a write with the last row that the app takes of it, the others before the first one.
       if (event.tx === null) this.save(unsaved, catalog.dialect === 'sqlite' ? event.at : ranAt);
-      else this.addStep(event.tx, unsaved);
+      else {
+        unsaved.own = { ranAt, writes, tableWrites, end: null, endedAt: Infinity };
+        view!.own.push(unsaved.own);
+        if (view!.own.length > MOST_OWN) view!.own.shift();
+        this.addStep(event.tx, unsaved);
+      }
     }
     this.forgetCells();
   }
@@ -819,6 +852,7 @@ export class HistoryStore implements History {
       this.open.set(tx, open = { steps: [], cells: 0 });
       if (this.open.size > MOST_OPEN) {
         const oldest = first(this.open.keys())!;
+        for (const one of this.open.get(oldest)!.steps) endOwn(one, 'lost', Infinity);
         this.open.delete(oldest);
         this.end(oldest, true);
       }
@@ -829,13 +863,19 @@ export class HistoryStore implements History {
       const step = open.steps.shift()!;
       open.cells -= cellsIn(step);
       if ('owner' in step) step.owner.lost = true;
+      endOwn(step, 'lost', Infinity);
       this.forgotWrites = true;
     }
   }
 
+  writtenBefore(read: CellRead): 'open' | 'saved' | 'undone' | 'lost' | undefined {
+    const own = this.afterOwn.get(read);
+    return own && (own.end ?? 'open');
+  }
+
   /** Python tells a read when its rows are used up, so it may come after the end, and the first query after a later one. */
   private viewOf(tx: string, from = Infinity, ranAt = Infinity): View {
-    const view = this.views.get(tx) ?? this.over.get(tx) ?? { from: Infinity, began: Infinity, firstAt: Infinity, readAt: -Infinity, undoneAt: -Infinity, hasWritten: false, isOver: false };
+    const view = this.views.get(tx) ?? this.over.get(tx) ?? { from: Infinity, began: Infinity, firstAt: Infinity, readAt: -Infinity, undoneAt: -Infinity, hasWritten: false, isOver: false, own: [] };
     if (from < view.from) {
       if (view.readAt > -Infinity) this.correct(view, from);
       view.from = from;
@@ -878,7 +918,11 @@ export class HistoryStore implements History {
     const { steps } = open;
     if (state === 'commit') {
       this.open.delete(tx);
-      for (const step of steps) if ('owner' in step) this.save(step, at);
+      for (const step of steps) if ('owner' in step) {
+        endOwn(step, 'saved', at);
+        this.save(step, at);
+      }
+      if (view) view.own = view.own.filter(({ end }) => end !== 'saved');
       this.forgetCells();
       return;
     }
@@ -899,6 +943,7 @@ export class HistoryStore implements History {
     for (const step of steps.splice(mark + 1)) {
       open.cells -= cellsIn(step);
       if (!('owner' in step)) continue;
+      endOwn(step, isCertain ? 'undone' : 'lost', at);
       step.owner.lost = true;
       if (isCertain && step.at >= (step.owner.rolledBack?.at ?? -Infinity)) step.owner.rolledBack = { site: step.site, at: step.at };
     }
