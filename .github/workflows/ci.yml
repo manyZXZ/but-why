@@ -67,7 +67,42 @@ jobs:
         run: |
           node --test --test-reporter=tap --test-name-pattern=fork test/python-link.test.mjs test/python-asking.test.mjs | tee "$RUNNER_TEMP/fork.tap"
           for wanted in 'ok .*os\.fork()' 'ok .* - Python 3\.15$' 'ok .* - Python 3\.11$'; do grep -q "^ *$wanted" "$RUNNER_TEMP/fork.tap"; done
-          ! grep '# SKIP' "$RUNNER_TEMP/fork.tap"
+          if grep -q '# SKIP' "$RUNNER_TEMP/fork.tap"; then exit 1; fi
+
+  # The unit job has the oldest Python and the newest one. These are the versions between them, where the tool goes other ways in places.
+  python:
+    name: Python ${{ matrix.python }} / ubuntu-latest / Node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Python ${{ matrix.python }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+          update-environment: false
+      - name: This Python starts and has what the tests need
+        shell: bash
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          "$BUT_WHY_PYTHON" -c 'import ensurepip, sqlite3, ssl, sys; print(sys.version, ssl.OPENSSL_VERSION, "SQLite", sqlite3.sqlite_version, sep="\n")'
+      - name: Use the npm version of package.json
+        run: npm install --global npm@11.21.3
+      - run: npm ci
+      - run: npm run build
+      - run: node --test test/python-*.test.mjs
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}   # the tests call it "3.15", after the variable
 
   integration:
     name: Integration / ${{ matrix.os }} / Node 24 / ${{ matrix.part }} of 4
