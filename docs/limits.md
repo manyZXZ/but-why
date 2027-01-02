@@ -1,13 +1,13 @@
 # Known limits
 
-The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.5.
+The short list is in the [README](../README.md#known-limits). This is the full one, for version 0.1.5. [[CHECK: the number of the release that brings Python]]
 
 ## Where it runs
 
-- On Linux and macOS only the automated tests have run, with Postgres, SQLite and Chrome, on macOS without the example apps. MySQL, MongoDB and Supabase have been tried on Windows only. Nobody has worked with the tool on Linux or macOS yet.
+- On Linux and macOS only the automated tests have run, with Postgres, SQLite and Chrome, on macOS without the example apps. MySQL, MongoDB, Supabase and [Python](#python) have been tried on Windows only. Nobody has worked with the tool on Linux or macOS yet.
 - Firefox and Safari have not been tried, and neither have pnpm, Yarn and Bun.
 - Node 22.15 or later, without `--no-experimental-require-module`. On an older Node your app runs unwatched.
-- Pages opened on your own machine only, as `localhost`. On Next.js 16, a page opened as `127.0.0.1` stays on "Loading…", with or without But Why. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
+- Pages opened on your own machine only, as `localhost` or `127.0.0.1`. On Next.js 16, a page opened as `127.0.0.1` stays on "Loading…", with or without But Why. A page opened under a name from your hosts file, under your machine's network address or from an app in a container gets nothing. Neither does one on a phone, behind a tunnel, in Codespaces or in a VS Code tunnel opened in a browser. The terminal says so, once for each name.
 - No script on a page whose Content-Security-Policy header blocks it, or blocks requests to the page's own server. The terminal says so.
 - The tool answers only a browser that can reach its own port on `127.0.0.1`. If the policy of a page forbids that, as with the default settings of Helmet, the card asks you to confirm once in a new tab, again after every start of But Why. That works at `localhost` and `127.0.0.1`, not at `[::1]`. If your app runs on another computer and only its own port is forwarded to yours, the tool does not answer.
 - No answers on a page with such a policy in a `<meta>` tag. The card says so.
@@ -16,9 +16,9 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - A service worker that answers pages from its cache first keeps them with the script of But Why. Without But Why, such a page asks for a script that is not there. Clear the site's data then.
 - If your app's service worker uses `fetch(event.request)` for frames too, a frame with `sandbox="allow-same-origin"` and without `allow-scripts` writes one error into the console: the browser blocks the script of But Why there.
 - With webpack, `next dev` may miss queries. It is what `next dev` does by default in Next.js 15: run `next dev --turbopack`.
-- Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS` and `BUT_WHY_*` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
+- Turborepo gives a task only the variables listed in `turbo.json`. Add `NODE_OPTIONS`, `BUT_WHY_*` and, for Python, `PYTHONPATH` to `globalPassThroughEnv`. This comes from its documentation and has not been tried.
 - With `node --permission`, when only your project may be read, your app does not start: Node may not read the tool's module.
-- Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers that are not Node, production.
+- Not supported: the Edge runtime, HTTPS and HTTP/2 servers, servers in other languages than Node and Python, production.
 - With your front end and your server in two terminals and But Why in front of the server only, the terminal does not say so when a Next.js server calls the API with its own `fetch`.
 - Next.js 16.5.3 is the version tested, with Turbopack. Mongoose is watched there as Next.js runs it by default, outside of its bundles, and in a development bundle of its own.
 
@@ -26,7 +26,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 - Redis, `@supabase/supabase-js` on a server, Neon through `@neondatabase/serverless`, SQL Server and Oracle are not watched.
 - A database at Supabase or Neon that the app reaches through `pg` or postgres.js should work like any Postgres. Neither has been tried.
-- Neither are `node:sqlite`, `bun:sqlite`, `sqlite3`, libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
+- Neither are `node:sqlite`, `bun:sqlite`, the npm package `sqlite3` (the one of Python is watched), libSQL (Turso), `mariadb`, `mysql` (the older package) and `pg.native`.
 
 ### Supabase in the page
 
@@ -130,6 +130,86 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - Validation errors inside a Mongoose `bulkWrite` are not told.
 - "Overwrote a write from outside a request", such as an event of a bot, is only said for MongoDB.
 
+## Python
+
+What stands in the other parts holds for Python too, unless it names a library of Node or a figure of speed. What you meet first stands first here.
+
+### Versions and systems
+
+- You need Python 3.11 or later. An older one runs your app unwatched, and the terminal says so. This was tried only with a newer one that gave itself out as 3.10.
+- Node 22.15 or later has to be on your computer, also when your app uses nothing else of Node.
+- Seen in Chrome on Windows, each with SQLite: Flask 3.1.3, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. [[CHECK: browser runs with Postgres, with MySQL and of FastAPI behind Vite]]
+- Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, uWSGI, mod_wsgi, Jupyter, Celery workers, gevent and eventlet. With the last two the tool switches itself off and the terminal says so. This was tried with stand-ins, not with the two packages.
+- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, and library versions other than the ones named here, also older ones.
+
+### Starting the app
+
+- Django is watched only with `DEBUG = True`. With `DEBUG = False` the tool switches off, also in a command such as `manage.py shell`, and the terminal says so. [[CHECK: fix round 1 of is/asgi]] Flask and FastAPI have no such sign: there only `NODE_ENV=production` keeps the tool out. So never put the command in front of a production server.
+- Not tried: `fastapi dev`, `uv run`, `poetry run` and the Run button of an editor.
+- If the terminal says that it has not seen a Python server, look for `-I`, `-E` or `-S` behind `python`, or for a script that clears or replaces `PYTHONPATH`. The tool comes in through that variable.
+- On Windows, `uvicorn --reload` ends its old server with a Ctrl+C that goes to its whole console, with and without But Why. If one command starts both Vite and uvicorn there, the first save of a Python file ends both. Start uvicorn without `--reload`, or the front end and the back end in two terminals, each with the tool. `flask --debug` and Django's `runserver` reload without that Ctrl+C.
+- "Will watch" names only the packages in a `requirements*.txt` or `pyproject.toml` of the folder you start in or one above it. Those of a folder below, such as `backend/`, are watched all the same.
+- The log of your server can also show the tool's own requests. Their paths begin with `/__but-why/`. [[CHECK: ruling R45, piece "kayit" takes them out of the log]]
+
+### What the card shows
+
+- Pages drawn by Django or Jinja templates mostly give a weak match. If several rows hold the same value, the card lists them. Strong matches come from React or from JSON with a single record.
+- With an ORM the card names the line that made the ORM run the query. If a template runs it while it is drawn, that is the line that calls `render`.
+- Django's generic views, such as `ListView` or `UpdateView`, run their queries in Django's own code. The card then names the request, but no line.
+- If a function of yours runs the queries of others, as in `run("select ...")`, the card names the line that asked. It can take the wrong one of the two if the same query stands in both places, if the function has a default query, or if it adds its own text to the one it gets. Where a builder of your own puts the queries together, it shows the line of the function.
+- At most three calls are shown. On Python 3.11 a comprehension counts as a function of its own.
+- A query in a thread that your app has started itself counts as outside a request. The card can show its line, but not the request or the click.
+- What your Python app asks another server on your computer is not tied to the click.
+- Only rows that your app fetches are known. If it leaves some unread, the number of rows stays open.
+- `executemany` is told as one entry for each set of values, up to 200, without the number of rows. A set that changed 0 rows is therefore not called "Not saved".
+- A value that a converter or a class of your own has changed is mostly not told, so its card has no source. With `sqlite3`, numbers, dates and true or false are told all the same if they stand like that in the table. [[CHECK: Postgres and MySQL leave them out (R39), fix round 1 of both]]
+
+### SQLite with `sqlite3`
+
+- A database in memory (`:memory:`) is not watched, and neither is an SQLite older than 3.37. The terminal says so. Tested with SQLite 3.55.0, which both Pythons brought along.
+- `sqlite3` tells only the name of a column, not its table, so the tool reads the table out of your query. Where the text leaves more than one answer open, the card says that it does not know the table: a subquery in FROM, WITH, UNION, a table function, a column shared through USING or NATURAL, and the same table twice without an alias.
+- Views, tables of a database joined with `ATTACH`, and `rowid` in a table with another key have no source.
+- `executescript` is one entry, and the rows it changed are not known.
+- The tool adds about 0.07 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns. [[CHECK: figures for Postgres and MySQL after their fix rounds]]
+
+### Postgres with `psycopg` and `psycopg2`
+
+- Run with `psycopg` 3.3.11 and `psycopg2` 2.9.13. [[CHECK: fix round 1 of is/postgres, then its tests and its browser runs again]]
+- Rows that come piece by piece from the server are not watched: cursors with a name, `.iterator()` of Django, `stream_results` of SQLAlchemy and `cursor.stream`. Neither are COPY, statements in a pipeline and the rows of `executemany(returning=True)`. All of them work as without the tool.
+- Connections of `psycopg2` that are `async`, or that a function of yours makes as `connection_factory`, are not watched.
+- Intervals and ranges have no value on the card.
+
+### MySQL with PyMySQL and mysqlclient
+
+- Run with PyMySQL 1.2.4 and mysqlclient 2.3.2 on MySQL 8.4.10. [[CHECK: fix round 1 of is/mysql and of 5caad2d (is/mysql-kart) joined, then the browser runs again]] Django over PyMySQL has not been seen in a browser. [[CHECK: Django over PyMySQL, fix round 1 of is/mysql]]
+- mysqlclient tells only the names of columns, as `sqlite3` does, with the same limits. A view counts there as the source itself, not the table behind it.
+- Rows read through `SSCursor`, or through `query()` of the connection itself, are not told. What an `SSCursor` writes is.
+- `CALL`, and several statements in one text, are one entry.
+
+### Secrets from Python
+
+Read the text before you paste it, as always. These can show:
+
+- A secret on the same line of a `.py` file as the value you click, if it is not simply given to its name. Hidden are `password = "..."`, `password="..."` in a call and `"password": "..."`. Not hidden are `password += "..."`, `password, n = "...", 1499`, `setattr(a, "password", "...")` and `if password == "..."`.
+- A secret under a harmless name inside a JSON value, a list or a text over 100,000 characters.
+- A secret in a column that the tool could not place, if it is a number or comes through the `*` of a UNION.
+- A secret given for a `%s` that stands inside quotes or a comment. Such a query can have no source either. Write `%s` without quotes around it, as the drivers ask for.
+
+The other way round, a harmless value can show dots when the same query calls a secret by its name.
+
+### Rare cases
+
+- **Start.** If your project has a file named like a module of Python, such as `queue.py`, your app can get the module of Python in its place and fail, as with "module 'queue' has no attribute ...". Rename the file. [[CHECK: the fix in is/sorular, then another name as the example]] An import hook of your own that loads lazily has no effect on the libraries that are watched. A `;` in the path of the tool's folder on Windows, or a `:` elsewhere, keeps the tool out.
+- **End.** A process that is killed or ends with `os._exit()` does not tell its last queries. Neither is anything told that happens while Python itself ends, such as the rollback of a transaction that nobody committed. On Linux and macOS, uvicorn stopped with SIGTERM may not tell its last ones either (not tried). After a Ctrl+C that your app survives, that process may tell nothing more.
+- **Servers.** A request that names its sender, as a proxy on your own computer does with `X-Forwarded-For`, gets no script and no answers in three cases: with `uvicorn --no-proxy-headers`, with another ASGI server, and in a Flask app or another WSGI app that runs on uvicorn or imports it. The terminal does not say why. The same holds for a web server on a Unix socket, as with `uvicorn --uds` (not tried). Middleware of your own that writes another sender into a request can hide that a visitor comes from another computer. Their page then gets the script, but no answers, because those need a key that only a browser on your computer can get. HTTP/2 has not been tried.
+- **Pages.** A page in UTF-16 gets no script. If the first piece of a streamed Flask page is empty, the head goes out with the next piece, and an error right after it becomes a page with status 500.
+- **Lines.** There is none for a library's coroutine run with `asyncio.run` in a view that is not `async`, for `asyncio.wait_for` on Python 3.11, and for code that is changed while it is loaded, as pytest does. After an edit and before the reload, lines are missing in files over 300,000 bytes and, from 3.13 on, in functions with a class in them. With `-X no_debug_ranges`, a function that runs the queries of others is always named itself.
+- **Errors.** The traceback of an error can show a few lines of the tool. The error itself is the one of your app. A tracer or an audit hook of your own sees the calls of the tool.
+- **Changed tables.** A `RENAME TABLE`, and a change behind a `#` comment with a single quote mark in it, go unnoticed at first. Until the tables are read again, `SELECT *` has no source.
+- **SQLite.** Not seen: `blobopen`, `backup` into a watched file, `deserialize`, and connection classes built on `_sqlite3.Connection`. An `executescript` with its own transaction that fails is told as a write that happened, next to its error. Two savepoints with the same name can be confused. A file that does not answer holds up the value now for up to 22 s. On Linux and macOS, a connection whose file is deleted or replaced is not watched any more. That has not run there yet.
+- **Servers of databases.** A question of the tool that gets no answer in time is ended by closing the tool's own connection. The server is not told to cancel it. With `innodb_rollback_on_timeout=ON`, a write of MySQL can be told as saved although the server took it back. After a stored procedure that makes a temporary table, its rows can be taken for those of the real table with that name. After one that sets the time zone, the current value of a `timestamp` can come out in another zone.
+- **Values in the code.** Comments and docstrings are not searched, but a docstring behind a `;` or on the line of its `def` still counts as a place. An f-string with the same three quotes inside it hides the rest of its file (Python 3.12 and later).
+
 ## What is seen of a write
 
 - Writes from before the tool started, or from outside your app, are not seen.
@@ -171,6 +251,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 - In a list whose ids run 1 to n: a list made on the server offers the rows to choose from. One sorted in the browser that shows no name can give a strong match that is wrong.
 - `order.total` shown inside a line whose own `total` is equal can be matched to the line.
 - Server rendered pages often give a weak match.
+- So does a value that the server has pushed through Server-Sent Events. The card can say that it may have come from a cache. WebSocket has not been tried.
 - So does a value in something with an `id` or a React key that is no row's, such as `<section key="wallet">`.
 - So does a single digit that was copied out of its record, as in `setStock(product.stock)`.
 - A count that equals two ids, such as 2 beside product 2 and player 2, offers the two ids and does not say that it may be a count.
@@ -192,13 +273,13 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 ## A value that stands in the code
 
-- The files are searched when you click, on your computer: HTML, templates, Vue, Svelte, Astro, JavaScript, TypeScript and JSON. Not `node_modules` and built files, not files over 500 KB, and no more than 4,000 files or 2.5 s. Then the card says that it did not read all of them.
-- Languages other than those, such as PHP or Python, are not read.
+- The files are searched when you click, on your computer: HTML, templates, Vue, Svelte, Astro, JavaScript, TypeScript and JSON, in an app on Python also `.py`, `.jinja` and `.j2`. Not `node_modules`, virtual environments of Python and built files, not files over 500 KB, and no more than 4,000 files or 2.5 s. Then the card says that it did not read all of them.
+- Languages other than those, such as PHP, are not read.
 - React, Next.js and Svelte tell the line of an element, Vue only its file, Astro the line but not which page gave a component its value. Where the project alone decides, the card says "possible match".
 - A number that several files hold, and that comes through a list, a store or a request, is a possible match only. All places are named, up to six.
 - The calculation itself is not looked for. The card names the line that shows its result.
 - If the history may lack something, only a line that the framework named itself is shown.
-- A secret on the line that is shown is hidden if its name or its form says that it is one.
+- A secret on the line that is shown is hidden if its name or its form says that it is one. In Python this does not hold for every way of writing it, see [Secrets from Python](#secrets-from-python).
 
 ## The causes
 

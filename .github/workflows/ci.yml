@@ -17,7 +17,7 @@ jobs:
   unit:
     name: Unit / ${{ matrix.os }} / Node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -29,10 +29,45 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Python 3.11, the oldest that the tool works on
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python-old
+        with:
+          python-version: '3.11'
+          update-environment: false                         # only the tests use it, through the two variables below
+      - name: Python 3.15
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python
+        with:
+          python-version: '3.15'
+          update-environment: false
+      - name: Both Pythons start and have what the tests need
+        shell: bash
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}
+          BUT_WHY_PYTHON_OLD: ${{ steps.python-old.outputs.python-path }}
+        run: |
+          for python in "$BUT_WHY_PYTHON" "$BUT_WHY_PYTHON_OLD"; do
+            "$python" -c 'import ensurepip, sqlite3, ssl, sys; print(sys.version, ssl.OPENSSL_VERSION, "SQLite", sqlite3.sqlite_version, sep="\n")'
+          done
       - name: Use the npm version of package.json
         run: npm install --global npm@11.21.3
       - run: npm ci
       - run: npm test
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}
+          BUT_WHY_PYTHON_OLD: ${{ steps.python-old.outputs.python-path }}
+      # A suite without its Python is left out of this list without a word, so both are asked for by name.
+      - name: The fork tests have run with both Pythons, and were not skipped
+        if: ${{ !cancelled() && runner.os == 'Linux' }}        # also after a failed test: it may be another one
+        shell: bash
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}
+          BUT_WHY_PYTHON_OLD: ${{ steps.python-old.outputs.python-path }}
+        run: |
+          node --test --test-reporter=tap --test-name-pattern=fork test/python-link.test.mjs test/python-asking.test.mjs | tee "$RUNNER_TEMP/fork.tap"
+          for wanted in 'ok .*os\.fork()' 'ok .* - Python 3\.15$' 'ok .* - Python 3\.11$'; do grep -q "^ *$wanted" "$RUNNER_TEMP/fork.tap"; done
+          ! grep '# SKIP' "$RUNNER_TEMP/fork.tap"
 
   integration:
     name: Integration / ${{ matrix.os }} / Node 24 / ${{ matrix.part }} of 4
@@ -49,8 +84,32 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Python 3.11, the oldest that the tool works on
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python-old
+        with:
+          python-version: '3.11'
+          update-environment: false                         # only the tests use it, through the two variables below
+      - name: Python 3.15
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python
+        with:
+          python-version: '3.15'
+          update-environment: false
+      - name: Both Pythons start and have what the tests need
+        shell: bash
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}
+          BUT_WHY_PYTHON_OLD: ${{ steps.python-old.outputs.python-path }}
+        run: |
+          for python in "$BUT_WHY_PYTHON" "$BUT_WHY_PYTHON_OLD"; do
+            "$python" -c 'import ensurepip, sqlite3, ssl, sys; print(sys.version, ssl.OPENSSL_VERSION, "SQLite", sqlite3.sqlite_version, sep="\n")'
+          done
       - name: Use the npm version of package.json
         run: npm install --global npm@11.21.3
       - run: npm ci
       - run: npm run build
       - run: node --test --test-concurrency=1 --test-shard=${{ matrix.part }}/4 'test/integration/*.test.mjs'
+        env:
+          BUT_WHY_PYTHON: ${{ steps.python.outputs.python-path }}
+          BUT_WHY_PYTHON_OLD: ${{ steps.python-old.outputs.python-path }}

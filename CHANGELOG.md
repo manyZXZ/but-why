@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+New: Python. An app with Django, Flask or FastAPI gets the same card as one on Node.
+
+- It starts the same way: `npx @dotgist/but-why python manage.py runserver`. Nothing is added to the project. Python 3.11 or later is needed, and Node 22.15 or later.
+- SQLite through `sqlite3`, Postgres through `psycopg` 3 and `psycopg2`, MySQL through PyMySQL and mysqlclient, also under the Django ORM and SQLAlchemy.
+- A front end on Node and a server in Python share one history.
+- A value that stands in the code is looked for in `.py`, `.jinja` and `.j2` files too when the app runs on Python.
+- In Django the tool switches off with `DEBUG = False` [[CHECK: fix round 1 of is/asgi]]. Flask and FastAPI have no such sign: never put the command in front of a production server.
+- [What does not work with Python](docs/limits.md#python), and what has not been tried, stands in the limits.
+
 ## 0.1.5 (2026-12-30)
 
 A small update without new functions.
