@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { after, before, test } from 'node:test';
 import { environment } from '../scripts/python.mjs';
@@ -19,12 +20,14 @@ function each(name, body) {
   for (const { name: version, program, skip } of programs) test(`${name} (${version})`, { skip }, (t) => body(program, t));
 }
 
-let folder, tool, count = 0;
+let folder, tool, tick, count = 0;
 before(async () => {
   folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bw-python-site-')));
   // Without `sitecustomize.py`, which would take the folder out of the path again: here the app itself asks for a part of the tool.
   tool = path.join(folder, 'the tool');
   await cp(source, path.join(tool, '_but_why'), { recursive: true, filter: (file) => !file.endsWith('__pycache__') });
+  // The milliseconds before its start that the tool wants a file to be saved, to take it for the text that the app loaded.
+  tick = Number(/^A_TICK = ([\d_]+)/m.exec(await readFile(path.join(tool, '_but_why/site.py'), 'utf8'))[1].replaceAll('_', '')) / 1e6;
 });
 after(() => rm(folder, { recursive: true, force: true }));
 
@@ -53,6 +56,9 @@ async function run(program, files, { name = `app-${++count}`, args = [], more = 
     await mkdir(path.dirname(path.join(root, file)), { recursive: true });
     await writeFile(path.join(root, file), text);
   }
+  // A person saves the files and then types the command. A test is faster than that: on some computers Python has started before the tick is over,
+  // and the tool would take the files for ones that were saved while the app ran.
+  await wait(2 * tick);
   const PYTHONPATH = [tool, path.join(root, PACKAGES)].join(path.delimiter);
   const env = { ...process.env, PYTHONPATH, BUT_WHY_ROOT: root, PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', ...more };
   const { stdout, stderr } = await promisify(execFile)(program, [...args, 'app.py'], { cwd: root, env, timeout: 60_000 });
