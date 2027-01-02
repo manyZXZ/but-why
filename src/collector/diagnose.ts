@@ -137,6 +137,9 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: 
     || (!confirmed && (origin === null || isDigit || isEmpty || /^(true|false)$/i.test(text.trim()) || (kind === 'cache' && !page.asksFor(read.requestId!))));
 }
 
+/** Whether the database has held what this read shows: its transaction had not written or inserted that itself, or it was saved. */
+export const hasStayed = (store: History, read: CellRead): boolean => (store.writtenBefore?.(read) ?? store.insertedBefore?.(read) ?? 'saved') === 'saved';
+
 /**
  * The transaction that read the value had written the cell itself, and that was not saved: then nothing has happened to the record since.
  * Of an open one it is taken for granted, a forgotten `commit()` is far more common than one that is never told. Where the end is not known,
@@ -144,8 +147,7 @@ function isAccident(page: Page, shown: Shown, { kind, read, confirmed, inRow }: 
  */
 function wasNeverSaved({ store }: Page, read: CellRead, writes: CellWrite[], now: Now | null): boolean {
   const others = (): CellRead[] => store.looks(read.cell).map((look) => look.read).filter((other) => other !== read);
-  // A read shows what the database has held, unless its transaction had written or inserted that itself and it was not saved.
-  const stayed = (other: CellRead): boolean => (store.writtenBefore!(other) ?? store.insertedBefore?.(other) ?? 'saved') === 'saved';
+  const stayed = (other: CellRead): boolean => hasStayed(store, other);
   // A row that is gone may be the one that the transaction inserted itself, if nobody else has ever seen it.
   const inserted = store.insertedBefore?.(read);
   if (inserted !== undefined) return inserted !== 'saved' && now !== null && 'gone' in now && !writes.length && !others().some(stayed);
@@ -238,8 +240,8 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
   if (!overwritten || (isOutside && (!read.cell.dialect || isSeenOutside)) || holds(overwritten.stored, read.stored)) return null;
   if (own.some(({ how }) => how === 'computed')) return null;                        // built on the other value by the database itself
 
-  // What the winner's request got to know about the cell. A value that it chose itself tells it nothing.
-  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads(store.together(id)))(read.cell));
+  // What the winner's request got to know about the cell. A value that it chose itself tells it nothing, also where it has read that again and it was never saved.
+  const readsOf = (id: string | null): CellRead[] => (id === null ? [] : readsByCell(store.reads(store.together(id)))(read.cell).filter((one) => hasStayed(store, one)));
   const chosen = new Set(writes.filter((write) => isWinners(write) && write.how === 'literal').map(({ ranAt }) => ranAt));
   const known = readsOf(winner.requestId).filter(({ at, fromWrite, requestId }) => at < winner.ranAt && requestId !== null && !(fromWrite && chosen.has(at)));
   const readBefore = newestOf(known.filter(({ fromWrite }) => !fromWrite));
@@ -249,7 +251,7 @@ function lostUpdate(page: Page, { read }: Found, writes: CellWrite[]): Diagnosis
     if (overwritten.how !== 'computed') return null;
     // Close to each other their order says little: a locked read waits for the other COMMIT, but its answer may be recorded first. The value tells whether it saw the other write.
     const others = known.filter(({ stored }) => stored !== readBefore.stored);
-    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one)), ...others, ...readsOf(overwritten.requestId)]);
+    const before = heldBefore(overwritten.ranAt, writes.slice(place + 1), [...page.readsOf(read.cell).filter((one) => !isWinners(one) && hasStayed(store, one)), ...others, ...readsOf(overwritten.requestId)]);
     if (overwritten.ranAt < readBefore.at + LATE && (before === undefined ? overwritten.ranAt <= readBefore.at : before !== readBefore.stored)) return null;
   }
   const wroteItBack = holds(winner.stored, readBefore.stored);

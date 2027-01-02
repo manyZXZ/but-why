@@ -199,3 +199,20 @@ test('after transactions that ended twice, a read that is told after the end is 
   await history.add(steps.events, 'run1');
   assert.equal(history.writtenBefore(history.reads(['page']).at(-1)), 'undone');
 });
+
+// ---- The same rule for the history of the card and for a lost update
+
+test('what was never saved is nothing that the record held before, also if another request of its transaction has read it', async () => {
+  for (const end of [[], ['rollback']]) {
+    const steps = saved().request('post', 'POST').write('post', 20, 'tx1').request('page').read('page', 20, 'tx1');
+    for (const state of end) steps.end(state);
+    const { card } = await ask(steps.request('last', 'POST').write('last', 70).request('see').read('see', 70), 70, 70, 'see');
+    assert.equal(card.before.value, 50, `${end}`);
+  }
+});
+
+test('a lost update is built on what the request has read, not on what it had written itself and lost', async () => {
+  const lost = async (steps) => (await ask(steps.end('rollback').request('other', 'POST').write('other', 35).write('page', 20), 20, 20)).card.diagnoses.map(({ kind, readBefore }) => [kind, readBefore?.value]);
+  assert.deepEqual(await lost(posted().write('page', 20, 'tx1').read('page', 20, 'tx1')), []);
+  assert.deepEqual(await lost(posted().read('page', 50, 'tx1').write('page', 20, 'tx1').read('page', 20, 'tx1')), [['lost-update', 50]]);
+});

@@ -6,6 +6,7 @@ import { HIDDEN } from '../shared/sentences.js';
 import { isSecretPath, isZone, namesOfParams, roundedFrom, Secrets, sentByPython, UNKNOWN, ValueIndex, wasIn } from '../shared/value.js';
 import { isSecretWord, isSqlWrite, sqlCells, sqlIsKnown, tablesOf } from './cells.js';
 import { isName, isValueColumn, OF_KEYS } from './card.js';
+import { hasStayed } from './diagnose.js';
 import { rememberSecrets, safeMessage } from './docs-errors.js';
 import { docCells, isDocWrite, type Ids, type List, type Shape, type Wipe } from './docs.js';
 import { Lines } from './lines.js';
@@ -453,7 +454,7 @@ export class HistoryStore implements History {
         const isOld = owner.request !== null && view !== undefined && view.began < timeOf(owner), answer = answers.get(line) ?? -Infinity;
         const since = isOld ? view.began : owner.request ? Math.max(timeOf(owner), tx === null && answer <= read.at ? answer : -Infinity) : tx === null ? read.at - SLOW : -Infinity;
         answers.set(line, Math.max(answer, read.at));
-        looks.push({ read, since, from: owner.request && !isOld ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx)) });
+        looks.push({ read, since, from: owner.request && !isOld ? Math.max(since, read.at - SLOW) : since, isSure: tx === null || (tx !== undefined && !this.hasChanged(owner, kept, tx) && hasStayed(this, read)) });
       }
     }
     return looks.sort((a, b) => a.read.at - b.read.at);
