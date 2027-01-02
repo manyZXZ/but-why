@@ -31,7 +31,6 @@ PAUSE = 0.1             # how long nobody of ours opens a file that the app is a
 PUT_OFF = 0.2           # after this time without an answer a question about a file gets a turn: the app waits for it,
 TURN = 0.1              # but never longer than this,
 NEXT = 1.0              # and if that was not enough, again after this
-AGAIN = 0.01            # before a question is asked again that the app was in the way of
 ANSWERS = 0.1           # of the time that a fork waits, what is kept for the link: its threads that answer end after ours
 MOST = 3                # connections of our own at once in this process: an app's user is often allowed only a few
 PATIENCE = 5            # attempts without an answer
@@ -56,7 +55,7 @@ class Failed(Exception):
 
 
 class Meanwhile(Failed):
-    """The app has changed the file while the question read it, or had it for itself. It is asked again, as long as there is time."""
+    """The app has changed the file while the question read it. It is asked again, as long as there is time."""
 
 
 class _Source:
@@ -447,8 +446,7 @@ def answer(command: dict) -> dict | None:
         job = _ask(source, command['sql'], command['params'], keep, end)
         if job.reused and not job.cut and _was_closed(job) and time.monotonic() < end:
             job = _ask(source, command['sql'], command['params'], keep, end)
-        while job.again and time.monotonic() < end:
-            time.sleep(AGAIN)
+        while job.again and time.monotonic() < end and is_on():
             job = _ask(source, command['sql'], command['params'], keep, end)
     finally:
         with _room:

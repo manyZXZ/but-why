@@ -282,6 +282,19 @@ say(ask('x'))`);
       assert.deepEqual(results, [1, 2, null]);
     });
 
+    test('a question that the app is in the way of all the time is not asked again after the end of the tool', async (t) => {
+      const { file } = database(t);
+      const results = await run(program, file, `
+from _but_why import guard
+opens, answers = [], []
+def changed(*_):
+    time.sleep(0.01); raise asking.Meanwhile('SQLITE_BUSY', 'database is locked')
+shop(connect=lambda: opens.append(1) or Conn([]), run=changed)
+asker = threading.Thread(target=lambda: answers.append(ask('x'))); asker.start(); until(lambda: len(opens) > 2)
+guard.turn_off('test'); time.sleep(0.1); at = len(opens); asker.join(1); say(asker.is_alive()); say(len(opens) - at); say(answers)`);
+      assert.deepEqual(results, [false, 0, [{ error: { code: 'SQLITE_BUSY', message: 'database is locked' } }]]);
+    });
+
     test('a file is ours for no longer than one question takes, and while the app closes it for the last time a question waits', async (t) => {
       const { file } = database(t);
       const [one, two, waiting, after, again] = await run(program, file, `

@@ -12,7 +12,7 @@ from decimal import Decimal
 from functools import lru_cache, partial, wraps
 from hashlib import sha256
 from threading import local
-from time import monotonic
+from time import monotonic, sleep
 from types import CodeType, FunctionType, ModuleType
 from weakref import ref
 
@@ -26,6 +26,7 @@ from .statement import _is_read, _still_open, MAX_ROWS, Sets, Session, Statement
 
 OLDEST = (3, 37)                                             # the questions of the collector need `pragma_table_list`
 LIMIT = 1.8                                                  # s for one question. `asking` gives up after 2, and our connection must not hold the file then
+HELD = 0.3                                                   # s. So long a question tries again while the app has its file for itself. The collector comes again by itself
 SHORT = 4.0                                                  # s. Who waits longer for its file never fails because of one question: that lasts LIMIT, or 2.5 s with busy threads
 LONGEST = 20_000                                             # characters of a text that is remembered
 _library: ModuleType | None = None
@@ -165,18 +166,27 @@ def _still(path):
     return state and (state.st_mtime_ns, state.st_size)
 
 
+# The app is just saving, is opening a file with a write-ahead log, or has a journal that looks as if somebody had to take its transaction back.
+_HELD = 'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_READONLY_ROLLBACK'
+
+
 def _ask(own, sql, params):
-    end = monotonic() + LIMIT
-    own.set_progress_handler(lambda: own.is_over or monotonic() > end, 1000)
+    began = monotonic()
+    own.set_progress_handler(lambda: own.is_over or monotonic() > began + LIMIT, 1000)
     try:
-        return own.execute(sql, params).fetchall()
-    except plain.OperationalError as error:
-        code = _failure_of(error)[0]
-        if code == 'SQLITE_INTERRUPT':
-            raise asking.NoAnswer from None
-        if code in ('SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY'):  # the app is just saving, or opening a file with a write-ahead log
-            raise asking.Meanwhile('SQLITE_BUSY', 'database is locked') from None
-        raise
+        while not own.is_over:
+            try:
+                return own.execute(sql, params).fetchall()
+            except plain.OperationalError as error:
+                code = _failure_of(error)[0]
+                if code == 'SQLITE_INTERRUPT':
+                    break
+                if code not in _HELD:
+                    raise
+                if monotonic() > began + HELD or not is_on():
+                    raise asking.Failed('SQLITE_BUSY', 'database is locked') from None
+            sleep(0.01)                                      # without a lock on the file, so the app does not wait for it
+        raise asking.NoAnswer
     finally:
         if own.still and _still(own.path) != own.still:
             raise asking.Meanwhile('SQLITE_BUSY', 'database is locked') from None      # somebody has written

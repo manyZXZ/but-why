@@ -411,7 +411,11 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     assert.deepEqual(watched.heard['wrong thread-delete short'], { rows: [['kept']] }, 'the app still has it open');
     assert.ok(watched.heard['stopped too early'] < 1, `${watched.heard['stopped too early']} s`);
     assert.equal(watched.heard['written meanwhile'], 'SQLITE_BUSY', 'so the collector asks again');
-    assert.equal(watched.heard['a log that is being opened'], 'SQLITE_BUSY', 'the same');
+    for (const code of ['SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_READONLY_ROLLBACK']) {
+      assert.deepEqual([code, ...watched.heard[code]], [code, [[1]], ['SQLITE_BUSY', true, true]], 'only for a moment: the collector asks again by itself');
+    }
+    assert.deepEqual(watched.heard.SQLITE_READONLY, [['of SQLite', false, false], ['of SQLite', false, false]]);
+    assert.deepEqual(watched.heard['turned off'], ['SQLITE_BUSY', false, false]);
     assert.deepEqual(watched.heard['locked meanwhile'], { rows: [[2]] }, 'it is asked again until the app has saved');
     const file = 'forgotten meanwhile';
     assert.deepEqual(plain.seen['forgotten-wal'].slice(0, 2), [['forgotten-wal'], [['kept']]]);

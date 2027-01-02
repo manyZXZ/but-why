@@ -243,17 +243,33 @@ def names(file):
             return str(error)
 
 
-class Opening:
-    """A connection of ours to a file whose write-ahead log the app is just opening."""
-    still = None
+class Held:
+    """A connection of ours to a file that the app has for itself, for so many attempts."""
+    still, is_over = None, False
+
+    def __init__(self, code, times):
+        self.code, self.times, self.attempts = code, times, 0
 
     def set_progress_handler(self, *_):
         pass
 
     def execute(self, *_):
-        error = sqlite3.OperationalError('database is locked')
-        error.sqlite_errorname = 'SQLITE_BUSY_RECOVERY'
+        self.attempts += 1
+        if self.attempts > self.times:
+            return self
+        error = sqlite3.OperationalError('of SQLite')
+        error.sqlite_errorname = self.code
         raise error
+
+    def fetchall(self):
+        return [[1]]
+
+    def asked(self):
+        began = time.monotonic()
+        try:
+            return sqlite._ask(self, 'select 1', [])
+        except Exception as error:
+            return getattr(error, 'code', str(error)), 0.25 < time.monotonic() - began < 1, self.attempts > 1
 
 
 if asking is not None:
@@ -270,19 +286,18 @@ if asking is not None:
     heard['forgotten meanwhile'] = [left, names(os.path.join(folder, 'alone')), names(os.path.join(folder, 'both'))]
     question.end()
     heard['forgotten meanwhile, later'] = [names(file), files(file)]
-    try:
-        sqlite._ask(Opening(), 'select 1', [])
-    except asking.Meanwhile as error:
-        heard['a log that is being opened'] = error.code
-    except sqlite3.Error as error:
-        heard['a log that is being opened'] = str(error)
+    for code in ('SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_READONLY_ROLLBACK', 'SQLITE_READONLY'):
+        heard[code] = [Held(code, 2).asked(), Held(code, 10 ** 6).asked()]
+    sqlite.is_on, is_on = lambda: False, sqlite.is_on
+    heard['turned off'] = Held('SQLITE_BUSY', 10 ** 6).asked()
+    sqlite.is_on = is_on
     # A question that comes while the app has the file for itself, as at the end of each of its writes.
     file, db = connect('locked meanwhile', 'delete')
     db.execute('begin exclusive')
     asked = {'id': '1', 'do': 'ask', 'db': next(name for name in asking._sources if ':locked meanwhile:' in name), 'sql': 'select count(*) from notes', 'params': [], 'keep': 0}
     with ThreadPoolExecutor(1) as others:
         came = others.submit(asking.answer, asked)
-        time.sleep(0.15)
+        time.sleep(0.1)
         db.execute("insert into notes (name) values ('new')")
         db.commit()
         heard['locked meanwhile'] = came.result()
