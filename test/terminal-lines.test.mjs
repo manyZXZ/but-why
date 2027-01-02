@@ -234,6 +234,7 @@ test('switching off takes back only what was still to be said of Python, and it 
 
 test('a process of Python that has switched itself off: the command says why, because Python writes nothing itself', (t) => {
   assert.deepEqual(pythonTerminal(t, { python: ['flask'] }, 'switched off: ValueError in link.py:4 (no)', 60), ['will watch: Flask', 'switched off, your app goes on without it (ValueError in link.py:4)']);
+  assert.equal(pythonTerminal(t, { python: ['django'] }, 'sqlite3 3.55.0', 'switched off: ValueError in link.py:4 (no)', 'library', 'http', 5).length, 2, 'nothing is watched there any more');
   assert.deepEqual(pythonTerminal(t, { lang: 'tr' }, 'switched off: an error\u001b[2J (no)', 60), ['kendini kapattı, uygulaman onsuz sürüyor (an error?[2J)']);
   assert.deepEqual(['en', 'tr'].map((lang) => pythonTerminal(t, { lang }, 'switched off: production (no)', 60)),
     [[texts.en.tool.off(texts.en.tool.production)], [texts.tr.tool.off(texts.tr.tool.production)]], 'as a process of Node says it');

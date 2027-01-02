@@ -45,13 +45,16 @@ async function ask(app, requests) {
   }
 }
 
+/** The step of the tool between uvicorn and the app. Python names it when it tells where the app was as it wrote a line that cannot be formatted. */
+const STEP = /^ *File "[^"\n]*[\\/]_but_why[\\/]asgi\.py", line \d+, in seen\r?\n +return await call\(self, scope, receive, send\)\r?\n/gm;
+
 /** What the server has written when it has answered `/last`, without what differs each time: all of it, and the lines of the requests in their order, those of
  * a filter of the app by themselves because they come on another stream. */
 async function linesOf(app) {
   await ask(app, [['GET', '/last']]);
   await until(() => /GET \/(?:shop\/)?last /.test(app.output.join('')), `the last line in ${app.output.join('')}`);
   await new Promise((resolve) => setTimeout(resolve, 50));   // the other stream
-  const text = app.output.join('').replaceAll(new URL(app.url).port, 'PORT').replace(/127\.0\.0\.1:\d+/g, 'CLIENT').replace(/\[\d+\]/g, '[PID]').replace(/(parent_pid|pipe_handle)=\d+/g, '$1')
+  const text = app.output.join('').replace(STEP, '').replaceAll(new URL(app.url).port, 'PORT').replace(/127\.0\.0\.1:\d+/g, 'CLIENT').replace(/\[\d+\]/g, '[PID]').replace(/(parent_pid|pipe_handle)=\d+/g, '$1')
     .replace(/\d\d\/\w{3}\/\d{4} \d\d:\d\d:\d\d|\w+ \d\d, \d{4} - \d\d:\d\d:\d\d/g, 'TIME');
   const lines = text.split(/\r?\n/).filter(Boolean), requests = lines.filter((line) => /(?:GET|POST) \//.test(line));
   return { all: lines.toSorted(), requests: requests.filter((line) => !line.startsWith('seen')), seen: requests.filter((line) => line.startsWith('seen')) };

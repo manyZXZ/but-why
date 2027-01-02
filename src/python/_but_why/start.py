@@ -21,7 +21,7 @@ PARTS: list[tuple[str, str | None, str | None]] = [
     ('asgi', 'fastapi', 'fastapi.applications'),
     ('asgi', 'uvicorn', 'uvicorn.middleware.proxy_headers'),
     ('asgi', 'uvicorn_server', 'uvicorn.server'),
-    ('django_', 'settings', 'django.apps.registry'),
+    ('django_', 'settings', 'django.conf'),
     ('django_', 'wsgi', 'django.core.handlers.wsgi'),
     ('django_', 'asgi', 'django.core.handlers.asgi'),
     ('django_', 'threads', 'asgiref.sync'),
