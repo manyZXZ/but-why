@@ -5,6 +5,7 @@ import { Postgres } from '../questions/postgres.js';
 import { catalogWith, cellIn, columnsIn, driveLater, fileGone, fileOf, fileReplaced, patiently, type Steps, type Value } from '../questions/sqlite.js';
 import { KEEP, NO_WAY, type Ask, type Questions } from '../questions/types.js';
 import type { Answer, Catalog, Cell, Command, DatabaseEvent, Failure, Scalar, Stored } from '../shared/protocol.js';
+import { systemTexts } from '../shared/text.js';
 
 type Question = Omit<Extract<Command, { do: 'ask' }>, 'id'>;
 /** Has one question run in the process, and gives the rows as they came. */
@@ -22,6 +23,17 @@ interface Remote { run: string; event: DatabaseEvent; from: string;             
 const ARRIVAL = 5_000;                                       // ms until a process that has told of a database must have opened its way for questions
 const AGAIN = 100;                                           // ms between two looks for it
 const LONGEST = 60_000;                                      // ms between two attempts to read a catalog
+/** Codes of Postgres and MySQL, by number and by name, for a database that is not there. */
+const ABSENT = /^(?:3D000|1049|ER_BAD_DB_ERROR)$/;
+/** What else can be named in the terminal: a number, an SQLSTATE or a code of SQLite. */
+const CODE = /^(?:\d{1,6}|(?=[A-Z]*\d)[0-9A-Z]{5}|SQLITE_\w{1,50})$/;
+/** The words for the others, by what comes as their code. `timeout` comes without one. */
+const REASONS: [string, RegExp][] = [
+  ['signIn', /^(?:28P01|28000|1045|1044|1698|ER_ACCESS_DENIED_ERROR|ER_DBACCESS_DENIED_ERROR|ER_ACCESS_DENIED_NO_PASSWORD_ERROR)$/],
+  ['permission', /^(?:42501|1142|1143|ER_TABLEACCESS_DENIED_ERROR|ER_COLUMNACCESS_DENIED_ERROR)$/],
+  ['connections', /^(?:53300|08004|1040|1203|1226|ER_CON_COUNT_ERROR|ER_TOO_MANY_USER_CONNECTIONS|ER_USER_LIMIT_REACHED)$/],
+  ['noAnswer', /^(?:timeout|57P03|08\w{3}|ECONNREFUSED|ETIMEDOUT|2002|2003|2013)$/],
+];
 
 /** The databases of processes that only run questions, as those of another language. What to ask, and what the answers mean, is known here. */
 export class RemoteDatabases {
@@ -29,11 +41,12 @@ export class RemoteDatabases {
 
   /**
    * `ask`: null if no process of this command is there. `add` takes the catalogs. `isThere`: whether a process can still say something, null if it has never opened its way for
-   * questions. `wait`: ms after the first catalog that could not be read. `forget`: another database has this name from now on.
+   * questions. `wait`: ms after the first catalog that could not be read. `forget`: another database has this name from now on. `tell`: says to the command of a run why a catalog of it could not be read.
    */
   constructor(private readonly ask: (run: string, question: Question) => Promise<Answer | null> | null, private readonly add: (event: { t: 'catalog' } & Catalog, run: string, from: string) => void,
     private readonly isThere: (process: string) => boolean | null = () => true, private readonly wait = 5_000,
-    private readonly forget: (run: string, db: string) => void = () => {}) {}
+    private readonly forget: (run: string, db: string) => void = () => {},
+    private readonly tell: (run: string, name: string) => void = () => {}) {}
 
   /** Asks for the catalog, again after every change of the tables, and until it has one. Nobody waits for it here: the events that came with this one must go on. */
   told(event: DatabaseEvent, run: string, from: string): void {
@@ -127,7 +140,9 @@ export class RemoteDatabases {
     try {
       await this.readCatalog(database);
     } catch (error) {
+      const { file } = database;
       this.used(run, event.db);                              // if the file was replaced in the meantime, it is read again at once
+      if (database.file === file) this.failed(run, error as Error & { code?: unknown });
       if (wait !== null && database.wait === null && (error as { code?: unknown }).code !== NO_WAY) {
         database.wait = Math.min(wait * 2, LONGEST);
         database.again = setTimeout(() => {
@@ -137,6 +152,18 @@ export class RemoteDatabases {
       }
       throw error;
     }
+  }
+
+  /**
+   * One word for why, from the code alone: what a driver says can name who signs in, and with what. Silent about a database that is not there, as reader.ts is, and about a
+   * process that is gone: there is nobody whose values would lack a source. The command says each line once.
+   */
+  private failed(run: string, { code, message }: Error & { code?: unknown }): void {
+    const its = typeof code === 'string' || typeof code === 'number' ? String(code) : '';
+    if (message === 'not connected' || ABSENT.test(its)) return;
+    if (its === NO_WAY) return this.tell(run, `noWay ${message === systemTexts().tool.pglite ? 'pglite' : 'failed'}`);
+    const known = REASONS.find(([, codes]) => codes.test(its || message))?.[0];
+    this.tell(run, `noReader ${known ?? (CODE.test(its) ? its : 'failed')}`);
   }
 
   private async readCatalog(database: Remote): Promise<void> {

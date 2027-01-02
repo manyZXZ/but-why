@@ -20,6 +20,7 @@ export interface InCode {
   shownAt: Site | null;                                      // the line that puts it on the page, if that is another one
   givenBy: Site | null;                                      // the line that hands it to that component
   name: string | null;                                       // what the code calls it there, if that is one name
+  plain?: string;                                            // a number of Python under `KEYS`: the name to judge it by, which is not the one on the card
   written: string | null;                                    // the code of `site`, or else of `givenBy`, or else of `shownAt`
   others: Site[]; more: number;                              // the same value in other places; more: how many are left out
   count: number | null }                                     // computed: how often the code has this value all the same. Null: not all files were read

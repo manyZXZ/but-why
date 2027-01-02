@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isNew, Lines } from './command/lines.js';
 import { serveAi } from './command/mcp.js';
+import { projectOf, pythonPackagesOf } from './command/python-packages.js';
 import { runCommand } from './command/run.js';
 import { joinCollector, ownVersion, type Shared } from './command/shared-collector.js';
 import { UNWATCHED } from './preload/transform.js';
@@ -58,7 +59,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<numb
     else if (!isNew(node)) say(text.oldNode(node));
     else if (!process.features.require_module) say(text.switchedOut(node));
     else {
-      lines.start(packagesOf(folder), UNWATCHED);
+      const isPython = projectOf(folder, argv[0]) === 'python';
+      // The Python side lies in the folder of the tool, and Python would read a path with this mark in it as two. A project of Node can have Python beside it.
+      const cut = register.includes(path.delimiter);
+      if (cut && (isPython || pythonPackagesOf(folder).length)) say(text.pythonFolder(path.delimiter));
+      if (!isPython) lines.start(packagesOf(folder), UNWATCHED);
+      else if (!cut) lines.start([], UNWATCHED, pythonPackagesOf(folder));
       shared = await joinCollector(run, (event) => lines.heard(event), fail).catch((error: unknown) => {
         fail(error);
         return null;

@@ -2,7 +2,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { cp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -178,11 +178,29 @@ describe('but-why', { concurrency: 4 }, () => {
   after(() => postgres.stop());
 
   test('without a command: the usage. Exit code 0 only for somebody who asked for it, or for the version', async (t) => {
-    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp\n', version = `${manifest.version}\n`;
+    const app = await project(t), usage = 'Usage: but-why <command>, for example: but-why npm run dev or but-why python manage.py runserver\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp\n', version = `${manifest.version}\n`;
     for (const [args, ...expected] of [[[], 1, '', usage], [['--port'], 1, '', usage], [['--help'], 0, usage, ''], [['-h'], 0, usage, ''], [['--version'], 0, version, ''], [['-v'], 0, version, '']]) {
       const terminal = app.run(args);
       assert.deepEqual([await terminal.ended, terminal.out, terminal.err], expected, args.join(' '));
     }
+  });
+
+  test('a tool in a folder whose name holds the separator of paths says at once that it cannot watch Python from there', async (t) => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), 'bw-sep-'));
+    t.after(() => rm(folder, { recursive: true, force: true }));
+    const tool = path.join(folder, `a${path.delimiter}b`), app = path.join(folder, 'app');
+    await cp(dist, path.join(tool, 'dist'), { recursive: true });
+    await cp(path.join(repo, 'package.json'), path.join(tool, 'package.json'));
+    symlinkSync(path.join(repo, 'node_modules'), path.join(tool, 'node_modules'), 'junction');
+    mkdirSync(app);
+    writeFileSync(path.join(app, 'requirements.txt'), 'flask\n');
+    const { stderr } = await promisify(execFile)(process.execPath, [path.join(tool, 'dist', 'cli.js'), 'node', '-e', ''], { cwd: app, env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' } });
+    const line = `but-why: the folder of But Why has a ${path.delimiter} in its path, so I cannot watch Python from there; install it in a folder without one`;
+    assert.equal(stderr.trim(), line);
+    // A project of both, started as one of Node.
+    writeFileSync(path.join(app, 'package.json'), '{}');
+    const both = await promisify(execFile)(process.execPath, [path.join(tool, 'dist', 'cli.js'), 'node', '-e', ''], { cwd: app, env: { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' } });
+    assert.equal(both.stderr.trim(), line);
   });
 
   test('`but-why mcp` by hand: it says who starts it, and does not wait for an AI', async (t) => {

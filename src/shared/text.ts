@@ -19,10 +19,13 @@ const en = {
     noScript: (path: string) => `cannot work on ${path}, the page's Content-Security-Policy does not let it in`,
     otherName: (name: string, own: string) => `cannot work on ${name}, open the page at ${own}`,
     otherAddress: (name: string) => `cannot work on ${name}, the requests reach your app from another address. If it runs in a container, start it outside of one`,
+    /** Why a process of Python gives no catalog, in place of what its driver said. */
+    reasons: { signIn: 'the sign-in was refused', permission: 'no permission', connections: 'no free connection', noAnswer: 'no answer', failed: 'the question failed' },
+    errorCode: (code: string) => `error ${code}`,
   },
   /** The command `but-why`. */
   command: {
-    usage: 'Usage: but-why <command>, for example: but-why npm run dev\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp',
+    usage: 'Usage: but-why <command>, for example: but-why npm run dev or but-why python manage.py runserver\nFor your AI: but-why mcp, for example: claude mcp add but-why -- npx @dotgist/but-why mcp',
     willWatch: (names: string) => `will watch: ${names}`,
     watching: (names: string) => `watching: ${names}`,
     notWatched: (names: string) => `packages I do not watch: ${names}`,
@@ -44,6 +47,13 @@ const en = {
     switchedOut: (version: string) => `Node ${version} is not watched, because --no-experimental-require-module or --no-require-module is set; leave it out`,
     notStarted: (command: string, reason: string) => `could not start ${command} (${reason})`,
     lineBreak: 'cmd.exe drops everything after a line break in an argument; put that text into a file',
+    noPythonServer: 'I have not seen a Python server yet. If your app runs already, start it with its dev command, with Python 3.11 or newer, outside of a container, and without -I, -E or -S',
+    noPythonLibrary: 'I have not seen your app use a database library that I watch yet: sqlite3, psycopg, psycopg2, PyMySQL or mysqlclient',
+    pythonFolder: (separator: string) => `the folder of But Why has a ${separator} in its path, so I cannot watch Python from there; install it in a folder without one`,
+    gevent: 'your app runs with gevent or eventlet, which I cannot watch, so I have switched off there',
+    djangoDebug: 'Django runs with DEBUG = False, so I have switched off there; turn DEBUG on in your development settings',
+    memory: 'SQLite in memory (:memory:) is not watched',
+    oldSqlite: (version: string) => `SQLite ${version} is not watched; I need 3.37 or newer`,
   },
   /** What an AI hears that asks by itself, through `but-why mcp`. */
   ai: {
@@ -266,9 +276,11 @@ const tr: typeof en = {
     noScript: (path: string) => `${path} sayfasında çalışamaz, sayfanın Content-Security-Policy başlığı ona izin vermiyor`,
     otherName: (name: string, own: string) => `${name} adresinde çalışamaz, sayfayı ${own} adresinde aç`,
     otherAddress: (name: string) => `${name} adresinde çalışamaz, istekler uygulamana başka bir adresten geliyor. Uygulama bir container içindeyse onu dışarıda başlat`,
+    reasons: { signIn: 'giriş reddedildi', permission: 'yetki yok', connections: 'boş bağlantı yok', noAnswer: 'cevap yok', failed: 'soru başarısız oldu' },
+    errorCode: (code: string) => `hata ${code}`,
   },
   command: {
-    usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev\nAI asistanın için: but-why mcp, örneğin: claude mcp add but-why -- npx @dotgist/but-why mcp',
+    usage: 'Kullanım: but-why <komut>, örneğin: but-why npm run dev ya da but-why python manage.py runserver\nAI asistanın için: but-why mcp, örneğin: claude mcp add but-why -- npx @dotgist/but-why mcp',
     willWatch: (names: string) => `izlenecek: ${names}`,
     watching: (names: string) => `izleniyor: ${names}`,
     notWatched: (names: string) => `izlemediğim paketler: ${names}`,
@@ -290,6 +302,13 @@ const tr: typeof en = {
     switchedOut: (version: string) => `Node ${version} izlenmiyor, çünkü --no-experimental-require-module ya da --no-require-module verilmiş; onu kaldır`,
     notStarted: (command: string, reason: string) => `${command} açılamadı (${reason})`,
     lineBreak: 'cmd.exe bir argümandaki satır sonundan sonrasını atıyor; o metni bir dosyaya koy',
+    noPythonServer: 'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat',
+    noPythonLibrary: 'uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: sqlite3, psycopg, psycopg2, PyMySQL ya da mysqlclient',
+    pythonFolder: (separator: string) => `But Why'ın klasörünün yolunda ${separator} var, bu yüzden oradan Python'u izleyemiyorum; yolunda bu işaret olmayan bir klasöre kur`,
+    gevent: 'uygulaman gevent ya da eventlet ile çalışıyor, bunları izleyemiyorum, o yüzden orada kendimi kapattım',
+    djangoDebug: "Django DEBUG = False ile çalışıyor, bu yüzden orada kendimi kapattım; geliştirme ayarlarında DEBUG'ı aç",
+    memory: 'bellekteki SQLite (:memory:) izlenmiyor',
+    oldSqlite: (version: string) => `SQLite ${version} izlenmiyor; bana 3.37 ya da daha yenisi gerek`,
   },
   ai: {
     about: 'But Why, kullanıcının bu bilgisayarda çalıştırdığı web uygulamasını izler. Sayfadaki bir değerin hangi veritabanı hücresinden geldiğini, onu hangi kod satırının yazdığını ve son tıklamanın kaydolup kaydolmadığını bilir. Kullanıcı sayfadaki bir şeyin yanlış, eski ya da kaydolmamış olduğunu söylerse kodda aramadan önce ona sor.',

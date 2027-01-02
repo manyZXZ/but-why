@@ -32,7 +32,7 @@ export interface ActionCard { line: string; request: RequestInfo; diagnosis: Dia
   noQuery: boolean; hasGaps: boolean }                                                                         // the app has not used a database yet; no diagnosis was made because the history lacks something
 
 /** What a card is made from. Without a value now the database was not asked. */
-export type Sources = Pick<Collector, 'store' | 'root'> & { readNow(cell: Cell): Promise<Now | null> };
+export type Sources = Pick<Collector, 'store' | 'root' | 'isPython'> & { readNow(cell: Cell): Promise<Now | null> };
 export interface Question { requestIds: string[]; incomplete: boolean; late: boolean; older: boolean; shown: Shown; label: string | null; page: string; lang: Lang; inCode?: InCode | null }
 
 const MOST_WRITES = 10, MOST_LATER = 5, MOST_ROWS = 20;
@@ -468,7 +468,7 @@ function requestsOf(card: Pick<Card, 'source' | 'read' | 'before' | 'writes' | '
 
 /** If something else can be the reason that the value was not found, only the very place counts. */
 function codeFor({ older, unwatched }: Pick<Card, 'older' | 'unwatched'>, inCode: InCode | null): InCode | null {
-  if (!inCode || ((older || unwatched) && !inCode.exact) || (inCode.name && isSecretPath(inCode.name))) return null;
+  if (!inCode || ((older || unwatched) && !inCode.exact) || (inCode.name && isSecretPath(inCode.plain ?? inCode.name))) return null;
   return inCode;
 }
 

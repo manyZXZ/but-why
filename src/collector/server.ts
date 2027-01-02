@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { IN_PAGE, LIBRARY } from '../command/lines.js';
+import { IN_PAGE, LIBRARY, PYTHON_LOADED } from '../command/lines.js';
 import { LOCAL } from '../shared/page.js';
 import { giveProof, tokenOf } from '../shared/proof.js';
 import type { Answer, AppEvent, Cell, Command } from '../shared/protocol.js';
@@ -22,7 +22,8 @@ type Question = Command extends infer Each ? Each extends Command ? Omit<Each, '
 
 export interface Collector { url: string; token: string; store: HistoryStore; readNow(cell: Cell): Promise<Now>;
   root(run: string): string | null;                          // the project root of that command
-  onWatching(run: string, listener: (event: Watching) => void): void; close(): Promise<void> }
+  onWatching(run: string, listener: (event: Watching) => void): void; close(): Promise<void>;
+  isPython?(root: string): boolean }                          // whether a process of Python has reported for the project in this folder
 
 const ANSWER = 7_500;                                        // ms for the app: 5 s to connect, 2 s for the query (see reader.ts)
 const ARRIVAL = 2_000;                                       // ms for events that are on their way
@@ -42,6 +43,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
   const questions = new Map<string, { run: string; line: string; done: (answer: Answer | null) => void }>();
   const common = new Map<string, Set<string>>();             // by root: what every command there hears
   let anyLibrary = false;                                    // some command has loaded one
+  const python = new Set<string>();                          // roots where a process of Python has reported
   const taking = new Set<Promise<void>>();                   // batches of events that are still arriving
   const batches = new Map<string, { no: number; mark: string; taken: Promise<void> }>();       // the last one of every process
   const watched = new Map<string, { events: Map<string, Watching>; listeners: Set<(event: Watching) => void> }>();
@@ -63,7 +65,8 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
     });
   };
   const remote = new RemoteDatabases(ask, (event, run, from) => void store.add([event], run, from, batches.get(from)?.mark).catch(lost),
-    (process) => (opened.has(process) ? store.isThere(process, LATE) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost));
+    (process) => (opened.has(process) ? store.isThere(process, LATE) : null), wait, (run, db) => void store.forgetCatalog(run, db).catch(lost),
+    (run, name) => hear(run, name, false));
   store.askCatalog = (run, db) => (isInPage(db) ? null : remote.has(run, db) ? remote.catalog(run, db) : ask(run, { do: 'catalog', db }));
 
   const readFrom = async (database: Database, cell: Cell, limit: number): Promise<Now> => {
@@ -128,6 +131,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
         const { run: asked = '' } = store.request(event.id) ?? {};
         if (common.get(roots.get(asked) ?? '')?.has('library')) names.add('library');
       }
+      if (event.t === 'watching' && event.known && PYTHON_LOADED.test(event.name)) python.add(root);
       if (event.t === 'watching' && event.known && LIBRARY.test(event.name)) {
         names.add('library');
         anyLibrary = true;
@@ -255,6 +259,7 @@ export async function startCollector({ wait }: { wait?: number } = {}): Promise<
   const collector: Collector = {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token, store, readNow,
     root: (run) => roots.get(run) ?? null,
+    isPython: (root) => python.has(root),
     onWatching: (run, listener) => void listen(run, listener),
     async close() {
       for (const { done } of [...questions.values()]) done(null);
