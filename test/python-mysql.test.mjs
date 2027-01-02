@@ -26,6 +26,15 @@ const password = 'g3heim-Xy7', omitted = { omitted: true };
 /** With the packages of their own set. As long as there is none, the Python that is named has to have both. */
 const programOf = (old) => (sets.mysql ? python('mysql', { old }) : old ? process.env.BUT_WHY_PYTHON_OLD : process.env.BUT_WHY_PYTHON);
 
+test('the sets of an executemany answer for the list of the app when the driver asks how long it is, or for one of them', { skip: noPython }, async () => {
+  const code = 'import sys\nsys.path.append(sys.argv[1])\nfrom _but_why.mysql import _Many\nsets = _Many(None, None, None, "insert into t values (%s)", [(1,), (2,)])\nprint(len(sets), sets[1], sets[-1], bool(sets))';
+  const child = spawn(process.env.BUT_WHY_PYTHON, ['-c', code, pythonSide]);
+  let out = '';
+  for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', (part) => { out += part; });
+  await once(child, 'close');
+  assert.equal(out.trim(), '2 (2,) (2,) True');
+});
+
 describe('PyMySQL and mysqlclient', { skip: noPython || noMysql }, () => {
   let mysql;
   before(async () => {

@@ -1054,6 +1054,17 @@ class _Many:
         __traceback_hide__ = True
         return bool(self.given)
 
+    # Neither library asks for these. Another version of one, or a cursor class of the app, may: it gets the answer of the app's own list.
+    @_passed_over
+    def __len__(self):
+        __traceback_hide__ = True
+        return len(self.given)
+
+    @_passed_over
+    def __getitem__(self, index):
+        __traceback_hide__ = True
+        return self.given[index]
+
     @_passed_over
     def __iter__(self):
         __traceback_hide__ = True
