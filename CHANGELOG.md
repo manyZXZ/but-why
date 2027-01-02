@@ -5,13 +5,18 @@
 New: Python. An app with Django, Flask or FastAPI gets the same card as one on Node.
 
 - It starts the same way: `npx @dotgist/but-why python manage.py runserver`. Nothing is added to the project. Python 3.11 or later is needed, and Node 22.15 or later.
-- SQLite through `sqlite3`, Postgres through `psycopg` 3 and `psycopg2`, MySQL through PyMySQL and mysqlclient, also under the Django ORM and SQLAlchemy.
-- A front end on Node and a server in Python share one history.
-- A value that stands in the code is looked for in `.py`, `.jinja` and `.j2` files too when the app runs on Python.
-- In Django the tool switches off with `DEBUG = False`. Flask and FastAPI have no such sign: never put the command in front of a production server.
-- [What does not work with Python](docs/limits.md#python), and what has not been tried, stands in the limits.
-- For apps on Node too: in a table whose key ignores upper and lower case, as is usual in MySQL, the card now names the write also when your app reads and writes the row in transactions. Before, it only said that the table had changed.
-- Also on Node, more secrets are hidden: in JSON that a query puts together or takes apart, in a `CASE`, and where JSON writes a letter as `\u015e`.
+- Watched are SQLite through `sqlite3`, Postgres through `psycopg` 3 and `psycopg2`, and MySQL through PyMySQL and mysqlclient, also under the Django ORM and SQLAlchemy.
+- A front end on Node and a server in Python share one history. A value that stands in the code is looked for in `.py`, `.jinja` and `.j2` files too.
+- Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, gevent, eventlet and Celery workers.
+- On pages drawn by Django or Jinja templates a match is weak, also when it is right.
+- It is not for production. In Django it switches off with `DEBUG = False`. Flask and FastAPI have no such sign: never put the command in front of a production server.
+- Nobody has worked with it on Linux or macOS yet. [What else does not work with Python](docs/limits.md#python), and what has not been tried, stands in the limits.
+
+Also, for apps on Node too:
+
+- A value that a request wrote, showed and did not save is no longer called a stale screen. The card says what the database holds.
+- In a table whose key ignores upper and lower case, as is usual in MySQL, the card now names the write also when your app reads and writes the row in transactions. Before, it only said that the table had changed.
+- More secrets are hidden: in JSON that a query puts together or takes apart, in a `CASE`, and where JSON writes a letter as `\u015e`.
 
 ## 0.1.5 (2026-12-30)
 
