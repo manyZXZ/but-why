@@ -166,6 +166,18 @@ def raises_later(environ, start_response):
     raise LookupError('no such shop')
 
 
+def corrects_later(environ, start_response):
+    """Tells the server of an error after it has given its first pieces, and then goes on."""
+    start_response('200 OK', [HTML, *(('Content-Length', length) for length in asked(environ, 'length'))])
+    for part in asked(environ, 'part'):
+        yield part.encode()
+    try:
+        raise LookupError('no such shop')
+    except LookupError:
+        start_response('500 Oh no', [JSON, ('Content-Length', '4')], sys.exc_info())
+    yield b'null'
+
+
 def raises_written(environ, start_response):
     """Gives its content through `write`, and then comes to nothing."""
     write = start_response('200 OK', [HTML])
@@ -329,7 +341,7 @@ routes = {
     '/exposing': whole(JSON, ('Access-Control-Expose-Headers', 'X-Total'), ('X-But-Why-Request', 'of another server'), content=b'{}'),
     '/parts': parts, '/counted': counted, '/written': written, '/again': again, '/anew': anew, '/file': a_file(('Content-Type', 'text/plain'), LENGTH),
     '/html-file': a_file(HTML, LENGTH), '/etag': etag, '/gzip': gzipped, '/policy': policy, '/headers': headers, '/raises': raises, '/raises-later': raises_later,
-    '/raises-written': raises_written,
+    '/raises-written': raises_written, '/corrects-later': corrects_later,
     '/not-a-list': not_a_list, '/not-text': not_text, '/no-bytes': no_bytes, '/nothing': nothing, '/told': Told, '/waits': waits, '/thread': in_thread,
     '/slow': slow, '/generated': generated, '/unread': unread, '/warns': warns, '/wide': wide, '/said': said, '/closed': show_closed, '/inner': inner,
 }

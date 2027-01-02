@@ -368,7 +368,7 @@ class App:
         yield b'<'
         raise LookupError('no such shop')
 environ = {'REQUEST_METHOD': 'GET', 'PATH_INFO': '/', 'SERVER_PORT': '80', 'REMOTE_ADDR': '127.0.0.1', 'HTTP_HOST': 'localhost', 'HTTP_SEC_FETCH_DEST': 'document'}
-answer = App()(environ, lambda status, headers, error=None: None)
+answer = App()(environ, lambda status, headers, error=None: held.append)
 part, before = next(answer), held[0]() is None
 answer.close()
 print(json.dumps([part.decode(), before, held[0]() is None]))`;
@@ -777,6 +777,24 @@ print(json.dumps(heads))`, null), ['200 OK', '500 Oh no']);
       }
       assert.deepEqual(app.output, [], server);
       await app.stop();
+    }
+  });
+
+  test('an app that tells of an error after its first pieces: on such a server they arrive, under the first head, as without the tool', async (t) => {
+    const lender = await python(old ? 'django-old' : 'django', { old }), PACKAGES = execFileSync(lender, ['-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'], { encoding: 'utf8' }).trim();
+    for (const server of ['uvicorn', 'asgiref']) {           // the first does not hear the second head, the other one refuses it
+      const env = { PACKAGES, PEER: '127.0.0.1' }, [app, bare] = await Promise.all([start(server, { old, env: { ...recorder.env, ...env } }), start(server, { old, watch: false, env })]);
+      t.after(() => Promise.all([app.stop(), bare.stop()]));
+      for (const parts of [['<!doctype html><html>'], ['<!doctype html>', '<html>'], ['<'], ['', '<'], ['<!doctype html><head>']]) {
+        for (const length of [[], [`${parts.join('').length + 4}`]]) {
+          const address = `/corrects-later${query('part', parts)}${length.map((one) => `&length=${one}`).join('')}`, what = `${server} ${address}`;
+          const [answer, expected] = [await app.send(address, { headers: PAGE }), await bare.send(address, { headers: PAGE })], script = answer.text.match(TAG)?.[0] ?? '';
+          assert.deepEqual([answer.line, answer.text.replace(script, ''), answer.all('content-type')], [expected.line, expected.text, expected.all('content-type')], what);
+          assert.ok(script, what);
+          assert.deepEqual(lengthOf(answer).map((one) => one - script.length), lengthOf(expected).map(Number), what);
+        }
+      }
+      await Promise.all([app.stop(), bare.stop()]);
     }
   });
 

@@ -143,14 +143,19 @@ class _Answer:
     def write(self, chunk):
         __traceback_hide__ = True
         piece = self.changed(chunk, False)
-        if piece or not self.visit.is_undecided:
+        if piece or not self.is_waiting:
             self._write(piece)
 
+    @property
+    def is_waiting(self) -> bool:
+        """Whether nothing may go out yet, as the head may still be the wrong one. A server without a `write` never gets another: see `_take_back`."""
+        return self._write is not None and self.visit.is_undecided
+
     def let_go(self):
-        """Writes what is held of a page that gets no further."""
+        """Writes what is held of a page that gets no further. Without a `write` it goes out with the next piece, and the first head stays the right one."""
         __traceback_hide__ = True
-        rest = self.changed(b'', True)
-        if rest and self._write:                             # uvicorn gives none
+        rest = b'' if self._write is None else self.changed(b'', True)
+        if rest:
             self._write(rest)
 
     def changed(self, chunk, last: bool):
@@ -261,7 +266,7 @@ class _Content:
                 return rest
             self._left -= 1
             piece = self._answer.changed(part, self._left == 0)
-            if piece or not self._answer.visit.is_undecided:
+            if piece or not self._answer.is_waiting:
                 # An empty one too: the server must not wait for the app without a word. Only before the first two bytes of a page it does:
                 # an empty first piece, which would send the head without the tool, sends nothing yet.
                 return piece
