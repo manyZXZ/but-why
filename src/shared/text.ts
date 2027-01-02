@@ -307,7 +307,7 @@ const tr: typeof en = {
     switchedOut: (version: string) => `Node ${version} izlenmiyor, çünkü --no-experimental-require-module ya da --no-require-module verilmiş; onu kaldır`,
     notStarted: (command: string, reason: string) => `${command} açılamadı (${reason})`,
     lineBreak: 'cmd.exe bir argümandaki satır sonundan sonrasını atıyor; o metni bir dosyaya koy',
-    noPythonServer: 'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat; yukarıda kapandığını söyleyen bir satır varsa sebebi odur',
+    noPythonServer: 'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat; yukarıda kendimi kapattığımı söyleyen bir satır varsa sebebi odur',
     noPythonLibrary: 'uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: sqlite3, psycopg, psycopg2, PyMySQL ya da mysqlclient',
     pythonFolder: (separator: string) => `But Why'ın klasörünün yolunda ${separator} var, bu yüzden oradan Python'u izleyemiyorum; yolunda bu işaret olmayan bir klasöre kur`,
     gevent: 'uygulaman gevent ya da eventlet ile çalışıyor, bunları izleyemiyorum, o yüzden orada kendimi kapattım',

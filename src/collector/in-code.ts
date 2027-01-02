@@ -302,6 +302,9 @@ function secretValues(code: string, secrets: [number, number][]): void {
     if (OR.test(code)) rightHere(OR.lastIndex);
   }
   for (const { index, 0: all, 1: names } of code.matchAll(SEVERAL)) {
+    // Only where a statement begins: `f(a, password=pw, title="…")` and a parameter list give no list of values.
+    const before = code.slice(Math.max(0, index - 200), index);
+    if (!/(?:^|[;\n]|\{%-?)[ \t]*(?:set[ \t]+)?[(\[]?[ \t]*$/.test(before) || /[,(\[{\\][ \t]*\r?\n[ \t]*$/.test(before)) continue;
     if (names!.split(',').map((name) => name.trim().split('.').at(-1)!).some((name) => !EVERYDAY.test(name) && isSecretPath(name))) {
       walk(code, index + all.length, false, (inside) => secrets.push(inside), false, true);
     }
@@ -613,7 +616,7 @@ class Search {
   }
 
   private isNamedAsPage({ file }: Source): boolean {
-    const page = this.page.replace(/\/$/, '').replace(/\.html?$/, ''), names = page ? [page, `${page}/index`] : ['/index'];
+    const page = this.page.replace(/[?#].*$/, '').replace(/\/$/, '').replace(/\.html?$/, ''), names = page ? [page, `${page}/index`] : ['/index'];
     return names.some((name) => `/${file}`.replace(/\.[^./]+$/, '').endsWith(name));
   }
 

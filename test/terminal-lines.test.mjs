@@ -252,7 +252,7 @@ test('in a Python project no server is said without Node, and no library once so
   assert.deepEqual(pythonTerminal(t, {}, 'Flask 3.1.3', 'Drizzle on another driver (no)', 'pg 8.23.1', 'http', 'response', 5).includes(noLibrary), false, 'a library of Node was heard');
   assert.deepEqual(pythonTerminal(t, {}, 'Flask 3.1.3', 'http', 'response', 5), ['watching: Flask 3.1.3', noLibrary], 'no file names its packages');
   assert.deepEqual(pythonTerminal(t, { python: ['flask'], lang: 'tr' }, 31, 'http', 'Flask 3.1.3', 'response', 5).filter((line) => !line.startsWith('izlen')), [
-    'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat; yukarıda kapandığını söyleyen bir satır varsa sebebi odur',
+    'henüz bir Python sunucusu görmedim. Uygulaman çalışıyorsa onu geliştirme komutuyla, Python 3.11 ya da daha yenisiyle, container dışında ve -I, -E ya da -S olmadan başlat; yukarıda kendimi kapattığımı söyleyen bir satır varsa sebebi odur',
     'uygulamanın izlediğim bir veritabanı kütüphanesini kullandığını henüz görmedim: sqlite3, psycopg, psycopg2, PyMySQL ya da mysqlclient']);
 });
 

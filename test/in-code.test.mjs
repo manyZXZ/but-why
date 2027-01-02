@@ -546,6 +546,19 @@ test('a template of another page with an element of the same class is not named 
   const named = async (options) => (await find(files, '20.25', { ...element, ...options }))?.shownAt?.file ?? null;
   assert.equal(await named({ evidence: answered }), null);
   assert.equal(await named({ evidence: answered, page: '/board' }), 'templates/board.html', 'the template of this page');
+  assert.equal(await named({ evidence: answered, page: '/board?x=1' }), 'templates/board.html', 'also with a query behind its address');
   assert.equal(await named({}), 'templates/board.html', 'nothing says that the page got the value as JSON');
   assert.equal(await named({ evidence: answered, python: false }), 'templates/board.html', 'a project of Node is searched as before');
+});
+
+test('Python: a secret keyword in a call or a parameter list takes no other text of it along', async () => {
+  for (const code of [`f(a, password=pw, title="shown", n=1)`, `Product.objects.create(owner=user, token=tok, title="shown", n=1)`, `def f(user, token=None, title="shown", n=1): pass`,
+    `f(a,\n  b, password=pw, title="shown", n=1)`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    assert.equal(written, `${code.split('\n').at(-1).trim()}; PRICE = "1499"`);
+  }
+  for (const code of [`user, password = "admin", "hunter2"`, `(user, password) = ("admin", "hunter2")`, `[password, n] = ["hunter2", 1499]`, `x = 1; self.user, self.password = "admin", "hunter2"`]) {
+    const { written } = await find({ 'app.py': `${code}; PRICE = "1499"\n` }, '1.499', py);
+    assert.ok(!written.includes('hunter2'), written);
+  }
 });
