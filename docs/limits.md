@@ -133,7 +133,7 @@ The short list is in the [README](../README.md#known-limits). This is the full o
 
 With Flask and SQLite, read [Starting the app](#starting-the-app), [What the card shows](#what-the-card-shows), [Times and numbers](#times-and-numbers), [Writes and transactions](#writes-and-transactions) and [SQLite with `sqlite3`](#sqlite-with-sqlite3). With Django and Postgres, read [Postgres with `psycopg`](#postgres-with-psycopg-and-psycopg2) in place of the last one, and [Commands beside the server](#commands-beside-the-server).
 
-[Where it runs](#where-it-runs) and the parts behind this one hold for Python too. The parts on databases above are about libraries of Node. Of them these hold here as well: what is said of the collation of a key in SQLite, and in MySQL of modes, of columns that ignore case and of the TRIGGER right.
+[Where it runs](#where-it-runs) and the parts behind this one hold for Python too. The parts on databases above are about libraries of Node. Of them these hold here as well: what is said for SQLite of the collation of a key and of `-wal` and `-shm` files that stay, and for MySQL of modes, of columns that ignore case and of the TRIGGER right.
 
 ### Versions and systems
 
@@ -141,19 +141,19 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - Node 22.15 or later has to be on your computer, also when your app uses nothing else of Node.
 - Seen in Chrome on Windows with SQLite: Flask 3.1.3, also with SQLAlchemy 2.1.10, FastAPI 0.170.9 and Django 6.1.4 on Python 3.15.3, and Django 5.2.19 on Python 3.11.18. Each of the three also behind React in Vite.
 - Not supported: `asyncpg`, `aiosqlite`, `mysql-connector-python`, MongoDB, uWSGI, mod_wsgi, Jupyter, Celery workers, gevent and eventlet. With the last two the tool switches itself off and the terminal says so (tried with stand-ins for them).
-- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, and library versions other than the ones named here, also older ones.
+- Not tried: Linux and macOS [[CHECK: first CI run]], `os.fork()` [[CHECK: the fork tests in CI on Linux]], `multiprocessing` and a database connection used across a fork there, Alpine Linux, MariaDB, Python 3.12 to 3.14, the free-threaded build, PyPy, SQLModel, the servers gunicorn, hypercorn, daphne, granian and waitress, uvicorn with `httptools`, which `uvicorn[standard]` brings along, WebSocket, and library versions other than the ones named here, also older ones.
 
 ### Starting the app
 
 - Django is watched only with `DEBUG = True`. With `DEBUG = False` the tool switches off, also in a command such as `manage.py shell`, and the terminal says so.
 - So it does in a Flask app that borrows a part of Django with `settings.configure(...)` and without `DEBUG=True`.
 - Flask and FastAPI have no such sign: there only `NODE_ENV=production` keeps the tool out. So never put the command in front of a production server.
-- Not tried: `fastapi dev`, `uv run`, `poetry run` and the Run button of an editor.
+- Not tried: `fastapi dev`, `uv run`, `poetry run`, the `py` launcher of Windows and the Run button of an editor.
 - If the terminal says that it has not seen a Python server, look for `-I`, `-E` or `-S` behind `python`, or for a script that clears or replaces `PYTHONPATH`, through which the tool comes in.
 - If the first page uses no database, the terminal says after 4 s that it has not seen a library yet. It names the library once your app uses it.
 - On Windows, `uvicorn --reload` ends its old server with a Ctrl+C that goes to its whole console, with and without But Why. If one command starts both Vite and uvicorn there, the first save of a Python file ends both. Start them in two terminals, each with the tool, or uvicorn without `--reload`. `flask --debug` and `runserver` do not do this.
 - "Will watch" names only the packages in a `requirements*.txt` or `pyproject.toml` of the folder you start in or one above it. Those of a folder below, such as `backend/`, are watched all the same.
-- A file of your app that is named like a module of Python, such as `decimal.py` or `uuid.py`, can turn the tool off. The terminal then names the file. Rename it, and the app is watched. [[CHECK: ruling R61, piece golge2, not joined yet]]
+- If your project has a file named like a module of Python that the tool needs, such as `decimal.py`, `uuid.py` or `email.py`, the tool switches itself off and the terminal names the file. Your app runs as without it. Rename the file to use But Why. With an installed command such as `flask run` or `uvicorn`, a file in the folder where you start it counts too.
 
 ### What the card shows
 
@@ -177,7 +177,7 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 
 ### Writes and transactions
 
-- The drivers of Python begin a transaction by themselves. If your code forgets `commit()`, the write is taken back when the connection closes. The card does not say so: if the page shows the new value, it says, for example, "Current value: 3.50. I did not see this change."
+- The drivers of Python begin a transaction by themselves. If your code forgets `commit()`, the write is taken back when the connection closes. The card does not say so. If the page shows the new value, the card names no writer and says what the database holds, for example "Current value: 50."
 - The last action does say that a write was rolled back, but only for a change sent with `fetch`, not for a form, and only if the same request saved nothing else, such as a line in a log table.
 - `executemany` is told as one entry for each set of values, up to 200. The driver only says how many rows all sets have changed together. If that is one for each set, and each set names the whole primary key or adds one row, the card names the write. Otherwise it does not know which set changed something, and none of them is called "Not saved".
 
@@ -198,7 +198,8 @@ With Flask and SQLite, read [Starting the app](#starting-the-app), [What the car
 - `executescript` is one entry, and the rows it changed are not known. One with its own transaction that fails is told as a write that happened, next to its error.
 - If your code changes rows while it still goes through the result of a query on the same connection, the card can take the order of the two the wrong way round.
 - Of a worker that loops on one connection with `isolation_level=None`, the card can say "I did not see who wrote it" about its own write.
-- While the tool reads a value or the tables, mostly for under 1 ms and never for more than 2 s, it has your file open. Before your app closes its last connection, or on Windows deletes or moves the file with Python's own functions, the tool lets go of it. Another program can be refused in that moment on Windows. [[CHECK: piece dosya, not joined yet, and ruling R62: "database is locked" with `timeout=0` and with `pragma journal_mode`]]
+- While the tool reads a value or the tables, mostly for under 1 ms and at worst for 2.5 s, it has your file open to read. If your app deletes or moves the file with Python's own functions, the tool lets go of it first. On Windows another program can be refused in that moment, also one that your app starts, such as `del` or `git`.
+- A write waits for that reading if its connection has a `timeout` of 4 s or more, as `sqlite3` gives it by itself. With a shorter one the tool lets go first, but only in the process that writes. So if several processes use one file with a `timeout` of 0, a write can fail with "database is locked".
 - The tool adds less than 0.1 ms to a small query, and about 0.8 ms to one that reads 100 rows of 12 columns.
 
 ### Postgres with `psycopg` and `psycopg2`
@@ -257,13 +258,14 @@ The other way round, a harmless value can show dots:
 - **Tracebacks.** The traceback of an error, and a call stack in your log, can show a few lines of the tool. Most of them have `importlib._bootstrap` in the name of their file. The error itself is the one of your app.
 - **Pages.** One in UTF-16 gets no script. If the first piece of a streamed Flask page is empty, the head goes out with the next piece, and an error right after it becomes a page with status 500.
 - **Start.** If one of several processes of a command is switched off, the terminal may not name the library of another that has no framework, such as a worker. It is watched all the same. A `;` in the path of the tool's folder on Windows, or a `:` elsewhere, keeps the tool out of Python. The terminal says so.
+- **Names of files.** A few modules of Python are loaded before your app starts. If your app has a file of the same name, it gets the one of Python and can fail, as with "module 'json' has no attribute ...". In a script without a framework these are, among others, `json`, `types`, `enum`, `operator`, `collections`, `socket` and `threading`. With Flask it is only `select` on Python 3.11. The same can happen with a file in a folder that your app adds to `sys.path` only after it has loaded a library such as `sqlite3`.
 - **End.** A process that is killed or ends with `os._exit()` does not tell its last queries. Neither is anything told that happens while Python itself ends, such as the rollback of a transaction that nobody committed. After a Ctrl+C that your app survives, that process may tell nothing more.
 - **Exit code.** After Ctrl+C on an app that `npm` has started, it can be 130 in place of 1.
 - **Lines.** There is none for a library's coroutine run with `asyncio.run` in a view that is not `async`, for `asyncio.wait_for` on Python 3.11, and for code that is changed while it is loaded, as pytest does.
 - **Changed tables.** A `RENAME TABLE` goes unnoticed at first. Until the tables are read again, `SELECT *` has no source.
 - **SQLite.** Not seen: `blobopen`, `backup` into a watched file and `deserialize`. Two savepoints with the same name can be confused. A file that does not answer holds up the value now for up to 22 s. On Linux and macOS, a connection whose file is deleted or replaced is not watched any more (not tried).
 - **Postgres.** With tables that inherit from each other, the card can name a write of an `executemany` on the parent that changed nothing (not tried).
-- **MySQL.** With `innodb_rollback_on_timeout=ON`, a write can be told as saved although the server took it back. After a stored procedure that makes a temporary table, its rows can be taken for those of the real table with that name. After one that sets the time zone, the current value of a `timestamp` can come out in another zone.
+- **MySQL.** With `innodb_rollback_on_timeout=ON`, a write can be told as saved although the server took it back. After a stored procedure that makes a temporary table, its rows can be taken for those of the real table with that name. After one that sets the time zone, the current value of a `timestamp` can come out in another zone. A `TIME` below zero or above 24 hours has no value on the card. A length of time that your code works out, such as `8:30:00`, can be taken for such a column, as a weak match.
 - **Values in the code.** Comments and docstrings are not searched. An f-string with the same three quotes inside it hides the rest of its file (Python 3.12 and later).
 
 ## What is seen of a write
@@ -293,7 +295,7 @@ The other way round, a harmless value can show dots:
 - `money` and `timetz` values through Prisma are not followed.
 - Two `timestamptz` keys less than 1 ms apart count as one row.
 - A partition used under its own name counts as another table.
-- A `search_path` changed inside a function, or by `set role`, is not noticed.
+- A `search_path` changed inside a function or a `do` block, by `set role`, through `pg_settings`, or under a name that the query puts together, is not noticed. The card can then mean a table of the same name in another schema.
 - After `set search_path`, a table name without a schema may stay unknown.
 - A query sent through more than three functions of your own, or through one that builds it without SQL text and that has sent nothing else yet, can show the line of that function instead of the one that asked for it.
 
@@ -320,7 +322,7 @@ The other way round, a harmless value can show dots:
 - Without the primary key in the result or the condition: table and column only, no history.
 - Only the first 200 rows of a list are looked at.
 - Once the history is full, `/orders?page=2` can stand in for `/orders?page=1`: a value may be matched to a row that only the other page shows.
-- JSON, arrays, binary data, intervals and texts over 2,000 characters are not compared. The card can give a value out of them to another cell, or to a line of the code, that holds the same one.
+- JSON, arrays, composite types, binary data, intervals and texts over 2,000 characters are not compared. The card can give a value out of them to another cell, or to a line of the code, that holds the same one.
 - Dates are read in the languages of the browser. A page that fixes another format may not be matched.
 - `timestamptz` before about 1910 on Prisma 7, and `inet` networks on Prisma 5 and 6, can look wrong.
 - On a page without React a match is usually weak. A value in a list is matched by the words in its row. Two equal values in the same row stay a list to choose from. So do rows without words, rows with the same name, names that are shown shortened or changed, and grids without an element around each row.
@@ -350,7 +352,7 @@ The other way round, a harmless value can show dots:
 - A value that one request read and its child request wrote is not named.
 - For two writes less than 20 ms apart from two processes, the next read of the row tells which came last. A cell that is only read inside transactions keeps the order of their times.
 - "Stale screen" is not said for a change made by the request that read the value, or by a request of the page that no click started.
-- Of a value that a request wrote, showed and then rolled back, the card says "I did not see this change", and not that the write was taken back.
+- Of a value that a request wrote, showed and then rolled back, the card names no writer and says what the database holds. It does not say that the write was taken back.
 - "Not saved" is not said when the request goes on to a local server that runs without the tool.
 - A write that your code rolls back on purpose, as in a dry run, is called "Not saved" when the click saved nothing else.
 - Where it is open whether a text is meant to show the current value, no cause is given and nothing lights up. The card still shows that the value changed.
