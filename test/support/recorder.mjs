@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import http from 'node:http';
 import { giveProof, tokenOf } from '../../dist/shared/proof.js';
 import { knowsToken } from './app.mjs';
@@ -28,7 +29,7 @@ export async function startRecorder() {
     });
   }).listen(0, '127.0.0.1');
   server.keepAliveTimeout = 0;                               // as the collector: it closes no connection by itself
-  await new Promise((resolve) => server.once('listening', resolve));
+  await once(server, 'listening');                           // throws if there is no port left
   recorder.env = { BUT_WHY_URL: `http://127.0.0.1:${server.address().port}`, BUT_WHY_TOKEN: token };
   recorder.key = { 'x-but-why-key': key };          // what the script in a page sends with a question
   /** What a person does for a page whose policy keeps the script from getting the key. */
