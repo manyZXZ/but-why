@@ -7,7 +7,6 @@ import re
 import sys
 import _sqlite3 as plain
 from collections import namedtuple
-from contextlib import suppress
 from datetime import date, datetime, time
 from decimal import Decimal
 from functools import lru_cache, partial, wraps
@@ -253,7 +252,8 @@ def _word_of(text):
 
 
 def _words_of(script):
-    """For each statement what `_word_of` says of it. (): it is no word either, but one that can take back the transaction of the script when it fails."""
+    """For each statement what `_word_of` says of it. (): it is no word either, but one that can take back the transaction of the script when it fails.
+    False: a `pragma` or a `select` before the first word."""
     words, pieces, in_trigger, has_begun = [], [], False, False
     for piece in (*_PIECE.findall(script), ';'):
         if piece != ';':
@@ -266,7 +266,10 @@ def _words_of(script):
             in_trigger = bool(_TRIGGER.match(one))
             word = _word_of(one)
             has_begun = has_begun or word is not None
-            words.append(word or (() if has_begun and 'rollback' in one.lower() else None))
+            if not has_begun:
+                words.append(False if one[:6].lower() in ('pragma', 'select') else None)
+            else:
+                words.append(word or (() if 'rollback' in one.lower() else None))
     return words
 
 
@@ -276,6 +279,10 @@ def _is_one(words, was_open, is_open):
     outer, is_over = None, False                             # outer: the savepoint that has begun it. None: this is not known, '': there is none
     for word in words:
         state = word and word[0]
+        if word is False:
+            continue                                         # it changes no row
+        if state == 'begin' and was_open and not is_over:
+            return True                                      # it came no further
         if is_over and is_open and state not in ('begin', 'savepoint'):
             continue                                         # the end before it has not come, or nothing would be open
         if is_over or not was_open and state not in ('begin', 'savepoint') or was_open and is_open and state in ('savepoint', 'rollback-to'):
@@ -690,7 +697,7 @@ def _execute_script(cursor, own, args, kwargs):
             if is_known:
                 begun(session)
             elif not was_inside and not is_open and ('rollback', None) not in words:
-                is_known = next((word for word in words if word in ((), ('commit', None))), None) != ()     # what stood before the bad one is saved
+                is_known = () not in words                   # what stood before the bad one is saved
             report(is_known)
             if not is_known:
                 session.tx = None
@@ -886,8 +893,10 @@ def _unnamed(ours):
     """The app derives a class from this one. Python says the name of that as it does without the tool, and a `__getattr__` would let a property of it that
     fails run twice: from now on both do without."""
     for name in _NAMED:
-        with suppress(AttributeError):                       # another class was there first
+        try:
             delattr(ours, name)
+        except AttributeError:                               # another class was there first
+            pass
 
 
 class Cursor(plain.Cursor):

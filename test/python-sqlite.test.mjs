@@ -312,8 +312,9 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
     const unknown = all('script with a rollback');
     assert.ok(unknown.length === 2 && unknown[0].tx && unknown[0].tx === unknown[1].tx);
     assert.ok(!events.some(({ t, tx }) => t === 'tx' && tx === unknown[0].tx), 'how it ended nobody can tell');
-    const saved = ['sets saved one by one', 'script saved in part', 'script saved and ended twice', 'script saved and begun again', 'script with nothing to end', 'sets saved on the way'];
-    assert.deepEqual(saved.map((mark) => all(mark).map(({ tx }) => tx)), [[null, null], [null, null], [null, null], [null, null], [null], [null, null, null]]);
+    const saved = ['sets saved one by one', 'script saved in part', 'script saved and ended twice', 'script with nothing to end', 'sets saved on the way'];
+    assert.deepEqual(saved.map((mark) => all(mark).map(({ tx }) => tx)), [[null, null], [null, null], [null, null], [null], [null, null, null]]);
+    assert.deepEqual(endsOf('script saved and begun again'), ['', ''], 'one transaction is saved and one is not');
   });
 
   test('a script that saves what was open and then fails says nothing of how that transaction ended', { skip: old && 'Python 3.11 saves before every script' }, () => {
@@ -327,10 +328,11 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
   const endsOf = (mark) => all(mark).map(({ tx }) => tx && events.filter((event) => event.t === 'tx' && event.tx === tx && /^(commit|rollback)$/.test(event.state)).map(({ state }) => state).join());
 
   test('an end that a script has hidden is not told, and never the one of the next transaction', { skip: old && 'Python 3.11 saves before every script' }, () => {
-    assert.deepEqual(seen.ended_by_a_script, [971, 972, 973, 979, 980, 981, 982, 984, 986]);
+    assert.deepEqual(seen.ended_by_a_script, [971, 972, 973, 979, 980, 981, 982, 984, 986, 988]);
     const told = Object.fromEntries(['taken back by a script', 'script that takes it back', 'saved by a script', 'saved by the next one', 'script that begins again', 'after that script', 'before a script that stops',
       'script that stops', 'before a good script', 'good script', 'saved with a trigger', 'script with a trigger', 'saved by a release', 'script that releases it', 'released by a good script',
-      'good script that releases it', 'released before a savepoint', 'script that begins with a savepoint', 'before a savepoint', 'script that goes back'].map((mark) => [mark, endsOf(mark)]));
+      'good script that releases it', 'released before a savepoint', 'script that begins with a savepoint', 'before a savepoint', 'script that goes back',
+      'before a script that cannot begin', 'script that cannot begin'].map((mark) => [mark, endsOf(mark)]));
     assert.deepEqual(told, {
       'taken back by a script': [''], 'script that takes it back': ['', ''], 'saved by a script': ['commit'],
       'saved by the next one': [''], 'script that begins again': ['', ''], 'after that script': ['rollback'],
@@ -341,18 +343,21 @@ for (const [version, old, skip] of [['3.15', false, noPython], ['3.11', true, no
       'released by a good script': ['commit'], 'good script that releases it': ['rollback'],
       'released before a savepoint': [''], 'script that begins with a savepoint': ['rollback'],
       'before a savepoint': [''], 'script that goes back': ['', ''],
+      'before a script that cannot begin': ['commit'], 'script that cannot begin': ['commit', 'commit'],
     });
   });
 
   test('of a script that is saved in one part and taken back in another nothing is told', () => {
-    assert.deepEqual(seen.scripts, [990, 993, 996, 997, 998, 1000]);
+    assert.deepEqual(seen.scripts, [990, 993, 996, 997, 998, 1000, 1007]);
     const told = Object.fromEntries(['script that begins in its middle', 'after such a begin', 'the same with an error', 'script taken back in part', 'script saved on two ways', 'script that is for nothing',
-      'good script with a trigger', 'script that SQLite takes back']
+      'good script with a trigger', 'script that SQLite takes back', 'script that begins with nothing', 'script that begins twice', 'dump with an error', 'dump with an error at its end']
       .map((mark) => [mark, endsOf(mark)]));
     assert.deepEqual(told, {
       'script that begins in its middle': [''], 'after such a begin': ['rollback'], 'the same with an error': ['', ''],
       'script taken back in part': [''], 'script saved on two ways': ['commit'], 'script that is for nothing': ['rollback'],
       'good script with a trigger': [null], 'script that SQLite takes back': ['', ''],
+      'script that begins with nothing': ['', ''], 'script that begins twice': ['rollback', 'rollback'],
+      'dump with an error': ['rollback', 'rollback'], 'dump with an error at its end': [null, null],
     });
   });
 

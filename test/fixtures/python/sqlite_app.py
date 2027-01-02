@@ -261,6 +261,12 @@ if sys.version_info >= (3, 12):
         failure(lambda: con.executescript("/* goes back */ savepoint one; insert into notes (id) values (987); rollback to one; select * from nowhere"))  # script that goes back
         con.commit()
         con.close()
+        con = sqlite3.connect(file, autocommit=True)
+        con.execute('begin')
+        con.execute("insert into notes (id) values (988)")  # before a script that cannot begin
+        failure(lambda: con.executescript("begin; insert into notes (id) values (989); commit; begin; commit"))  # script that cannot begin
+        con.execute('commit')
+        con.close()
         con = sqlite3.connect(file)
         got = [id for id, in con.execute('select id from notes where id between 970 and 989 order by id')]
         con.close()
@@ -280,6 +286,12 @@ def scripts():
     con.executescript("begin; insert into notes (id) values (999); rollback")  # script that is for nothing
     con.executescript("create trigger another after delete on notes begin select 1; select 2; end; insert into notes (id) values (1000)")  # good script with a trigger
     failure(lambda: con.executescript("begin; insert into notes (id) values (1001); insert or rollback into notes (id) values (990); commit; insert into notes (id) values (1002)"))  # script that SQLite takes back
+    failure(lambda: con.executescript("begin; commit; begin; insert into notes (id) values (1003); insert or rollback into notes (id) values (990)"))  # script that begins with nothing
+    failure(lambda: con.executescript("begin; insert into notes (id) values (1004); begin; insert into notes (id) values (1005); commit; begin; commit"))  # script that begins twice
+    con.rollback()
+    failure(lambda: con.executescript("pragma foreign_keys = off; select 1; begin; insert into notes (id) values (1006); select * from nowhere; commit"))  # dump with an error
+    con.rollback()
+    failure(lambda: con.executescript("pragma foreign_keys = off; begin; insert into notes (id) values (1007); commit; select * from nowhere"))  # dump with an error at its end
     got = [id for id, in con.execute('select id from notes where id between 990 and 1009 order by id')]
     con.close()
     return got
